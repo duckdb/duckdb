@@ -143,7 +143,7 @@ bool MutableLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 		return true;
 	}
 
-	// FIXME: ENABLE_SELECTED, DISABLE_SELECTED and the levels of the log types are expensive and need full global lock
+	// The configuration may have changed since the lock-free checks.
 	unique_lock<mutex> lck(lock);
 	return config.Accepts(log_type, log_level);
 }

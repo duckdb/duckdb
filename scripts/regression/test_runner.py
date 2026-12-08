@@ -975,11 +975,8 @@ def main() -> int:
     ]
     missing_base_names = [display_names[result.benchmark] for result in missing_base]
     rows.sort(key=row_sort_key)
-    geomean_measurements = [
-        result.initial_measurement if args.samples is None else result.measurement
-        for result in results
-        if (result.initial_measurement if args.samples is None else result.measurement) is not None
-    ]
+    # a confirmed benchmark contributes its confirmation samples, not its noisier initial ones
+    geomean_measurements = [result.measurement for result in results if result.measurement is not None]
     old_geomean = geomean([measurement.old_timing for measurement in geomean_measurements])
     new_geomean = geomean([measurement.new_timing for measurement in geomean_measurements])
     gate_failed = geomean_regressed(old_geomean, new_geomean)
@@ -997,7 +994,7 @@ def main() -> int:
     )
     print_failure_summary(execution_failures)
     if args.samples is None:
-        sample_text = f"(initial {INITIAL_RUNS} samples)"
+        sample_text = "(final samples per benchmark)"
     elif args.early_stop:
         sample_text = f"(up to {rounded_samples} samples)"
     else:

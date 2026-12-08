@@ -26,6 +26,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #endif
+#include "duckdb/common/atomic.hpp"
+
+#include <thread>
 
 using namespace duckdb;
 
@@ -148,6 +151,57 @@ TEST_CASE("Test logging", "[logging][.]") {
 	}
 }
 
+namespace {
+
+class MutableLoggerTest : public MutableLogger {
+public:
+	using MutableLogger::MutableLogger;
+
+	void SetLockedConfig(const LogConfig &new_config) {
+		// Model a config update between the reader's atomic checks and lock acquisition.
+		lock_guard<mutex> guard(lock);
+		config = new_config;
+	}
+};
+
+} // namespace
+
+TEST_CASE("Mutable logger rechecks configuration under the lock", "[logging]") {
+	DuckDB db(nullptr);
+	LoggingContext context(LogContextScope::DATABASE);
+	LogConfig config;
+	config.enabled = true;
+	config.mode = LogMode::ENABLE_SELECTED;
+	config.level = LogLevel::LOG_INFO;
+	config.enabled_log_types.insert(DefaultLogType::NAME);
+	MutableLoggerTest logger(config, context, db.instance->GetLogManager());
+
+	SECTION("Logging mode switches to level only") {
+		config.mode = LogMode::LEVEL_ONLY;
+		config.enabled_log_types.clear();
+		logger.SetLockedConfig(config);
+		REQUIRE(logger.ShouldLog(FileSystemLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Logging becomes disabled") {
+		config.enabled = false;
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Minimum log level increases") {
+		config.level = LogLevel::LOG_WARNING;
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Logging mode switches to the exclusion list") {
+		config.mode = LogMode::DISABLE_SELECTED;
+		config.enabled_log_types.clear();
+		config.disabled_log_types.insert(DefaultLogType::NAME);
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+		REQUIRE(logger.ShouldLog(FileSystemLogType::NAME, LogLevel::LOG_INFO));
+	}
+}
+
 struct TestLoggingData : public LocalTableFunctionState {
 	explicit TestLoggingData(ExecutionContext &context_p) : context(context_p) {};
 	ExecutionContext &context;
@@ -192,6 +246,29 @@ TEST_CASE("Test thread context logger", "[logging][.]") {
 	auto res = con.Query("SELECT scope, message, from duckdb_logs where starts_with(message, 'thread_logger')");
 	REQUIRE(CHECK_COLUMN(res, 0, {"THREAD"}));
 	REQUIRE(CHECK_COLUMN(res, 1, {"thread_logger"}));
+}
+
+TEST_CASE("Test copying the connection logger while statements replace it", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	atomic<bool> finished {false};
+	atomic<idx_t> copies {0};
+	std::thread reader([&]() {
+		while (!finished) {
+			auto logger = con.context->GetContext().GetLoggerPtr();
+			logger->ShouldLog("QueryLog", LogLevel::LOG_INFO);
+			copies++;
+		}
+	});
+
+	bool success = true;
+	for (idx_t i = 0; i < 5000 || copies < 5000; i++) {
+		success = success && !con.Query("SELECT 42")->HasError();
+	}
+	finished = true;
+	reader.join();
+	REQUIRE(success);
 }
 
 // Testing pluggable log sink
@@ -341,6 +418,24 @@ TEST_CASE("Test a registered log sink is enabled under one name", "[logging]") {
 	REQUIRE_NO_FAIL(con.Query("call enable_log_sink('counting_sink');"));
 	REQUIRE_NO_FAIL(con.Query("select write_log('ONCE BY NAME');"));
 	REQUIRE(counting_sink->message_counts["ONCE BY NAME"] == 1);
+}
+
+TEST_CASE("Test log sink registration names", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	// the built-in names cannot be taken
+	duckdb::shared_ptr<LogSink> sink = make_shared_ptr<MyLogSink>();
+	REQUIRE(!log_manager.RegisterLogSink("stdout", sink));
+	REQUIRE(!log_manager.RegisterLogSink("Memory", sink));
+
+	// a sink registers under its lowercased name, which is what enable_logging and the listing use
+	REQUIRE(log_manager.RegisterLogSink("MyCustomStorage", sink));
+	REQUIRE(!log_manager.RegisterLogSink("mycustomstorage", sink));
+	auto result = con.Query("SELECT name FROM duckdb_log_sink_types() WHERE extension_name IS NULL ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"file", "memory", "mycustomstorage", "stdout"}));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'MyCustomStorage')"));
 }
 
 // Whether both the global logger and a newly created logger pass a log entry of this type and level

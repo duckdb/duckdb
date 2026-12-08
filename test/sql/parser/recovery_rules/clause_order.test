@@ -1,0 +1,459 @@
+# name: test/sql/parser/recovery_rules/clause_order.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/clause_order.gram
+# group: [recovery_rules]
+
+# MisplacedWhereAfterGroupBy
+
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+SELECT a FROM (SELECT a, count(*) AS n FROM t GROUP BY a HAVING count(*) > 1 WHERE a > 0) AS q
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE count(*) > 1 ORDER BY a
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+SELECT a, count(*) FROM t WHERE b > 1 GROUP BY a HAVING count(*) > 1
+----
+Table with name t does not exist
+
+# OrderByInsideSetOperation
+
+statement error
+SELECT a FROM t ORDER BY a UNION SELECT a FROM t2
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+statement error
+SELECT * FROM (SELECT a FROM t ORDER BY a DESC LIMIT 5 EXCEPT SELECT a FROM t2) AS q
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+# the branch is in parentheses
+
+statement error
+(SELECT a FROM t ORDER BY a) UNION SELECT a FROM t2
+----
+Table with name t does not exist
+
+# LimitInsideSetOperation
+
+statement error
+SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t2
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM u LIMIT 3 OFFSET 1 INTERSECT SELECT a FROM v)
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+statement error
+SELECT a FROM t UNION ALL SELECT a FROM t2 LIMIT 1
+----
+Table with name t does not exist
+
+# DistinctAfterSelectList
+
+statement error
+SELECT a DISTINCT FROM t
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
+
+statement error
+SELECT * FROM (SELECT a, b DISTINCT FROM t) AS q
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
+
+# DISTINCT ON and IS DISTINCT FROM have their own places
+
+statement error
+SELECT a IS DISTINCT FROM b FROM t
+----
+Table with name t does not exist
+
+# GroupByWithAlias
+
+statement error
+SELECT a FROM t GROUP BY a AS x
+----
+an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT b FROM u GROUP BY b + 1 AS y, c)
+----
+an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it
+
+# a cast is written with AS inside the parentheses of CAST
+
+statement error
+SELECT a FROM t GROUP BY CAST(a AS INTEGER)
+----
+Table with name t does not exist
+
+# GroupByAllWithExpressions
+
+statement error
+SELECT a FROM t GROUP BY ALL a
+----
+GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions
+
+statement error
+SELECT * FROM (SELECT a, b, count(*) FROM t GROUP BY ALL, b) AS q
+----
+GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions
+
+statement error
+SELECT a, count(*) FROM t GROUP BY ALL ORDER BY a
+----
+Table with name t does not exist
+
+# FilterAfterOver
+
+statement error
+SELECT sum(a) OVER () FILTER (WHERE a > 1) FROM t
+----
+FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)
+
+statement error
+SELECT a FROM (SELECT count(*) OVER (PARTITION BY a ORDER BY b) FILTER (WHERE b) AS a FROM t) AS q
+----
+FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)
+
+# FILTER before OVER is the valid order; filter is also a name
+
+statement error
+SELECT sum(a) FILTER (WHERE a > 1) OVER () FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(a) OVER () filter FROM t
+----
+<REGEX>:(?s).*syntax error at or near "filter"\nMissing ","\n\nLINE \d+:.*
+
+# OverWithoutParentheses
+
+statement error
+SELECT count(*) OVER PARTITION BY a FROM t
+----
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
+
+statement error
+SELECT row_number() OVER ORDER BY a FROM t
+----
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
+
+statement error
+SELECT a FROM t QUALIFY row_number() OVER PARTITION BY a ORDER BY b = 1
+----
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
+
+# WindowWithoutOver
+
+statement error
+SELECT row_number() (PARTITION BY a ORDER BY b) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT a FROM t QUALIFY row_number() (PARTITION BY a ORDER BY b DESC) <= 3
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT a, sum(b) FILTER (WHERE b > 1) (PARTITION BY a) AS s FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# a frame can only be that of a window
+
+statement error
+SELECT sum(b) (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT sum(b) (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# a second mistake in the window definition: the rule gives its message, and what to write is not said
+
+statement error
+SELECT sum(b) (PARTITION BY a ORDER b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nOVER is missing between the function call and its window definition\n\nLINE 1:.*
+
+# with OVER
+
+statement error
+SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t
+----
+Table with name t does not exist
+
+# not a window definition: parentheses with something else, a name, PARTITION without BY
+
+statement error
+SELECT sum(b) (a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) (w) FROM t WINDOW w AS (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) (PARTITION a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+# no function call in front: a cast, a subquery, a window definition, a list of values, an expression in parentheses
+
+statement error
+SELECT CAST(a AS INTEGER) (PARTITION BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM t) (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (PARTITION BY a) (PARTITION BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IN (1, 2) (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT (a + b) (PARTITION BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+# a clause between the call and the window definition that the grammar does not have there fails first
+
+statement error
+SELECT lag(b) IGNORE NULLS (PARTITION BY a ORDER BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "IGNORE"\n\nLINE 1:.*
+
+# OrderedCallWithoutKeyword
+
+statement error
+SELECT rank() (ORDER BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nan ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER \(ORDER BY ...\) makes it the order of a window, WITHIN GROUP \(ORDER BY ...\) the order of an ordered-set aggregate\n\nLINE 1:.*
+
+statement error
+SELECT percentile_cont(0.5) (ORDER BY a DESC) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nan ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER \(ORDER BY ...\) makes it the order of a window, WITHIN GROUP \(ORDER BY ...\) the order of an ordered-set aggregate\n\nLINE 1:.*
+
+# with either keyword, and with the order among the arguments
+
+statement error
+SELECT rank() OVER (ORDER BY a) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY a DESC) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT string_agg(b, ',' ORDER BY a) FROM t
+----
+Table with name t does not exist
+
+# PartitionByWithoutOver
+
+statement error
+SELECT sum(b) PARTITION BY a FROM t
+----
+<REGEX>:(?s).*syntax error at or near "PARTITION"\nPARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER \(PARTITION BY ... ORDER BY ...\)\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE row_number() PARTITION BY a ORDER BY b = 1
+----
+<REGEX>:(?s).*syntax error at or near "PARTITION"\nPARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER \(PARTITION BY ... ORDER BY ...\)\n\nLINE 1:.*
+
+# PARTITION as the alias of a function call, and an ORDER BY behind one, which is the ORDER BY of the query
+
+statement error
+SELECT sum(b) partition FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(b) ORDER BY a
+----
+Referenced column "b" was not found because the FROM clause is missing
+
+# a column in front of PARTITION BY is no function call
+
+statement error
+SELECT a PARTITION BY b FROM t
+----
+<REGEX>:(?s).*syntax error at or near "BY"\n\nLINE 1:.*
+
+# OVER with the name of a window
+
+statement error
+SELECT count(*) OVER w FROM t WINDOW w AS (PARTITION BY a)
+----
+Table with name t does not exist
+
+# FrameCurrentWithoutRow
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT a FROM t WINDOW w AS (PARTITION BY a ORDER BY b RANGE BETWEEN CURRENT AND 1 FOLLOWING)
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT * FROM (SELECT sum(a) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT EXCLUDE TIES) FROM t) AS q
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+Table with name t does not exist
+
+# the same mistake twice: the rule gives its message, and what to write is not said for a statement that has another error
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND CURRENT) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "CURRENT"\nCURRENT is followed by ROW\n\nLINE 1:.*
+
+# FrameUnboundedWithoutDirection
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND UNBOUNDED) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "UNBOUNDED"\nUNBOUNDED needs a direction\n\nLINE 1:.*
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "UNBOUNDED"\nUNBOUNDED needs a direction\n\nLINE 1:.*
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
+
+statement error
+SELECT a FROM (SELECT sum(a) OVER (PARTITION BY b ORDER BY a RANGE BETWEEN UNBOUNDED AND 1 FOLLOWING) AS a FROM t) AS q
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
+
+# a column named unbounded in a bound of the frame
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS unbounded AND 1 PRECEDING) FROM t
+----
+Table with name t does not exist
+
+# FrameUnboundedWithoutDirectionAtEnd
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
+
+statement error
+SELECT a FROM t WINDOW w AS (ORDER BY a GROUPS BETWEEN 1 PRECEDING AND UNBOUNDED EXCLUDE CURRENT ROW)
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
+----
+Table with name t does not exist
+
+# FrameWithoutUnit
+
+statement error
+SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ...
+
+statement error
+SELECT a FROM t WINDOW w AS (PARTITION BY a BETWEEN 2 FOLLOWING AND 3 FOLLOWING)
+----
+a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ...
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(a) OVER (ORDER BY a BETWEEN 1 AND 2) FROM t
+----
+Table with name t does not exist
+
+# JoinAfterWhere
+
+statement error
+SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+statement error
+SELECT a FROM t WHERE a > 1 LEFT JOIN u ON t.a = u.a
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+statement error
+SELECT * FROM (SELECT a FROM t WHERE a > 1 NATURAL JOIN u) AS q
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+statement error
+SELECT a FROM t JOIN u ON t.a = u.a WHERE a > 1
+----
+Table with name t does not exist
+
+# DeleteUsingAfterWhere
+
+statement error
+DELETE FROM t WHERE t.a = u.a USING u
+----
+USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM s.t AS x WHERE x.a = u.a AND x.b > 1 USING u
+----
+USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM t USING u WHERE t.a = u.a
+----
+Table with name t does not exist

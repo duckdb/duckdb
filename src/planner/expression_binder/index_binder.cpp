@@ -1,3 +1,4 @@
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -281,8 +282,9 @@ vector<LogicalType> ReadStoredKeyTypes(const UnboundIndex &unbound_index, const 
 	    ListType::GetChildType(record.type()).id() != LogicalTypeId::TYPE) {
 		throw corrupt(StringUtil::Format("is not a list of types (%s)", record.ToSQLString()));
 	}
-	vector<LogicalType> result;
-	for (auto &stored : ListValue::GetChildren(record)) {
+	auto &stored_types = ListValue::GetChildren(record);
+	auto result = vector<LogicalType>::WithCapacity(stored_types.size());
+	for (auto &stored : stored_types) {
 		if (stored.IsNull()) {
 			throw corrupt("holds a NULL");
 		}
@@ -495,6 +497,8 @@ void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, co
 
 void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info) {
 	auto &column_ids = get.GetColumnIds();
+	info.column_ids.reserve(info.column_ids.size() + column_ids.size());
+	info.scan_types.reserve(info.scan_types.size() + column_ids.size() + 1);
 	for (auto &column_id : column_ids) {
 		if (column_id.IsRowIdColumn()) {
 			throw BinderException("cannot create an index on the rowid");
@@ -542,7 +546,13 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
-	vector<unique_ptr<Expression>> expressions;
+	if (db.HasStorageManager()) {
+		// the key expressions are stored with the index
+		for (auto &expr : create_index_info->expressions) {
+			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
+		}
+	}
+	auto expressions = vector<unique_ptr<Expression>>::WithCapacity(create_index_info->expressions.size());
 	{
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);

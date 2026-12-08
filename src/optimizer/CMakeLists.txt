@@ -1,4 +1,5 @@
 add_subdirectory(compressed_materialization)
+add_subdirectory(duplicate_eliminated_domain)
 add_subdirectory(join_order)
 add_subdirectory(matcher)
 add_subdirectory(pullup)
@@ -30,13 +31,14 @@ add_library_unity(
   compressed_materialization.cpp
   cse_optimizer.cpp
   cte_filter_helpers.cpp
+  cte_definition_scope.cpp
   cte_join_filter_collector.cpp
   cte_join_filter_pusher.cpp
   cte_runtime_filter_pushdown.cpp
   cte_inlining.cpp
   deliminator.cpp
-  distinctness.cpp
-  duplicate_eliminated_domain_optimizer.cpp
+  relation_properties.cpp
+  relation_properties_aliases.cpp
   multi_stage_aggregate_rewriter.cpp
   expression_heuristics.cpp
   expression_rewriter.cpp
@@ -55,6 +57,7 @@ add_library_unity(
   optimizer.cpp
   join_simplification.cpp
   partial_aggregate_pushdown.cpp
+  partition_filter_statistics.cpp
   partitioned_execution.cpp
   join_elimination.cpp
   join_to_semi_join.cpp

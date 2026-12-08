@@ -53,7 +53,8 @@ public:
 	}
 
 	//! Hands the extra data back to the caller, who deletes it
-	void ReleaseExtraData() {
+	//! Gives up ownership of the extra data: a failed registration leaves it owned by the C API handle
+	void DisownExtraData() {
 		extra_data = nullptr;
 		delete_callback = nullptr;
 	}
@@ -140,12 +141,12 @@ duckdb_state duckdb_register_log_storage(duckdb_database database, duckdb_log_st
 
 	const auto success = db.instance->GetLogManager().RegisterLogSink(log_storage_wrapper->name, storage_ptr);
 	if (!success) {
-		// the extra data stays with the log storage, duckdb_destroy_log_storage deletes it
-		shared_storage_ptr->ReleaseExtraData();
+		// the handle keeps ownership of the extra data: the rejected sink must not free it on destruction
+		shared_storage_ptr->DisownExtraData();
 		return DuckDBError;
 	}
 
-	// the log sink owns the extra data now
+	// the registered sink now owns the extra data; clear the handle so destroying it does not free the data again
 	log_storage_wrapper->extra_data = nullptr;
 	log_storage_wrapper->delete_callback = nullptr;
 	return DuckDBSuccess;

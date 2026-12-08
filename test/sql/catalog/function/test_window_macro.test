@@ -108,6 +108,17 @@ SELECT LIST(i ORDER BY i DESC) OVER (PARTITION BY i % 2) FROM range(6) t(i) ORDE
 statement ok
 CREATE MACRO my_list(x) AS LIST(x ORDER BY x DESC);
 
+statement ok
+CREATE MACRO plain_list(x) AS LIST(x);
+
+# Use the caller's argument order unless the macro body supplies its own.
+query II
+SELECT plain_list(i ORDER BY i DESC) OVER (), my_list(i ORDER BY i ASC) OVER ()
+FROM range(2) t(i);
+----
+[1, 0]	[1, 0]
+[1, 0]	[1, 0]
+
 # The enclosing parameter keeps its type even when the inner macro has the same name and parameter.
 statement ok
 CREATE SCHEMA inner_scope;

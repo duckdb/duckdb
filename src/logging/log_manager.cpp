@@ -83,22 +83,44 @@ RegisteredLoggingContext LogManager::RegisterLoggingContext(const LoggingContext
 	return RegisterLoggingContextInternal(context);
 }
 
-bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) {
+bool LogManager::IsBuiltInLogSinkName(const string &name) {
+	auto lower_name = StringUtil::Lower(name);
+	return lower_name == LogConfig::IN_MEMORY_STORAGE_NAME || lower_name == LogConfig::STDOUT_STORAGE_NAME ||
+	       lower_name == LogConfig::FILE_STORAGE_NAME;
+}
+
+bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, const string &extension_name) {
+	// SET logging_sink lowercases its value, so the registered name is lowercase too
+	auto lower_name = StringUtil::Lower(name);
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	// the built-in sinks are created by the LogManager, they cannot be replaced
 	// nor can the name of an enabled or disabled log sink, which would then be reserved for the registered sink
-	auto name_to_lower = StringUtil::Lower(name);
-	if (LogConfig::IsBuiltInLogSink(name_to_lower) || name_to_lower == LogConfig::DEFAULT_LOG_SINK_NAME ||
-	    registered_log_sinks.find(name) != registered_log_sinks.end() ||
-	    named_log_sinks.find(name) != named_log_sinks.end()) {
+	if (IsBuiltInLogSinkName(lower_name) || lower_name == LogConfig::DEFAULT_LOG_SINK_NAME ||
+	    registered_log_sinks.find(lower_name) != registered_log_sinks.end() ||
+	    named_log_sinks.find(lower_name) != named_log_sinks.end()) {
 		return false;
 	}
 	if (sink) {
 		// a registered instance of a built-in sink would otherwise be named after its class
-		sink->SetConfigName(name_to_lower);
+		sink->SetConfigName(lower_name);
 	}
-	registered_log_sinks.insert({name, std::move(sink)});
+	registered_log_sinks.insert({lower_name, LogSinkRegistration {std::move(sink), extension_name}});
 	return true;
+}
+
+vector<RegisteredLogSinkType> LogManager::GetLogSinkTypes() {
+	annotated_unique_lock<annotated_mutex> lck(lock);
+	vector<RegisteredLogSinkType> result;
+	// the built-in sinks exist without being registered
+	result.push_back(RegisteredLogSinkType {LogConfig::IN_MEMORY_STORAGE_NAME, string(), true});
+	result.push_back(RegisteredLogSinkType {LogConfig::STDOUT_STORAGE_NAME, string(), true});
+	result.push_back(RegisteredLogSinkType {LogConfig::FILE_STORAGE_NAME, string(), true});
+	for (auto &entry : registered_log_sinks) {
+		result.push_back(RegisteredLogSinkType {entry.first, entry.second.extension_name, false});
+	}
+	std::sort(result.begin(), result.end(),
+	          [](const RegisteredLogSinkType &a, const RegisteredLogSinkType &b) { return a.name < b.name; });
+	return result;
 }
 
 Logger &LogManager::GlobalLogger() {
@@ -206,7 +228,7 @@ shared_ptr<LogSink> LogManager::GetRegisteredLogSink(const string &name) {
 	if (entry == registered_log_sinks.end()) {
 		return nullptr;
 	}
-	return entry->second;
+	return entry->second.sink;
 }
 
 bool LogManager::IsLogSinkEnabled(const string &name) {
@@ -619,7 +641,7 @@ void LogManager::WarnIfPrintedTwice(DatabaseInstance &db, const string &requeste
 		} else {
 			auto registered = registered_log_sinks.find(sink_type);
 			if (registered != registered_log_sinks.end()) {
-				sink = registered->second;
+				sink = registered->second.sink;
 			}
 		}
 		// warn once, when the sink starts printing log entries that another enabled sink prints to the console as well
@@ -765,7 +787,7 @@ shared_ptr<LogSink> LogManager::CreateLogSinkInternal(DatabaseInstance &db, cons
 	if (entry == registered_log_sinks.end()) {
 		throw InvalidInputException("Log sink '%s' is not yet registered", sink_type);
 	}
-	return entry->second;
+	return entry->second.sink;
 }
 
 //! The path in a sink config, or an empty string if it has none
@@ -1060,7 +1082,7 @@ LogLevel LogManager::GetDefaultLogLevelInternal(const string &sink_type) {
 	if (entry == registered_log_sinks.end()) {
 		return LogConfig::DEFAULT_LOG_LEVEL;
 	}
-	return entry->second->GetDefaultLogLevel();
+	return entry->second.sink->GetDefaultLogLevel();
 }
 
 LogConfig LogManager::GetEnabledLogSinkFilterInternal(optional_ptr<LogSinkEntry> entry, const string &sink_type,
@@ -1113,8 +1135,9 @@ void LogManager::UpdateLogSinkFilterInternal(LogConfig &filter, const LogSinkFil
 }
 
 //! Throws unless a sink of this type can be named like this. The name of a type of sink is reserved for that type
+template <class REGISTERED_LOG_SINKS>
 static void VerifyLogSinkName(const string &sink_name, const string &sink_type,
-                              const case_insensitive_map_t<shared_ptr<LogSink>> &registered_log_sinks) {
+                              const REGISTERED_LOG_SINKS &registered_log_sinks) {
 	bool is_type =
 	    LogConfig::IsBuiltInLogSink(sink_type) || registered_log_sinks.find(sink_type) != registered_log_sinks.end();
 	if (!is_type) {
@@ -1201,7 +1224,7 @@ void LogManager::VerifyCanCreateLogSinkInternal(DatabaseInstance &db, const stri
 		throw InvalidInputException("Log sink '%s' is not yet registered", sink_type);
 	}
 	// a registered sink exists once, so it has one name only. The default log sink takes it from another name
-	auto entry_name = GetLogSinkEntryNameInternal(*entry->second);
+	auto entry_name = GetLogSinkEntryNameInternal(*entry->second.sink);
 	if (sink_name != LogConfig::DEFAULT_LOG_SINK_NAME && !entry_name.empty() && entry_name != sink_name) {
 		throw InvalidInputException("Log sink '%s' is already in use as '%s', a registered log sink can only have "
 		                            "one name",

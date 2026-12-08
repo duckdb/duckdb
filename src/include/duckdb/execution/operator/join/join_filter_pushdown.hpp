@@ -121,6 +121,12 @@ struct PushdownFilterTarget {
 struct JoinFilterPushdownUtil {
 	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
+	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
+	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
+		// Tiny pointer tables are cheap to probe; larger filters need enough probes to amortize construction.
+		static constexpr idx_t MIN_BUILD_COUNT = 1024;
+		return build_count >= MIN_BUILD_COUNT && build_count <= probe_count / 2;
+	}
 };
 
 struct JoinFilterPushdownInfo {
@@ -167,7 +173,7 @@ private:
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const PhysicalOperator &op,
 	                        const JoinFilterPushdownFilter &info, const JoinFilterPushdownColumn &column,
 	                        ProjectionIndex filter_col_idx, idx_t key_idx, JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context, JoinHashTable &ht,
+	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
 	                                  const PhysicalOperator &op, const JoinFilterPushdownColumn &column,
 	                                  ProjectionIndex filter_col_idx, idx_t key_idx, const Value &min_val,
 	                                  const Value &max_val, idx_t max_bits, JoinFilterGlobalState &gstate) const;
