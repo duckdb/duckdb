@@ -345,7 +345,7 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 	vector<PartitionStatistics> retained;
 	for (auto &partition : partition_stats) {
 		auto group = partition.partition_row_group;
-		if (!group || group->HasPendingWrites()) {
+		if (!group) {
 			return false;
 		}
 		bool rejected = false;
@@ -364,6 +364,10 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 		}
 		if (!all_true) {
 			// Partial precomputation is disabled: execution-time row-group indexes can change (PR #24962).
+			return false;
+		}
+		// Writes only widen stats, so pending writes matter only for kept partitions
+		if (group->HasPendingWrites()) {
 			return false;
 		}
 		retained.push_back(std::move(partition));

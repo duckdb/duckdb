@@ -28,6 +28,7 @@ enum class CountType { COUNT_EXACT, COUNT_APPROXIMATE };
 
 struct PartitionRowGroup {
 	virtual ~PartitionRowGroup() = default;
+	//! Covers every row a transaction can see, including rows with pending writes
 	virtual unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &storage_index) = 0;
 	virtual bool MinMaxIsExact(const StorageIndex &storage_index) = 0;
 	//! Whether this row group has data that has not been durably checkpointed/flushed yet.

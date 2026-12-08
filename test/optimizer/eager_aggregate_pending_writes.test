@@ -34,11 +34,11 @@ BEGIN
 statement ok
 INSERT INTO t VALUES (-1)
 
-# Fall back to scan
+# Answered from statistics
 query II
 EXPLAIN SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
 ----
-physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
 
 query III
 SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
@@ -67,7 +67,7 @@ UPDATE t SET i = 1 WHERE i = 0
 query II
 EXPLAIN SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
 ----
-physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
 
 query III
 SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
@@ -133,7 +133,7 @@ INSERT INTO a VALUES (10000)
 query II
 EXPLAIN SELECT count(*), min(i), max(i) FROM a WHERE i < 4096
 ----
-physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
 
 query III
 SELECT count(*), min(i), max(i) FROM a WHERE i < 4096
