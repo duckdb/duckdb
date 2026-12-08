@@ -305,13 +305,17 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 	case LogicalTypeId::STRUCT: {
 		// collation
 		auto &struct_values = StructValue::GetChildren(constant.GetValue());
-		if (struct_values.size() > 2) {
-			throw InternalException("Expected one or two children: index and optional collation");
+		if (struct_values.size() > 3) {
+			throw InternalException("Expected one to three children: index, collation and select-list entry marker");
 		}
 		auto index = UBigIntValue::Get(struct_values[0]);
 		string collation;
-		if (struct_values.size() == 2) {
+		if (struct_values.size() >= 2) {
 			collation = StringValue::Get(struct_values[1]);
+		}
+		if (struct_values.size() == 3) {
+			// the index of a select-list entry moves when an entry in front of it expands
+			index = bind_state.GetFinalIndex(index).GetIndex();
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
 		if (!collation.empty()) {
