@@ -5,9 +5,11 @@
 
 #include <utility>
 
+#include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/storage/caching_mode.hpp"
 #include "json_scan.hpp"
 
@@ -26,11 +28,26 @@ JSONFileHandle::JSONFileHandle(Context &context_p, unique_ptr<FileHandle> file_h
       requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
 }
 
+JSONFileHandle::JSONFileHandle(Context &context_p, shared_ptr<CompressedFileReader> compressed_reader_p,
+                               Allocator &allocator_p)
+    : context(context_p), compressed_reader(std::move(compressed_reader_p)), allocator(allocator_p), can_seek(true),
+      file_size(compressed_reader->CompressedSize()), compressed(true), read_position(0), requested_reads(0),
+      actual_reads(0), last_read_requested(false), cached_size(0) {
+}
+
+JSONFileHandle::~JSONFileHandle() {
+}
+
 bool JSONFileHandle::IsOpen() const {
-	return file_handle != nullptr;
+	return file_handle != nullptr || compressed_reader != nullptr;
 }
 
 void JSONFileHandle::Close() {
+	if (compressed_reader) {
+		CountCompressedBytes();
+		compressed_reader = nullptr;
+		return;
+	}
 	if (IsOpen() && !file_handle->IsPipe(context)) {
 		file_handle->Close();
 		file_handle = nullptr;
@@ -43,7 +60,11 @@ void JSONFileHandle::Reset() {
 	requested_reads = 0;
 	actual_reads = 0;
 	last_read_requested = false;
-	if (IsOpen() && !IsPipe()) {
+	if (compressed_reader) {
+		compressed_reader->Reset();
+		compressed_bytes_counted = 0;
+		stored_bytes_untaken = 0;
+	} else if (IsOpen() && !IsPipe()) {
 		file_handle->Reset();
 		compressed_bytes_counted = 0;
 		// the file is read again from the start
@@ -77,7 +98,7 @@ double JSONFileHandle::GetProgress() const {
 			return last_read_requested ? 1 : 0;
 		}
 		// the progress of a compressed file is the position in the compressed stream
-		position = file_handle->GetProgress();
+		position = compressed_reader ? compressed_reader->GetProgress() : file_handle->GetProgress();
 	} else {
 		position = read_position;
 	}
@@ -89,7 +110,15 @@ bool JSONFileHandle::CanSeek() const {
 }
 
 bool JSONFileHandle::IsPipe() const {
-	return file_handle->IsPipe(context);
+	return file_handle && file_handle->IsPipe(context);
+}
+
+bool JSONFileHandle::HasCompressedReader() const {
+	return compressed_reader != nullptr;
+}
+
+idx_t JSONFileHandle::StoredFileSize() const {
+	return file_size;
 }
 
 FileHandle &JSONFileHandle::GetHandle() {
@@ -103,6 +132,32 @@ bool JSONFileHandle::GetPositionAndSize(idx_t &position, idx_t &size, idx_t requ
 	}
 
 	position = read_position;
+	if (compressed_reader) {
+		// hand out whole blocks, so that every block is decoded by one read. The size of the file is only known once
+		// it was scanned or decoded to its end: until then, blocks are assumed full
+		const auto block_size = compressed_reader->BlockSize();
+		// a position within a block means that the file ended with the block read before
+		const auto block_count = position % block_size == 0 ? BlockAlignedSize(requested_size) / block_size : 0;
+		size = 0;
+		if (block_count == 0) {
+			last_read_requested = true;
+		}
+		for (idx_t i = 0; i < block_count; i++) {
+			auto extent = compressed_reader->GetBlockExtent(position / block_size + i);
+			if (!extent.exists) {
+				last_read_requested = true;
+				break;
+			}
+			size += extent.size;
+			if (extent.is_last) {
+				last_read_requested = true;
+				break;
+			}
+		}
+		read_position += size;
+		requested_reads++;
+		return true;
+	}
 	size = MinValue<idx_t>(requested_size, Remaining());
 	read_position += size;
 
@@ -114,12 +169,54 @@ bool JSONFileHandle::GetPositionAndSize(idx_t &position, idx_t &size, idx_t requ
 	return true;
 }
 
-void JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
-                                    optional_ptr<FileHandle> override_handle) {
+idx_t JSONFileHandle::BlockAlignedSize(idx_t requested_size) const {
+	const auto block_size = compressed_reader->BlockSize();
+	if (requested_size < block_size) {
+		throw InternalException("JSON read of %llu bytes is smaller than the blocks of \"%s\"", requested_size,
+		                        compressed_reader->GetPath());
+	}
+	return requested_size / block_size * block_size;
+}
+
+idx_t JSONFileHandle::ReadBlocks(char *pointer, idx_t size, idx_t position) {
+	const auto block_size = compressed_reader->BlockSize();
+	D_ASSERT(position % block_size == 0);
+	idx_t total_size = 0;
+	for (idx_t block_idx = position / block_size; total_size < size; block_idx++) {
+		idx_t block_bytes;
+		compressed_reader->TryDecode(block_idx, data_ptr_cast(pointer + total_size), nullptr, block_bytes);
+		total_size += block_bytes;
+		if (block_bytes < block_size) {
+			// the file ends with this block
+			break;
+		}
+	}
+	CountCompressedBytes();
+	return total_size;
+}
+
+void JSONFileHandle::CountCompressedBytes() {
+	// reads run concurrently: the one that advances the counted position adds the difference
+	const auto progress = compressed_reader->GetProgress();
+	auto counted = compressed_bytes_counted.load();
+	while (progress > counted) {
+		if (compressed_bytes_counted.compare_exchange_weak(counted, progress)) {
+			stored_bytes_untaken += progress - counted;
+			return;
+		}
+	}
+}
+
+idx_t JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
+                                     optional_ptr<FileHandle> override_handle) {
 	if (IsPipe()) {
 		throw InternalException("ReadAtPosition is not supported for pipes");
 	}
-	if (size != 0) {
+	if (compressed_reader) {
+		if (size != 0) {
+			size = ReadBlocks(pointer, size, position);
+		}
+	} else if (size != 0) {
 		auto &handle = override_handle ? *override_handle.get() : *file_handle.get();
 		handle.Read(context, pointer, size, position);
 		stored_bytes_untaken += size;
@@ -133,6 +230,7 @@ void JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
 	if (last_read_requested && incremented_actual_reads == requested_reads) {
 		Close();
 	}
+	return size;
 }
 
 bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size) {
@@ -141,6 +239,17 @@ bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size)
 		return false;
 	}
 
+	if (compressed_reader) {
+		// whole blocks, so that reads at a position can continue from here. A position within a block means that the
+		// file ended with the block read before
+		const bool ended = read_position % compressed_reader->BlockSize() != 0;
+		read_size = ended ? 0 : ReadBlocks(pointer, BlockAlignedSize(requested_size), read_position);
+		read_position += read_size;
+		if (read_size == 0) {
+			last_read_requested = true;
+		}
+		return true;
+	}
 	read_size = 0;
 	if (!cached_buffers.empty() || read_position < cached_size) {
 		read_size += ReadFromCache(pointer, requested_size, read_position);
@@ -224,10 +333,29 @@ void JSONReader::OpenJSONFile() {
 	lock_guard<mutex> guard(lock);
 	if (!IsOpen()) {
 		auto &fs = FileSystem::GetFileSystem(context);
-		FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | options.compression;
-		flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
-		auto regular_file_handle = fs.OpenFile(file, flags);
-		file_handle = make_uniq<JSONFileHandle>(context, std::move(regular_file_handle), BufferAllocator::Get(context));
+		auto &allocator = BufferAllocator::Get(context);
+		file_handle = nullptr;
+		const auto codec = fs.IsPipe(file.path)
+		                       ? string()
+		                       : FileCompressionFunction::FindCodec(context, options.compression, file.path);
+		if (!codec.empty()) {
+			// a compressed file that can be read at any offset is decoded in blocks, in parallel where the format
+			// allows it. A block is what a parallel scan reads at once
+			FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | FileCompressionType::UNCOMPRESSED;
+			flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+			auto raw_handle = fs.OpenFile(file, flags);
+			if (raw_handle->CanSeek()) {
+				const auto block_size = options.maximum_object_size - YYJSON_PADDING_SIZE;
+				auto reader = make_shared_ptr<CompressedFileReader>(context, std::move(raw_handle), codec, block_size);
+				file_handle = make_uniq<JSONFileHandle>(context, std::move(reader), allocator);
+			}
+		}
+		if (!file_handle) {
+			FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | options.compression;
+			flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+			auto regular_file_handle = fs.OpenFile(file, flags);
+			file_handle = make_uniq<JSONFileHandle>(context, std::move(regular_file_handle), allocator);
+		}
 	}
 	Reset();
 }
@@ -1303,7 +1431,7 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 	idx_t read_offset = options.maximum_object_size;
 	if (scan_state.read_size > 0) {
 		auto &file_handle = GetFileHandle();
-		{
+		if (!file_handle.HasCompressedReader()) {
 			lock_guard<mutex> reader_guard(lock);
 			auto &raw_handle = file_handle.GetHandle();
 			// For non-on-disk files, we create a handle per thread: this is faster for e.g. S3Filesystem where
@@ -1322,8 +1450,11 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 
 		// Now read the file lock-free!
 		D_ASSERT(read_offset + scan_state.read_size + YYJSON_PADDING_SIZE <= scan_state.read_buffer.GetSize());
-		file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size, scan_state.read_position,
-		                           scan_state.thread_local_filehandle);
+		scan_state.read_size = file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size,
+		                                                  scan_state.read_position, scan_state.thread_local_filehandle);
+	} else if (HasFileHandle() && GetFileHandle().HasCompressedReader()) {
+		// the file ended before this read: count it, so the file is closed once every read finished
+		GetFileHandle().ReadAtPosition(scan_state.buffer_ptr + read_offset, 0, scan_state.read_position);
 	}
 	scan_state.buffer_size = read_offset + scan_state.read_size;
 	scan_state.buffer_offset = read_offset;
