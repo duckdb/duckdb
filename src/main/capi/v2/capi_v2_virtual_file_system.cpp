@@ -431,11 +431,12 @@ public:
 		auto &cb = config.callbacks;
 		RequireCallback(cb.truncate, "truncate");
 		handle.written = true;
-		handle.end = NumericCast<idx_t>(new_size);
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			cb.truncate(Convert(&handle.op_info), EmptyOperationInfo<duckdb_v2_vfs_file_truncate_info_handle>(),
 			            handle.Data(), NumericCast<idx_t>(new_size), &err);
 		});
+		// Only a truncate that happened moves the end that appends continue from.
+		handle.end = NumericCast<idx_t>(new_size);
 	}
 
 	bool OnDiskFile(FileHandle &handle) override {

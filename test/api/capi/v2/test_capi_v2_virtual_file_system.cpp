@@ -60,6 +60,8 @@ struct MemFs {
 	bool stat_omits_type = false;
 	// Whether the open reports what it learned, rather than leave the engine with what it was given.
 	bool open_reports_metadata = true;
+	// Whether the truncate callback reports an error.
+	bool truncate_fails = false;
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -298,6 +300,10 @@ void MemTruncate(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_truncate_info_han
                  duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(file);
 	auto &handle = VfsFile(file);
+	if (fs.truncate_fails) {
+		VfsFail(err, DUCKDB_V2_ERROR_IO_GENERAL, "mem: truncate refused");
+		return;
+	}
 	std::lock_guard<std::mutex> guard(fs.lock);
 	fs.files[handle.path].resize(size);
 }
@@ -1439,6 +1445,16 @@ TEST_CASE("V2 virtual file system: the engine keeps the position of sequential r
 	duckdb_v2_file_destroy(&handle);
 	REQUIRE(mem.files["mem://c.txt"] == "0123456789ab");
 	REQUIRE(mem.write_at_calls == 1);
+
+	// A truncate that fails leaves the end where it was.
+	mem.truncate_fails = true;
+	handle = VfsOpen(fs, "mem://c.txt", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_APPEND});
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(duckdb_v2_file_truncate(handle, 0, &err) == DUCKDB_V2_ERROR_IO_GENERAL);
+	REQUIRE(ErrorTextOf(&err).find("truncate refused") != std::string::npos);
+	REQUIRE(duckdb_v2_file_write(handle, "Z", 1, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_destroy(&handle);
+	REQUIRE(mem.files["mem://c.txt"] == "0123456789abZ");
 }
 
 TEST_CASE("V2 virtual file system: a file that cannot seek is only accessed in order", "[capi_v2][vfs]") {
