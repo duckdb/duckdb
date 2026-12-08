@@ -645,12 +645,12 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	ReturningBinder returning_binder(*binder, context);
 
 	vector<unique_ptr<Expression>> projection_expressions;
-	LogicalType result_type;
 	vector<unique_ptr<ParsedExpression>> new_returning_list;
 	BoundStatement result;
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
+		LogicalType result_type;
 		auto expr = returning_binder.Bind(returning_expr, &result_type);
 		result.names.push_back(expr->GetName());
 		result.types.push_back(std::move(result_type));
