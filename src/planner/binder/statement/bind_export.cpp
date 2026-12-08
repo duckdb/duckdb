@@ -171,7 +171,8 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 
 	// gather a list of all the tables
-	string catalog = stmt.database;
+	// without a database name we export the default database, not every database on the search path
+	string catalog = Catalog::GetCatalog(context, Identifier(stmt.database)).GetName().GetIdentifierName();
 	catalog_entry_vector_t tables;
 	auto schemas = Catalog::GetSchemas(context, catalog);
 	for (auto &schema : schemas) {
