@@ -71,12 +71,13 @@ functions:
         description: The child type of the array.
       array_size:
         type: idx
-        description: The number of elements in the array.
+        description: The number of elements in the array, between 1 and 100000.
     return_type: logical_type
     description: |
       Creates an ARRAY type from its child type.
       The return type must be destroyed with `duckdb_destroy_logical_type`.
-    return_description: The logical type.
+      Returns nullptr if `array_size` is 0 or greater than 100000.
+    return_description: The logical type, or nullptr, if `array_size` is 0 or greater than 100000.
   create_map_type:
     offset: 161
     lifecycle:
