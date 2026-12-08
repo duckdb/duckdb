@@ -38,11 +38,97 @@ index ab58496..37ea596 100644
  	}
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
+diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
+index e280efc..3c4814b 100644
+--- a/src/catalog/rest/api/catalog_api.cpp
++++ b/src/catalog/rest/api/catalog_api.cpp
+@@ -55,9 +55,7 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
+ 	return ret;
+ }
+ 
+-[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method) {
+-	D_ASSERT(!response.Success());
+-
++[[noreturn]] void IRCAPI::ThrowException(const string &url, const HTTPResponse &response, const string &method) {
+ 	if (response.HasRequestError()) {
+ 		//! Request error - this means something went wrong performing the request
+ 		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
+@@ -194,7 +192,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+ 		return ret;
+@@ -257,7 +255,7 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.status_ = result->status;
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+@@ -294,7 +292,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.status_ = result->status;
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+@@ -351,7 +349,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
+ 				return nullopt;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -412,7 +410,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
+ 				return result;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -688,7 +686,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
+ 				return nullopt;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -736,7 +734,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(response->body);
++			IRCAPI::ThrowException(response->url, *response, "GET");
+ 		}
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+ 		return ret;
 diff --git a/src/catalog/rest/api/iceberg_scan_planning.cpp b/src/catalog/rest/api/iceberg_scan_planning.cpp
-index 491c974..d3f708c 100644
+index 491c974..ff6fce4 100644
 --- a/src/catalog/rest/api/iceberg_scan_planning.cpp
 +++ b/src/catalog/rest/api/iceberg_scan_planning.cpp
-@@ -514,8 +514,13 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
+@@ -11,6 +11,7 @@
+ #include "duckdb/common/json_document.hpp"
+ 
+ #include "iceberg_logging.hpp"
++#include "catalog/rest/api/catalog_api.hpp"
+ #include "catalog/rest/api/catalog_utils.hpp"
+ #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
+ #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+@@ -514,8 +515,13 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
  				cancel_endpoint.AddPathComponent(IRCPathComponent::RegularComponent(*active_plan_id));
  				auto cancel_headers = PlanningHeaders(context);
  				cancel_headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
@@ -53,7 +139,7 @@ index 491c974..d3f708c 100644
 +				// Tolerate 404/410 during best-effort cleanup.
 +				if (!cancel_response->Success() && cancel_response->status != HTTPStatusCode::NotFound_404 &&
 +				    cancel_response->status != HTTPStatusCode::Gone_410) {
-+					ThrowResponseError(cancel_endpoint, *cancel_response);
++					IRCAPI::ThrowException(cancel_response->url, *cancel_response, "DELETE");
 +				}
  			} catch (std::exception &e) {
  				auto error = ErrorData(e);
@@ -96,6 +182,19 @@ index d057d5d..99e25b9 100644
  		if (x) {
  			x->body = post_request.buffer_out;
  		}
+diff --git a/src/include/catalog/rest/api/catalog_api.hpp b/src/include/catalog/rest/api/catalog_api.hpp
+index d15c6bd..d997420 100644
+--- a/src/include/catalog/rest/api/catalog_api.hpp
++++ b/src/include/catalog/rest/api/catalog_api.hpp
+@@ -150,6 +150,8 @@ public:
+ class IRCAPI {
+ public:
+ 	static const string API_VERSION_1;
++	//! Report an unsuccessful API response with its HTTP context.
++	[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method);
+ 	//! Returns 'nullopt' if the catalog refused the listing, which must not be read as "the schema is empty".
+ 	static IcebergListTablesResult GetTables(ClientContext &context, IcebergCatalog &catalog,
+ 	                                         const IcebergSchemaEntry &schema);
 diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
 index 4c702be..877bfd1 100644
 --- a/test/native_catalog/catalog_transport.cpp
