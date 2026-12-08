@@ -16,7 +16,7 @@ CTEFilterInfo::CTEFilterInfo(LogicalMaterializedCTE &cte) : cte(cte) {
 }
 
 bool CTEFilterInfo::ContainsRecursiveCTE(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
 		return true;
 	}
 	for (auto &child : op.children) {

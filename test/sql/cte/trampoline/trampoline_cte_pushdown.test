@@ -43,3 +43,21 @@ SELECT n FROM (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ) SELECT n FROM t);
 ----
 2
+
+# runtime join filters are not generated into a materialized CTE that a branch reads: the
+# branch's join build side is the wave, which changes after the CTE materialized
+statement ok
+CREATE TABLE walk AS SELECT i AS k, i + 1 AS v FROM range(100000) r(i);
+
+statement ok
+CREATE TABLE ten AS SELECT i AS k FROM range(10) r(i);
+
+query II
+WITH RECURSIVE m AS MATERIALIZED (SELECT k, v FROM walk),
+t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 1::BIGINT)
+	BRANCH 1: (SELECT CASE WHEN m.v < 50 THEN 1 ELSE 0 END, m.v FROM t JOIN m ON t.n = m.k)
+)
+SELECT (SELECT max(n) FROM t), (SELECT count(*) FROM m JOIN ten ON m.k = ten.k);
+----
+50	10

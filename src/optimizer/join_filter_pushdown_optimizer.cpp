@@ -557,6 +557,7 @@ bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE:
 		return false;
 	default:
 		break;
