@@ -419,7 +419,7 @@ duckdb_value duckdb_create_array_value(duckdb_logical_type type, duckdb_value *v
 	if (!type || !values) {
 		return nullptr;
 	}
-	if (value_count >= duckdb::ArrayType::MAX_ARRAY_SIZE) {
+	if (value_count == 0 || value_count > duckdb::ArrayType::MAX_ARRAY_SIZE) {
 		return nullptr;
 	}
 	auto &logical_type = UnwrapType(type);
