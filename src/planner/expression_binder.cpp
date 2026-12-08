@@ -27,6 +27,12 @@ ExpressionBinder::ExpressionBinder(Binder &binder, ClientContext &context) : bin
 ExpressionBinder::~ExpressionBinder() {
 }
 
+void ExpressionBinder::BindForTableNames(Binder &binder, unique_ptr<ParsedExpression> expr) {
+	ExpressionBinder expression_binder(binder, binder.context);
+	expression_binder.binding_for_table_names = true;
+	expression_binder.Bind(expr);
+}
+
 void ExpressionBinder::InitializeStackCheck() {
 	static constexpr idx_t INITIAL_DEPTH = 5;
 	if (binder.HasEnclosingScope()) {
@@ -324,9 +330,7 @@ BindResult ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr, idx_t dept
 }
 
 BindResult ExpressionBinder::BindUnsupportedExpression(ParsedExpression &expr, idx_t depth, const string &message) {
-	auto mode = binder.GetBindingMode();
-	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
-	if (extract_names && expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+	if (binding_for_table_names && expr.GetExpressionClass() == ExpressionClass::WINDOW) {
 		auto &window = expr.Cast<WindowExpression>();
 		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(),
 		                       QueryErrorContext(window.GetQueryLocation()));
@@ -337,7 +341,7 @@ BindResult ExpressionBinder::BindUnsupportedExpression(ParsedExpression &expr, i
 		VerifyWindowFunction(window, entry);
 	}
 	// Bind the children for their dependencies and errors. COUNT(tbl.*) uses a star as syntax.
-	const bool qualified_count = extract_names && Binder::IsQualifiedCountStar(expr);
+	const bool qualified_count = binding_for_table_names && Binder::IsQualifiedCountStar(expr);
 	ErrorData result;
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<ParsedExpression> &child) {
 		if (!qualified_count || child->GetExpressionClass() != ExpressionClass::STAR) {
@@ -347,7 +351,7 @@ BindResult ExpressionBinder::BindUnsupportedExpression(ParsedExpression &expr, i
 	if (result.HasError()) {
 		return BindResult(std::move(result));
 	}
-	if (extract_names) {
+	if (binding_for_table_names) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
 	return BindResult(BinderException::Unsupported(expr, message));

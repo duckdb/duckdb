@@ -576,8 +576,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		} else {
 			continue;
 		}
-		ExpressionBinder replacement_binder(*this, context);
-		replacement_binder.Bind(dependency);
+		ExpressionBinder::BindForTableNames(*this, std::move(dependency));
 	}
 
 	unique_ptr<duckdb_re2::RE2> regex;

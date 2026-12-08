@@ -99,6 +99,9 @@ public:
 	ExpressionBinder(Binder &binder, ClientContext &context);
 	virtual ~ExpressionBinder();
 
+	//! Bind a discarded expression only to collect the tables it references.
+	static void BindForTableNames(Binder &binder, unique_ptr<ParsedExpression> expr);
+
 	virtual bool TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,
 	                                      BindResult &result, unique_ptr<ParsedExpression> &expr_ptr) {
 		return false;
@@ -378,6 +381,9 @@ protected:
 	                               const LambdaSyntaxType syntax_type);
 
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
+
+private:
+	bool binding_for_table_names = false;
 };
 
 } // namespace duckdb

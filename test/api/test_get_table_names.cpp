@@ -240,6 +240,10 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 			INFO(entry.sql << " (qualified: " << qualified << ")");
 			CHECK(con.GetTableNames(entry.sql, qualified) == entry.expected);
 		}
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT 1 FROM input_table WHERE sum(1) > 0", qualified),
+		                  Catch::Contains("WHERE clause cannot contain aggregates"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT 1 FROM input_table WHERE row_number() OVER () > 0", qualified),
+		                  Catch::Contains("WHERE clause cannot contain window functions"));
 		CHECK_THROWS_WITH(
 		    con.GetTableNames("SELECT * REPLACE (sum(no_such_function((SELECT max(v) FROM extra_table))) AS a) "
 		                      "FROM input_table",
