@@ -1,4 +1,5 @@
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/common/types/variant_comparison.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -99,6 +100,10 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
       allocators(allocators_ptr), owns_data(false) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
+		if (logical_types[i].id() == LogicalTypeId::VARIANT) {
+			// VARIANT keys are the byte-comparable variant_comparator encoding.
+			continue;
+		}
 		switch (types[i]) {
 		case PhysicalType::BOOL:
 		case PhysicalType::INT8:
@@ -265,7 +270,20 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 }
 
+static bool HasVariantKey(const vector<LogicalType> &types) {
+	for (auto &type : types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
+	if (HasVariantKey(logical_types)) {
+		// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+		return nullptr;
+	}
 	Value low_value, high_value;
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
 	ExpressionType high_comparison_type = ExpressionType::INVALID;
@@ -511,7 +529,7 @@ void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe
 	GenerateKeysInternal<true>(allocator, input, keys);
 }
 
-static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
+static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
 	// We only started tracking the storage version of the index in v1.5.0.
 	// Old GEOMETRY columns (pre v1.5.0) had a different internal representation.
 	if (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0)) {
@@ -526,11 +544,15 @@ static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVers
 	return false;
 }
 
+static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
+	return HasVariantKey(types) || HasLegacyGeometryKey(types, storage_version);
+}
+
 static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
 	vector<LogicalType> new_types;
 
 	for (auto &type : input.GetTypes()) {
-		if (type.id() == LogicalTypeId::GEOMETRY) {
+		if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::VARIANT) {
 			new_types.push_back(LogicalType::BLOB);
 		} else {
 			new_types.push_back(type);
@@ -544,6 +566,8 @@ static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
 	for (idx_t i = 0; i < input.ColumnCount(); i++) {
 		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
 			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
+		} else if (input.data[i].GetType().id() == LogicalTypeId::VARIANT) {
+			CreateVariantComparatorKeys(input.data[i], input.size(), result.data[i]);
 		} else {
 			result.data[i].Reference(input.data[i]);
 		}
@@ -790,7 +814,7 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
-	return KeyInputNeedConversion(logical_types, storage_version);
+	return HasLegacyGeometryKey(logical_types, storage_version);
 }
 
 //===--------------------------------------------------------------------===//
@@ -874,7 +898,7 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	}
 	ArenaAllocator arena(Allocator::Get(db));
 	unsafe_vector<ARTKey> keys(input.size());
-	if (HasLegacyGeometryKeys()) {
+	if (KeyInputNeedConversion(logical_types, storage_version)) {
 		DataChunk converted;
 		ConvertKeyInput(input, converted);
 		GenerateKeys<>(arena, converted, keys);
@@ -1091,7 +1115,13 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(expr_chunk.size());
-	GenerateKeys<>(arena_allocator, expr_chunk, keys);
+	if (KeyInputNeedConversion(expr_chunk.GetTypes(), storage_version)) {
+		DataChunk converted;
+		ConvertKeyInput(expr_chunk, converted);
+		GenerateKeys<>(arena_allocator, converted, keys);
+	} else {
+		GenerateKeys<>(arena_allocator, expr_chunk, keys);
+	}
 
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {

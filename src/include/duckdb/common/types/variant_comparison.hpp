@@ -112,4 +112,7 @@ hugeint_t VariantGetTimestampTZValue(LogicalTypeId type_id, const VariantNode &n
 //! Compute the nanoseconds since midnight for any TIME rank value
 int64_t VariantGetTimeValue(LogicalTypeId type_id, const VariantNode &node);
 
+//! Encodes each VARIANT in input into its byte-comparable variant_comparator key (BLOB). NULLs stay NULL.
+void CreateVariantComparatorKeys(const Vector &input, idx_t count, Vector &result);
+
 } // namespace duckdb

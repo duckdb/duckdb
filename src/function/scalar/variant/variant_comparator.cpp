@@ -416,6 +416,10 @@ unique_ptr<BaseStatistics> VariantComparatorStats(ClientContext &context, Functi
 
 } // namespace
 
+void CreateVariantComparatorKeys(const Vector &input, idx_t count, Vector &result) {
+	CreateVariantComparator(input, count, result);
+}
+
 ScalarFunction VariantComparatorFun::GetFunction() {
 	auto variant_type = LogicalType::VARIANT();
 	ScalarFunction function("variant_comparator", {}, LogicalType::BLOB, VariantComparatorFunction);
