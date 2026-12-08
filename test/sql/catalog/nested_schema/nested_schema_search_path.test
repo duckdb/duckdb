@@ -234,3 +234,36 @@ query TTT
 SELECT DISTINCT typeof(m), typeof(m2), typeof(c) FROM p.s.t
 ----
 ENUM('nested')	ENUM('nested')	ENUM('nested')
+
+# nested schema x.y of the default database and schema y of database x render the same
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE SCHEMA x.y;
+
+statement ok
+CREATE VIEW x.y.v AS SELECT 1 AS i;
+
+statement ok
+SET schema = 'x.y';
+
+statement ok
+PREPARE q_nested AS SELECT i FROM v;
+
+statement ok
+ATTACH ':memory:' AS x;
+
+statement ok
+CREATE SCHEMA x.y;
+
+statement ok
+CREATE VIEW x.y.v AS SELECT 2 AS i;
+
+statement ok
+SET schema = 'x.y';
+
+query I
+EXECUTE q_nested;
+----
+2

@@ -368,11 +368,7 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 	prepared_data->types = types;
 	prepared_data->value_map = std::move(value_map);
 	prepared_data->properties = properties;
-	if (properties.AccessesCatalogs()) {
-		// unqualified names must keep resolving to the same catalog entries
-		prepared_data->search_path =
-		    CatalogSearchEntry::ListToString(ClientData::Get(context).catalog_search_path->Get());
-	}
+	prepared_data->search_path_version = ClientData::Get(context).catalog_search_path->GetVersion();
 	return prepared_data;
 }
 

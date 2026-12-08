@@ -131,6 +131,10 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 			return true;
 		}
 	}
+	if (search_path_version != ClientData::Get(context).catalog_search_path->GetVersion()) {
+		// unqualified names can resolve to other entries, and the old catalogs may be detached
+		return true;
+	}
 	// Check the catalog versions to ensure all catalog entries we rely on are current
 	for (auto &it : properties.read_databases) {
 		if (!CheckCatalogIdentity(context, it.first, it.second)) {
@@ -139,13 +143,6 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	}
 	for (auto &it : properties.modified_databases) {
 		if (!CheckCatalogIdentity(context, it.first, it.second.identity)) {
-			return true;
-		}
-	}
-	if (properties.AccessesCatalogs()) {
-		// unqualified names can resolve to other entries after a search path change
-		auto current_path = CatalogSearchEntry::ListToString(ClientData::Get(context).catalog_search_path->Get());
-		if (current_path != search_path) {
 			return true;
 		}
 	}

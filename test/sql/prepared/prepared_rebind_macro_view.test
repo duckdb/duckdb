@@ -1,5 +1,5 @@
 # name: test/sql/prepared/prepared_rebind_macro_view.test
-# description: Prepared statements are re-bound when a macro or view they use is replaced or dropped
+# description: Prepared statements are re-bound when a macro or view they use is replaced or dropped, or when the search path changes
 # group: [prepared]
 
 statement ok
@@ -85,3 +85,70 @@ query I
 EXECUTE qtm;
 ----
 2
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE VIEW s1.path_v AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW s2.path_v AS SELECT 2 AS i;
+
+statement ok
+CREATE MACRO s2.abs(x) AS 42;
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE q_path AS SELECT i FROM path_v;
+
+statement ok
+PREPARE q_abs AS SELECT abs(-1);
+
+statement ok
+SET schema = 's2';
+
+query I
+EXECUTE q_path;
+----
+2
+
+query I
+EXECUTE q_abs;
+----
+42
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE VIEW db1.main.path_v AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW db2.main.path_v AS SELECT 2 AS i;
+
+statement ok
+USE db1;
+
+statement ok
+PREPARE q_db AS SELECT i FROM path_v;
+
+statement ok
+USE db2;
+
+statement ok
+DETACH db1;
+
+query I
+EXECUTE q_db;
+----
+2
+

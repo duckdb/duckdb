@@ -2,6 +2,8 @@
 #include "test_helpers.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
 
 using namespace duckdb;
 
@@ -744,4 +746,35 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+TEST_CASE("Prepared statements rebind only when the search path changes", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = CountPostBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.v AS SELECT 1 AS i"));
+	auto prepared = con.Prepare("SELECT i FROM v");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+
+	// a new search path object must not reuse a version of the one it replaces
+	auto &client_data = ClientData::Get(*con.context);
+	duckdb::vector<CatalogSearchEntry> s1_path {CatalogSearchEntry("memory", "s1")};
+	client_data.catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, s1_path);
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// setting the path it was prepared with again does not rebind
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	prepared = con.Prepare("SELECT i FROM v");
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	post_binds = 0;
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(post_binds == 0);
 }

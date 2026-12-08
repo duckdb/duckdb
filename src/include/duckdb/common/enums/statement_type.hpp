@@ -115,10 +115,6 @@ struct StatementProperties {
 	bool IsReadOnly() const {
 		return modified_databases.empty();
 	}
-	//! Whether the statement reads or modifies catalog entries, which it resolved with the search path
-	bool AccessesCatalogs() const {
-		return !read_databases.empty() || !modified_databases.empty();
-	}
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);
 	void RegisterDBModify(Catalog &catalog, ClientContext &context, DatabaseModificationType modification);
