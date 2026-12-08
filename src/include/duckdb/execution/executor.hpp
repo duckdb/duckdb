@@ -31,6 +31,7 @@ class OperatorState;
 class QueryProfiler;
 class ThreadContext;
 class Task;
+class TaskExecutor;
 
 struct PipelineEventStack;
 struct ProducerToken;
@@ -69,6 +70,24 @@ public:
 	QueryResultState Poll();
 	void WaitForTask();
 	void SignalTaskRescheduled(lock_guard<mutex> &);
+
+	//! Lets the thread driving ExecuteTask run the queued tasks of a task executor while it has none of its own,
+	//! as it otherwise only takes tasks of the query's producer. Unregister before the task executor is destroyed.
+	void RegisterTaskExecutor(TaskExecutor &task_executor);
+	void UnregisterTaskExecutor(TaskExecutor &task_executor);
+	//! Wakes the waiting driver thread for a task that a registered task executor scheduled
+	void SignalTaskExecutorTask();
+
+	//! Registers a task executor with the executor for as long as it is in scope
+	class TaskExecutorRegistration {
+	public:
+		TaskExecutorRegistration(Executor &executor, TaskExecutor &task_executor);
+		~TaskExecutorRegistration();
+
+	private:
+		Executor &executor;
+		TaskExecutor &task_executor;
+	};
 
 	void Reset();
 
@@ -147,6 +166,9 @@ public:
 	}
 
 private:
+	//! Runs a queued task of a registered task executor, false when none is queued
+	bool ExecuteTaskExecutorTask();
+	bool HasTaskExecutorTasks();
 	//! Whether the result sink waits on the consumer: a producer is parked for the retention
 	//! decision, or for space that only a pop frees
 	bool ResultCollectorIsBlocked();
@@ -202,6 +224,9 @@ private:
 	idx_t root_pipeline_idx;
 	//! The producer of this query
 	unique_ptr<ProducerToken> producer;
+	//! Task executors whose queued tasks the driver thread runs when it has no task of its own
+	mutex task_executor_lock;
+	vector<reference<TaskExecutor>> task_executors;
 	//! List of events
 	vector<shared_ptr<Event>> events;
 	//! The query profiler

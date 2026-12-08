@@ -294,6 +294,10 @@ bool TaskExecutor::GetTask(shared_ptr<Task> &task) {
 	return scheduler.GetTaskFromProducer(*token, task);
 }
 
+bool TaskExecutor::HasQueuedTasks() const {
+	return scheduler.GetTaskCountForProducer(*token) > 0;
+}
+
 BaseExecutorTask::BaseExecutorTask(TaskExecutor &executor) : executor(executor) {
 }
 

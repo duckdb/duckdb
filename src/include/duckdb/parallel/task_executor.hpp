@@ -94,6 +94,8 @@ public:
 
 	//! Get a task - returns true if a task was found
 	bool GetTask(shared_ptr<Task> &task);
+	//! Whether a task is queued that no thread has started yet
+	bool HasQueuedTasks() const;
 
 public:
 	//! Joins the executor when the scope is left, so that its tasks never outlive the state they reference.
