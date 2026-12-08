@@ -133,6 +133,8 @@ TEST_CASE("Native scan affinity returns cached rows while remote reads are pendi
 	auto &blocks = attached->GetStorageManager().GetBlockManager();
 	REQUIRE(blocks.IsRemote());
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	// Planning-time filter samples would load blocks that this test expects to be cold.
+	REQUIRE_NO_FAIL(con.Query("SET filter_selectivity_sample_size=0"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='512MB'"));
 	REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=false"));
@@ -267,6 +269,8 @@ TEST_CASE("Native scan read-ahead combines cached and missing assignments", "[ap
 	DuckDB db(path);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	// Planning-time filter samples would load blocks that this test expects to be cold.
+	REQUIRE_NO_FAIL(con.Query("SET filter_selectivity_sample_size=0"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
 	REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=false"));
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=8"));

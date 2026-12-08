@@ -2,6 +2,10 @@
 # description: Estimate finite same-column filters using the current value domain
 # group: [statistics]
 
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 CREATE TABLE finite_values AS
 SELECT (i % 4)::INTEGER k, ((i // 4) % 4)::INTEGER m FROM range(256) t(i);

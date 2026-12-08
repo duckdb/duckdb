@@ -4,6 +4,10 @@
 
 require parquet
 
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 SET threads=4;
 
