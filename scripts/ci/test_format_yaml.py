@@ -7,7 +7,11 @@ import unittest
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from format_yaml import format_yaml, restore_api_references
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.format_yaml import format_yaml, restore_api_references
 
 
 class TestFormatYaml(unittest.TestCase):
@@ -291,7 +295,7 @@ Reconstruct the integer as (-1)\*\*out_is_negative * unsigned_big_endian(out_dat
 
 class TestApiFormatScope(unittest.TestCase):
     def test_only_v2_specs_are_formatted(self):
-        script = Path(__file__).with_name('format.py').resolve()
+        script = REPO_ROOT / 'scripts' / 'format.py'
         source = 'description: |\n    First line\n    continues here.\n'
         for arguments in (('--all',), ('--files-from', '-'), ('--all', '--directories', 'api_spec')):
             with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as directory:
