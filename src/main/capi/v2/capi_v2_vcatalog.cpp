@@ -8,6 +8,8 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -145,17 +147,24 @@ static auto Convert(CV2VCatalogSchema *schema) -> duckdb_v2_vcatalog_schema_hand
 //----------------------------------------------------------------------------------------------------------------------
 // Table
 //----------------------------------------------------------------------------------------------------------------------
-//! How a table is scanned: with a function, bound by a callback of the table in place of the function's own
-struct CV2VCatalogTableScan {
+//! How tables are scanned: with a function, bound by a callback in place of the function's own
+struct CV2VCatalogScan {
 	shared_ptr<TableFunction> function;
 	duckdb_v2_vcatalog_table_scan_bind_callback_fn bind_cb = nullptr;
 };
+
+static auto Convert(duckdb_v2_vcatalog_scan_handle scan) -> CV2VCatalogScan * {
+	return reinterpret_cast<CV2VCatalogScan *>(scan);
+}
+static auto Convert(CV2VCatalogScan *scan) -> duckdb_v2_vcatalog_scan_handle {
+	return reinterpret_cast<duckdb_v2_vcatalog_scan_handle>(scan);
+}
 
 //! A table of a vcatalog schema. Built and owned by the implementation, like its schema.
 class CV2VCatalogTable final : public TableCatalogEntry {
 public:
 	CV2VCatalogTable(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
-	                 shared_ptr<CV2UserData> state_p, CV2VCatalogTableScan scan_p)
+	                 shared_ptr<CV2UserData> state_p, shared_ptr<const CV2VCatalogScan> scan_p)
 	    : TableCatalogEntry(catalog, schema, info), state(std::move(state_p)), scan(std::move(scan_p)),
 	      columns(std::move(info.columns)) {
 	}
@@ -205,20 +214,12 @@ public:
 	}
 
 public:
-	//! Shared with the builder, and with every other table it built
 	const shared_ptr<CV2UserData> state;
-	const CV2VCatalogTableScan scan;
+	const shared_ptr<const CV2VCatalogScan> scan;
 
 private:
 	const ColumnList columns;
 };
-
-static auto Convert(duckdb_v2_vcatalog_table_handle table) -> CV2VCatalogTable * {
-	return reinterpret_cast<CV2VCatalogTable *>(table);
-}
-static auto Convert(CV2VCatalogTable *table) -> duckdb_v2_vcatalog_table_handle {
-	return reinterpret_cast<duckdb_v2_vcatalog_table_handle>(table);
-}
 
 //----------------------------------------------------------------------------------------------------------------------
 // View
@@ -238,15 +239,41 @@ public:
 	}
 
 public:
-	//! Shared with the builder, and with every other view it built
 	const shared_ptr<CV2UserData> state;
 };
 
-static auto Convert(duckdb_v2_vcatalog_view_handle view) -> CV2VCatalogView * {
-	return reinterpret_cast<CV2VCatalogView *>(view);
+//! Tables and views are told apart by their catalog type
+static auto Convert(duckdb_v2_vcatalog_entry_handle entry) -> CatalogEntry * {
+	return reinterpret_cast<CatalogEntry *>(entry);
 }
-static auto Convert(CV2VCatalogView *view) -> duckdb_v2_vcatalog_view_handle {
-	return reinterpret_cast<duckdb_v2_vcatalog_view_handle>(view);
+static auto Convert(CatalogEntry *entry) -> duckdb_v2_vcatalog_entry_handle {
+	return reinterpret_cast<duckdb_v2_vcatalog_entry_handle>(entry);
+}
+
+static auto IsTableEntry(const CatalogEntry &entry) -> bool {
+	return entry.type == CatalogType::TABLE_ENTRY;
+}
+
+//! The table behind an entry handle, which must be of the table kind
+static auto GetTable(CatalogEntry &entry) -> CV2VCatalogTable & {
+	if (!IsTableEntry(entry)) {
+		throw InvalidInputException("The entry %s is not a table.", entry.name);
+	}
+	return entry.Cast<CV2VCatalogTable>();
+}
+
+static auto GetEntryState(CatalogEntry &entry) -> void * {
+	return IsTableEntry(entry) ? GetState(entry.Cast<CV2VCatalogTable>().state)
+	                           : GetState(entry.Cast<CV2VCatalogView>().state);
+}
+
+//! Throws unless the entry was built in `schema`
+static void VerifyEntry(CatalogEntry &entry, const CV2VCatalogSchema &schema) {
+	if (IsTableEntry(entry)) {
+		entry.Cast<CV2VCatalogTable>().Verify(schema);
+	} else {
+		entry.Cast<CV2VCatalogView>().Verify(schema);
+	}
 }
 
 class CV2VCatalogTransaction;
@@ -281,7 +308,7 @@ public:
 
 	optional_ptr<CatalogEntry> ResolveTable(CatalogTransaction transaction, CV2VCatalogSchema &schema,
 	                                        const string &name);
-	void ListTables(ClientContext &context, CV2VCatalogSchema &schema,
+	void ListTables(ClientContext &context, CV2VCatalogSchema &schema, CatalogType kind,
 	                const std::function<void(CatalogEntry &)> &callback);
 
 	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction transaction, CV2VCatalogSchema &schema,
@@ -381,7 +408,7 @@ public:
 	}
 
 	unique_ptr<CV2VCatalogSchema> Build() {
-		return make_uniq<CV2VCatalogSchema>(catalog, info, state);
+		return make_uniq<CV2VCatalogSchema>(catalog, info, std::move(state));
 	}
 
 public:
@@ -426,24 +453,75 @@ public:
 		info.constraints.push_back(make_uniq<NotNullConstraint>(LogicalIndex(index)));
 	}
 
-	unique_ptr<CV2VCatalogTable> Build() const {
+	void SetColumnDefault(idx_t index, const string &sql) {
+		if (index >= info.columns.LogicalColumnCount()) {
+			throw InvalidInputException("Column index out of bounds.");
+		}
+		auto parser = Parser::GetBuiltinParser();
+		auto expressions = parser.ParseExpressionList(sql);
+		if (expressions.size() != 1) {
+			throw InvalidInputException("The default of a column must be a single expression.");
+		}
+		info.columns.GetColumnMutable(LogicalIndex(index)).SetDefaultValue(std::move(expressions[0]));
+	}
+
+	void SetColumnComment(idx_t index, const string &comment) {
+		if (index >= info.columns.LogicalColumnCount()) {
+			throw InvalidInputException("Column index out of bounds.");
+		}
+		info.columns.GetColumnMutable(LogicalIndex(index)).SetComment(Value(comment));
+	}
+
+	void SetComment(const string &comment) {
+		info.comment = Value(comment);
+	}
+
+	//! Takes a table constraint written as SQL, read against the columns added so far
+	void AddConstraint(const string &sql) {
+		string statement = "CREATE TABLE t(";
+		for (auto &column : info.columns.Logical()) {
+			statement += KeywordHelper::WriteQuoted(column.Name().GetIdentifierName(), '"') + " INTEGER, ";
+		}
+		statement += sql + ")";
+		auto parser = Parser::GetBuiltinParser();
+		parser.ParseQuery(statement);
+		if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::CREATE_STATEMENT) {
+			throw InvalidInputException("The SQL of a constraint must be a single table constraint.");
+		}
+		auto &create = parser.statements[0]->Cast<CreateStatement>().info;
+		if (create->type != CatalogType::TABLE_ENTRY) {
+			throw InvalidInputException("The SQL of a constraint must be a single table constraint.");
+		}
+		auto &parsed = create->Cast<CreateTableInfo>();
+		if (parsed.columns.LogicalColumnCount() != info.columns.LogicalColumnCount() ||
+		    parsed.constraints.size() != 1) {
+			throw InvalidInputException("The SQL of a constraint must be a single table constraint.");
+		}
+		auto &constraint = parsed.constraints[0];
+		if (constraint->type == ConstraintType::NOT_NULL) {
+			throw InvalidInputException("Declare a column NOT NULL with its own setter.");
+		}
+		if (constraint->type == ConstraintType::UNIQUE) {
+			// Fails for a column the table does not have
+			constraint->Cast<UniqueConstraint>().GetLogicalIndexes(info.columns);
+		}
+		info.constraints.push_back(std::move(constraint));
+	}
+
+	//! Takes the table over from the builder, which is destroyed afterwards
+	unique_ptr<CV2VCatalogTable> Build() {
 		if (info.columns.empty()) {
 			throw InvalidInputException("The table %s has no columns.", info.GetTableName());
 		}
 		// The table takes the columns of the info it is created from
 		auto table_info = unique_ptr_cast<CreateInfo, CreateTableInfo>(info.Copy());
-		return make_uniq<CV2VCatalogTable>(schema.ParentCatalog(), schema, *table_info, state, scan);
-	}
-
-	void SetScanFunction(duckdb_v2_table_function_handle function) {
-		auto &catalog = schema.ParentCatalog();
-		scan.function = make_shared_ptr<TableFunction>(
-		    CV2BuildTableScanFunction(function, catalog.GetDatabase(), Identifier(catalog.GetCatalogType() + "_scan")));
+		return make_uniq<CV2VCatalogTable>(schema.ParentCatalog(), schema, *table_info, std::move(state),
+		                                   std::move(scan));
 	}
 
 public:
 	shared_ptr<CV2UserData> state;
-	CV2VCatalogTableScan scan;
+	shared_ptr<const CV2VCatalogScan> scan;
 
 private:
 	CV2VCatalogSchema &schema;
@@ -494,13 +572,18 @@ public:
 		info->aliases.push_back(std::move(alias));
 	}
 
-	unique_ptr<CV2VCatalogView> Build() const {
+	void SetComment(const string &comment) {
+		info->comment = Value(comment);
+	}
+
+	//! Takes the view over from the builder, which is destroyed afterwards
+	unique_ptr<CV2VCatalogView> Build() {
 		if (!info->query) {
 			throw InvalidInputException("The view %s has no query.", info->GetViewName());
 		}
 		// The view takes the query of the info it is created from
 		auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info->Copy());
-		return make_uniq<CV2VCatalogView>(schema.ParentCatalog(), schema, *view_info, state);
+		return make_uniq<CV2VCatalogView>(schema.ParentCatalog(), schema, *view_info, std::move(state));
 	}
 
 public:
@@ -576,15 +659,23 @@ public:
 	unique_ptr<CV2UserData> transaction_state;
 };
 
+static auto Convert(duckdb_v2_vcatalog_transaction_handle transaction) -> CV2VCatalogTransaction * {
+	return reinterpret_cast<CV2VCatalogTransaction *>(transaction);
+}
+static auto Convert(CV2VCatalogTransaction *transaction) -> duckdb_v2_vcatalog_transaction_handle {
+	return reinterpret_cast<duckdb_v2_vcatalog_transaction_handle>(transaction);
+}
+
 //! Backs the begin info handle.
 class CV2VCatalogBeginInfo {
 public:
-	CV2VCatalogBeginInfo(CV2VCatalogTransaction &transaction, bool read_only)
-	    : transaction(transaction), read_only(read_only) {
+	CV2VCatalogBeginInfo(CV2VCatalogTransaction &transaction, bool read_only, bool auto_commit)
+	    : transaction(transaction), read_only(read_only), auto_commit(auto_commit) {
 	}
 
 	CV2VCatalogTransaction &transaction;
 	const bool read_only;
+	const bool auto_commit;
 };
 
 static auto Convert(duckdb_v2_vcatalog_transaction_begin_info_handle info) -> CV2VCatalogBeginInfo * {
@@ -592,22 +683,6 @@ static auto Convert(duckdb_v2_vcatalog_transaction_begin_info_handle info) -> CV
 }
 static auto Convert(CV2VCatalogBeginInfo *info) -> duckdb_v2_vcatalog_transaction_begin_info_handle {
 	return reinterpret_cast<duckdb_v2_vcatalog_transaction_begin_info_handle>(info);
-}
-
-//! Backs the commit and rollback info handles.
-class CV2VCatalogEndInfo {
-public:
-	explicit CV2VCatalogEndInfo(CV2VCatalogTransaction &transaction) : transaction(transaction) {
-	}
-
-	CV2VCatalogTransaction &transaction;
-};
-
-static auto Convert(duckdb_v2_vcatalog_transaction_commit_info_handle info) -> CV2VCatalogEndInfo * {
-	return reinterpret_cast<CV2VCatalogEndInfo *>(info);
-}
-static auto Convert(duckdb_v2_vcatalog_transaction_rollback_info_handle info) -> CV2VCatalogEndInfo * {
-	return reinterpret_cast<CV2VCatalogEndInfo *>(info);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -688,7 +763,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::ResolveSchema(CatalogTransaction t
 	CV2VCatalogSchemaFindInfo info(*this, GetTransaction(transaction), name);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-		                      find_cb(Convert(&info), Convert(this), context, err);
+		                      find_cb(Convert(&info), Convert(this), Convert(&info.transaction), context, err);
 	                      });
 	return info.result.get();
 }
@@ -700,7 +775,7 @@ void CV2VirtualCatalog::ScanSchemas(ClientContext &context, std::function<void(S
 	}
 	CV2VCatalogSchemaListInfo info(*this, Transaction::Get(context, *this).Cast<CV2VCatalogTransaction>());
 	InvokeCatalogCallback(context, [&](duckdb_v2_context_handle callback_context, duckdb_v2_error_info_handle *err) {
-		list_cb(Convert(&info), Convert(this), callback_context, err);
+		list_cb(Convert(&info), Convert(this), Convert(&info.transaction), callback_context, err);
 	});
 	// Visited once the callback returned, so the engine's callback cannot run inside the implementation's
 	for (auto &schema : info.schemas) {
@@ -735,8 +810,8 @@ static auto Convert(CV2VCatalogTableFindInfo *info) -> duckdb_v2_vcatalog_table_
 //! Backs the table list info handle.
 class CV2VCatalogTableListInfo {
 public:
-	CV2VCatalogTableListInfo(CV2VCatalogTransaction &transaction, CV2VCatalogSchema &schema)
-	    : transaction(transaction), schema(schema) {
+	CV2VCatalogTableListInfo(CV2VCatalogTransaction &transaction, CV2VCatalogSchema &schema, CatalogType kind)
+	    : transaction(transaction), schema(schema), kind(kind) {
 	}
 
 	void AddEntry(CatalogEntry &entry) {
@@ -747,6 +822,8 @@ public:
 
 	CV2VCatalogTransaction &transaction;
 	CV2VCatalogSchema &schema;
+	//! Whether tables or views are listed
+	const CatalogType kind;
 	//! The tables and views listed
 	vector<reference<CatalogEntry>> entries;
 
@@ -768,25 +845,28 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::ResolveTable(CatalogTransaction tr
 		return nullptr;
 	}
 	CV2VCatalogTableFindInfo info(GetTransaction(transaction), schema, name);
-	InvokeCatalogCallback(transaction.GetContext(),
-	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-		                      find_cb(Convert(&info), Convert(this), context, err);
-	                      });
+	InvokeCatalogCallback(
+	    transaction.GetContext(), [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+		    find_cb(Convert(&info), Convert(this), Convert(&info.transaction), Convert(&schema), context, err);
+	    });
 	return info.result.get();
 }
 
-void CV2VirtualCatalog::ListTables(ClientContext &context, CV2VCatalogSchema &schema,
+void CV2VirtualCatalog::ListTables(ClientContext &context, CV2VCatalogSchema &schema, CatalogType kind,
                                    const std::function<void(CatalogEntry &)> &callback) {
 	auto list_cb = definition.table_list_cb;
 	if (!list_cb) {
 		return;
 	}
-	CV2VCatalogTableListInfo info(Transaction::Get(context, *this).Cast<CV2VCatalogTransaction>(), schema);
+	CV2VCatalogTableListInfo info(Transaction::Get(context, *this).Cast<CV2VCatalogTransaction>(), schema, kind);
 	InvokeCatalogCallback(context, [&](duckdb_v2_context_handle callback_context, duckdb_v2_error_info_handle *err) {
-		list_cb(Convert(&info), Convert(this), callback_context, err);
+		list_cb(Convert(&info), Convert(this), Convert(&info.transaction), Convert(&schema), callback_context, err);
 	});
 	for (auto &entry : info.entries) {
-		callback(entry.get());
+		// An entry of the other kind is not what is listed
+		if (entry.get().type == kind) {
+			callback(entry.get());
+		}
 	}
 }
 
@@ -808,7 +888,7 @@ void CV2VCatalogSchema::Scan(ClientContext &context, CatalogType type,
 	if (!IsTableOrView(type)) {
 		return;
 	}
-	ParentCatalog().Cast<CV2VirtualCatalog>().ListTables(context, *this, callback);
+	ParentCatalog().Cast<CV2VirtualCatalog>().ListTables(context, *this, type, callback);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -895,7 +975,7 @@ public:
 	vector<string> defaults;
 	//! The other constraints of the table as SQL
 	vector<string> constraints;
-	optional_ptr<CV2VCatalogTable> result;
+	optional_ptr<CatalogEntry> result;
 };
 
 static auto Convert(duckdb_v2_vcatalog_table_create_info_handle info) -> CV2VCatalogTableCreateInfo * {
@@ -915,7 +995,7 @@ public:
 	CV2VCatalogSchema &schema;
 	const string query;
 	const vector<Identifier> &aliases;
-	optional_ptr<CV2VCatalogView> result;
+	optional_ptr<CatalogEntry> result;
 };
 
 static auto Convert(duckdb_v2_vcatalog_view_create_info_handle info) -> CV2VCatalogViewCreateInfo * {
@@ -943,58 +1023,36 @@ static auto Convert(CV2VCatalogEntryDropInfo *info) -> duckdb_v2_vcatalog_entry_
 	return reinterpret_cast<duckdb_v2_vcatalog_entry_drop_info_handle>(info);
 }
 
-//! Backs the schema, table and view drop info handles.
-template <class ENTRY>
-class CV2VCatalogDropInfo {
-public:
-	explicit CV2VCatalogDropInfo(ENTRY &entry) : entry(entry) {
-	}
-
-	ENTRY &entry;
-};
-
-static auto Convert(duckdb_v2_vcatalog_schema_drop_info_handle info) -> CV2VCatalogDropInfo<CV2VCatalogSchema> * {
-	return reinterpret_cast<CV2VCatalogDropInfo<CV2VCatalogSchema> *>(info);
-}
-static auto Convert(CV2VCatalogDropInfo<CV2VCatalogSchema> *info) -> duckdb_v2_vcatalog_schema_drop_info_handle {
-	return reinterpret_cast<duckdb_v2_vcatalog_schema_drop_info_handle>(info);
-}
-static auto Convert(duckdb_v2_vcatalog_table_drop_info_handle info) -> CV2VCatalogDropInfo<CV2VCatalogTable> * {
-	return reinterpret_cast<CV2VCatalogDropInfo<CV2VCatalogTable> *>(info);
-}
-static auto Convert(CV2VCatalogDropInfo<CV2VCatalogTable> *info) -> duckdb_v2_vcatalog_table_drop_info_handle {
-	return reinterpret_cast<duckdb_v2_vcatalog_table_drop_info_handle>(info);
-}
-static auto Convert(duckdb_v2_vcatalog_view_drop_info_handle info) -> CV2VCatalogDropInfo<CV2VCatalogView> * {
-	return reinterpret_cast<CV2VCatalogDropInfo<CV2VCatalogView> *>(info);
-}
-static auto Convert(CV2VCatalogDropInfo<CV2VCatalogView> *info) -> duckdb_v2_vcatalog_view_drop_info_handle {
-	return reinterpret_cast<duckdb_v2_vcatalog_view_drop_info_handle>(info);
-}
-
 void CV2VirtualCatalog::DropEntry(CatalogTransaction transaction, CatalogEntry &entry, bool cascade) {
 	CV2VCatalogEntryDropInfo info(GetTransaction(transaction), cascade);
-	// Invokes the drop callback of the kind of the entry, if the vcatalog has one
-	auto drop = [&](auto drop_cb, auto &kind_entry, const char *what) {
+	auto check = [&](auto drop_cb, const char *what) {
 		if (!drop_cb) {
 			throw NotImplementedException("Dropping %s is not supported in %s databases", what, definition.name);
 		}
-		CV2VCatalogDropInfo<std::remove_reference_t<decltype(kind_entry)>> kind_info(kind_entry);
+	};
+	auto &vcatalog_transaction = GetTransaction(transaction);
+	switch (entry.type) {
+	case CatalogType::SCHEMA_ENTRY: {
+		auto drop_cb = definition.schema_drop_cb;
+		check(drop_cb, "schemas");
 		InvokeCatalogCallback(transaction.GetContext(),
 		                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-			                      drop_cb(Convert(&info), Convert(&kind_info), Convert(this), context, err);
+			                      drop_cb(Convert(&info), Convert(this), Convert(&vcatalog_transaction),
+			                              Convert(&entry.Cast<CV2VCatalogSchema>()), context, err);
 		                      });
-	};
-	switch (entry.type) {
-	case CatalogType::SCHEMA_ENTRY:
-		drop(definition.schema_drop_cb, entry.Cast<CV2VCatalogSchema>(), "schemas");
 		break;
+	}
 	case CatalogType::TABLE_ENTRY:
-		drop(definition.table_drop_cb, entry.Cast<CV2VCatalogTable>(), "tables");
+	case CatalogType::VIEW_ENTRY: {
+		auto is_table = IsTableEntry(entry);
+		auto drop_cb = is_table ? definition.table_drop_cb : definition.view_drop_cb;
+		check(drop_cb, is_table ? "tables" : "views");
+		InvokeCatalogCallback(
+		    transaction.GetContext(), [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+			    drop_cb(Convert(&info), Convert(this), Convert(&vcatalog_transaction), Convert(&entry), context, err);
+		    });
 		break;
-	case CatalogType::VIEW_ENTRY:
-		drop(definition.view_drop_cb, entry.Cast<CV2VCatalogView>(), "views");
-		break;
+	}
 	default:
 		throw InternalException("Unsupported entry type in CV2VirtualCatalog::DropEntry");
 	}
@@ -1034,7 +1092,8 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateSchema(CatalogTransaction tr
 	CV2VCatalogSchemaCreateInfo schema_info(*this);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-		                      create_cb(Convert(&create_info), Convert(&schema_info), Convert(this), context, err);
+		                      create_cb(Convert(&create_info), Convert(&schema_info), Convert(this),
+		                                Convert(&create_info.transaction), context, err);
 	                      });
 	if (!schema_info.result) {
 		throw InvalidInputException("The schema create callback did not report the schema %s.", name);
@@ -1072,7 +1131,8 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateTable(CatalogTransaction tra
 	CV2VCatalogTableCreateInfo table_info(schema, info);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-		                      create_cb(Convert(&create_info), Convert(&table_info), Convert(this), context, err);
+		                      create_cb(Convert(&create_info), Convert(&table_info), Convert(this),
+		                                Convert(&create_info.transaction), Convert(&schema), context, err);
 	                      });
 	if (!table_info.result) {
 		throw InvalidInputException("The table create callback did not report the table %s.", name);
@@ -1095,7 +1155,8 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateView(CatalogTransaction tran
 	CV2VCatalogViewCreateInfo view_info(schema, info);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-		                      create_cb(Convert(&create_info), Convert(&view_info), Convert(this), context, err);
+		                      create_cb(Convert(&create_info), Convert(&view_info), Convert(this),
+		                                Convert(&create_info.transaction), Convert(&schema), context, err);
 	                      });
 	if (!view_info.result) {
 		throw InvalidInputException("The view create callback did not report the view %s.", name);
@@ -1158,18 +1219,20 @@ static auto Convert(CV2VCatalogTableScanBindInfo *info) -> duckdb_v2_vcatalog_ta
 }
 
 TableFunction CV2VCatalogTable::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
-	if (!scan.function) {
-		throw NotImplementedException("The table %s cannot be read: it has no scan function.", name);
+	if (!scan || !scan->function) {
+		throw NotImplementedException("The table %s cannot be read: it has no scan.", name);
 	}
 	auto &database = ParentCatalog().Cast<CV2VirtualCatalog>();
 	CV2VCatalogTableScanBindInfo info(Transaction::Get(context, database).Cast<CV2VCatalogTransaction>(), *this);
-	if (scan.bind_cb) {
+	if (scan->bind_cb) {
+		auto bind_cb = scan->bind_cb;
 		InvokeCatalogCallback(context,
 		                      [&](duckdb_v2_context_handle callback_context, duckdb_v2_error_info_handle *err) {
-			                      scan.bind_cb(Convert(&info), Convert(&database), callback_context, err);
+			                      bind_cb(Convert(&info), Convert(&database), Convert(&info.transaction),
+			                              Convert(static_cast<CatalogEntry *>(this)), callback_context, err);
 		                      });
 	}
-	auto function = *scan.function;
+	auto function = *scan->function;
 	bind_data = CV2BindTableScan(function, *this, std::move(info.result));
 	return function;
 }
@@ -1186,7 +1249,10 @@ public:
 		auto begin_cb = catalog.definition.begin_cb;
 		if (begin_cb) {
 			auto read_only = db.IsReadOnly() || meta_transaction.IsReadOnly();
-			CV2VCatalogBeginInfo info(*transaction, read_only);
+			auto client = context.TryGetClientContext();
+			// Without a connection nothing began the transaction explicitly
+			auto auto_commit = !client || client->transaction.IsAutoCommit();
+			CV2VCatalogBeginInfo info(*transaction, read_only, auto_commit);
 			InvokeCatalogCallback(
 			    [&](duckdb_v2_error_info_handle *err) { begin_cb(Convert(&info), Convert(&catalog), err); });
 		}
@@ -1202,10 +1268,8 @@ public:
 		auto commit_cb = catalog.definition.commit_cb;
 		if (commit_cb) {
 			try {
-				CV2VCatalogEndInfo info(vcatalog_transaction);
 				InvokeCatalogCallback([&](duckdb_v2_error_info_handle *err) {
-					commit_cb(reinterpret_cast<duckdb_v2_vcatalog_transaction_commit_info_handle>(&info),
-					          Convert(&catalog), err);
+					commit_cb(Convert(&vcatalog_transaction), Convert(&catalog), err);
 				});
 			} catch (std::exception &ex) {
 				error = ErrorData(ex);
@@ -1237,11 +1301,8 @@ private:
 			return ErrorData();
 		}
 		try {
-			CV2VCatalogEndInfo info(transaction);
-			InvokeCatalogCallback([&](duckdb_v2_error_info_handle *err) {
-				rollback_cb(reinterpret_cast<duckdb_v2_vcatalog_transaction_rollback_info_handle>(&info),
-				            Convert(&catalog), err);
-			});
+			InvokeCatalogCallback(
+			    [&](duckdb_v2_error_info_handle *err) { rollback_cb(Convert(&transaction), Convert(&catalog), err); });
 		} catch (std::exception &ex) {
 			return ErrorData(ex);
 		}
@@ -1506,27 +1567,19 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_transaction_begin_is_read_only(duckdb_v2_vcat
 }
 
 DUCKDB_V2_ERROR
+duckdb_v2_vcatalog_transaction_begin_is_auto_commit(duckdb_v2_vcatalog_transaction_begin_info_handle info,
+                                                    bool *auto_commit, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(auto_commit);
+	return WithErrorHandler(err, [&]() { *auto_commit = Convert(info)->auto_commit; });
+}
+
+DUCKDB_V2_ERROR
 duckdb_v2_vcatalog_transaction_begin_set_transaction_state(duckdb_v2_vcatalog_transaction_begin_info_handle info,
                                                            duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(data);
 	return WithErrorHandler(err, [&]() { SetState(Convert(info)->transaction.transaction_state, *data); });
-}
-
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_transaction_commit_get_transaction_state(duckdb_v2_vcatalog_transaction_commit_info_handle info,
-                                                            void **data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetState(Convert(info)->transaction.transaction_state); });
-}
-
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_transaction_rollback_get_transaction_state(duckdb_v2_vcatalog_transaction_rollback_info_handle info,
-                                                              void **data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetState(Convert(info)->transaction.transaction_state); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_schema_find_callback(duckdb_v2_vcatalog_handle vcatalog,
@@ -1593,13 +1646,17 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_set_state(duckdb_v2_vcatalog_s
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_build(duckdb_v2_vcatalog_schema_builder_handle builder,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_build(duckdb_v2_vcatalog_schema_builder_handle *builder,
                                                         duckdb_v2_vcatalog_schema_handle *schema,
                                                         duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_ARG(*builder);
 	DUCKDB_CHECK_ARG(schema);
 	*schema = nullptr;
-	return WithErrorHandler(err, [&]() { *schema = Convert(Convert(builder)->Build().release()); });
+	// Consumed whatever the outcome
+	duckdb::unique_ptr<CV2VCatalogSchemaBuilder> owned(Convert(*builder));
+	*builder = nullptr;
+	return WithErrorHandler(err, [&]() { *schema = Convert(owned->Build().release()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_destroy(duckdb_v2_vcatalog_schema_handle *schema) {
@@ -1642,12 +1699,11 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_get_state(duckdb_v2_vcatalog_schema_ha
 	return WithErrorHandler(err, [&]() { *data = GetState(Convert(schema)->state); });
 }
 
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_schema_find_get_transaction_state(duckdb_v2_vcatalog_schema_find_info_handle info, void **data,
-                                                     duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_transaction_get_state(duckdb_v2_vcatalog_transaction_handle transaction, void **data,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(transaction);
 	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
+	return WithErrorHandler(err, [&]() { *data = GetTransactionState(*Convert(transaction)); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_find_get_name(duckdb_v2_vcatalog_schema_find_info_handle info,
@@ -1673,13 +1729,6 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_find_set_schema(duckdb_v2_vcatalog_sch
 		CheckSchemaOf(request.catalog, *Convert(schema));
 		request.result = Convert(schema);
 	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_list_get_transaction_state(duckdb_v2_vcatalog_schema_list_info_handle info,
-                                                                     void **data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_list_add_schema(duckdb_v2_vcatalog_schema_list_info_handle info,
@@ -1768,118 +1817,194 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_state(duckdb_v2_vcatalog_ta
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_scan_function(duckdb_v2_vcatalog_table_builder_handle builder,
-                                                                   duckdb_v2_table_function_handle function,
-                                                                   duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_scan(duckdb_v2_vcatalog_table_builder_handle builder,
+                                                          duckdb_v2_vcatalog_scan_handle scan,
+                                                          duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_ARG(scan);
+	// A snapshot: the table is not affected by what is done to the scan afterwards
+	return WithErrorHandler(
+	    err, [&]() { Convert(builder)->scan = duckdb::make_shared_ptr<CV2VCatalogScan>(*Convert(scan)); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_default(duckdb_v2_vcatalog_table_builder_handle builder,
+                                                                    idx_t index, const char *sql, idx_t sql_length,
+                                                                    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_STR_ARG(sql, sql_length);
+	return WithErrorHandler(
+	    err, [&]() { Convert(builder)->SetColumnDefault(index, duckdb::string(Convert(sql, sql_length))); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_add_constraint(duckdb_v2_vcatalog_table_builder_handle builder,
+                                                                const char *sql, idx_t sql_length,
+                                                                duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_STR_ARG(sql, sql_length);
+	return WithErrorHandler(err, [&]() { Convert(builder)->AddConstraint(duckdb::string(Convert(sql, sql_length))); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_comment(duckdb_v2_vcatalog_table_builder_handle builder,
+                                                             const char *comment, idx_t comment_length,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_STR_ARG(comment, comment_length);
+	return WithErrorHandler(err,
+	                        [&]() { Convert(builder)->SetComment(duckdb::string(Convert(comment, comment_length))); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_comment(duckdb_v2_vcatalog_table_builder_handle builder,
+                                                                    idx_t index, const char *comment,
+                                                                    idx_t comment_length,
+                                                                    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_STR_ARG(comment, comment_length);
+	return WithErrorHandler(
+	    err, [&]() { Convert(builder)->SetColumnComment(index, duckdb::string(Convert(comment, comment_length))); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_set_comment(duckdb_v2_vcatalog_view_builder_handle builder,
+                                                            const char *comment, idx_t comment_length,
+                                                            duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_STR_ARG(comment, comment_length);
+	return WithErrorHandler(err,
+	                        [&]() { Convert(builder)->SetComment(duckdb::string(Convert(comment, comment_length))); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_scan_create(duckdb_v2_vcatalog_database_handle database,
+                                               duckdb_v2_table_function_handle function,
+                                               duckdb_v2_vcatalog_scan_handle *scan, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(database);
 	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { Convert(builder)->SetScanFunction(function); });
+	DUCKDB_CHECK_ARG(scan);
+	*scan = nullptr;
+	return WithErrorHandler(err, [&]() {
+		auto &catalog = *Convert(database);
+		auto result = duckdb::make_uniq<CV2VCatalogScan>();
+		result->function = duckdb::make_shared_ptr<duckdb::TableFunction>(CV2BuildTableScanFunction(
+		    function, catalog.GetDatabase(), duckdb::Identifier(catalog.GetCatalogType() + "_scan")));
+		*scan = Convert(result.release());
+	});
 }
 
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_table_builder_set_scan_bind_callback(duckdb_v2_vcatalog_table_builder_handle builder,
-                                                        duckdb_v2_vcatalog_table_scan_bind_callback_fn callback,
-                                                        duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(builder);
-	return WithErrorHandler(err, [&]() { Convert(builder)->scan.bind_cb = callback; });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_build(duckdb_v2_vcatalog_table_builder_handle builder,
-                                                       duckdb_v2_vcatalog_table_handle *table,
-                                                       duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(builder);
-	DUCKDB_CHECK_ARG(table);
-	*table = nullptr;
-	return WithErrorHandler(err, [&]() { *table = Convert(Convert(builder)->Build().release()); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_destroy(duckdb_v2_vcatalog_table_handle *table) {
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_scan_destroy(duckdb_v2_vcatalog_scan_handle *scan) {
 	return WithErrorHandler(nullptr, [&]() {
-		if (!table) {
+		if (!scan) {
 			return;
 		}
-		if (*table) {
-			delete Convert(*table);
-			*table = nullptr;
+		if (*scan) {
+			delete Convert(*scan);
+			*scan = nullptr;
 		}
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_name(duckdb_v2_vcatalog_table_handle table, const char **name,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_scan_set_bind_callback(duckdb_v2_vcatalog_scan_handle scan,
+                                                          duckdb_v2_vcatalog_table_scan_bind_callback_fn callback,
+                                                          duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(scan);
+	return WithErrorHandler(err, [&]() { Convert(scan)->bind_cb = callback; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_build(duckdb_v2_vcatalog_table_builder_handle *builder,
+                                                       duckdb_v2_vcatalog_entry_handle *entry,
+                                                       duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(builder);
+	DUCKDB_CHECK_ARG(*builder);
+	DUCKDB_CHECK_ARG(entry);
+	*entry = nullptr;
+	// Consumed whatever the outcome
+	duckdb::unique_ptr<CV2VCatalogTableBuilder> owned(Convert(*builder));
+	*builder = nullptr;
+	return WithErrorHandler(err, [&]() {
+		duckdb::unique_ptr<duckdb::CatalogEntry> table = owned->Build();
+		*entry = Convert(table.release());
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_destroy(duckdb_v2_vcatalog_entry_handle *entry) {
+	return WithErrorHandler(nullptr, [&]() {
+		if (!entry) {
+			return;
+		}
+		if (*entry) {
+			duckdb::unique_ptr<duckdb::CatalogEntry> owned(Convert(*entry));
+			*entry = nullptr;
+		}
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_kind(duckdb_v2_vcatalog_entry_handle entry,
+                                                  DUCKDB_V2_VCATALOG_ENTRY_KIND *kind,
+                                                  duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(entry);
+	DUCKDB_CHECK_ARG(kind);
+	return WithErrorHandler(err, [&]() {
+		*kind =
+		    IsTableEntry(*Convert(entry)) ? DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE : DUCKDB_V2_VCATALOG_ENTRY_KIND_VIEW;
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_name(duckdb_v2_vcatalog_entry_handle entry, const char **name,
                                                   idx_t *name_length, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(name);
 	DUCKDB_CHECK_ARG(name_length);
 	return WithErrorHandler(err, [&]() {
-		auto &table_name = Convert(table)->name.GetIdentifierName();
-		*name = table_name.data();
-		*name_length = table_name.size();
+		auto &entry_name = Convert(entry)->name.GetIdentifierName();
+		*name = entry_name.data();
+		*name_length = entry_name.size();
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_schema(duckdb_v2_vcatalog_table_handle table,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_schema(duckdb_v2_vcatalog_entry_handle entry,
                                                     duckdb_v2_vcatalog_schema_handle *schema,
                                                     duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(schema);
 	return WithErrorHandler(err,
-	                        [&]() { *schema = Convert(&Convert(table)->ParentSchema().Cast<CV2VCatalogSchema>()); });
+	                        [&]() { *schema = Convert(&Convert(entry)->ParentSchema().Cast<CV2VCatalogSchema>()); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_state(duckdb_v2_vcatalog_table_handle table, void **data,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_state(duckdb_v2_vcatalog_entry_handle entry, void **data,
                                                    duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetState(Convert(table)->state); });
+	return WithErrorHandler(err, [&]() { *data = GetEntryState(*Convert(entry)); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_column_count(duckdb_v2_vcatalog_table_handle table, idx_t *count,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_column_count(duckdb_v2_vcatalog_entry_handle entry, idx_t *count,
                                                           duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(count);
-	return WithErrorHandler(err, [&]() { *count = Convert(table)->GetColumns().LogicalColumnCount(); });
+	return WithErrorHandler(err, [&]() { *count = GetTable(*Convert(entry)).GetColumns().LogicalColumnCount(); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_column_name(duckdb_v2_vcatalog_table_handle table, idx_t index,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_column_name(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
                                                          const char **name, idx_t *name_length,
                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(name);
 	DUCKDB_CHECK_ARG(name_length);
-	return WithErrorHandler(err,
-	                        [&]() { SetStringOut(name, name_length, Convert(table)->GetColumnChecked(index).Name()); });
+	return WithErrorHandler(
+	    err, [&]() { SetStringOut(name, name_length, GetTable(*Convert(entry)).GetColumnChecked(index).Name()); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_get_column_type(duckdb_v2_vcatalog_table_handle table, idx_t index,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_column_type(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
                                                          duckdb_v2_logical_type_handle *type,
                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(type);
 	*type = nullptr;
-	return WithErrorHandler(err, [&]() { *type = Convert(Convert(table)->GetColumnChecked(index).Type()); });
+	return WithErrorHandler(err, [&]() { *type = Convert(GetTable(*Convert(entry)).GetColumnChecked(index).Type()); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_is_column_not_null(duckdb_v2_vcatalog_table_handle table, idx_t index,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_is_column_not_null(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
                                                             bool *not_null, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	DUCKDB_CHECK_ARG(not_null);
-	return WithErrorHandler(err, [&]() { *not_null = Convert(table)->IsColumnNotNull(index); });
-}
-
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_table_find_get_transaction_state(duckdb_v2_vcatalog_table_find_info_handle info, void **data,
-                                                    duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_get_schema(duckdb_v2_vcatalog_table_find_info_handle info,
-                                                         duckdb_v2_vcatalog_schema_handle *schema,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err, [&]() { *schema = Convert(&Convert(info)->schema); });
+	return WithErrorHandler(err, [&]() { *not_null = GetTable(*Convert(entry)).IsColumnNotNull(index); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_get_name(duckdb_v2_vcatalog_table_find_info_handle info,
@@ -1895,42 +2020,38 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_get_name(duckdb_v2_vcatalog_table_
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_table(duckdb_v2_vcatalog_table_find_info_handle info,
-                                                        duckdb_v2_vcatalog_table_handle table,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_entry(duckdb_v2_vcatalog_table_find_info_handle info,
+                                                        duckdb_v2_vcatalog_entry_handle entry,
                                                         duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
-		Convert(table)->Verify(request.schema);
-		request.result = Convert(table);
+		VerifyEntry(*Convert(entry), request.schema);
+		request.result = Convert(entry);
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_get_transaction_state(duckdb_v2_vcatalog_table_list_info_handle info,
-                                                                    void **data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_get_schema(duckdb_v2_vcatalog_table_list_info_handle info,
-                                                         duckdb_v2_vcatalog_schema_handle *schema,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err, [&]() { *schema = Convert(&Convert(info)->schema); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_add_table(duckdb_v2_vcatalog_table_list_info_handle info,
-                                                        duckdb_v2_vcatalog_table_handle table,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_add_entry(duckdb_v2_vcatalog_table_list_info_handle info,
+                                                        duckdb_v2_vcatalog_entry_handle entry,
                                                         duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	return WithErrorHandler(err, [&]() {
 		auto &listing = *Convert(info);
-		Convert(table)->Verify(listing.schema);
-		listing.AddEntry(*Convert(table));
+		VerifyEntry(*Convert(entry), listing.schema);
+		listing.AddEntry(*Convert(entry));
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_get_kind(duckdb_v2_vcatalog_table_list_info_handle info,
+                                                       DUCKDB_V2_VCATALOG_ENTRY_KIND *kind,
+                                                       duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(kind);
+	return WithErrorHandler(err, [&]() {
+		*kind = Convert(info)->kind == duckdb::CatalogType::TABLE_ENTRY ? DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE
+		                                                                : DUCKDB_V2_VCATALOG_ENTRY_KIND_VIEW;
 	});
 }
 
@@ -2002,93 +2123,20 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_set_state(duckdb_v2_vcatalog_vie
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_build(duckdb_v2_vcatalog_view_builder_handle builder,
-                                                      duckdb_v2_vcatalog_view_handle *view,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_build(duckdb_v2_vcatalog_view_builder_handle *builder,
+                                                      duckdb_v2_vcatalog_entry_handle *entry,
                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(builder);
-	DUCKDB_CHECK_ARG(view);
-	*view = nullptr;
-	return WithErrorHandler(err, [&]() { *view = Convert(Convert(builder)->Build().release()); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_destroy(duckdb_v2_vcatalog_view_handle *view) {
-	return WithErrorHandler(nullptr, [&]() {
-		if (!view) {
-			return;
-		}
-		if (*view) {
-			delete Convert(*view);
-			*view = nullptr;
-		}
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_get_name(duckdb_v2_vcatalog_view_handle view, const char **name,
-                                                 idx_t *name_length, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(view);
-	DUCKDB_CHECK_ARG(name);
-	DUCKDB_CHECK_ARG(name_length);
+	DUCKDB_CHECK_ARG(*builder);
+	DUCKDB_CHECK_ARG(entry);
+	*entry = nullptr;
+	// Consumed whatever the outcome
+	duckdb::unique_ptr<CV2VCatalogViewBuilder> owned(Convert(*builder));
+	*builder = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &view_name = Convert(view)->name.GetIdentifierName();
-		*name = view_name.data();
-		*name_length = view_name.size();
+		duckdb::unique_ptr<duckdb::CatalogEntry> view = owned->Build();
+		*entry = Convert(view.release());
 	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_get_schema(duckdb_v2_vcatalog_view_handle view,
-                                                   duckdb_v2_vcatalog_schema_handle *schema,
-                                                   duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(view);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err,
-	                        [&]() { *schema = Convert(&Convert(view)->ParentSchema().Cast<CV2VCatalogSchema>()); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_get_state(duckdb_v2_vcatalog_view_handle view, void **data,
-                                                  duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(view);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetState(Convert(view)->state); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_view(duckdb_v2_vcatalog_table_find_info_handle info,
-                                                       duckdb_v2_vcatalog_view_handle view,
-                                                       duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(view);
-	return WithErrorHandler(err, [&]() {
-		auto &request = *Convert(info);
-		Convert(view)->Verify(request.schema);
-		request.result = Convert(view);
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_add_view(duckdb_v2_vcatalog_table_list_info_handle info,
-                                                       duckdb_v2_vcatalog_view_handle view,
-                                                       duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(view);
-	return WithErrorHandler(err, [&]() {
-		auto &listing = *Convert(info);
-		Convert(view)->Verify(listing.schema);
-		listing.AddEntry(*Convert(view));
-	});
-}
-
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_table_scan_bind_get_transaction_state(duckdb_v2_vcatalog_table_scan_bind_info_handle info,
-                                                         void **data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_scan_bind_get_table(duckdb_v2_vcatalog_table_scan_bind_info_handle info,
-                                                             duckdb_v2_vcatalog_table_handle *table,
-                                                             duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(table);
-	return WithErrorHandler(err, [&]() { *table = Convert(&Convert(info)->table); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_scan_bind_set_bind_data(duckdb_v2_vcatalog_table_scan_bind_info_handle info,
@@ -2173,14 +2221,6 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_create_get_name(duckdb_v2_vcatalog_entr
 	return WithErrorHandler(err, [&]() { SetStringOut(name, name_length, Convert(info)->name); });
 }
 
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_entry_create_get_transaction_state(duckdb_v2_vcatalog_entry_create_info_handle info, void **data,
-                                                      duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
-}
-
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_create_set_schema(duckdb_v2_vcatalog_schema_create_info_handle info,
                                                             duckdb_v2_vcatalog_schema_handle schema,
                                                             duckdb_v2_error_info_handle *err) {
@@ -2191,14 +2231,6 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_create_set_schema(duckdb_v2_vcatalog_s
 		CheckSchemaOf(request.catalog, *Convert(schema));
 		request.result = Convert(schema);
 	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_get_schema(duckdb_v2_vcatalog_table_create_info_handle info,
-                                                           duckdb_v2_vcatalog_schema_handle *schema,
-                                                           duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err, [&]() { *schema = Convert(&Convert(info)->schema); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_get_column_count(duckdb_v2_vcatalog_table_create_info_handle info,
@@ -2276,24 +2308,16 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_get_constraint(duckdb_v2_vcatalo
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_set_table(duckdb_v2_vcatalog_table_create_info_handle info,
-                                                          duckdb_v2_vcatalog_table_handle table,
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_set_entry(duckdb_v2_vcatalog_table_create_info_handle info,
+                                                          duckdb_v2_vcatalog_entry_handle entry,
                                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(table);
+	DUCKDB_CHECK_ARG(entry);
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
-		Convert(table)->Verify(request.schema);
-		request.result = Convert(table);
+		GetTable(*Convert(entry)).Verify(request.schema);
+		request.result = Convert(entry);
 	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_get_schema(duckdb_v2_vcatalog_view_create_info_handle info,
-                                                          duckdb_v2_vcatalog_schema_handle *schema,
-                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err, [&]() { *schema = Convert(&Convert(info)->schema); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_get_query(duckdb_v2_vcatalog_view_create_info_handle info,
@@ -2327,15 +2351,18 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_get_column_alias(duckdb_v2_vcatal
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_set_view(duckdb_v2_vcatalog_view_create_info_handle info,
-                                                        duckdb_v2_vcatalog_view_handle view,
-                                                        duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_set_entry(duckdb_v2_vcatalog_view_create_info_handle info,
+                                                         duckdb_v2_vcatalog_entry_handle entry,
+                                                         duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(view);
+	DUCKDB_CHECK_ARG(entry);
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
-		Convert(view)->Verify(request.schema);
-		request.result = Convert(view);
+		if (Convert(entry)->type != duckdb::CatalogType::VIEW_ENTRY) {
+			throw duckdb::InvalidInputException("The entry %s is not a view.", Convert(entry)->name);
+		}
+		Convert(entry)->Cast<CV2VCatalogView>().Verify(request.schema);
+		request.result = Convert(entry);
 	});
 }
 
@@ -2344,38 +2371,6 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_drop_is_cascade(duckdb_v2_vcatalog_entr
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(cascade);
 	return WithErrorHandler(err, [&]() { *cascade = Convert(info)->cascade; });
-}
-
-DUCKDB_V2_ERROR
-duckdb_v2_vcatalog_entry_drop_get_transaction_state(duckdb_v2_vcatalog_entry_drop_info_handle info, void **data,
-                                                    duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = GetTransactionState(Convert(info)->transaction); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_drop_get_schema(duckdb_v2_vcatalog_schema_drop_info_handle info,
-                                                          duckdb_v2_vcatalog_schema_handle *schema,
-                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(schema);
-	return WithErrorHandler(err, [&]() { *schema = Convert(&Convert(info)->entry); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_drop_get_table(duckdb_v2_vcatalog_table_drop_info_handle info,
-                                                        duckdb_v2_vcatalog_table_handle *table,
-                                                        duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(table);
-	return WithErrorHandler(err, [&]() { *table = Convert(&Convert(info)->entry); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_drop_get_view(duckdb_v2_vcatalog_view_drop_info_handle info,
-                                                      duckdb_v2_vcatalog_view_handle *view,
-                                                      duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(view);
-	return WithErrorHandler(err, [&]() { *view = Convert(&Convert(info)->entry); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_connection_register_vcatalog(duckdb_v2_connection_handle conn,
