@@ -1570,7 +1570,7 @@ TEST_CASE("Test drive-relative paths use the current directory of their drive", 
 	REQUIRE(drive != 0);
 	auto target =
 	    fs.ConvertSeparators(TestMakeAbsolute(TestCreatePath("drive_relative"), FileSystem::GetWorkingDirectory()));
-	fs.CreateDirectoriesRecursive(fs.JoinPath(target, "sub"));
+	TestLocalFileSystem().CreateDirectoriesRecursive(fs.JoinPath(target, "sub"));
 	const std::wstring device = std::wstring(1, drive) + L":";
 	const std::wstring target_unicode = WindowsUtil::UTF8ToUnicode(target.c_str());
 	REQUIRE(DefineDosDeviceW(0, device.c_str(), target_unicode.c_str()));
