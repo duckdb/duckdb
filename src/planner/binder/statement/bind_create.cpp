@@ -635,6 +635,10 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				// Don't register any cross-catalog dependencies
 				return;
 			}
+			if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
+				// Don't register dependencies on internal types
+				return;
+			}
 			// Register any catalog entry required to bind the macro function
 			dependencies.AddDependency(entry);
 		};
@@ -860,6 +864,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			throw BinderException("Trigger %s cannot reference %s from a different catalog (%s)",
 			                      create_trigger_info.GetTriggerName(), entry.name, entry.ParentCatalog().GetName());
 		}
+		if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
+			// Don't register dependencies on internal types
+			return;
+		}
 		DependencyDependentFlags flags;
 		flags.SetAlterBlocking();
 		if (&entry != &table) {
@@ -1082,6 +1090,10 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		auto dependency_callback = [&dependencies, &catalog](CatalogEntry &entry) {
 			if (&catalog != &entry.ParentCatalog()) {
 				// Don't register any cross-catalog dependencies
+				return;
+			}
+			if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
+				// Don't register dependencies on internal types
 				return;
 			}
 			dependencies.AddDependency(entry);
