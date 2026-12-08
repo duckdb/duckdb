@@ -82,7 +82,8 @@ public:
 	//! Generate column expressions for all columns that are present in the
 	//! referenced tables. This is used to resolve the * expression in a
 	//! selection list.
-	void GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list);
+	void GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                                  bool bind_unmatched_replacements = true);
 
 	const vector<unique_ptr<Binding>> &GetBindingsList() {
 		return bindings_list;
@@ -173,6 +174,8 @@ public:
 	vector<reference<Binding>> GetBindings(const BindingAlias &alias, ErrorData &out_error);
 
 private:
+	void GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                                  optional_ptr<Binder> expression_scope);
 	void AddBinding(unique_ptr<Binding> binding);
 	static string AmbiguityException(const BindingAlias &alias, const vector<reference<Binding>> &bindings);
 

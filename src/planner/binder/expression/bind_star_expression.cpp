@@ -1,4 +1,5 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -489,6 +490,49 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
+static bool IsEnclosingMacro(Binder &binder, ParsedExpression &expr) {
+	optional_ptr<CatalogEntry> entry;
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			auto copy = function.Copy();
+			ColumnQualifier qualifier(binder, binder.lambda_bindings);
+			entry = qualifier.QualifyFunction(copy->Cast<FunctionExpression>());
+		}
+	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+		auto &window = expr.Cast<WindowExpression>();
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(),
+		                       QueryErrorContext(window.GetQueryLocation()));
+		entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	return entry && entry->type == CatalogType::MACRO_ENTRY;
+}
+
+static bool HasStarOutsideMacro(Binder &binder, ParsedExpression &expr, const StarExpression &star,
+                                vector<reference<ParsedExpression>> &ancestors) {
+	if (expr.GetExpressionClass() == ExpressionClass::STAR) {
+		if (!expr.Equals(star)) {
+			return false;
+		}
+		for (auto &ancestor : ancestors) {
+			if (IsEnclosingMacro(binder, ancestor.get())) {
+				return false;
+			}
+		}
+		return true;
+	}
+	ancestors.emplace_back(expr);
+	bool has_star = false;
+	for (auto &child : expr.ChildrenMutable()) {
+		if (HasStarOutsideMacro(binder, *child, star, ancestors)) {
+			has_star = true;
+			break;
+		}
+	}
+	ancestors.pop_back();
+	return has_star;
+}
+
 void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
 	TryTransformStarLike(expr);
@@ -506,8 +550,13 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	}
 	D_ASSERT(star);
 	vector<unique_ptr<ParsedExpression>> star_list;
-	//! Expand the star that we found into a new list of expressions
-	bind_context.GenerateAllColumnExpressions(*star, star_list);
+	auto mode = GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	// An enclosing macro can discard its COLUMNS argument before expression binding.
+	vector<reference<ParsedExpression>> ancestors;
+	auto bind_unmatched_replacements =
+	    extract_names && !star->ReplaceList().empty() && HasStarOutsideMacro(*this, *expr, *star, ancestors);
+	bind_context.GenerateAllColumnExpressions(*star, star_list, bind_unmatched_replacements);
 
 	unique_ptr<duckdb_re2::RE2> regex;
 	if (star->Expression()) {

@@ -1,8 +1,10 @@
 #include "duckdb/planner/expression_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/function/match_recognize.hpp"
 
 #include "duckdb/parser/expression/list.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/list.hpp"
@@ -322,16 +324,31 @@ BindResult ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr, idx_t dept
 }
 
 BindResult ExpressionBinder::BindUnsupportedExpression(ParsedExpression &expr, idx_t depth, const string &message) {
-	// we always prefer to throw an error if it occurs in a child expression
-	// since that error might be more descriptive
-	// bind all children
+	auto mode = binder.GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	if (extract_names && expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+		auto &window = expr.Cast<WindowExpression>();
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(),
+		                       QueryErrorContext(window.GetQueryLocation()));
+		auto entry = GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (entry && entry->type == CatalogType::MACRO_ENTRY) {
+			return BindWindowMacro(window, entry->Cast<ScalarMacroCatalogEntry>(), depth);
+		}
+		VerifyWindowFunction(window, entry);
+	}
+	// Bind the children for their dependencies and errors. COUNT(tbl.*) uses a star as syntax.
+	const bool qualified_count = extract_names && Binder::IsQualifiedCountStar(expr);
 	ErrorData result;
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<ParsedExpression> &child) {
-		// the children are bound only to surface their errors - the expression itself is unsupported
-		(void)BindChild(child, depth, result);
+		if (!qualified_count || child->GetExpressionClass() != ExpressionClass::STAR) {
+			(void)BindChild(child, depth, result);
+		}
 	});
 	if (result.HasError()) {
 		return BindResult(std::move(result));
+	}
+	if (extract_names) {
+		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
 	return BindResult(BinderException::Unsupported(expr, message));
 }

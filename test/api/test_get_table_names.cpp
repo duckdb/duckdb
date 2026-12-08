@@ -153,6 +153,97 @@ TEST_CASE("GetTableNames extracts dependencies when the write target qualifier i
 	CHECK(con.GetTableNames(returning_sql, true) == qualified_returning_names);
 }
 
+TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE destination(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE input_table(a INTEGER); INSERT INTO input_table VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (42)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shadowed_table(v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO omit_argument(value) AS 7"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_argument(value) AS value"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO window_replace(ignored_arg) AS sum(1) + (SELECT max(v) FROM extra_table)"));
+
+	const char *select_sql = "SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table";
+	struct NameCase {
+		const char *sql;
+		unordered_set<string> expected;
+	};
+	const NameCase cases[] = {
+	    {"INSERT INTO destination SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table",
+	     {"destination", "input_table", "extra_table"}},
+	    {select_sql, {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM missing_input",
+	     {"missing_input", "extra_table"}},
+	    {"WITH scoped AS (SELECT v FROM shadowed_table) "
+	     "SELECT (WITH scoped AS (SELECT v FROM extra_table) "
+	     "SELECT input_table.* REPLACE ((SELECT max(v) FROM scoped) AS a)) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (sum((SELECT max(v) FROM extra_table)) AS a) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (sum((SELECT max(v) FROM extra_table)) OVER () AS a) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (window_replace((SELECT max(v) FROM shadowed_table)) OVER () AS a) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (main.count(*) OVER (PARTITION BY (SELECT max(v) FROM extra_table)) AS a) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (count(input_table.*) OVER (PARTITION BY (SELECT max(v) FROM extra_table)) AS a) "
+	     "FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (unnest([(SELECT max(v) FROM extra_table)]) AS a) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT (SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table)",
+	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table UNION ALL SELECT 1",
+	     {"input_table", "extra_table"}},
+	    {"WITH unused AS (SELECT v FROM shadowed_table) "
+	     "SELECT * REPLACE (omit_argument((SELECT max(v) FROM extra_table)) AS a) FROM input_table",
+	     {"input_table"}},
+	    {"SELECT omit_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
+	     {"input_table"}},
+	    {"SELECT omit_argument(unknown_db.unknown_schema.unknown_call("
+	     "COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)))) FROM input_table",
+	     {"input_table"}},
+	    {"SELECT omit_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "+ COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "FROM (VALUES (1)) AS t(a)",
+	     {"extra_table"}},
+	    {"SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM (VALUES (1)) AS t(a)", {"extra_table"}},
+	    {"SELECT a FROM input_table ORDER BY COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))",
+	     {"input_table", "extra_table"}},
+	    {"SELECT DISTINCT ON (COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) a FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT a FROM input_table WHERE COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)) > 0",
+	     {"input_table", "extra_table"}},
+	};
+
+	for (bool qualified : {false, true}) {
+		for (const auto &entry : cases) {
+			INFO(entry.sql << " (qualified: " << qualified << ")");
+			CHECK(con.GetTableNames(entry.sql, qualified) == entry.expected);
+		}
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT * REPLACE (sum(no_such_function((SELECT max(v) FROM extra_table))) AS a) "
+		                      "FROM input_table",
+		                      qualified),
+		    Catch::Contains("no_such_function does not exist"));
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT * REPLACE (no_such_window((SELECT max(v) FROM extra_table)) OVER () AS a) "
+		                      "FROM input_table",
+		                      qualified),
+		    Catch::Contains("no_such_window does not exist"));
+	}
+
+	auto destination_result = con.Query("SELECT count(*) FROM destination");
+	REQUIRE_FALSE(destination_result->HasError());
+	REQUIRE(CHECK_COLUMN(destination_result, 0, {0}));
+	auto normal_result = con.Query(select_sql);
+	REQUIRE(CHECK_COLUMN(normal_result, 0, {42}));
+	REQUIRE_FAIL(con.Query("SELECT a FROM input_table WHERE sum((SELECT max(v) FROM extra_table)) > 0"));
+}
+
 TEST_CASE("Test GetTableNames", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

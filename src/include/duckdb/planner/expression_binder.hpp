@@ -32,6 +32,7 @@ class Binder;
 class ClientContext;
 class ColumnQualifier;
 class QueryNode;
+class WindowExpression;
 
 class ScalarFunctionCatalogEntry;
 class AggregateFunctionCatalogEntry;
@@ -351,6 +352,8 @@ protected:
 	virtual BindResult BindMacro(FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             unique_ptr<ParsedExpression> &expr_ptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
+	BindResult BindWindowMacro(WindowExpression &window, ScalarMacroCatalogEntry &macro, idx_t depth);
+	void VerifyWindowFunction(WindowExpression &window, optional_ptr<CatalogEntry> entry);
 	MacroFunction &UnfoldMacroExpression(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     unique_ptr<ParsedExpression> &expr, idx_t depth);
 
