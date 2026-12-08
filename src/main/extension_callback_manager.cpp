@@ -1,4 +1,5 @@
 #include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -14,6 +15,15 @@
 
 namespace duckdb {
 
+//! One storage extension registration: the shared implementation plus the metadata of this registration
+struct StorageExtensionRegistration {
+	shared_ptr<StorageExtension> storage_extension;
+	//! Extension that registered it through its loader, else empty
+	string extension_name;
+	//! True for the storage extensions DuckDB provides (__open_file__)
+	bool internal = false;
+};
+
 struct ExtensionCallbackRegistry {
 	//! SQL dialects made available to the PEG parser
 	vector<shared_ptr<DialectExtension>> dialect_extensions;
@@ -27,8 +37,9 @@ struct ExtensionCallbackRegistry {
 	vector<OptimizerExtension> optimizer_extensions;
 	//! Extensions made to binder
 	vector<shared_ptr<OperatorExtension>> operator_extensions;
-	//! Extensions made to storage
-	case_insensitive_map_t<shared_ptr<StorageExtension>> storage_extensions;
+	//! Extensions made to storage; copying the registry copies the registration metadata by value, so a published
+	//! registration's provenance is never rewritten
+	case_insensitive_map_t<StorageExtensionRegistration> storage_extensions;
 	//! Set of callbacks that can be installed by extensions
 	vector<shared_ptr<ExtensionCallback>> extension_callbacks;
 	//! Pluggable profiler / EXPLAIN tree renderers, keyed by format name
@@ -136,10 +147,13 @@ void ExtensionCallbackManager::Register(shared_ptr<OperatorExtension> extension)
 	PublishRegistry(std::move(new_registry));
 }
 
-void ExtensionCallbackManager::Register(const string &name, shared_ptr<StorageExtension> extension) {
+void ExtensionCallbackManager::Register(const string &name, shared_ptr<StorageExtension> extension,
+                                        string extension_name, bool internal) {
+	// the record is complete before it is published; registering the same name replaces the whole record
+	StorageExtensionRegistration registration {std::move(extension), std::move(extension_name), internal};
 	lock_guard<mutex> guard(registry_lock);
 	auto new_registry = CopyRegistry();
-	new_registry->storage_extensions[name] = std::move(extension);
+	new_registry->storage_extensions[name] = std::move(registration);
 	PublishRegistry(std::move(new_registry));
 }
 
@@ -174,6 +188,24 @@ ExtensionCallbackIteratorHelper<shared_ptr<OperatorExtension>> ExtensionCallback
 case_insensitive_map_t<shared_ptr<GrammarExtension>> ExtensionCallbackManager::GrammarExtensions() const {
 	auto registry = callback_registry.load();
 	return registry->grammar_extensions;
+}
+
+vector<RegisteredStorageExtension> ExtensionCallbackManager::GetStorageExtensions() const {
+	auto registry = callback_registry.load();
+	vector<RegisteredStorageExtension> result;
+	for (auto &entry : registry->storage_extensions) {
+		auto &registration = entry.second;
+		if (!registration.storage_extension) {
+			continue;
+		}
+		result.push_back(
+		    RegisteredStorageExtension {entry.first, registration.storage_extension->attach != nullptr,
+		                                registration.storage_extension->create_transaction_manager != nullptr,
+		                                registration.extension_name, registration.internal});
+	}
+	std::sort(result.begin(), result.end(),
+	          [](const RegisteredStorageExtension &a, const RegisteredStorageExtension &b) { return a.name < b.name; });
+	return result;
 }
 
 ExtensionCallbackIteratorHelper<OptimizerExtension> ExtensionCallbackManager::OptimizerExtensions() const {
@@ -221,7 +253,7 @@ optional_ptr<StorageExtension> ExtensionCallbackManager::FindStorageExtension(co
 	if (entry == registry->storage_extensions.end()) {
 		return nullptr;
 	}
-	return entry->second.get();
+	return entry->second.storage_extension.get();
 }
 
 optional_ptr<ProfilerExtension> ExtensionCallbackManager::FindProfilerExtension(const string &name) const {

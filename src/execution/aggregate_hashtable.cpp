@@ -294,6 +294,14 @@ idx_t GroupedAggregateHashTable::ResizeThreshold(const idx_t capacity) {
 	return LossyNumericCast<idx_t>(static_cast<double>(capacity) / LOAD_FACTOR);
 }
 
+bool GroupedAggregateHashTable::ResizeRequired(const idx_t count) const {
+	return Count() + count > capacity || Count() + count > ResizeThreshold();
+}
+
+idx_t GroupedAggregateHashTable::GetResizeCapacity() const {
+	return capacity * 2;
+}
+
 idx_t GroupedAggregateHashTable::ApplyBitMask(hash_t hash) const {
 	return hash & bitmask;
 }
@@ -910,9 +918,9 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 
 	// Need to fit the entire vector, and resize at threshold
 	const auto chunk_size = groups.size();
-	if (Count() + chunk_size > capacity || Count() + chunk_size > ResizeThreshold()) {
+	if (ResizeRequired(chunk_size)) {
 		Verify();
-		Resize(capacity * 2);
+		Resize(GetResizeCapacity());
 	}
 	D_ASSERT(capacity - Count() >= chunk_size); // we need to be able to fit at least one vector of data
 
@@ -1005,7 +1013,7 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 			// Append everything that belongs to an empty group
 			optional_ptr<PartitionedTupleData> data;
 			optional_ptr<PartitionedTupleDataAppendState> append_state;
-			if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD &&
+			if (layout_ptr->AllConstant() && radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD &&
 			    new_entry_count / RadixPartitioning::NumberOfPartitions(radix_bits) <= 4) {
 				TupleDataCollection::ToUnifiedFormat(state.unpartitioned_append_state.chunk_state, state.group_chunk);
 				data = unpartitioned_data.get();

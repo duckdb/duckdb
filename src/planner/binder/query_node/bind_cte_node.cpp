@@ -34,7 +34,7 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 
 BoundStatement Binder::BindNode(QueryNode &node) {
 	reference<Binder> current_binder(*this);
-	vector<BoundCTEData> bound_ctes;
+	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());
 	idx_t dml_cte_count = 0;
 	for (auto &cte : node.cte_map.map) {
 		auto cte_type = cte.second->query_node->type;

@@ -10,7 +10,7 @@
 namespace duckdb {
 
 DirectFileReader::DirectFileReader(OpenFileInfo file_p, const LogicalType &type)
-    : BaseFileReader(std::move(file_p)), done(false), type(type) {
+    : BaseFileReader(std::move(file_p)), claimed(false), done(false), type(type) {
 	columns.push_back(MultiFileColumnDefinition("filename", LogicalType::VARCHAR));
 	columns.push_back(MultiFileColumnDefinition("content", type));
 	columns.push_back(MultiFileColumnDefinition("size", LogicalType::BIGINT));
@@ -27,7 +27,15 @@ unique_ptr<BaseStatistics> DirectFileReader::GetStatistics(ClientContext &contex
 bool DirectFileReader::TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
                                          LocalTableFunctionState &lstate) {
 	auto &state = gstate.Cast<ReadFileGlobalState>();
-	return file_list_idx.GetIndex() < state.file_list->GetTotalFileCount() && !done.load(std::memory_order_relaxed);
+	if (file_list_idx.GetIndex() >= state.file_list->GetTotalFileCount()) {
+		return false;
+	}
+	// a file is read by a single thread, which claims it here (under the multi-file framework's global lock)
+	if (claimed) {
+		return false;
+	}
+	claimed = true;
+	return true;
 }
 
 static void AssertMaxFileSize(const string &file_name, idx_t file_size) {
@@ -52,6 +60,7 @@ static inline void VERIFY(const string &filename, const string_t &content) {
 AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionState &global_state,
                                    LocalTableFunctionState &local_state, DataChunk &output) {
 	auto &state = global_state.Cast<ReadFileGlobalState>();
+	auto &lstate = local_state.Cast<ReadFileLocalState>();
 	if (done.load(std::memory_order_relaxed) || file_list_idx.GetIndex() >= state.file_list->GetTotalFileCount()) {
 		return AsyncResult(SourceResultType::FINISHED);
 	}
@@ -108,10 +117,10 @@ AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionSt
 				const bool read_until_eof = file_handle->IsPipe(context) || file_size == 0;
 
 				// Initialize write stream if not yet done
-				if (!state.stream) {
-					state.stream = make_uniq<MemoryStream>(BufferAllocator::Get(context), NextPowerOfTwo(file_size));
+				if (!lstate.stream) {
+					lstate.stream = make_uniq<MemoryStream>(BufferAllocator::Get(context), NextPowerOfTwo(file_size));
 				}
-				state.stream->Rewind();
+				lstate.stream->Rewind();
 
 				// Read in batches of 128mb
 				constexpr idx_t MAX_READ_SIZE = 128LL * 1024 * 1024;
@@ -120,11 +129,11 @@ AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionSt
 				auto remaining_bytes = read_until_eof ? read_size : file_size;
 				while (remaining_bytes > 0) {
 					const auto bytes_to_read = MinValue(remaining_bytes, read_size);
-					state.stream->GrowCapacity(bytes_to_read);
+					lstate.stream->GrowCapacity(bytes_to_read);
 					idx_t actually_read = NumericCast<idx_t>(file_handle->Read(
-					    context, state.stream->GetData() + state.stream->GetPosition(), bytes_to_read));
-					state.stream->SetPosition(state.stream->GetPosition() + actually_read);
-					AssertMaxFileSize(file.path, state.stream->GetPosition());
+					    context, lstate.stream->GetData() + lstate.stream->GetPosition(), bytes_to_read));
+					lstate.stream->SetPosition(lstate.stream->GetPosition() + actually_read);
+					AssertMaxFileSize(file.path, lstate.stream->GetPosition());
 
 					if (read_until_eof) {
 						if (actually_read == 0) {
@@ -143,8 +152,8 @@ AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionSt
 
 				auto &file_content_vector = output.data[col_idx];
 				auto &content_string = FlatVector::GetDataMutable<string_t>(file_content_vector)[out_idx];
-				content_string = string_t(char_ptr_cast(state.stream->GetData()),
-				                          NumericCast<uint32_t>(state.stream->GetPosition()));
+				content_string = string_t(char_ptr_cast(lstate.stream->GetData()),
+				                          NumericCast<uint32_t>(lstate.stream->GetPosition()));
 
 				if (type == LogicalType::VARCHAR) {
 					VERIFY(file.path, content_string);

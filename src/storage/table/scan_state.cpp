@@ -5,6 +5,7 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -110,6 +111,14 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
     : column_ids(std::move(column_ids_p)), filters(filters_p) {
 	if (!filters || !filters->HasMultiColumnFilters()) {
 		return;
+	}
+	// Pruning must not bypass observable evaluation of a required unary predicate.
+	for (const auto &entry : filters->ColumnFilters()) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "TableScanInput");
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr) &&
+		    (filter.expr->CanThrow() || ExpressionBarrier::Contains(*filter.expr))) {
+			return;
+		}
 	}
 	auto result = make_shared_ptr<vector<ScanFilterPruningState>>();
 	result->reserve(filters->GetMultiColumnFilters().size());

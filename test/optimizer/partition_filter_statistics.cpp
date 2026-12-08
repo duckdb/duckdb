@@ -285,3 +285,39 @@ TEST_CASE("GET statistics do not use optional pruning evidence as row truth",
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Unfiltered GET retains raw column statistics across collation", "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	for (const auto &type :
+	     vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR_COLLATION("nocase"), LogicalType::INTEGER}) {
+		INFO(type.ToString());
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT 1");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		TableFunction function("raw_statistics_test", {}, nullptr);
+		function.statistics = [](ClientContext &, auto, column_t) {
+			return BaseStatistics::FromConstant(Value("A")).ToUnique();
+		};
+		auto get = make_uniq<LogicalGet>(TableIndex(42), BoundTableFunction(function), nullptr,
+		                                 vector<LogicalType> {type}, vector<Identifier> {"s"});
+		get->SetColumnIds({ColumnIndex(0)});
+		planner.plan = std::move(get);
+		Optimizer optimizer(*planner.binder, *con.context);
+		StatisticsPropagator propagator(optimizer, planner.plan);
+		propagator.PropagateStatistics(planner.plan);
+		auto statistics = propagator.GetStatisticsMap();
+		auto entry = statistics.find(ColumnBinding(TableIndex(42), ProjectionIndex(0)));
+		if (type == LogicalType::INTEGER) {
+			// Incompatible value types must still be rejected.
+			REQUIRE(entry == statistics.end());
+		} else {
+			REQUIRE(entry != statistics.end());
+			REQUIRE(entry->second->GetType() == LogicalType::VARCHAR);
+			REQUIRE_FALSE(entry->second->CanHaveNull());
+		}
+	}
+	con.Rollback();
+}

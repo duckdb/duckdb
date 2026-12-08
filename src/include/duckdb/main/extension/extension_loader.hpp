@@ -21,9 +21,11 @@ namespace duckdb {
 struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
+class BaseFileSystem;
 class DatabaseInstance;
 class IndexType;
 class LogType;
+class StorageExtension;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -132,6 +134,11 @@ public:
 
 	//! Registers an index type (CREATE INDEX ... USING name), attributed to this extension
 	DUCKDB_API void RegisterIndexType(const IndexType &index_type);
+
+	//! Registers a file system (FROM 'prefix://...'), attributed to this extension
+	DUCKDB_API void RegisterFileSystem(unique_ptr<BaseFileSystem> fs);
+	//! Registers a storage extension (ATTACH ... (TYPE name)), attributed to this extension
+	DUCKDB_API void RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,

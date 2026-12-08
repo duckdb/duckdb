@@ -19,6 +19,9 @@
 
 namespace duckdb {
 
+class ExpressionFilter;
+class LogicalGet;
+
 class TableFilterSet {
 public:
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
@@ -45,11 +48,21 @@ public:
 	//! Visits each dependency, including repeated columns shared by different filters.
 	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
 	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
+	//! Check the stored predicates against their owning scan before consuming typed input statistics or vectors.
+	void Verify(const LogicalGet &get) const;
+	//! Return false to erase an entry, or true to retain it with an optional replacement expression.
+	//! Replacements use the entry's existing input mapping. The owner validates their shape, not reader support.
+	//! Callers are responsible for reader support and preserving evaluation semantics.
+	//! The callback must not modify this set; an erased entry cannot also have a replacement.
+	void TransformFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>,
+	                                               unique_ptr<Expression> &)> &transform);
 
 	bool Equals(TableFilterSet &other);
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
 
 	unique_ptr<TableFilterSet> Copy() const;
+	//! Copy static predicates for execution against the same scan inputs.
+	unique_ptr<TableFilterSet> CopyForExecution() const;
 
 	void Serialize(Serializer &serializer) const;
 	static TableFilterSet Deserialize(Deserializer &deserializer);
@@ -82,7 +95,6 @@ public:
 		map<ProjectionIndex, unique_ptr<TableFilter>>::const_iterator iterator;
 	};
 
-	// iterator
 	template <class T>
 	class TableFilterIterator {
 	public:
@@ -134,6 +146,7 @@ public:
 	}
 
 private:
+	unique_ptr<TableFilterSet> CopyInternal(bool preserve_verification_stats) const;
 	void LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters);
 
 	map<ProjectionIndex, unique_ptr<TableFilter>> filters;

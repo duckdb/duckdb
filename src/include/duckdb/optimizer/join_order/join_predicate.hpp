@@ -131,39 +131,31 @@ public:
 	column_binding_set_t second_relation_bindings;
 };
 
-//! Equality components and direct-key coverage for a fixed set of predicates.
+//! Equality components for a fixed set of predicates.
 class JoinEqualityClosure {
 public:
 	//! Build fixed equality evidence before exposing it to an evaluation.
 	void Clear();
-	void Build(const vector<reference<JoinPredicate>> &predicates, JoinRelationSetManager &set_manager,
-	           const unordered_set<idx_t> &deferred_filters = {});
+	void Build(const vector<reference<JoinPredicate>> &predicates, const unordered_set<idx_t> &deferred_filters = {});
 	void AddEqualityClass(JoinEqualityClass equality_class);
-	void AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index, ColumnBinding first_binding,
-	                                ColumnBinding second_binding);
 
-	//! Equality components and direct-key coverage queries.
+	//! Equality components used to collect and project column domains.
 	const vector<JoinEqualityClass> &GetClasses() const;
 	optional_idx GetClassIndex(const JoinPredicate &predicate) const;
-	optional_ptr<const RelationPairEqualitySummary> GetDirectEqualityPair(JoinRelationSet &pair) const;
-	bool HasDirectCompositeEquality(JoinRelationSet &pair) const;
 
 private:
 	vector<JoinEqualityClass> equality_classes;
 	vector<optional_idx> predicate_classes;
-	reference_map_t<JoinRelationSet, RelationPairEqualitySummary> equality_pairs;
 };
 
 class JoinPredicateModel {
 public:
 	//! Region preparation; consumers borrow the completed model as const.
 	void Clear();
-	void BuildEqualityClosure(JoinRelationSetManager &set_manager);
+	void BuildEqualityClosure();
 	JoinPredicate &RegisterPredicate(FilterInfo &filter, JoinPredicateClass predicate_class,
 	                                 ColumnBinding left_equality_binding, ColumnBinding right_equality_binding);
 	void AddEqualityClass(JoinEqualityClass equality_class);
-	void AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index, ColumnBinding first_binding,
-	                                ColumnBinding second_binding);
 
 	//! Read-only evidence shared by canonical and selected-stage evaluations.
 	const JoinEqualityClosure &GetEqualityClosure() const;

@@ -79,6 +79,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
+		select_list.reserve(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
 		}
@@ -139,6 +140,8 @@ BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
 
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::NOTHING;
+	// the plan holds the entries of the source catalog
+	properties.RegisterDBRead(source_catalog, context);
 
 	DatabaseModificationType modification;
 	modification |= DatabaseModificationType::INSERT_DATA;

@@ -150,9 +150,21 @@ void SetScalarFunctionProperty(FunctionProperties &props, DUCKDB_V2_FUNCTION_PRO
 	SetCommonProperty(props, key, value);
 }
 
-void SetTableFunctionProperty(FunctionStability &stability, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-                              DUCKDB_V2_FUNCTION_PROPERTY_VALUE value) {
+void SetTableFunctionProperty(FunctionStability &stability, TableFunctionReturnType &return_type,
+                              DUCKDB_V2_FUNCTION_PROPERTY_KEY key, DUCKDB_V2_FUNCTION_PROPERTY_VALUE value) {
 	ValidateValueMatchesKey(key, value);
+	if (key == DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE) {
+		switch (value) {
+		case DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE:
+			return_type = TableFunctionReturnType::TABLE_RETURNING_FUNCTION;
+			return;
+		case DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET:
+			return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
+			return;
+		default:
+			throw InvalidInputException("Unknown function property value " + ToHex(AsU32(value)));
+		}
+	}
 	if (key != DUCKDB_V2_FUNCTION_PROPERTY_STABILITY) {
 		throw InvalidInputException("Function property key " + ToHex(AsU32(key)) + " is not valid for table functions");
 	}
