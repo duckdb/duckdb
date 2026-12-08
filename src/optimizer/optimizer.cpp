@@ -607,10 +607,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// split pipelines into partitions and union them back together
-	RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
-		PartitionedExecution partitioned_execution(*this, plan);
-		partitioned_execution.Optimize(plan);
-	});
+	// DML CTEs can invalidate the table statistics captured during planning.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
+			PartitionedExecution partitioned_execution(*this, plan);
+			partitioned_execution.Optimize(plan);
+		});
+	}
 
 	// Generate join filters before row-number and scan-expression rewrites.
 	RunOptimizer(OptimizerType::JOIN_FILTER_PUSHDOWN, [&]() {
