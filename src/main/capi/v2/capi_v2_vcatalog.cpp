@@ -23,6 +23,7 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -210,12 +211,22 @@ public:
 		}
 	}
 
+	//! Binds the constraints once, as CREATE TABLE does, throwing for those it refuses
+	void BindConstraints(ClientContext &context) {
+		if (constraints_bound) {
+			return;
+		}
+		Binder::BindConstraints(context, GetConstraints(), name, columns);
+		constraints_bound = true;
+	}
+
 public:
 	const shared_ptr<CV2UserData> state;
 	const shared_ptr<const CV2VCatalogScan> scan;
 
 private:
 	const ColumnList columns;
+	atomic<bool> constraints_bound {false};
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -262,6 +273,13 @@ static auto GetTable(CatalogEntry &entry) -> CV2VCatalogTable & {
 static auto GetEntryState(CatalogEntry &entry) -> void * {
 	return IsTableEntry(entry) ? GetState(entry.Cast<CV2VCatalogTable>().state)
 	                           : GetState(entry.Cast<CV2VCatalogView>().state);
+}
+
+//! Binds the constraints of a table DuckDB is handed, refusing a table CREATE TABLE would refuse
+static void BindConstraints(ClientContext &context, optional_ptr<CatalogEntry> entry) {
+	if (entry && IsTableEntry(*entry)) {
+		entry->Cast<CV2VCatalogTable>().BindConstraints(context);
+	}
 }
 
 //! Throws unless the entry was built in `schema`
@@ -513,6 +531,9 @@ public:
 			auto &unique = constraint->Cast<UniqueConstraint>();
 			VerifyColumns(unique.GetColumnNames());
 			VerifyDistinct(unique.GetColumnNames(), unique.IsPrimaryKey() ? "primary key" : "unique constraint");
+			if (unique.IsPrimaryKey() && HasPrimaryKey()) {
+				throw InvalidInputException("The table %s has more than one primary key.", info.GetTableName());
+			}
 			if (unique.IsPrimaryKey()) {
 				// As in CREATE TABLE, the columns of a primary key are NOT NULL
 				for (auto name : unique.GetColumnNames()) {
@@ -557,6 +578,15 @@ public:
 	shared_ptr<const CV2VCatalogScan> scan;
 
 private:
+	bool HasPrimaryKey() const {
+		for (auto &constraint : info.constraints) {
+			if (constraint->type == ConstraintType::UNIQUE && constraint->Cast<UniqueConstraint>().IsPrimaryKey()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void VerifyColumn(const Identifier &name) const {
 		if (!info.columns.ColumnExists(name)) {
 			throw InvalidInputException("The constraint refers to the column \"%s\", which the table %s does not have.",
@@ -907,6 +937,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::ResolveTable(CatalogTransaction tr
 	    transaction.GetContext(), [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		    find_cb(Convert(&info), Convert(this), Convert(&info.transaction), Convert(&schema), context, err);
 	    });
+	BindConstraints(transaction.GetContext(), info.result);
 	return info.result.get();
 }
 
@@ -920,6 +951,9 @@ void CV2VirtualCatalog::ListTables(ClientContext &context, CV2VCatalogSchema &sc
 	InvokeCatalogCallback(context, [&](duckdb_v2_context_handle callback_context, duckdb_v2_error_info_handle *err) {
 		list_cb(Convert(&info), Convert(this), Convert(&info.transaction), Convert(&schema), callback_context, err);
 	});
+	for (auto &entry : info.entries) {
+		BindConstraints(context, entry.get());
+	}
 	for (auto &entry : info.entries) {
 		// Listing tables includes views, as in other catalogs; listing views excludes tables
 		if (kind == CatalogType::TABLE_ENTRY || entry.get().type == kind) {

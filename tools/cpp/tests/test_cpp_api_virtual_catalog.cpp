@@ -454,8 +454,13 @@ public:
 	    : VirtualSchemaEntry(database, name), table_name(table_name) {
 		VirtualTableInfo info(std::string {table_name});
 		info.AddColumn(std::string {column}, factory.ParseType("BIGINT")).SetScanFunction(scan);
-		if (!constraint.empty()) {
-			info.AddConstraint(constraint);
+		// The constraints are separated by semicolons
+		std::string::size_type start = 0;
+		while (start < constraint.size()) {
+			auto end = constraint.find(';', start);
+			end = end == std::string::npos ? constraint.size() : end;
+			info.AddConstraint(constraint.substr(start, end - start));
+			start = end + 1;
 		}
 		table = std::make_unique<ConstrainedTable>(*this, info);
 	}
@@ -471,7 +476,7 @@ public:
 	std::unique_ptr<VirtualTableEntry> table;
 };
 
-// Schema main holds t (value BIGINT) with the constraint; schema s2 holds other (id BIGINT).
+// Schema main holds t (value BIGINT) with the constraints; schema s2 holds other (id BIGINT).
 class ConstrainedDatabase final : public VirtualDatabase {
 public:
 	explicit ConstrainedDatabase(VirtualCatalog::AttachInput &input)
@@ -975,6 +980,31 @@ TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABL
 	for (auto constraint : invalid) {
 		INFO(constraint);
 		REQUIRE_THROWS_AS(attach(constraint), InvalidInputException);
+	}
+	REQUIRE_THROWS_AS(attach("PRIMARY KEY (value);PRIMARY KEY (value)"), InvalidInputException);
+	REQUIRE_THROWS_WITH(attach("PRIMARY KEY (value);UNIQUE (value);PRIMARY KEY (value)"),
+	                    Catch::Matchers::Contains("The table \"t\" has more than one primary key"));
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
+
+	// CHECKs are bound when DuckDB is handed the table, which it refuses as CREATE TABLE does
+	struct Unbindable {
+		const char *constraint;
+		const char *error;
+	};
+	const Unbindable unbindable[] = {
+	    {"CHECK (sum(value) > 0)", "aggregate functions are not allowed in check constraints"},
+	    {"CHECK (row_number() OVER () > 0)", "window functions are not allowed in check constraints"}};
+	for (auto &check : unbindable) {
+		INFO(check.constraint);
+		attach(check.constraint);
+		const char *statements[] = {"SELECT * FROM bad.main.t", "INSERT INTO bad.main.t VALUES (1)",
+		                            "SELECT * FROM duckdb_constraints() WHERE database_name = 'bad'"};
+		for (auto statement : statements) {
+			INFO(statement);
+			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), BinderException);
+			REQUIRE_THROWS_WITH(conn.Execute(statement).Drain(), Catch::Matchers::Contains(check.error));
+		}
+		conn.Execute("DETACH bad").Drain();
 	}
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints()") == 0);
