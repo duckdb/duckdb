@@ -7773,7 +7773,8 @@ auto FileMetadata::SetValues(const Value &file) -> FileMetadata & {
 				SetVersionTag(option.Get<varchar_t>().view());
 			}
 		} else if (lower == "type") {
-			auto file_type = option.Get<varchar_t>().view();
+			// a short varchar_t holds its bytes inline, so the view must not outlive it
+			auto file_type = std::string(option.Get<varchar_t>().view());
 			SetType(file_type == "directory" ? FileType::DIRECTORY
 			        : file_type == "pipe"    ? FileType::PIPE
 			        : file_type == "other"   ? FileType::OTHER
