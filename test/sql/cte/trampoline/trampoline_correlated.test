@@ -216,37 +216,49 @@ LATERAL (
 1	1
 2	2
 
-# Shapes whose output can exist for outer rows with an empty wave are rejected
-# with one provenance error; collated outer keys are rejected under admission.
-statement error
-SELECT * FROM (VALUES (1)) o(k), LATERAL (
+# Branches whose output does not derive from the wave still run only for domains with
+# a nonempty wave. Expected results are the per-row uncorrelated queries; the outer
+# rows cover an empty seed (2), a duplicate (3) and NULL.
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3), (3), (NULL)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(SELECT 1, o.k)
+		(SELECT 1, o.k WHERE o.k <> 2)
 		BRANCH 1: (SELECT 0, count(*)::INTEGER FROM t)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
+3	1
+3	1
 
-statement error
-SELECT * FROM (VALUES (1)) o(k), LATERAL (
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3), (3), (NULL)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(SELECT 1, o.k)
+		(SELECT 1, o.k WHERE o.k <> 2)
 		BRANCH 1: (SELECT 0, n FROM t UNION ALL SELECT 0, 99)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
+1	99
+3	3
+3	3
+3	99
+3	99
 
-statement error
-SELECT * FROM (VALUES (1)) o(k), LATERAL (
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3), (3), (NULL)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(SELECT 1, o.k)
+		(SELECT 1, o.k WHERE o.k <> 2)
 		BRANCH 1: (SELECT 0, o.k FROM range(1))
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
+3	3
+3	3
+
+# Collated outer keys are rejected under admission.
 
 statement error
 SELECT * FROM (SELECT 'a' COLLATE nocase AS k) o, LATERAL (
@@ -284,39 +296,46 @@ SELECT * FROM (VALUES ('A'), ('B')) o(dom), LATERAL (
 A	10
 B	10
 
-# Row-preserving join sides independent of the wave are rejected: they would
-# fabricate rows for domains whose seed is empty.
-statement error
+# A row-preserving join side independent of the wave produces no rows for the domain
+# whose seed is empty.
+query II
 SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 		(SELECT 1, o.k WHERE o.k = 1)
 		BRANCH 1: (SELECT 0, coalesce(t.n, 99) FROM (VALUES (1)) v(x) LEFT JOIN t ON true)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
 
-# Empty grouping sets hide an ungrouped aggregate.
-statement error
-SELECT * FROM (VALUES (1)) o(k), LATERAL (
+# An empty grouping set produces its row once per active domain.
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3), (3), (NULL)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(SELECT 1, o.k)
+		(SELECT 1, o.k WHERE o.k <> 2)
 		BRANCH 1: (SELECT 0, count(*)::INTEGER FROM t GROUP BY GROUPING SETS ((n), ()))
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
+1	1
+3	1
+3	1
+3	1
+3	1
 
-# A materialized alias of the wave does not launder an ungrouped aggregate.
-statement error
-SELECT * FROM (VALUES (1)) o(k), LATERAL (
+# An ungrouped aggregate over a materialized alias of the wave.
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3), (3), (NULL)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(SELECT 1, o.k)
+		(SELECT 1, o.k WHERE o.k <> 2)
 		BRANCH 1: (WITH w AS MATERIALIZED (SELECT n FROM t) SELECT 0, count(*)::INTEGER FROM w)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	1
+3	1
+3	1
 
 # Correlated DISTINCT: the admission identity includes the hidden domain even when
 # the payload is identical, with a real outer reference in the body.
@@ -372,9 +391,9 @@ SELECT * FROM (SELECT 'a' AS k) o, LATERAL (
 statement ok
 RESET default_collation;
 
-# A nested recursive producer with an independent seed could emit rows for
-# domains whose wave is empty: rejected by output provenance.
-statement error
+# A nested recursive producer with an independent seed emits nothing for the domain
+# whose wave is empty.
+query II
 SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 		(SELECT 1, o.k WHERE o.k = 1)
@@ -382,9 +401,9 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 			WITH RECURSIVE r(n) AS (SELECT 99 UNION ALL SELECT t.n FROM r, t WHERE r.n = 0)
 			SELECT 0, n FROM r)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	99
 
 # A wave-seeded nested recursive CTE stays accepted: its output chains to the wave.
 query II
@@ -399,8 +418,7 @@ SELECT o.k, q.n FROM (VALUES (2)) o(k), LATERAL (
 ----
 2	4
 
-# An independent lookup subtree with its own LEFT join is admissible when the
-# branch output is anchored through the wave side of a cross join.
+# An independent lookup subtree with its own LEFT join, cross joined with the wave.
 query II
 SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
@@ -412,9 +430,9 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 ----
 1	1
 
-# An independent arm inside a nested recursive MEMBER also fabricates: the member
-# executes even on an empty seed, so seed anchoring alone is not a proof.
-statement error
+# An independent arm inside a nested recursive member executes even on an empty seed,
+# but only for the active domain.
+query II
 SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 		(SELECT 1, o.k WHERE o.k = 1)
@@ -426,13 +444,12 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 			)
 			SELECT 0, n FROM r WHERE n = 99)
 	) SELECT n FROM t
-) q;
+) q ORDER BY ALL;
 ----
-<REGEX>:Not implemented Error.*derive from its current wave.*
+1	99
 
-# A nested TRAMPOLINE with an independent inner branch is sound: branches run only on
-# nonempty waves and their decorrelated feeds are restricted to the wave's domains, so a
-# wave-anchored inner seed anchors the whole construct.
+# A nested TRAMPOLINE with an independent inner branch: branches run only on nonempty
+# waves and their decorrelated feeds are restricted to the wave's domains.
 query II
 SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
@@ -521,8 +538,7 @@ WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 statement ok
 RESET max_execution_time;
 
-# A row-wise in-out table function (no final emission) is anchored when its
-# input derives from the wave, so this correlated branch stays accepted.
+# A row-wise in-out table function over the wave.
 query II
 SELECT o.k, q.n
 FROM (VALUES (1), (2)) o(k), LATERAL (

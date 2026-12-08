@@ -151,12 +151,19 @@ private:
 	//! against the wave's distinct domains
 	void RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan, TableIndex cte_index,
 	                                 const vector<LogicalType> &wave_types, const vector<Identifier> &wave_names);
+	//! Keeps only the rows of plan whose domain columns (in correlated-column order) are
+	//! a domain of the trampoline's current wave: a null-safe semi join against them
+	void RestrictToWaveDomains(unique_ptr<LogicalOperator> &plan, const vector<ColumnBinding> &domain_bindings,
+	                           TableIndex cte_index, const vector<LogicalType> &wave_types,
+	                           const vector<Identifier> &wave_names);
 	//! Wave layout of the trampoline branch currently being pushed down; while set,
 	//! domain sources are built from the wave instead of the full outer domain
 	struct TrampolineDomainScope {
 		TableIndex cte_index;
 		vector<LogicalType> wave_types;
 		vector<Identifier> wave_names;
+		//! CTEs defined inside the branch, whose rows are already restricted to the wave's domains
+		unordered_set<idx_t> restricted_ctes;
 	};
 	//! Creates the domain feed of one decorrelated consumer: ordinarily the full-domain
 	//! delim scan, inside a trampoline branch the distinct domains of the current wave.
@@ -167,8 +174,6 @@ private:
 	unique_ptr<LogicalOperator> CreateWaveDomainDistinct(TableIndex cte_index, const vector<LogicalType> &wave_types,
 	                                                     const vector<Identifier> &wave_names, TableIndex output_index);
 	unique_ptr<TrampolineDomainScope> trampoline_domain_scope;
-	//! Nonzero while pushing down the branches of a trampoline (nested trampolines)
-	idx_t trampoline_branch_depth = 0;
 };
 
 } // namespace duckdb

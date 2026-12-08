@@ -33,7 +33,7 @@ WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ----
 [3]
 
-# correlated: the right side does not read the wave, the left side anchors the branch, and the set operation
+# correlated: the right side does not read the wave, and the set operation
 # runs per outer row
 query II
 SELECT k, list(n ORDER BY n) FROM o, LATERAL (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (

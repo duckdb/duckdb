@@ -1,0 +1,248 @@
+# name: test/sql/cte/trampoline/trampoline_correlated_ctes.test
+# description: Correlated CTEs defined outside a trampoline branch are restricted to the branch's current wave
+# group: [trampoline]
+
+# A branch runs only for domains whose wave is nonempty. A correlated CTE defined in the
+# LATERAL body carries rows for every outer row, so a branch reading it must see only
+# the rows of its wave's domains. Expected results are the per-row uncorrelated queries:
+# outer row 2 has an empty seed, 3 is a duplicate, NULL never seeds.
+
+statement ok
+CREATE TABLE o AS SELECT * FROM (VALUES (1), (2), (3), (3), (NULL)) o(k);
+
+# the branch reads only the outer CTE
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v FROM c)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, (SELECT v FROM c))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+# the outer CTE preserved by a LEFT JOIN with the wave
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v FROM c LEFT JOIN t ON true)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+# an outer correlated recursive CTE
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE r(x) AS (SELECT o.k UNION ALL SELECT x + 1 FROM r WHERE x < 4),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, x FROM r)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+1	2
+1	3
+1	4
+3	3
+3	3
+3	4
+3	4
+
+# protection: a ref already joined with the wave keeps its result
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v + n FROM c, t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	2
+3	6
+3	6
+
+# a CTE defined inside the branch is built from the wave's domains
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (WITH w AS MATERIALIZED (SELECT o.k * 10 AS v) SELECT 0, v FROM w)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	10
+3	30
+3	30
+
+# nested trampolines: the inner branch reads the outer CTE, but the inner wave is empty
+# for outer row 2 while the outer wave is not
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT 0, s.m FROM t, (
+			WITH RECURSIVE u(cc, m) USING TRAMPOLINE (cc) AS (
+				(SELECT 1, o.k WHERE o.k <> 2)
+				BRANCH 1: (SELECT 0, v FROM c)
+			) SELECT m FROM u) s)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+# no expression is evaluated for an inactive domain
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, CASE WHEN v = 2 THEN error('inactive domain') ELSE v END FROM c)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+statement ok
+CREATE SEQUENCE branch_seq;
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v + 0 * nextval('branch_seq')::INTEGER FROM c)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+# one evaluation per active outer row (1, 3, 3), none for 2 or NULL
+query I
+SELECT currval('branch_seq');
+----
+3
+
+# rows of an inactive domain would route back into the branch forever
+statement ok
+SET max_execution_time=10000;
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT CASE WHEN v = 2 THEN 1 ELSE 0 END, v FROM c)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+statement ok
+RESET max_execution_time;
+
+# formerly rejected shapes whose output does not derive from the wave
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, sum(n)::INTEGER FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, n FROM t UNION ALL SELECT 0, 99)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+1	99
+3	3
+3	3
+3	99
+3	99
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, coalesce(t.n, -1) FROM (VALUES (1)) v(x) LEFT JOIN t ON true)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, 5 WHERE EXISTS (SELECT 1 FROM t))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	5
+3	5
+3	5
+
+# plans: a branch that reads no correlated CTE defined outside it gains no semi join
+query II
+EXPLAIN SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT CASE WHEN n < 3 THEN 1 ELSE 0 END, n + 1 FROM t)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*SEMI.*
+
+query II
+EXPLAIN SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (WITH w AS MATERIALIZED (SELECT o.k * 10 AS v) SELECT 0, v FROM w)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*SEMI.*
+
+# the outer CTE read is restricted by a null-safe semi join
+query II
+EXPLAIN SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT 0, v FROM c)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*SEMI.*IS NOT DISTINCT FROM.*

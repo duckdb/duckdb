@@ -1582,6 +1582,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 		return result;
 	}
 
+	if (trampoline_domain_scope) {
+		// the definition's inputs are restricted to the wave's domains while it is pushed down
+		trampoline_domain_scope->restricted_ctes.insert(plan->Cast<LogicalCTE>().table_index.index);
+	}
 	auto old_left_bindings = plan->children[0]->GetColumnBindings();
 	// the CTE definition is scanned in contexts this chain does not see
 	auto result = PushDownCorrelatedNode(plan->children[0], false, std::move(state));
@@ -1626,199 +1630,13 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 	return result;
 }
 
-namespace {
-
-//! Output-provenance analysis for correlated trampoline branches: a subtree is
-//! wave-anchored when every row it can output requires a row of the branch's
-//! current wave (directly, through a match-requiring join, or through a
-//! materialized alias whose definition is anchored). Decorrelation attaches the
-//! full outer domain to unanchored inputs, so an unanchored branch output would
-//! fabricate rows for outer rows whose wave is empty. Frontier references are
-//! round state, not the wave, and anchor nothing by themselves.
-struct TrampolineWaveAnchoring {
-	explicit TrampolineWaveAnchoring(TableIndex cte_index) : cte_index(cte_index) {
-	}
-
-	TableIndex cte_index;
-	unordered_set<idx_t> anchored_ctes;
-
-	//! Row-transforming operators that cannot fabricate output rows from empty input;
-	//! anything not classified here or in Anchored is conservatively unanchored
-	static bool CannotFabricateFromEmpty(LogicalOperatorType type) {
-		switch (type) {
-		case LogicalOperatorType::LOGICAL_PROJECTION:
-		case LogicalOperatorType::LOGICAL_FILTER:
-		case LogicalOperatorType::LOGICAL_WINDOW:
-		case LogicalOperatorType::LOGICAL_UNNEST:
-		case LogicalOperatorType::LOGICAL_LIMIT:
-		case LogicalOperatorType::LOGICAL_ORDER_BY:
-		case LogicalOperatorType::LOGICAL_TOP_N:
-		case LogicalOperatorType::LOGICAL_DISTINCT:
-		case LogicalOperatorType::LOGICAL_SAMPLE:
-			return true;
-		default:
-			return false;
-		}
-	}
-
-	bool Anchored(const LogicalOperator &op) {
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_CTE_REF: {
-			auto &ref = op.Cast<LogicalCTERef>();
-			if (ref.is_frontier) {
-				return false;
-			}
-			return ref.cte_index == cte_index || anchored_ctes.count(ref.cte_index.index) > 0;
-		}
-		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
-			auto &cte = op.Cast<LogicalCTE>();
-			if (Anchored(*op.children[0])) {
-				anchored_ctes.insert(cte.table_index.index);
-			}
-			return Anchored(*op.children[1]);
-		}
-		case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
-			// inductive proof for nested ordinary recursion: the seed must be anchored, and
-			// every member must stay anchored when the nested recursion's own
-			// references are assumed anchored. The recursive member executes even on
-			// an empty seed, so an independent member arm fabricates rows and seed
-			// anchoring alone proves nothing about the member's output.
-			auto &cte = op.Cast<LogicalCTE>();
-			bool anchored = Anchored(*op.children[0]);
-			if (anchored) {
-				anchored_ctes.insert(cte.table_index.index);
-			}
-			for (idx_t child_idx = 1; child_idx < op.children.size(); child_idx++) {
-				anchored = Anchored(*op.children[child_idx]) && anchored;
-			}
-			return anchored;
-		}
-		case LogicalOperatorType::LOGICAL_TRAMPOLINE: {
-			// a trampoline invokes a branch only on a nonempty wave and its decorrelated
-			// feeds are restricted to the wave's domains, so an anchored seed anchors the
-			// whole construct; the branches are still walked to record materialized aliases
-			auto &cte = op.Cast<LogicalCTE>();
-			bool anchored = Anchored(*op.children[0]);
-			if (anchored) {
-				anchored_ctes.insert(cte.table_index.index);
-			}
-			for (idx_t child_idx = 1; child_idx < op.children.size(); child_idx++) {
-				Anchored(*op.children[child_idx]);
-			}
-			return anchored;
-		}
-		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
-			// produces no rows at all
-			return true;
-		case LogicalOperatorType::LOGICAL_GET: {
-			// a row-wise in-out table function maps input rows to output rows, so it is
-			// anchored when its input is; a final callback can emit rows after the input
-			// is exhausted and so can fabricate output from an empty wave
-			if (op.children.empty()) {
-				return false;
-			}
-			auto &get = op.Cast<LogicalGet>();
-			if (!get.function.in_out_function || get.function.in_out_function_final) {
-				return false;
-			}
-			bool anchored = true;
-			for (auto &child : op.children) {
-				anchored = Anchored(*child) && anchored;
-			}
-			return anchored;
-		}
-		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
-			auto &aggregate = op.Cast<LogicalAggregate>();
-			bool has_empty_set = aggregate.groups.empty();
-			for (auto &set : aggregate.grouping_sets) {
-				has_empty_set = has_empty_set || set.empty();
-			}
-			// an empty grouping set produces a row on empty input
-			return !has_empty_set && Anchored(*op.children[0]);
-		}
-		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-			return JoinAnchored(op, JoinType::INNER);
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-		case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
-			return JoinAnchored(op, op.Cast<LogicalJoin>().join_type);
-		case LogicalOperatorType::LOGICAL_UNION: {
-			bool anchored = true;
-			for (auto &child : op.children) {
-				anchored = Anchored(*child) && anchored;
-			}
-			return anchored;
-		}
-		case LogicalOperatorType::LOGICAL_EXCEPT: {
-			auto left = Anchored(*op.children[0]);
-			Anchored(*op.children[1]);
-			return left;
-		}
-		case LogicalOperatorType::LOGICAL_INTERSECT: {
-			auto left = Anchored(*op.children[0]);
-			auto right = Anchored(*op.children[1]);
-			return left || right;
-		}
-		default: {
-			// leaves (scans, VALUES, dummy scans) are not anchored; the children of
-			// everything else are still walked so materialized aliases get recorded
-			bool anchored = !op.children.empty();
-			for (auto &child : op.children) {
-				anchored = Anchored(*child) && anchored;
-			}
-			return anchored && CannotFabricateFromEmpty(op.type);
-		}
-		}
-	}
-
-private:
-	bool JoinAnchored(const LogicalOperator &op, JoinType join_type) {
-		// evaluate both sides so materialized aliases inside either get recorded
-		auto left = Anchored(*op.children[0]);
-		auto right = op.children.size() > 1 ? Anchored(*op.children[1]) : false;
-		switch (join_type) {
-		case JoinType::INNER:
-		case JoinType::SEMI:
-		case JoinType::RIGHT_SEMI:
-			// output rows require a match, which carries the domain equality
-			return left || right;
-		case JoinType::LEFT:
-		case JoinType::ANTI:
-		case JoinType::MARK:
-		case JoinType::SINGLE:
-			return left;
-		case JoinType::RIGHT:
-		case JoinType::RIGHT_ANTI:
-			return right;
-		case JoinType::OUTER:
-			return left && right;
-		default:
-			return false;
-		}
-	}
-};
-
-} // namespace
-
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan,
                                                                                 bool propagate_null_values,
                                                                                 vector<ColumnBinding> state) {
 	auto &trampoline = plan->Cast<LogicalTrampoline>();
-	// a nested trampoline relies on activation semantics: its branches run only on
-	// nonempty waves and their decorrelated feeds are restricted to the wave's
-	// domains, so only its seed needs anchoring, which the enclosing trampoline's
-	// branch proof establishes before pushing down
-	if (trampoline_branch_depth == 0) {
-		for (idx_t branch_idx = 1; branch_idx < plan->children.size(); branch_idx++) {
-			TrampolineWaveAnchoring anchoring(trampoline.table_index);
-			if (!anchoring.Anchored(*plan->children[branch_idx])) {
-				throw NotImplementedException(
-				    "correlated TRAMPOLINE CTEs require every branch's output to derive from its current wave; "
-				    "BRANCH %llu can produce rows for outer rows whose wave is empty",
-				    branch_idx);
-			}
-		}
+	if (trampoline_domain_scope) {
+		// a nested trampoline's rows derive from its seed, which is restricted like any other input
+		trampoline_domain_scope->restricted_ctes.insert(trampoline.table_index.index);
 	}
 	bool wants_admission = trampoline.emit_distinct;
 	for (auto &options : trampoline.branch_options) {
@@ -1857,11 +1675,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 
 	// every branch starts from the same contiguous appended-domain layout
 	auto cte_state = CreateContiguousState(ColumnBinding(cte.table_index, ProjectionIndex(cte.column_count)));
-	// While the scope is installed, every domain source this flattener creates inside a
-	// branch is the wave's distinct domains instead of the full outer domain. A nested
-	// trampoline saves and restores it, so its seed still uses the enclosing wave while
-	// its own branches use its wave.
-	trampoline_branch_depth++;
+	// While the scope is installed, every domain-carrying input this flattener creates or
+	// meets inside a branch is restricted to the wave's distinct domains instead of the
+	// full outer domain. A nested trampoline saves and restores it, so its seed still uses
+	// the enclosing wave while its own branches use its wave.
 	auto saved_domain_scope = std::move(trampoline_domain_scope);
 	trampoline_domain_scope = make_uniq<TrampolineDomainScope>();
 	trampoline_domain_scope->cte_index = cte.table_index;
@@ -1875,7 +1692,6 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 		RestrictBranchFrontierScans(plan->children[branch_idx], cte.table_index, wave_types, wave_names);
 	}
 	trampoline_domain_scope = std::move(saved_domain_scope);
-	trampoline_branch_depth--;
 	RewriteCorrelatedBindings(*plan, cte_state);
 
 #ifdef DEBUG
@@ -1891,10 +1707,9 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 
 //! Creates the domain feed of one decorrelated consumer. Ordinary decorrelation scans
 //! the full outer domain through a delim scan. Inside a trampoline branch the feed is
-//! the distinct domains of the branch's current wave, built at construction: anchoring
-//! already guarantees no output rows for absent domains, but empty-group recovery
-//! against the full outer domain would still evaluate expressions for them, which is
-//! observable (errors, sequences, nontermination).
+//! the distinct domains of the branch's current wave: a branch runs only for domains
+//! whose wave is nonempty, so rows or evaluations for any other domain are observable
+//! (fabricated rows, errors, sequences, nontermination).
 unique_ptr<LogicalOperator> FlattenDependentJoins::CreateDomainSource(TableIndex delim_index) {
 	if (!trampoline_domain_scope) {
 		return make_uniq<LogicalDelimGet>(delim_index, delim_types);
@@ -1935,6 +1750,26 @@ unique_ptr<LogicalOperator> FlattenDependentJoins::CreateWaveDomainDistinct(Tabl
 	return std::move(aggregate);
 }
 
+void FlattenDependentJoins::RestrictToWaveDomains(unique_ptr<LogicalOperator> &plan,
+                                                  const vector<ColumnBinding> &domain_bindings, TableIndex cte_index,
+                                                  const vector<LogicalType> &wave_types,
+                                                  const vector<Identifier> &wave_names) {
+	D_ASSERT(domain_bindings.size() == correlated_columns.size());
+	auto domain_index = binder.GenerateTableIndex();
+	auto distinct = CreateWaveDomainDistinct(cte_index, wave_types, wave_names, domain_index);
+	auto semi = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
+	for (idx_t i = 0; i < correlated_columns.size(); i++) {
+		JoinCondition cond(make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, domain_bindings[i]),
+		                   make_uniq<BoundColumnRefExpression>(correlated_columns[i].type,
+		                                                       ColumnBinding(domain_index, ProjectionIndex(i))),
+		                   ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+		semi->conditions.push_back(std::move(cond));
+	}
+	semi->children.push_back(std::move(plan));
+	semi->children.push_back(std::move(distinct));
+	plan = std::move(semi);
+}
+
 void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan, TableIndex cte_index,
                                                         const vector<LogicalType> &wave_types,
                                                         const vector<Identifier> &wave_names) {
@@ -1943,24 +1778,13 @@ void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperat
 		if (ref.is_frontier && ref.cte_index == cte_index && ref.correlated_columns > 0) {
 			// Per-domain semantics invoke a branch only for domains whose wave is nonempty,
 			// so a frontier read keeps every branch's rows of the active domains and nothing
-			// of the others: a null-safe semi join against the wave's distinct domains.
-			auto domain_index = binder.GenerateTableIndex();
-			auto distinct = CreateWaveDomainDistinct(cte_index, wave_types, wave_names, domain_index);
-
-			auto semi = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
+			// of the others.
 			const idx_t ref_base = ref.chunk_types.size() - ref.correlated_columns;
+			vector<ColumnBinding> domain_bindings;
 			for (idx_t i = 0; i < correlated_columns.size(); i++) {
-				JoinCondition cond(
-				    make_uniq<BoundColumnRefExpression>(correlated_columns[i].type,
-				                                        ColumnBinding(ref.table_index, ProjectionIndex(ref_base + i))),
-				    make_uniq<BoundColumnRefExpression>(correlated_columns[i].type,
-				                                        ColumnBinding(domain_index, ProjectionIndex(i))),
-				    ExpressionType::COMPARE_NOT_DISTINCT_FROM);
-				semi->conditions.push_back(std::move(cond));
+				domain_bindings.emplace_back(ref.table_index, ProjectionIndex(ref_base + i));
 			}
-			semi->children.push_back(std::move(plan));
-			semi->children.push_back(std::move(distinct));
-			plan = std::move(semi);
+			RestrictToWaveDomains(plan, domain_bindings, cte_index, wave_types, wave_names);
 			return;
 		}
 	}
@@ -1981,6 +1805,12 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTERef(uniq
 		cte_state.emplace_back(cteref.table_index, ProjectionIndex(position.GetIndex()));
 	}
 	if (cte_state.size() == correlated_columns.size()) {
+		if (trampoline_domain_scope && cteref.cte_index != trampoline_domain_scope->cte_index &&
+		    trampoline_domain_scope->restricted_ctes.count(cteref.cte_index.index) == 0) {
+			// a CTE defined outside the branch carries rows for every outer domain
+			auto &scope = *trampoline_domain_scope;
+			RestrictToWaveDomains(plan, cte_state, scope.cte_index, scope.wave_types, scope.wave_names);
+		}
 		return UnnestingState(std::move(cte_state));
 	}
 
