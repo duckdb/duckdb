@@ -23,6 +23,9 @@ CREATE SEQUENCE seq;
 statement ok
 CREATE TABLE big AS SELECT (i * 7 % 12 + 1)::INTEGER AS month, (i % 5)::INTEGER AS store, i::BIGINT AS amount, (i // 100000)::INTEGER AS batch FROM range(1200000) r(i);
 
+statement ok
+CREATE TABLE pairs AS SELECT (i % 12 + 1)::INTEGER AS month, ((i + 5) % 12 + 1)::INTEGER AS other, (i % 5)::INTEGER AS store, i::BIGINT AS amount FROM range(3000) r(i);
+
 foreach threads 1 4
 
 statement ok
@@ -289,6 +292,64 @@ SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SE
 4	2200
 4	2700
 4	2950
+
+query II
+SELECT store, sum(amount) FROM sales WHERE month = 2 AND year = 2001 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 3 GROUP BY store ORDER BY ALL;
+----
+0	2750
+0	NULL
+0	NULL
+1	2300
+1	2550
+1	2800
+2	2100
+2	2350
+2	2600
+3	2150
+3	2400
+3	2900
+4	2200
+4	2700
+4	2950
+
+query II
+SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 3 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 AND year = 2001 GROUP BY store ORDER BY ALL;
+----
+0	2750
+0	NULL
+0	NULL
+1	2300
+1	2550
+1	2800
+2	2100
+2	2350
+2	2600
+3	2150
+3	2400
+3	2900
+4	2200
+4	2700
+4	2950
+
+query II
+SELECT store, sum(amount) FROM pairs WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM pairs WHERE other = 2 GROUP BY store ORDER BY ALL;
+----
+0	73500
+0	74500
+1	75300
+1	76300
+2	74100
+2	75100
+3	73900
+3	75900
+4	74700
+4	75700
+
+query III
+SELECT 'a' AS name, sum(amount), count(*) FROM pairs WHERE month = 1 UNION ALL SELECT 'b', sum(amount), count(*) FROM pairs WHERE other = 2;
+----
+a	373500	250
+b	375500	250
 
 query II
 SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, max(amount) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;

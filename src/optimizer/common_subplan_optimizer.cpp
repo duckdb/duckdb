@@ -1963,6 +1963,14 @@ class UnionAggregateMerge {
 	static constexpr idx_t MAX_ZONEMAP_CHECKS = 100000;
 	static constexpr idx_t MAX_ZONEMAP_ROW_GROUPS = 16384;
 
+	//! The table filters of a scan as conjuncts over its columns
+	struct ScanFilters {
+		//! column = constant, by column (index in the column ids of the scan)
+		map<idx_t, Value> equalities;
+		//! Everything else, in the order of the filters
+		vector<unique_ptr<Expression>> others;
+	};
+
 	//! A UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
 	struct Branch {
 		explicit Branch(idx_t child_index_p) : child_index(child_index_p) {
@@ -1974,6 +1982,8 @@ class UnionAggregateMerge {
 		optional_ptr<LogicalAggregate> aggregate;
 		//! The scans below the aggregate whose table filters are not part of the signature
 		vector<reference<unique_ptr<LogicalOperator>>> scans;
+		//! The table filters of those scans
+		vector<ScanFilters> filters;
 		//! The constants among the groups of the aggregate and then those of the select list, by position (the same
 		//! positions in all branches of a signature)
 		vector<pair<idx_t, Value>> constants;
@@ -1981,14 +1991,6 @@ class UnionAggregateMerge {
 		idx_t group_constant_count = 0;
 		//! The constants that the filters of the varying scan compare its columns with
 		vector<Value> keys;
-	};
-
-	//! The table filters of a scan as conjuncts over the columns of another scan of the same table
-	struct ScanFilters {
-		//! column = constant, by column (index in the column ids of the scan)
-		map<idx_t, Value> equalities;
-		//! Everything else, in the order of the filters
-		vector<unique_ptr<Expression>> others;
 	};
 
 public:
@@ -2241,47 +2243,33 @@ private:
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { ClearNames(child); });
 	}
 
-	//! Whether two expressions of different branches are the same expression, which their serialized forms tell, as
-	//! for the operators of the branches (PlanSignature). That covers constants as they are stored, the types of casts
-	//! with their modifiers and collations, the bind data of functions and the bodies of lambdas, where
+	//! The serialized form of an expression, which tells whether two expressions of different branches are the same
+	//! expression, as for the operators of the branches (PlanSignature). That covers constants as they are stored, the
+	//! types of casts with their modifiers and collations, the bind data of functions and the bodies of lambdas, where
 	//! Expression::Equals compares constants by SQL equality and a walk over the children does not reach all of them.
 	//! Aliases and positions in the query text are left out as far as the walk reaches, so two lambdas that are
-	//! written twice count as different. An expression that cannot be serialized is identical to none
-	static bool IdenticalExpressions(const Expression &left, const Expression &right) {
+	//! written twice count as different. Empty for an expression that cannot be serialized, which is the same as none
+	static string SerializedExpression(const Expression &expr) {
 		try {
-			auto left_copy = left.Copy();
-			auto right_copy = right.Copy();
-			ClearNames(*left_copy);
-			ClearNames(*right_copy);
-			MemoryStream left_stream;
-			MemoryStream right_stream;
-			BinarySerializer::Serialize(*left_copy, left_stream);
-			BinarySerializer::Serialize(*right_copy, right_stream);
-			return left_stream.GetPosition() == right_stream.GetPosition() &&
-			       memcmp(left_stream.GetData(), right_stream.GetData(), left_stream.GetPosition()) == 0;
+			auto copy = expr.Copy();
+			ClearNames(*copy);
+			MemoryStream stream;
+			BinarySerializer::Serialize(*copy, stream);
+			return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 		} catch (std::exception &) {
-			return false;
+			return string();
 		}
 	}
 
-	//! Whether two scans of the same columns have the same table filters
-	static bool IdenticalTableFilters(LogicalGet &left, LogicalGet &right) {
-		if (left.table_filters.ColumnFilterCount() != right.table_filters.ColumnFilterCount()) {
-			return false;
+	//! Binds the column references of an expression to one table index, so that the serialized forms of the filters
+	//! of different scans can be compared
+	static void CanonicalBindings(unique_ptr<Expression> &expr) {
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column = expr->Cast<BoundColumnRefExpression>();
+			expr = column.WithBinding(ColumnBinding(TableIndex(0), column.Binding().column_index));
+			return;
 		}
-		auto right_entry = right.table_filters.ColumnFilters().begin();
-		for (auto &entry : left.table_filters.ColumnFilters()) {
-			if (entry.GetIndex() != (*right_entry).GetIndex()) {
-				return false;
-			}
-			auto &left_filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
-			auto &right_filter = ExpressionFilter::GetExpressionFilter((*right_entry).Filter(), "UnionAggregateMerge");
-			if (!IdenticalExpressions(*left_filter.expr, *right_filter.expr)) {
-				return false;
-			}
-			++right_entry;
-		}
-		return true;
+		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) { CanonicalBindings(child); });
 	}
 
 	//! Whether the values of a type that are equal are the same value, so that grouping by a column of the type
@@ -2290,16 +2278,14 @@ private:
 		return !type.IsNested() && type.EqualValuesAreIdentical();
 	}
 
-	//! The table filters of a scan, over the columns of the scan `target` of the same table with the same column ids
-	static bool GetScanFilters(LogicalGet &get, LogicalGet &target, ScanFilters &result) {
+	//! The table filters of a scan as conjuncts over its columns
+	static void GetScanFilters(LogicalGet &get, ScanFilters &result) {
 		vector<unique_ptr<Expression>> conjuncts;
 		for (auto &entry : get.table_filters.ColumnFilters()) {
 			const auto index = entry.GetIndex();
-			if (index.GetIndex() >= target.GetColumnIds().size()) {
-				return false;
-			}
-			BoundColumnRefExpression column(target.GetColumnType(target.GetColumnIds()[index.GetIndex()]),
-			                                ColumnBinding(target.table_index, index));
+			D_ASSERT(index.GetIndex() < get.GetColumnIds().size());
+			BoundColumnRefExpression column(get.GetColumnType(get.GetColumnIds()[index.GetIndex()]),
+			                                ColumnBinding(get.table_index, index));
 			conjuncts.push_back(entry.Filter().ToExpression(column));
 		}
 		LogicalFilter::SplitPredicates(conjuncts);
@@ -2317,8 +2303,8 @@ private:
 					auto &column = left.get().Cast<BoundColumnRefExpression>();
 					auto &constant = right.get().Cast<BoundConstantExpression>().GetValue();
 					const auto column_index = column.Binding().column_index.GetIndex();
-					if (column.Depth() == 0 && column.Binding().table_index == target.table_index &&
-					    !constant.IsNull() && constant.type() == column.GetReturnType() && IsKeyType(constant.type()) &&
+					if (column.Depth() == 0 && column.Binding().table_index == get.table_index && !constant.IsNull() &&
+					    constant.type() == column.GetReturnType() && IsKeyType(constant.type()) &&
 					    IsKeyType(column.GetReturnType()) &&
 					    result.equalities.find(column_index) == result.equalities.end()) {
 						result.equalities.emplace(column_index, constant);
@@ -2328,30 +2314,69 @@ private:
 			}
 			result.others.push_back(std::move(conjunct));
 		}
+	}
+
+	//! The columns and filters of the scans of a branch with the constants of the equalities left out, as a string,
+	//! and the filters themselves in the branch. The branches of a signature that share the shape read the same
+	//! columns (the signature covers all columns of a table), compare the same ones with constants and have the same
+	//! other filters, so that only the constants can set their scans apart. Empty where a filter cannot be serialized
+	static string FilterShape(Branch &branch) {
+		string shape;
+		auto append = [&](const string &part) {
+			shape += to_string(part.size()) + ":" + part;
+		};
+		for (auto &scan : branch.scans) {
+			auto &get = scan.get()->Cast<LogicalGet>();
+			for (auto &column : get.GetColumnIds()) {
+				shape += to_string(column.GetPrimaryIndex()) + ",";
+			}
+			ScanFilters filters;
+			GetScanFilters(get, filters);
+			for (auto &entry : filters.equalities) {
+				shape += "=" + to_string(entry.first);
+				append(SerializedValue(Value(entry.second.type())));
+			}
+			for (auto &other : filters.others) {
+				auto canonical = other->Copy();
+				CanonicalBindings(canonical);
+				auto serialized = SerializedExpression(*canonical);
+				if (serialized.empty()) {
+					return string();
+				}
+				shape += "~";
+				append(serialized);
+			}
+			shape += ";";
+			branch.filters.push_back(std::move(filters));
+		}
+		return shape;
+	}
+
+	//! Whether the scans of two branches of one shape compare their columns with the same constants
+	static bool IdenticalEqualities(const map<idx_t, Value> &left, const map<idx_t, Value> &right) {
+		D_ASSERT(left.size() == right.size());
+		for (auto &entry : left) {
+			if (!IdenticalValues(right.at(entry.first), entry.second)) {
+				return false;
+			}
+		}
 		return true;
 	}
 
-	//! Chooses the branches of one signature that can be computed by the aggregate of the first of them. `merged`
-	//! holds them, `varying_scan` the scan whose filters differ and `key_columns` its compared columns
-	bool FindMergeableBranches(vector<Branch> &branches, vector<reference<Branch>> &merged, idx_t &varying_scan,
-	                           vector<idx_t> &key_columns, ScanFilters &primary_filters) {
-		auto &primary = branches[0];
-		// the scan whose table filters differ from those of the first branch, the same one in every branch
+	//! Chooses the branches of one filter shape that can be computed by the aggregate of the first of them. `merged`
+	//! holds them, `varying_scan` the scan whose constants differ and `key_columns` the columns that differ
+	bool FindMergeableBranches(const vector<reference<Branch>> &branches, vector<reference<Branch>> &merged,
+	                           idx_t &varying_scan, vector<idx_t> &key_columns) {
+		auto &primary = branches[0].get();
+		// the scan whose constants differ from those of the first branch, the same one in every branch
 		optional_idx varying;
 		vector<reference<Branch>> candidates;
 		for (idx_t b = 1; b < branches.size(); b++) {
-			auto &branch = branches[b];
-			if (branch.scans.size() != primary.scans.size()) {
-				continue;
-			}
+			auto &branch = branches[b].get();
 			optional_idx branch_varying;
 			bool valid = true;
-			for (idx_t i = 0; i < primary.scans.size() && valid; i++) {
-				auto &left = primary.scans[i].get()->Cast<LogicalGet>();
-				auto &right = branch.scans[i].get()->Cast<LogicalGet>();
-				if (left.GetColumnIds() != right.GetColumnIds()) {
-					valid = false;
-				} else if (!IdenticalTableFilters(left, right)) {
+			for (idx_t i = 0; i < primary.filters.size() && valid; i++) {
+				if (!IdenticalEqualities(primary.filters[i].equalities, branch.filters[i].equalities)) {
 					valid = !branch_varying.IsValid();
 					branch_varying = i;
 				}
@@ -2370,53 +2395,22 @@ private:
 			return false;
 		}
 		varying_scan = varying.GetIndex();
-		auto &primary_get = primary.scans[varying_scan].get()->Cast<LogicalGet>();
-		if (!GetScanFilters(primary_get, primary_get, primary_filters) || primary_filters.equalities.empty()) {
-			return false;
-		}
-		// the filters of the other branches, the same comparisons with other constants
-		vector<map<idx_t, Value>> candidate_equalities;
-		vector<reference<Branch>> comparable;
-		for (auto &candidate : candidates) {
-			ScanFilters filters;
-			auto &get = candidate.get().scans[varying_scan].get()->Cast<LogicalGet>();
-			if (!GetScanFilters(get, primary_get, filters) ||
-			    filters.equalities.size() != primary_filters.equalities.size() ||
-			    filters.others.size() != primary_filters.others.size()) {
-				continue;
-			}
-			bool same = true;
-			for (auto &entry : primary_filters.equalities) {
-				auto other = filters.equalities.find(entry.first);
-				same = same && other != filters.equalities.end() && other->second.type() == entry.second.type();
-			}
-			for (idx_t i = 0; i < filters.others.size() && same; i++) {
-				same = IdenticalExpressions(*filters.others[i], *primary_filters.others[i]);
-			}
-			if (!same) {
-				continue;
-			}
-			comparable.push_back(candidate);
-			candidate_equalities.push_back(std::move(filters.equalities));
-		}
 		// the columns whose constants differ
-		for (auto &entry : primary_filters.equalities) {
-			for (auto &equalities : candidate_equalities) {
-				if (!IdenticalValues(equalities.at(entry.first), entry.second)) {
+		for (auto &entry : primary.filters[varying_scan].equalities) {
+			for (auto &candidate : candidates) {
+				if (!IdenticalValues(candidate.get().filters[varying_scan].equalities.at(entry.first), entry.second)) {
 					key_columns.push_back(entry.first);
 					break;
 				}
 			}
 		}
-		if (key_columns.empty()) {
-			return false;
-		}
+		D_ASSERT(!key_columns.empty());
 		// the branches with constants that no earlier branch has
 		unordered_set<string> seen;
-		auto add_branch = [&](Branch &branch, const map<idx_t, Value> &equalities) {
+		auto add_branch = [&](Branch &branch) {
 			string key;
 			for (auto column : key_columns) {
-				branch.keys.push_back(equalities.at(column));
+				branch.keys.push_back(branch.filters[varying_scan].equalities.at(column));
 				auto serialized = SerializedValue(branch.keys.back());
 				key += to_string(serialized.size()) + ":" + serialized;
 			}
@@ -2424,9 +2418,9 @@ private:
 				merged.push_back(branch);
 			}
 		};
-		add_branch(primary, primary_filters.equalities);
-		for (idx_t i = 0; i < comparable.size(); i++) {
-			add_branch(comparable[i], candidate_equalities[i]);
+		add_branch(primary);
+		for (auto &candidate : candidates) {
+			add_branch(candidate.get());
 		}
 		return merged.size() >= 2;
 	}
@@ -2756,7 +2750,7 @@ private:
 
 	//! Makes the aggregate of the first branch compute all of the branches
 	void Merge(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns,
-	           ScanFilters &primary_filters, bool order_discarded) {
+	           bool order_discarded) {
 		auto &binder = optimizer.binder;
 		auto &primary = merged[0].get();
 		auto &projection = *primary.projection;
@@ -2802,7 +2796,7 @@ private:
 			}
 			key_bindings.emplace_back(aggregate.group_index, group_index);
 		}
-		RestrictScan(primary.scans[varying_scan].get(), merged, key_columns, primary_filters);
+		RestrictScan(primary.scans[varying_scan].get(), merged, key_columns, primary.filters[varying_scan]);
 
 		// the constants of the select list that differ
 		auto constants = DifferingConstants(merged);
@@ -2930,22 +2924,40 @@ private:
 				// the sort that restores the order of the branches cannot keep the place of other children
 				continue;
 			}
-			vector<reference<Branch>> merged;
-			idx_t varying_scan;
-			vector<idx_t> key_columns;
-			ScanFilters primary_filters;
-			if (!FindMergeableBranches(branches, merged, varying_scan, key_columns, primary_filters)) {
-				continue;
+			// the branches by the shape of their filters, in the order of the first branch of each
+			unordered_map<string, idx_t> shape_groups;
+			vector<vector<reference<Branch>>> shapes;
+			for (auto &branch : branches) {
+				auto shape = FilterShape(branch);
+				if (shape.empty()) {
+					continue;
+				}
+				auto entry = shape_groups.emplace(std::move(shape), shapes.size());
+				if (entry.second) {
+					shapes.emplace_back();
+				}
+				shapes[entry.first->second].push_back(branch);
 			}
-			if (ungrouped && !order_discarded && merged.size() != op->children.size()) {
-				continue;
-			}
-			if (!IsProfitable(merged, varying_scan, key_columns)) {
-				continue;
-			}
-			Merge(merged, varying_scan, key_columns, primary_filters, order_discarded);
-			for (idx_t b = 1; b < merged.size(); b++) {
-				removed.insert(merged[b].get().child_index);
+			for (auto &shape : shapes) {
+				if (shape.size() < 2) {
+					continue;
+				}
+				vector<reference<Branch>> merged;
+				idx_t varying_scan;
+				vector<idx_t> key_columns;
+				if (!FindMergeableBranches(shape, merged, varying_scan, key_columns)) {
+					continue;
+				}
+				if (ungrouped && !order_discarded && merged.size() != op->children.size()) {
+					continue;
+				}
+				if (!IsProfitable(merged, varying_scan, key_columns)) {
+					continue;
+				}
+				Merge(merged, varying_scan, key_columns, order_discarded);
+				for (idx_t b = 1; b < merged.size(); b++) {
+					removed.insert(merged[b].get().child_index);
+				}
 			}
 		}
 		if (removed.empty()) {
