@@ -1861,6 +1861,65 @@ TEST_CASE("V2 virtual file system: an overlay delegates to the file system under
 	REQUIRE(mem.opens == mem.file_data_destroyed);
 }
 
+TEST_CASE("V2 virtual file system: an overlay forwards a local listing with its version tags", "[capi_v2][vfs]") {
+	Overlay overlay;
+	EnvFixture fx;
+	RegisterOverlay(fx.conn, overlay);
+	auto fs = VfsEngineFs(fx.conn);
+	auto root = duckdb::TestCreatePath("v2_vfs_local_listing");
+	auto root_str = std::string_view(root);
+	REQUIRE(duckdb_v2_file_system_create_directory(fs, root_str.data(), root_str.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	auto file_path = root + "/a.csv";
+	{
+		auto handle = VfsOpen(fs, file_path, {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+		idx_t written = 0;
+		REQUIRE(duckdb_v2_file_write(handle, CSV_A, std::strlen(CSV_A), &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_file_destroy(&handle);
+	}
+
+	// The local file system tags each entry with bytes that need not be text; they pass through the overlay as is.
+	duckdb_v2_file_listing_handle direct = nullptr;
+	REQUIRE(duckdb_v2_file_system_list(fs, root_str.data(), root_str.size(), &direct, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto local = ViewOf(direct);
+	duckdb_v2_file_metadata_view_handle direct_entry = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(local, 0, &direct_entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *direct_tag = nullptr;
+	idx_t direct_tag_length = 0;
+	bool direct_known = false;
+	REQUIRE(duckdb_v2_file_metadata_view_get_version_tag(direct_entry, &direct_tag, &direct_tag_length, &direct_known,
+	                                                     nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(direct_known);
+
+	auto overlaid = std::string(OVERLAY_SCHEME) + root;
+	auto overlaid_str = std::string_view(overlaid);
+	duckdb_v2_file_listing_handle listing = nullptr;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_file_system_list(fs, overlaid_str.data(), overlaid_str.size(), &listing, &err);
+	if (rc != DUCKDB_V2_ERROR_NONE) {
+		fprintf(stderr, "list failed: %s\n", ErrorTextOf(&err).c_str());
+	}
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	idx_t count = 0;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(ViewOf(listing), &count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(count == 1);
+	duckdb_v2_file_metadata_view_handle entry = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(ViewOf(listing), 0, &entry, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	const char *tag = nullptr;
+	idx_t tag_length = 0;
+	bool known = false;
+	REQUIRE(duckdb_v2_file_metadata_view_get_version_tag(entry, &tag, &tag_length, &known, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(known == direct_known);
+	REQUIRE(std::string(tag, tag_length) == std::string(direct_tag, direct_tag_length));
+	duckdb_v2_file_listing_destroy(&listing);
+	duckdb_v2_file_listing_destroy(&direct);
+	REQUIRE(overlay.lists > 0);
+
+	duckdb_v2_file_system_remove_directory(fs, root_str.data(), root_str.size(), nullptr);
+}
+
 // ---------------------------------------------------------------------------
 // Consumer-side path operations against the local file system
 // ---------------------------------------------------------------------------

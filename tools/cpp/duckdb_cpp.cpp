@@ -7766,7 +7766,12 @@ auto FileMetadata::SetValues(const Value &file) -> FileMetadata & {
 		} else if (lower == "last_modified") {
 			SetLastModified(option.Get<timestamp_t>());
 		} else if (lower == "etag") {
-			SetVersionTag(option.Get<varchar_t>().view());
+			// local files carry their version tag as bytes
+			if (option.GetLogicalType().GetTypeId() == LogicalTypeId::BLOB) {
+				SetVersionTag(option.Get<blob_t>().view());
+			} else {
+				SetVersionTag(option.Get<varchar_t>().view());
+			}
 		} else if (lower == "type") {
 			SetType(option.Get<varchar_t>().view() == "directory" ? FileType::DIRECTORY : FileType::REGULAR);
 		} else {

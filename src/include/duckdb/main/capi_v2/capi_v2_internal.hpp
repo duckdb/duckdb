@@ -848,7 +848,8 @@ public:
 			info.options["last_modified"] = Value::TIMESTAMP(data.last_modification_time);
 		}
 		if (HasVersionTag()) {
-			info.options["etag"] = Value(data.version_tag);
+			// A version tag is opaque bytes, as the local file system reports it.
+			info.options["etag"] = Value::BLOB_RAW(data.version_tag);
 		}
 		for (auto &entry : data.extended_file_info) {
 			info.options[entry.first] = entry.second;
