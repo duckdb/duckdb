@@ -57,7 +57,8 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 		auto cardinality_estimator =
 		    CardinalityEstimator(query_graph_manager.set_manager, query_graph_manager.GetPredicateModel());
 		if (reorderable) {
-			auto cost_model = CostModel(cardinality_estimator);
+			// Keep cost-model state off the recursive optimization stack.
+			auto cost_model = make_uniq<CostModel>(cardinality_estimator);
 			bool inner_region = true;
 			bool filtering_region = true;
 			for (auto &join : query_graph_manager.GetJoinOperators()) {
@@ -68,15 +69,15 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 				                    join->type == JoinOrderOperatorType::SEMI;
 			}
 			if (filtering_region) {
-				cost_model.InitializeScanCosts(context, relation_manager);
+				cost_model->InitializeScanCosts(context, relation_manager);
 			}
 			if (inner_region) {
-				cost_model.InitializeRecursiveMemory(context, relation_manager);
+				cost_model->InitializeRecursiveMemory(context, relation_manager);
 			}
 
 			// Initialize a plan enumerator.
 			auto plan_enumerator =
-			    PlanEnumerator(query_graph_manager, cost_model, query_graph_manager.GetQueryGraphEdges());
+			    PlanEnumerator(query_graph_manager, *cost_model, query_graph_manager.GetQueryGraphEdges());
 
 			// Initialize the leaf/single node plans
 			plan_enumerator.InitLeafPlans();
