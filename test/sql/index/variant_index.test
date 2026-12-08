@@ -124,11 +124,21 @@ INSERT INTO c VALUES (1, 'x'::VARIANT);
 ----
 <REGEX>:Constraint Error:.*Duplicate key.*
 
-# index join
+# joins on VARIANT keys are correct, but do not scan the VARIANT index
 query I
 SELECT count(*) FROM t JOIN pk ON (t.v = pk.v)
 ----
 3
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t JOIN pk ON (t.v = pk.v)
+----
+analyzed_plan	<!REGEX>:.*Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE v = 4999::VARIANT
+----
+analyzed_plan	<!REGEX>:.*Index Scan.*
 
 # index_key generates the variant_comparator keys of the index
 statement ok
