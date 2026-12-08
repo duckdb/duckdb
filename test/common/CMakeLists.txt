@@ -21,6 +21,7 @@ add_library_unity(
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
+  test_deflate.cpp
   test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp
@@ -29,6 +30,7 @@ add_library_unity(
   test_expression_executor.cpp
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
+  test_http_patch_request.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
   test_httplib_download.cpp

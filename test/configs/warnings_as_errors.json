@@ -53,6 +53,7 @@
         "test/sql/function/string/regex_operators.test",
         "test/sql/function/string/regex_operators_v1_5_view.test",
         "test/sql/join/delim_join_reuse.test",
+        "test/sql/join/hash_join/hash_join_dict_surviving_right_delim_join.test",
         "test/sql/join/non_inner_decorrelation_regressions.test",
         "test/sql/optimizer/divide_zonemap_pruning.test",
         "test/sql/optimizer/expression/test_nop_arithmetic.test",
