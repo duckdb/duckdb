@@ -76,3 +76,4 @@ benchmark/micro/pushdown/multi_key_join_filter_wide.benchmark
 benchmark/micro/optimizer/or_of_ranges_predicate_factoring.benchmark
 benchmark/micro/optimizer/physical_plan_many_ctes.benchmark
 benchmark/micro/arithmetic/float_division_statistics.benchmark
+benchmark/micro/map/set_variable_map_constant.benchmark

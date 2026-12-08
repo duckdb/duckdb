@@ -40,6 +40,7 @@ add_library_unity(
   test_list_stats.cpp
   test_literal.cpp
   test_lru_cache.cpp
+  test_map_value_entries.cpp
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
