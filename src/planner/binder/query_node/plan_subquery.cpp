@@ -709,6 +709,17 @@ static bool JoinSideContributesOutput(JoinType join_type, idx_t side) {
 	return join_type != JoinType::SEMI && join_type != JoinType::ANTI && join_type != JoinType::MARK;
 }
 
+static void CollectDummyScanBindings(LogicalOperator &op, column_binding_set_t &bindings) {
+	if (op.type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
+		for (auto &binding : op.GetColumnBindings()) {
+			bindings.insert(binding);
+		}
+	}
+	for (auto &child : op.children) {
+		CollectDummyScanBindings(*child, bindings);
+	}
+}
+
 BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOperands(unique_ptr<LogicalOperator> &op) {
 	BindingReplacementGraph result;
 	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
@@ -743,8 +754,15 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 		auto projection_index = binder.GenerateTableIndex();
 		vector<unique_ptr<Expression>> expressions;
 		expressions.reserve(child_bindings.size() + operands.size());
+		// flattening replaces a dummy scan by the delim scan, so its column is forwarded as the NULL it emits
+		column_binding_set_t dummy_bindings;
+		CollectDummyScanBindings(*child, dummy_bindings);
 		for (idx_t i = 0; i < child_bindings.size(); i++) {
-			expressions.push_back(make_uniq<BoundColumnRefExpression>(child_types[i], child_bindings[i]));
+			if (dummy_bindings.find(child_bindings[i]) != dummy_bindings.end()) {
+				expressions.push_back(make_uniq<BoundConstantExpression>(Value(child_types[i])));
+			} else {
+				expressions.push_back(make_uniq<BoundColumnRefExpression>(child_types[i], child_bindings[i]));
+			}
 		}
 		for (auto &operand_ptr : operands) {
 			// hoist each outer reference into the projection and keep the operand in place
