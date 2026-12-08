@@ -1,0 +1,92 @@
+# name: test/sql/constraints/check/check_table_catalog.test
+# description: CHECK constraints of a table in another database are bound in the database of the table
+# group: [check]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE MACRO is_valid(x) AS x >= 0;
+
+statement ok
+CREATE TABLE tbl (i INTEGER CHECK (is_valid(i)), j INTEGER);
+
+statement ok
+USE memory;
+
+# the default database has no macro is_valid: the macro of the database of the table is used
+statement ok
+INSERT INTO db1.tbl VALUES (1, 1);
+
+statement ok
+UPDATE db1.tbl SET j = 2;
+
+statement ok
+UPDATE db1.tbl SET i = 2;
+
+statement ok
+MERGE INTO db1.tbl USING (SELECT 3 AS i) src ON (tbl.i = src.i) WHEN NOT MATCHED THEN INSERT VALUES (src.i, 3);
+
+statement ok
+DELETE FROM db1.tbl WHERE i = 3;
+
+query I
+SELECT COUNT(*) FROM duckdb_constraints() WHERE database_name = 'db1' AND constraint_type = 'CHECK';
+----
+1
+
+statement error
+INSERT INTO db1.tbl VALUES (-1, 1);
+----
+CHECK constraint failed
+
+# a macro with the same name in the default database does not replace the macro of the table
+statement ok
+CREATE MACRO is_valid(x) AS true;
+
+statement error
+INSERT INTO db1.tbl VALUES (-1, 1);
+----
+CHECK constraint failed
+
+statement error
+UPDATE db1.tbl SET i = -1;
+----
+CHECK constraint failed
+
+statement error
+MERGE INTO db1.tbl USING (SELECT -1 AS i) src ON (tbl.i = src.i) WHEN NOT MATCHED THEN INSERT VALUES (src.i, 3);
+----
+CHECK constraint failed
+
+query II
+SELECT * FROM db1.tbl;
+----
+2	2
+
+# the same holds when the table is created from another database
+statement ok
+CREATE TABLE db1.tbl2 (i INTEGER CHECK (is_valid(i)));
+
+statement error
+INSERT INTO db1.tbl2 VALUES (-1);
+----
+CHECK constraint failed
+
+# a function that only exists in the default database is still found
+statement ok
+CREATE MACRO is_small(x) AS x < 100;
+
+statement ok
+CREATE TABLE db1.tbl3 (i INTEGER CHECK (is_small(i)));
+
+statement ok
+INSERT INTO db1.tbl3 VALUES (1);
+
+statement error
+INSERT INTO db1.tbl3 VALUES (100);
+----
+CHECK constraint failed
