@@ -1,0 +1,520 @@
+# name: test/sql/aggregate/grouping_sets/grouping_sets_repeated_term.test
+# description: A GROUP BY term that refers to an earlier term again by position, alias or expression is the same group
+# group: [grouping_sets]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (7), (9), (8), (11), (6);
+
+# forms that were already correct: one spelling twice (the parser keeps one term), the aggregate over a subquery
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (1)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (x)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT x, count(*) AS c FROM (SELECT a % 2 AS x FROM t) GROUP BY GROUPING SETS ((x), (x)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY CUBE (x, x) ORDER BY ALL
+----
+0	2
+0	2
+0	2
+1	3
+1	3
+1	3
+NULL	5
+
+query II
+SELECT x, count(*) AS c FROM (SELECT a % 2 AS x FROM t) GROUP BY GROUPING SETS ((x), (x), ()) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+NULL	5
+
+# the select list entry by its ordinal and by its alias
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (1)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x), ()) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+NULL	5
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY CUBE (1, x) ORDER BY ALL
+----
+0	2
+0	2
+0	2
+1	3
+1	3
+1	3
+NULL	5
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY CUBE (x, 1) ORDER BY ALL
+----
+0	2
+0	2
+0	2
+1	3
+1	3
+1	3
+NULL	5
+
+# the select list entry and its expression text
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (a % 2)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((a % 2), (1)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (a % 2)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((a % 2), (x)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY CUBE (a % 2, x, 1) ORDER BY ALL
+----
+0	2
+0	2
+0	2
+0	2
+0	2
+0	2
+0	2
+1	3
+1	3
+1	3
+1	3
+1	3
+1	3
+1	3
+NULL	5
+
+query II
+SELECT a % 2, count(*) AS c FROM t GROUP BY GROUPING SETS ((a % 2), (1)) ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+query II
+SELECT a, count(*) AS c FROM t WHERE a < 9 GROUP BY GROUPING SETS ((1), (a)) ORDER BY ALL
+----
+6	1
+6	1
+7	1
+7	1
+8	1
+8	1
+
+query II
+SELECT a, count(*) AS c FROM t WHERE a < 9 GROUP BY GROUPING SETS ((a), (t.a)) ORDER BY ALL
+----
+6	1
+6	1
+7	1
+7	1
+8	1
+8	1
+
+# readers
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x)) ORDER BY ALL
+----
+0	100	2
+0	100	2
+1	101	3
+1	101	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x)) HAVING x = 1 ORDER BY ALL
+----
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (a % 2)) HAVING a % 2 = 1 ORDER BY ALL
+----
+1	3
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x)) HAVING x IS NULL ORDER BY ALL
+----
+
+query III
+SELECT a % 2 AS x, sum(count(*)) OVER (PARTITION BY x) AS w, count(*) AS c FROM t GROUP BY CUBE (1, x) ORDER BY ALL
+----
+0	6	2
+0	6	2
+0	6	2
+1	9	3
+1	9	3
+1	9	3
+NULL	5	5
+
+query II
+SELECT a % 2 AS x, list(a ORDER BY a) AS l FROM t GROUP BY GROUPING SETS ((1), (x)) ORDER BY ALL
+----
+0	[6, 8]
+0	[6, 8]
+1	[7, 9, 11]
+1	[7, 9, 11]
+
+# GROUPING: the repeated term has no bit of its own, as in the forms with one spelling
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY CUBE (x, x) ORDER BY ALL
+----
+0	0	0	2
+0	0	0	2
+0	0	0	2
+1	0	0	3
+1	0	0	3
+1	0	0	3
+NULL	1	1	5
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY CUBE (1, x) ORDER BY ALL
+----
+0	0	0	2
+0	0	0	2
+0	0	0	2
+1	0	0	3
+1	0	0	3
+1	0	0	3
+NULL	1	1	5
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY ROLLUP (x, x) ORDER BY ALL
+----
+0	0	0	2
+0	0	0	2
+1	0	0	3
+1	0	0	3
+NULL	1	1	5
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY ROLLUP (1, x) ORDER BY ALL
+----
+0	0	0	2
+0	0	0	2
+1	0	0	3
+1	0	0	3
+NULL	1	1	5
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY ROLLUP (x, a % 2) ORDER BY ALL
+----
+0	0	0	2
+0	0	0	2
+1	0	0	3
+1	0	0	3
+NULL	1	1	5
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY 1, x ORDER BY ALL
+----
+0	0	0	2
+1	0	0	3
+
+query IIII
+SELECT a % 2 AS x, GROUPING_ID() AS g, GROUPING(a % 2) AS gx, count(*) AS c FROM t GROUP BY x, 1, a % 2 ORDER BY ALL
+----
+0	0	0	2
+1	0	0	3
+
+query III
+SELECT a % 2 AS x, GROUPING(x) AS gx, count(*) AS c FROM t GROUP BY CUBE (1, x) ORDER BY ALL
+----
+0	0	2
+0	0	2
+0	0	2
+1	0	3
+1	0	3
+1	0	3
+NULL	1	5
+
+# a second select list entry between the spellings
+query III
+SELECT a % 2 AS x, a % 3 AS z, count(*) AS c FROM t GROUP BY GROUPING SETS ((1, z), (x)) ORDER BY ALL
+----
+0	0	1
+0	2	1
+0	NULL	2
+1	0	1
+1	1	1
+1	2	1
+1	NULL	3
+
+query III
+SELECT a % 2 AS x, a % 3 AS z, count(*) AS c FROM t GROUP BY GROUPING SETS ((x, z), (x)) ORDER BY ALL
+----
+0	0	1
+0	2	1
+0	NULL	2
+1	0	1
+1	1	1
+1	2	1
+1	NULL	3
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, GROUPING_ID() AS g, count(*) AS c FROM t GROUP BY ROLLUP (1, 2, x) ORDER BY ALL
+----
+0	0	0	1
+0	0	0	1
+0	2	0	1
+0	2	0	1
+0	NULL	1	2
+1	0	0	1
+1	0	0	1
+1	1	0	1
+1	1	0	1
+1	2	0	1
+1	2	0	1
+1	NULL	1	3
+NULL	NULL	3	5
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, GROUPING_ID() AS g, count(*) AS c FROM t GROUP BY ROLLUP (x, z, x) ORDER BY ALL
+----
+0	0	0	1
+0	0	0	1
+0	2	0	1
+0	2	0	1
+0	NULL	1	2
+1	0	0	1
+1	0	0	1
+1	1	0	1
+1	1	0	1
+1	2	0	1
+1	2	0	1
+1	NULL	1	3
+NULL	NULL	3	5
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, x * 10 + z AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((z), (1), (x, a % 3)) ORDER BY ALL
+----
+0	0	0	1
+0	2	2	1
+0	NULL	NULL	2
+1	0	10	1
+1	1	11	1
+1	2	12	1
+1	NULL	NULL	3
+NULL	0	NULL	2
+NULL	1	NULL	1
+NULL	2	NULL	2
+
+query III
+SELECT a % 2 AS x, 42 AS k, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (k), (x), (2)) ORDER BY ALL
+----
+0	NULL	2
+0	NULL	2
+1	NULL	3
+1	NULL	3
+NULL	42	5
+NULL	42	5
+
+# two select list entries that compute the same are two columns and stay two groups, as over a subquery;
+# the expression text joins the entry bound last before it, so the order of the terms decides
+query III
+SELECT a % 2 AS x, a % 2 AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (2)) ORDER BY ALL
+----
+0	NULL	2
+1	NULL	3
+NULL	0	2
+NULL	1	3
+
+query III
+SELECT x, y, count(*) AS c FROM (SELECT a % 2 AS x, a % 2 AS y FROM t) GROUP BY GROUPING SETS ((x), (y)) ORDER BY ALL
+----
+0	NULL	2
+1	NULL	3
+NULL	0	2
+NULL	1	3
+
+query III
+SELECT a % 2 AS x, a % 2 AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (y), (1), (2)) ORDER BY ALL
+----
+0	NULL	2
+0	NULL	2
+1	NULL	3
+1	NULL	3
+NULL	0	2
+NULL	0	2
+NULL	1	3
+NULL	1	3
+
+query III
+SELECT a % 2 AS x, a % 2 AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (y), (a % 2)) ORDER BY ALL
+----
+0	NULL	2
+1	NULL	3
+NULL	0	2
+NULL	0	2
+NULL	1	3
+NULL	1	3
+
+query III
+SELECT a % 2 AS x, a % 2 AS y, count(*) AS c FROM t GROUP BY GROUPING SETS ((x), (a % 2), (y)) ORDER BY ALL
+----
+0	NULL	2
+0	NULL	2
+1	NULL	3
+1	NULL	3
+NULL	0	2
+NULL	1	3
+
+# a volatile term: the entry and its expression text are one group, exactly as the text written twice is
+query III
+SELECT (random() < 2) AS b, GROUPING_ID() AS g, count(*) AS c FROM t GROUP BY ROLLUP (random() < 2, random() < 2) ORDER BY ALL
+----
+true	0	5
+true	0	5
+NULL	1	5
+
+query III
+SELECT (random() < 2) AS b, GROUPING_ID() AS g, count(*) AS c FROM t GROUP BY ROLLUP (1, random() < 2) ORDER BY ALL
+----
+true	0	5
+true	0	5
+NULL	1	5
+
+query II
+SELECT (random() < 2) AS b, count(*) AS c FROM t GROUP BY GROUPING SETS ((random() < 2), (random() < 2)) ORDER BY ALL
+----
+true	5
+true	5
+
+query II
+SELECT (random() < 2) AS b, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (random() < 2)) ORDER BY ALL
+----
+true	5
+true	5
+
+# plain lists answer as before, with one key less
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x ORDER BY ALL
+----
+0	2
+1	3
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY x, 1, a % 2 ORDER BY ALL
+----
+0	100	2
+1	101	3
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x, 2
+----
+Binder Error: GROUP BY clause cannot contain aggregates!
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x, 3
+----
+Binder Error: GROUP BY term out of range - should be between 1 and 2
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x, 0
+----
+Binder Error: GROUP BY term out of range - should be between 1 and 2
+
+# through a view, a prepared statement and a subquery expression
+statement ok
+CREATE VIEW v AS SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), (x));
+
+query II
+SELECT * FROM v ORDER BY ALL
+----
+0	2
+0	2
+1	3
+1	3
+
+statement ok
+PREPARE p AS SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY CUBE (1, x) ORDER BY ALL;
+
+query II
+EXECUTE p
+----
+0	2
+0	2
+0	2
+1	3
+1	3
+1	3
+NULL	5
+
+query II
+SELECT (SELECT 1) AS x, count(*) AS c FROM t GROUP BY GROUPING SETS ((1), ((SELECT 1))) ORDER BY ALL
+----
+1	5
+1	5
