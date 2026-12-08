@@ -72,7 +72,10 @@ public:
 	//! Create a copy of this QueryNode
 	virtual unique_ptr<QueryNode> Copy() const = 0;
 
-	string ResultModifiersToString() const;
+	//! Appends the result modifiers to the printed node. Modifiers that do not fit one ORDER BY / LIMIT / OFFSET
+	//! level were written behind a parenthesized select: the levels in front of them are printed in parentheses
+	//! again, so that the printed statement parses back to this node.
+	string ResultModifiersToString(const string &node) const;
 
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<QueryNode> Deserialize(Deserializer &deserializer);
