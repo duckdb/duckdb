@@ -4,6 +4,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -1628,9 +1629,13 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 		return nullptr;
 	}
 	case LogicalTypeId::LIST:
-	case LogicalTypeId::ARRAY:
 		if (component == "element") {
 			return DescendColumnStatistics(ListStats::GetChildStats(stats), path, depth + 1);
+		}
+		return nullptr;
+	case LogicalTypeId::ARRAY:
+		if (component == "element") {
+			return DescendColumnStatistics(ArrayStats::GetChildStats(stats), path, depth + 1);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {
