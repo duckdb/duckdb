@@ -1,0 +1,275 @@
+# name: test/sql/cte/test_multiple_with_clauses.test
+# description: A WITH clause in front of a select in parentheses that has a WITH clause of its own is refused
+# group: [cte]
+
+# a select in parentheses returns its own node: an outer WITH clause used to replace the inner one
+
+statement ok
+CREATE TABLE b AS SELECT 10 AS y;
+
+statement ok
+CREATE VIEW vb AS SELECT 11 AS y;
+
+statement ok
+CREATE TABLE t2(x INTEGER);
+
+# the forms around the refused one answer as before: an outer clause over a select in parentheses without one,
+# the select in parentheses alone, the FROM-subquery form, the set operation, one clause
+query I
+WITH c AS (SELECT 1 AS x) (SELECT x FROM c);
+----
+1
+
+query I
+WITH c AS (SELECT 1 AS x) (((SELECT x FROM c)));
+----
+1
+
+query I
+(WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+2
+
+query I
+WITH c AS (SELECT 1 AS x) SELECT * FROM (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+2
+
+query I
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c) UNION ALL SELECT 7 WHERE false;
+----
+2
+
+query I
+WITH c AS (SELECT 1 AS x) (WITH d AS (SELECT 2 AS x) SELECT x FROM d) UNION ALL (WITH d AS (SELECT 3 AS x) SELECT x FROM d) ORDER BY 1;
+----
+2
+3
+
+query I
+WITH c AS (SELECT 1 AS x) ((WITH d AS (SELECT 2 AS x) SELECT x FROM d) UNION ALL (SELECT x + 4 FROM c)) ORDER BY 1 DESC;
+----
+5
+2
+
+query I
+WITH a AS (SELECT 1 AS x) SELECT * FROM (WITH b AS (SELECT x + 1 AS y FROM a) SELECT y FROM b);
+----
+2
+
+query I
+WITH a AS (SELECT 1 AS x), b AS (SELECT x + 1 AS y FROM a) SELECT y FROM b;
+----
+2
+
+query I
+(WITH b AS (SELECT 2 AS y) SELECT y FROM b);
+----
+2
+
+# a statement without a WITH clause around a select in parentheses that has one: one clause, kept
+query I
+(((WITH b AS (SELECT 2 AS y) SELECT y FROM b)));
+----
+2
+
+query I
+(WITH b AS (SELECT 2 AS y) SELECT y FROM b) ORDER BY 1;
+----
+2
+
+query I
+((WITH b AS (SELECT 2 AS y) SELECT y FROM b) ORDER BY 1) LIMIT 1;
+----
+2
+
+query I
+SELECT ((WITH b AS (SELECT 2 AS y) SELECT y FROM b));
+----
+2
+
+query I
+SELECT * FROM ((WITH b AS (SELECT 2 AS y) SELECT y FROM b));
+----
+2
+
+query I
+SELECT 1 WHERE 2 IN ((WITH b AS (SELECT 2 AS y) SELECT y FROM b));
+----
+1
+
+query I
+(WITH b AS (SELECT 2 AS y) SELECT y FROM b) UNION ALL ((WITH b AS (SELECT 3 AS y) SELECT y FROM b)) ORDER BY 1;
+----
+2
+3
+
+statement ok
+CREATE VIEW v3 AS ((WITH b AS (SELECT 2 AS y) SELECT y FROM b) ORDER BY 1);
+
+query I
+SELECT y FROM v3;
+----
+2
+
+statement ok
+PREPARE p3 AS ((WITH b AS (SELECT 2 AS y) SELECT y + $1 FROM b));
+
+query I
+EXECUTE p3(1);
+----
+3
+
+statement ok
+INSERT INTO t2 ((WITH b AS (SELECT 4 AS y) SELECT y FROM b));
+
+# the WITH clause of an INSERT is the INSERT's own; its query keeps its clause
+statement ok
+INSERT INTO t2 (WITH c AS (SELECT 5 AS x) SELECT x FROM c);
+
+statement ok
+WITH c AS (SELECT 1 AS x) INSERT INTO t2 (WITH c AS (SELECT 6 AS x) SELECT x FROM c);
+
+statement ok
+WITH c AS (SELECT 1 AS x) INSERT INTO t2 WITH c AS (SELECT 7 AS x) SELECT x FROM c;
+
+query I
+SELECT x FROM t2 ORDER BY x;
+----
+4
+5
+6
+7
+
+# the same name in both clauses
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+# the error points at the WITH clause in front of the parentheses
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+<REGEX>:Parser Error: multiple WITH clauses not allowed.*LINE 1: WITH c AS \(SELECT 1 AS x\) \(WITH c AS .*\n {8}\^{25}.*
+
+# the inner name is a table, a view
+statement error
+WITH a AS (SELECT 1 AS x) (WITH b AS (SELECT x + 1 AS y FROM a) SELECT y FROM b);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH a AS (SELECT 1 AS x) (WITH vb AS (SELECT x + 1 AS y FROM a) SELECT y FROM vb);
+----
+Parser Error: multiple WITH clauses not allowed
+
+# the inner name is nothing else
+statement error
+WITH c AS (SELECT 1 AS x) (WITH d AS (SELECT x + 1 AS x FROM c) SELECT x FROM d);
+----
+Parser Error: multiple WITH clauses not allowed
+
+# the inner clause is never read: the statement answered what it says, and is refused all the same
+statement error
+WITH c AS (SELECT 1 AS x) (WITH d AS (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) VALUES (9));
+----
+Parser Error: multiple WITH clauses not allowed
+
+# more parentheses, a third clause, no outermost clause
+statement error
+WITH c AS (SELECT 1 AS x) ((WITH c AS (SELECT 2 AS x) SELECT x FROM c));
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) (WITH c AS (SELECT 3 AS x) SELECT x FROM c));
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+(WITH c AS (SELECT 2 AS x) (WITH c AS (SELECT 3 AS x) SELECT x FROM c));
+----
+Parser Error: multiple WITH clauses not allowed
+
+# result modifiers behind the parentheses, inside them
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c) ORDER BY 1;
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c LIMIT 1) LIMIT 1;
+----
+Parser Error: multiple WITH clauses not allowed
+
+# a set operation inside the parentheses
+statement error
+WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c UNION ALL SELECT x + 10 FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+# RECURSIVE and MATERIALIZED, inside and outside
+statement error
+WITH c AS (SELECT 1 AS x) (WITH RECURSIVE c AS (SELECT 2 AS x UNION ALL SELECT x + 1 FROM c WHERE x < 4) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM c WHERE x < 3) (WITH c AS (SELECT 20 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+WITH c AS MATERIALIZED (SELECT 1 AS x) (WITH c AS MATERIALIZED (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+# as a subquery, as the query of a view, a table, an INSERT, a prepared statement
+statement error
+SELECT (WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c));
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+SELECT * FROM (WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c));
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+CREATE VIEW v1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+CREATE TABLE t1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+INSERT INTO t2 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+statement error
+PREPARE p1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x + $1 FROM c);
+----
+Parser Error: multiple WITH clauses not allowed
+
+query I
+SELECT x FROM t2 ORDER BY x;
+----
+4
+5
+6
+7
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name = 'v1';
+----
+0
