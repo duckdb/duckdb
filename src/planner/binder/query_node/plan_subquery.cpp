@@ -101,6 +101,14 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	auto &compare_type = expr.GetChildTargets()[0];
 	vector<unique_ptr<Expression>> min_max_children;
 	auto min_max_child = bound_colref->Copy();
+	if (child_type != compare_type && (child_type.id() == LogicalTypeId::ENUM ||
+	                                   (compare_type.IsNested() && compare_type.id() != LogicalTypeId::VARIANT))) {
+		// The extremum of the column is the extremum of its cast values only if the cast keeps the order of the
+		// column. A nested value is ordered field by field while its cast pairs struct fields by name and can make
+		// two values of a field equal, and an ENUM is ordered by position, not by the text it is cast to: these
+		// columns are cast row by row, below the aggregate
+		min_max_child = BoundCastExpression::AddCastToType(binder.context, std::move(min_max_child), compare_type);
+	}
 	// The comparison may carry a collation the subquery column does not, and the extremum has to be taken
 	// under that collation, so it is pushed here. BIT and VARIANT are the exception: min/max pushes its own
 	// collation for those, and doing it first makes that branch a no-op, after which the aggregate falls
