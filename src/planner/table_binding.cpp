@@ -17,23 +17,20 @@ namespace duckdb {
 
 Binding::Binding(BindingType binding_type, BindingAlias alias_p, vector<LogicalType> coltypes,
                  vector<Identifier> colnames, TableIndex index)
-    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)) {
-	names.reserve(colnames.size());
-	for (auto &colname : colnames) {
-		names.emplace_back(std::move(colname));
-	}
+    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)),
+      names(std::move(colnames)) {
 	Initialize();
 }
 
 void Binding::Initialize() {
 	D_ASSERT(types.size() == names.size());
+	name_map.reserve(names.size());
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto &name = names[i];
 		D_ASSERT(!name.empty());
-		if (name_map.find(name) != name_map.end()) {
+		if (!name_map.emplace(name, i).second) {
 			throw BinderException("table %s has duplicate column name %s", alias.GetAlias(), name);
 		}
-		name_map[name] = i;
 	}
 }
 
@@ -104,11 +101,7 @@ bool Binding::HasMatchingBinding(const Identifier &column_name) {
 
 void Binding::AddColumnAlias(const Identifier &column_alias, column_t column_index) {
 	D_ASSERT(column_index < names.size());
-	if (name_map.find(column_alias) != name_map.end()) {
-		// a column with this name already exists - the alias is not required
-		return;
-	}
-	name_map[column_alias] = column_index;
+	name_map.emplace(column_alias, column_index);
 }
 
 const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name) {
@@ -196,9 +189,7 @@ TableBinding::TableBinding(const Identifier &alias, vector<LogicalType> types_p,
 			// the row_number column cannot be queried by the user
 			continue;
 		}
-		if (name_map.find(name) == name_map.end()) {
-			name_map[name] = idx;
-		}
+		name_map.emplace(name, idx);
 	}
 }
 

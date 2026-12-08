@@ -885,7 +885,11 @@ void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
 	}
 }
 
-bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op) {
+bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op, GroupingTraversal grouping) {
+	if (grouping == GroupingTraversal::STOP && (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                            op->type == LogicalOperatorType::LOGICAL_DISTINCT)) {
+		return false;
+	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op->Cast<LogicalGet>();
@@ -899,7 +903,7 @@ bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> 
 	}
 	default:
 		for (const unique_ptr<LogicalOperator> &child : op->children) {
-			if (IsFiltering(child)) {
+			if (IsFiltering(child, grouping)) {
 				return true;
 			}
 		}
@@ -976,8 +980,7 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdownColumn &column,
                                         ExpressionType comparison) {
 	if (comparison != ExpressionType::COMPARE_EQUAL || column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
-	    !IsJoinFilterPushdownIntegralType(column.storage_type) || !column.input_expression ||
-	    column.value_preserving_input) {
+	    !IsJoinFilterPushdownIntegralType(column.storage_type) || !column.input_expression) {
 		return;
 	}
 	auto &cast_functions = CastFunctionSet::Get(context);
