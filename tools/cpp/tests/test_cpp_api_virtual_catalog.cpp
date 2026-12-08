@@ -172,7 +172,7 @@ public:
 	}
 
 	void ListTables(TableListInput &input) override {
-		// Tables and views are listed in separate calls: only the kind asked for is built into the listing.
+		// A listing of tables also lists the views; a listing of views needs no tables.
 		if (input.GetKind() == TableListInput::Kind::TABLE) {
 			observed.table_lists++;
 			for (auto &table : tables) {
@@ -180,9 +180,9 @@ public:
 			}
 		} else {
 			observed.view_lists++;
-			for (auto &view : views) {
-				input.Add(*view.second);
-			}
+		}
+		for (auto &view : views) {
+			input.Add(*view.second);
 		}
 	}
 
@@ -432,6 +432,47 @@ public:
 	BareSchema main;
 };
 
+// --- A database whose one table carries the constraint the ATTACH options give ---
+
+class ConstrainedSchema final : public VirtualSchemaEntry {
+public:
+	ConstrainedSchema(VirtualDatabase &database, Factory &factory, const std::string &constraint)
+	    : VirtualSchemaEntry(database, "main") {
+		VirtualTableInfo info("t");
+		info.AddColumn("value", factory.ParseType("BIGINT")).AddConstraint(constraint);
+		table = std::make_unique<VirtualTableEntry>(*this, info);
+	}
+
+	VirtualCatalogEntry *FindTable(TableFindInput &input) override {
+		return input.GetName() == "t" ? table.get() : nullptr;
+	}
+	void ListTables(TableListInput &input) override {
+		input.Add(*table);
+	}
+
+	std::unique_ptr<VirtualTableEntry> table;
+};
+
+class ConstrainedDatabase final : public VirtualDatabase {
+public:
+	explicit ConstrainedDatabase(VirtualCatalog::AttachInput &input)
+	    : VirtualDatabase(input),
+	      main(*this, input.GetContext().GetFactory(), input.GetOption("constraint")->ToText()) {
+	}
+
+	std::unique_ptr<VirtualCatalogTransaction> BeginTransaction(BeginTransactionInput &) override {
+		return std::make_unique<BareTransaction>();
+	}
+	VirtualSchemaEntry *FindSchema(SchemaFindInput &input) override {
+		return input.GetName() == "main" ? &main : nullptr;
+	}
+	void ListSchemas(SchemaListInput &input) override {
+		input.Add(main);
+	}
+
+	ConstrainedSchema main;
+};
+
 } // namespace
 
 TEST_CASE("Stable C++API: virtual catalog attaches and scans", "[cpp_api][cpp_api_vcatalog]") {
@@ -666,7 +707,7 @@ TEST_CASE("Stable C++API: virtual catalog lists tables and views by kind", "[cpp
 	RegisterMem(conn);
 	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
 
-	// Only the tables are built for duckdb_tables(), only the views for duckdb_views().
+	// duckdb_views() asks for the views only, which need no tables to be built.
 	auto tables = observed.table_lists;
 	auto views = observed.view_lists;
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem'") == 3);
@@ -674,6 +715,14 @@ TEST_CASE("Stable C++API: virtual catalog lists tables and views by kind", "[cpp
 	REQUIRE(observed.view_lists == views);
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem'") == 2);
 	REQUIRE(observed.view_lists == views + 1);
+	REQUIRE(observed.table_lists == tables + 1);
+
+	// A listing of tables includes the views: their columns are listed too.
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'mem' AND table_name = "
+	                          "'doubled'") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM information_schema.columns WHERE table_catalog = 'mem' AND "
+	                          "table_name = 'doubled'") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'mem'") == 6);
 }
 
 TEST_CASE("Stable C++API: virtual catalog tables carry defaults, constraints and comments",
@@ -694,4 +743,102 @@ TEST_CASE("Stable C++API: virtual catalog tables carry defaults, constraints and
 	            conn,
 	            "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem' AND comment = 'twice the numbers'") ==
 	        1);
+}
+
+TEST_CASE("Stable C++API: virtual catalog scans of different tables stay apart", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	// Two tables of one layout in one database, read by the same scan function without arguments.
+	conn.Execute("CREATE TABLE mem.main.empty_numbers (value BIGINT)").Drain();
+	const std::string sums = "(SELECT sum(value)::BIGINT FROM mem.main.numbers UNION ALL SELECT sum(value)::BIGINT "
+	                         "FROM mem.main.empty_numbers) sums(s)";
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM " + sums) == 2);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM " + sums + " WHERE s IS NULL") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT sum(s)::BIGINT FROM " + sums) == 33);
+
+	// The same table name in two databases of one type.
+	conn.Execute("ATTACH 'y' AS none (TYPE vmem, rows 0)").Drain();
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM (SELECT value FROM mem.main.numbers EXCEPT SELECT value FROM "
+	                          "none.main.numbers)") == 3);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM (SELECT value FROM none.main.numbers EXCEPT SELECT value FROM "
+	                          "mem.main.numbers)") == 0);
+}
+
+TEST_CASE("Stable C++API: virtual catalog primary keys are NOT NULL", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM pragma_table_info('mem.main.numbers') WHERE \"notnull\" AND pk") ==
+	        1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'mem' AND table_name = "
+	                          "'numbers' AND NOT is_nullable") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'mem' AND table_name = "
+	                          "'numbers' AND constraint_type = 'NOT NULL'") == 1);
+}
+
+TEST_CASE("Stable C++API: virtual catalog constraints name columns of their table", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	const char *invalid[] = {"UNIQUE (missing)",        "PRIMARY KEY (missing)",
+	                         "UNIQUE (value, missing)", "CHECK (nosuch > 0)",
+	                         "CHECK (t.nosuch > 0)",    "FOREIGN KEY (missing) REFERENCES other (id)"};
+	for (auto constraint : invalid) {
+		INFO(constraint);
+		auto sql = std::string("ATTACH 'x' AS bad (TYPE vconstrained, constraint '") + constraint + "')";
+		REQUIRE_THROWS_AS(conn.Execute(sql).Drain(), InvalidInputException);
+		REQUIRE_THROWS_WITH(conn.Execute(sql).Drain(), Catch::Matchers::Contains("does not have"));
+		// Nothing is attached, and the database is still usable.
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
+		REQUIRE(QueryBigint(conn, "SELECT 42::BIGINT") == 42);
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints()") == 0);
+	}
+
+	const char *valid[] = {"UNIQUE (value)", "PRIMARY KEY (VALUE)", "CHECK (value > 0)", "CHECK (t.value > 0)",
+	                       "FOREIGN KEY (value) REFERENCES other (id)"};
+	for (auto constraint : valid) {
+		INFO(constraint);
+		conn.Execute(std::string("ATTACH 'x' AS good (TYPE vconstrained, constraint '") + constraint + "')").Drain();
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'good' AND "
+		                          "constraint_type <> 'NOT NULL'") == 1);
+		conn.Execute("DETACH good").Drain();
+	}
+}
+
+TEST_CASE("Stable C++API: virtual catalog create callbacks keep the check mode of a constraint",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	conn.Execute("CREATE TABLE mem.main.deferred_key (id BIGINT UNIQUE DEFERRED)").Drain();
+	REQUIRE(observed.created_constraints.size() == 1);
+	REQUIRE(observed.created_constraints[0] == "UNIQUE(id) DEFERRED");
+}
+
+TEST_CASE("Stable C++API: virtual catalog refuses secure views", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+	conn.Execute("CREATE TABLE private_rows (i INTEGER, p VARCHAR)").Drain();
+
+	observed.created_view_query.clear();
+	REQUIRE_THROWS_WITH(
+	    conn.Execute("CREATE SECURE VIEW mem.main.public_rows AS SELECT * FROM memory.main.private_rows").Drain(),
+	    Catch::Matchers::Contains("secure views is not supported"));
+	REQUIRE_THROWS_WITH(conn.Execute("CREATE OR REPLACE SECURE VIEW mem.main.doubled AS SELECT 1").Drain(),
+	                    Catch::Matchers::Contains("secure views is not supported"));
+	// The callback was never invoked, and the view it would have replaced is still there.
+	REQUIRE(observed.created_view_query.empty());
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem'") == 2);
+	REQUIRE(QueryBigint(conn, "SELECT sum(twice)::BIGINT FROM mem.main.doubled") == 66);
 }

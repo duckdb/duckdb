@@ -11,8 +11,13 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/parser/constraints/check_constraint.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -55,22 +60,11 @@ struct CV2VCatalogDefinition {
 	}
 };
 
-//! Invokes a callback with a live error slot, rethrowing the error it reports.
-template <class FN>
-static void InvokeCatalogCallback(FN &&callback) {
-	CV2ErrorInfo err;
-	auto err_ptr = Convert(&err);
-	callback(&err_ptr);
-	if (err.HasError()) {
-		err.ThrowAsException();
-	}
-}
-
-//! Invokes a catalog callback with the context it runs for.
+//! Invokes a catalog callback with the context it runs for, rethrowing the error it reports.
 template <class FN>
 static void InvokeCatalogCallback(ClientContext &context, FN &&callback) {
 	CV2CallbackContext callback_context(context);
-	InvokeCatalogCallback([&](duckdb_v2_error_info_handle *err) { callback(Convert(&callback_context), err); });
+	InvokeWithErrorSlot([&](duckdb_v2_error_info_handle *err) { callback(Convert(&callback_context), err); });
 }
 
 static void *GetState(const unique_ptr<CV2UserData> &state) {
@@ -501,9 +495,26 @@ public:
 		if (constraint->type == ConstraintType::NOT_NULL) {
 			throw InvalidInputException("Declare a column NOT NULL with its own setter.");
 		}
-		if (constraint->type == ConstraintType::UNIQUE) {
-			// Fails for a column the table does not have
-			constraint->Cast<UniqueConstraint>().GetLogicalIndexes(info.columns);
+		switch (constraint->type) {
+		case ConstraintType::UNIQUE: {
+			auto &unique = constraint->Cast<UniqueConstraint>();
+			VerifyColumns(unique.GetColumnNames());
+			if (unique.IsPrimaryKey()) {
+				// As in CREATE TABLE, the columns of a primary key are NOT NULL
+				for (auto name : unique.GetColumnNames()) {
+					SetColumnNotNull(info.columns.GetColumnIndex(name).index);
+				}
+			}
+			break;
+		}
+		case ConstraintType::CHECK:
+			VerifyCheckColumns(*constraint->Cast<CheckConstraint>().expression);
+			break;
+		case ConstraintType::FOREIGN_KEY:
+			VerifyColumns(constraint->Cast<ForeignKeyConstraint>().fk_columns);
+			break;
+		default:
+			break;
 		}
 		info.constraints.push_back(std::move(constraint));
 	}
@@ -522,6 +533,35 @@ public:
 public:
 	shared_ptr<CV2UserData> state;
 	shared_ptr<const CV2VCatalogScan> scan;
+
+private:
+	void VerifyColumn(const Identifier &name) const {
+		if (!info.columns.ColumnExists(name)) {
+			throw InvalidInputException("The constraint refers to the column \"%s\", which the table %s does not have.",
+			                            name.GetIdentifierName(), info.GetTableName());
+		}
+	}
+
+	void VerifyColumns(const vector<Identifier> &names) const {
+		for (auto &name : names) {
+			VerifyColumn(name);
+		}
+	}
+
+	//! Verifies the columns a CHECK reads, resolved as duckdb_constraints() resolves them
+	void VerifyCheckColumns(const ParsedExpression &expr) const {
+		if (expr.GetExpressionClass() == ExpressionClass::LAMBDA &&
+		    expr.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+			return;
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
+			VerifyColumn(names[names.size() > 1 && names[0] == info.GetTableName() ? 1 : 0]);
+			return;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { VerifyCheckColumns(child); });
+	}
 
 private:
 	CV2VCatalogSchema &schema;
@@ -950,7 +990,8 @@ public:
 				for (auto &index : unique.GetLogicalIndexes(columns)) {
 					names.push_back(columns.GetColumn(index).Name());
 				}
-				constraints.push_back(UniqueConstraint(std::move(names), unique.IsPrimaryKey()).ToString());
+				constraints.push_back(
+				    UniqueConstraint(std::move(names), unique.IsPrimaryKey(), unique.check_mode).ToString());
 				break;
 			}
 			default:
@@ -1030,7 +1071,7 @@ void CV2VirtualCatalog::DropEntry(CatalogTransaction transaction, CatalogEntry &
 			throw NotImplementedException("Dropping %s is not supported in %s databases", what, definition.name);
 		}
 	};
-	auto &vcatalog_transaction = GetTransaction(transaction);
+	auto &vcatalog_transaction = info.transaction;
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY: {
 		auto drop_cb = definition.schema_drop_cb;
@@ -1146,6 +1187,9 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateView(CatalogTransaction tran
 	if (!create_cb) {
 		throw NotImplementedException("Creating views is not supported in %s databases", definition.name);
 	}
+	if (info.security_type != ViewSecurityType::REGULAR_VIEW) {
+		throw NotImplementedException("Creating secure views is not supported in %s databases", definition.name);
+	}
 	auto &name = info.GetViewName();
 	auto existing = ResolveTable(transaction, schema, name.GetIdentifierName());
 	if (existing && !ReplaceExisting(transaction, *existing, CatalogType::VIEW_ENTRY, info.on_conflict)) {
@@ -1253,7 +1297,7 @@ public:
 			// Without a connection nothing began the transaction explicitly
 			auto auto_commit = !client || client->transaction.IsAutoCommit();
 			CV2VCatalogBeginInfo info(*transaction, read_only, auto_commit);
-			InvokeCatalogCallback(
+			InvokeWithErrorSlot(
 			    [&](duckdb_v2_error_info_handle *err) { begin_cb(Convert(&info), Convert(&catalog), err); });
 		}
 		auto &result = *transaction;
@@ -1268,7 +1312,7 @@ public:
 		auto commit_cb = catalog.definition.commit_cb;
 		if (commit_cb) {
 			try {
-				InvokeCatalogCallback([&](duckdb_v2_error_info_handle *err) {
+				InvokeWithErrorSlot([&](duckdb_v2_error_info_handle *err) {
 					commit_cb(Convert(&vcatalog_transaction), Convert(&catalog), err);
 				});
 			} catch (std::exception &ex) {
@@ -1301,7 +1345,7 @@ private:
 			return ErrorData();
 		}
 		try {
-			InvokeCatalogCallback(
+			InvokeWithErrorSlot(
 			    [&](duckdb_v2_error_info_handle *err) { rollback_cb(Convert(&transaction), Convert(&catalog), err); });
 		} catch (std::exception &ex) {
 			return ErrorData(ex);
@@ -1347,7 +1391,7 @@ static unique_ptr<Catalog> AttachVCatalog(optional_ptr<StorageExtensionInfo> sto
 	CV2VCatalogAttachInfo attach_info(*catalog, name, info.path, options.access_mode == AccessMode::READ_ONLY,
 	                                  options.options);
 	CV2CallbackContext callback_context(context);
-	InvokeCatalogCallback([&](duckdb_v2_error_info_handle *err) {
+	InvokeWithErrorSlot([&](duckdb_v2_error_info_handle *err) {
 		definition.attach_cb(Convert(&attach_info), Convert(catalog.get()), Convert(&callback_context), err);
 	});
 	attach_info.CheckOptionsRecognized();

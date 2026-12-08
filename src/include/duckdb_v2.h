@@ -19512,7 +19512,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_claim_batch_set_claimed(
  * `duckdb_v2_vcatalog_entry_get_kind()` and `duckdb_v2_vcatalog_table_list_get_kind()`.
  */
 typedef enum DUCKDB_V2_VCATALOG_ENTRY_KIND {
-	//! A table, read with a scan.
+	//! A table, read with a scan. As the kind of a listing, tables and views.
 	DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE = 0,
 
 	//! A view, a query DuckDB runs in place of the reference to it.
@@ -20086,8 +20086,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_table_find_callback(
  * of a database of its type, e.g. for `duckdb_tables()`, `duckdb_views()`, `duckdb_columns()` or `SHOW ALL TABLES`.
  *
  * The callback adds every table and view of the schema with `duckdb_v2_vcatalog_table_list_add_entry()`, or only the
- * kind `duckdb_v2_vcatalog_table_list_get_kind()` tells DuckDB is listing. Without a table list callback, the schemas
- * of a database of the type list no tables and no views.
+ * views when `duckdb_v2_vcatalog_table_list_get_kind()` reports a listing of views. Without a table list callback, the
+ * schemas of a database of the type list no tables and no views.
  *
  * history:
  * - unstable: v2.0.0
@@ -20205,6 +20205,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_table_drop_callback(
  * The callback creates the view in the backing store, from the name `duckdb_v2_vcatalog_entry_create_get_name()` gives
  * and the query and column aliases `duckdb_v2_vcatalog_view_create_info_handle` gives, and reports it with
  * `duckdb_v2_vcatalog_view_create_set_entry()`. Without a view create callback, `CREATE VIEW` fails as not supported.
+ * `CREATE SECURE VIEW` always fails as not supported, before the callback is invoked.
  *
  * history:
  * - unstable: v2.0.0
@@ -20885,7 +20886,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_default
  * `duckdb_v2_vcatalog_table_create_get_constraint()`. DuckDB reports the constraint e.g. in `duckdb_constraints()`; it
  * does not check the rows the scan function produces against it. Constraints refer to columns by name, so add the
  * columns first. Fails if the SQL is not a single table constraint, or refers to a column the table does not have. A
- * `NOT NULL` of a column is set with `duckdb_v2_vcatalog_table_builder_set_column_not_null()`.
+ * `NOT NULL` of a column is set with `duckdb_v2_vcatalog_table_builder_set_column_not_null()`; a `PRIMARY KEY` sets it
+ * for its columns, as in `CREATE TABLE`.
  *
  * history:
  * - unstable: v2.0.0
@@ -21186,7 +21188,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_entry(duckdb_v2_v
  *
  * The entry must have been built in the schema the listing runs in. It stays owned by the caller, which must keep it
  * alive as the module notes describe. DuckDB visits the entries in the order they were added, once the callback has
- * returned; an entry added twice is visited once. An entry of a kind other than the one listed, see
+ * returned; an entry added twice is visited once. A table added to a listing of views, see
  * `duckdb_v2_vcatalog_table_list_get_kind()`, is skipped.
  *
  * history:
@@ -21205,9 +21207,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_add_entry(duckdb_v2_v
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Retrieves the kind of entry DuckDB lists: it lists the tables and the views of a schema in separate calls of the
- * callback, e.g. `duckdb_tables()` only needs the tables. Entries of the other kind need not be built, and are skipped
- * if added.
+ * Retrieves the kind of entry DuckDB lists. A listing of the table kind lists the tables and the views of the schema,
+ * as in other catalogs: `duckdb_columns()` needs both. A listing of the view kind, e.g. for `duckdb_views()`, only
+ * needs the views: its tables need not be built, and are skipped if added.
  *
  * history:
  * - unstable: v2.0.0

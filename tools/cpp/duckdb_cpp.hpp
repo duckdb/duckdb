@@ -8312,14 +8312,15 @@ public:
 	/// schema. DuckDB caches nothing: it asks again for every lookup.
 	/// @return A `VirtualTableEntry` or a `VirtualViewEntry` of this schema.
 	virtual auto FindTable(TableFindInput &input) -> VirtualCatalogEntry * = 0;
-	/// Adds every table and view of the schema to the input.
+	/// Adds every table and view of the schema to the input, or only the views when it lists views.
 	virtual auto ListTables(TableListInput &input) -> void = 0;
 
 	/// Creates the table `CREATE TABLE` asks for and returns it. Only called for a name `FindTable` does not
 	/// find: DuckDB handles `IF NOT EXISTS` and `OR REPLACE` itself, the latter by dropping first. Fails as not
 	/// supported unless overridden.
 	virtual auto CreateTable(TableCreateInput &input) -> VirtualTableEntry &;
-	/// Creates the view `CREATE VIEW` asks for and returns it: see `CreateTable`.
+	/// Creates the view `CREATE VIEW` asks for and returns it: see `CreateTable`. `CREATE SECURE VIEW` is not
+	/// supported, and never reaches it.
 	virtual auto CreateView(ViewCreateInput &input) -> VirtualViewEntry &;
 	/// Drops a table `FindTable` found: DuckDB handles `IF EXISTS` itself. The object has to outlive the
 	/// transactions that still use it. Fails as not supported unless overridden.
@@ -8354,8 +8355,8 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	public:
-		/// The kind of entry DuckDB lists: it lists tables and views in separate calls. Entries of the other kind
-		/// need not be built, and are skipped if added.
+		/// The kind of entry DuckDB lists. `TABLE` lists the tables and the views, as `duckdb_columns()` needs
+		/// both. `VIEW` only needs the views: tables need not be built, and are skipped if added.
 		enum class Kind : uint8_t { TABLE, VIEW };
 
 		/// Which kind of entry is listed.
@@ -8495,7 +8496,7 @@ public:
 	}
 
 	/// Adds a table constraint as SQL in DuckDB's dialect, e.g. `PRIMARY KEY (id)`. This is the form
-	/// `TableCreateInput::GetConstraint` hands out.
+	/// `TableCreateInput::GetConstraint` hands out. A `PRIMARY KEY` also declares its columns `NOT NULL`.
 	auto AddConstraint(std::string sql) & -> VirtualTableInfo & {
 		constraints.push_back(std::move(sql));
 		return *this;
