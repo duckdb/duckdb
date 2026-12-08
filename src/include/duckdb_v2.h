@@ -16229,9 +16229,9 @@ typedef void (*duckdb_v2_vfs_file_open_callback_fn)(duckdb_v2_vfs_info_handle in
  * durable, and a close is not preceded by one. A file system whose per-file state needs no such step can leave this
  * unset and rely on the destructor alone.
  *
- * If a file is destroyed without having been closed, which happens when an error unwinds past a writer, it is aborted
- * instead if it was opened for writing and an "abort" callback is set. Otherwise it is closed here, and any error
- * reported is dropped, since there is nothing left to raise it to.
+ * If a file is destroyed without having been closed, as the engine's storage does with database and WAL files on
+ * `DETACH` and shutdown, it is closed here, and any error reported is dropped, since there is nothing left to raise it
+ * to. Only an explicit abort reaches the "abort" callback.
  */
 typedef void (*duckdb_v2_vfs_file_close_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                      duckdb_v2_vfs_file_close_info_handle op_info, void *file,
@@ -16241,9 +16241,10 @@ typedef void (*duckdb_v2_vfs_file_close_callback_fn)(duckdb_v2_vfs_info_handle i
  * Abandons a file being written, without publishing what was written.
  *
  * The engine calls it instead of a normal close when a write fails part-way, for instance when `COPY` is interrupted,
- * when a wrapper around the file fails to initialize, or when an error unwinds past a writer and the file is destroyed
- * without being closed. An object store would abandon its upload here. The file data's destructor still runs
- * afterwards. Without this callback the engine closes the file as usual, and a partial file may be left behind.
+ * when a wrapper around the file fails to initialize, or when a caller calls `duckdb_v2_file_abort()`. A file destroyed
+ * without being closed is closed, not aborted. An object store would abandon its upload here. The file data's
+ * destructor still runs afterwards. Without this callback the engine closes the file as usual, and a partial file may
+ * be left behind.
  */
 typedef void (*duckdb_v2_vfs_file_abort_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                      duckdb_v2_vfs_file_abort_info_handle op_info, void *file,

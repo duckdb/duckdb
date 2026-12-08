@@ -276,10 +276,6 @@ protected:
 	}
 
 public:
-	static bool OpenedForWriting(const CV2VirtualFile &handle) {
-		return handle.flags.OpenForWriting() || handle.flags.OpenForAppending();
-	}
-
 	void CloseFile(CV2VirtualFile &handle) {
 		if (!config.callbacks.close) {
 			return;
@@ -796,14 +792,9 @@ CV2VirtualFile::CV2VirtualFile(CV2VirtualFileSystem &fs, string path_p, FileOpen
 }
 
 CV2VirtualFile::~CV2VirtualFile() {
-	// Reached unclosed only when an error unwound past whoever was writing: abandon the write if we can.
+	// Storage destroys its handles without closing them, so an unclosed file is closed: only AbortWrite aborts.
 	try {
-		auto &fs = file_system.Cast<CV2VirtualFileSystem>();
-		if (!closed && CV2VirtualFileSystem::OpenedForWriting(*this) && fs.CanAbort()) {
-			fs.AbortFileWrite(*this);
-		} else {
-			Close();
-		}
+		Close();
 	} catch (...) { // NOLINT: a destructor must not throw
 	}
 }

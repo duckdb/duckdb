@@ -971,6 +971,31 @@ TEST_CASE("V2 virtual file system: file_abort reaches the abort callback", "[cap
 	REQUIRE(mem.opens == mem.file_data_destroyed);
 }
 
+TEST_CASE("V2 virtual file system: a database file is closed, not aborted, on DETACH", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	MemFsOptions options;
+	// The abort callback deletes the file, so an abort on DETACH would lose the database.
+	options.abort_callback = true;
+	RegisterMemFs(fx.conn, mem, options);
+
+	ExecSQL(fx.conn, "ATTACH 'mem://db.duckdb' AS m");
+	ExecSQL(fx.conn, "CREATE TABLE m.t AS SELECT 42 AS x");
+	ExecSQL(fx.conn, "CHECKPOINT m");
+	ExecSQL(fx.conn, "DETACH m");
+	REQUIRE(mem.aborts == 0);
+	REQUIRE(mem.closes > 0);
+	REQUIRE(mem.opens == mem.closes);
+	REQUIRE(mem.files.count("mem://db.duckdb") == 1);
+
+	ExecSQL(fx.conn, "ATTACH 'mem://db.duckdb' AS m2");
+	auto rows = VfsQueryStrings(fx.conn, "SELECT x FROM m2.t");
+	REQUIRE(rows == std::vector<std::string> {"42"});
+	ExecSQL(fx.conn, "DETACH m2");
+	REQUIRE(mem.aborts == 0);
+	REQUIRE(mem.opens == mem.closes);
+}
+
 TEST_CASE("V2 virtual file system: without a file stat the open reports the file", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
