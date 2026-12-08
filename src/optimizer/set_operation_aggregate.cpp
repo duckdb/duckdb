@@ -41,6 +41,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -281,7 +282,9 @@ bool SetOperationAggregate::CanUseAggregate(LogicalSetOperation &setop) {
 //! the child is taken for one group, so that the join is kept where there are enough rows for many copies of it.
 bool SetOperationAggregate::FewGroupsOfManyRows(LogicalSetOperation &setop) {
 	auto &context = optimizer.context;
-	auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	// a local 'threads' value caps this connection's plan heuristic; the pool is the ceiling
+	auto threads =
+	    MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), Settings::Get<ThreadsSetting>(context));
 	if (threads <= 1) {
 		return false;
 	}
