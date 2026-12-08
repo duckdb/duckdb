@@ -13,3 +13,47 @@ statement error
 CREATE TABLE s1.""(i INTEGER);
 ----
 Parser Error: zero-length delimited identifier
+
+# a table or view cannot be renamed to the empty name either
+
+statement ok
+CREATE TABLE tbl (x INTEGER, y AS (x + 1));
+
+statement error
+ALTER TABLE tbl RENAME TO '';
+----
+Empty table name not supported
+
+statement ok
+ALTER TABLE tbl ADD COLUMN z INTEGER;
+
+statement ok
+INSERT INTO tbl VALUES (1, 2);
+
+query III
+SELECT * FROM tbl;
+----
+1	2	2
+
+statement error
+CREATE VIEW '' AS SELECT 42;
+----
+Empty view name not supported
+
+statement error
+CREATE OR REPLACE VIEW s1.'' AS SELECT 42;
+----
+Empty view name not supported
+
+statement ok
+CREATE VIEW v1 AS SELECT 42 AS i;
+
+statement error
+ALTER VIEW v1 RENAME TO '';
+----
+Empty table name not supported
+
+query I
+SELECT * FROM v1;
+----
+42

@@ -96,6 +96,9 @@ PEGTransformerFactory::TransformCreateViewStmt(PEGTransformer &transformer, cons
                                                optional<case_insensitive_map_t<unique_ptr<ParsedExpression>>> with_list,
                                                unique_ptr<SelectStatement> select_statement_internal) {
 	auto result = make_uniq<CreateStatement>();
+	if (qualified_name.Name().empty()) {
+		throw ParserException("Empty view name not supported");
+	}
 	auto info = make_uniq<CreateViewInfo>();
 	info->on_conflict = if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 	info->SetQualifiedName(qualified_name);

@@ -452,6 +452,9 @@ PEGTransformerFactory::TransformRenameColumn(PEGTransformer &transformer, const 
 
 unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformRenameAlter(PEGTransformer &transformer,
                                                                        const Identifier &identifier) {
+	if (identifier.empty()) {
+		throw ParserException("Empty table name not supported");
+	}
 	return make_uniq<RenameTableInfo>(AlterEntryData(), identifier);
 }
 
