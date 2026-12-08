@@ -32,7 +32,8 @@ namespace {
 //
 // The produced key is byte-comparable and self-contained - it is only ever compared against other
 // variant_comparator outputs, so the byte constants below only need to be internally consistent
-// (they mirror the conventions used by create_sort_key).
+// (they mirror the conventions used by create_sort_key). ART indexes persist these keys, however:
+// any change to the encoding must increment VARIANT_COMPARATOR_ENCODING_VERSION.
 
 //! byte constants for the comparator encoding
 constexpr data_t STRING_DELIMITER = 0;

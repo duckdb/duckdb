@@ -1200,6 +1200,12 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 		}
 		info.options["key_types"] = Value::LIST(LogicalType::TYPE(), std::move(key_types));
 	}
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(VARIANT_COMPARATOR_ENCODING_VERSION);
+			break;
+		}
+	}
 
 #ifdef DEBUG
 	if (target_format == ARTSerializationFormat::V1_0_0) {

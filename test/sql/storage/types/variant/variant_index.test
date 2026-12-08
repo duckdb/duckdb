@@ -86,6 +86,17 @@ INSERT INTO tbl VALUES ({'a': 2, 'b': 2}, 2000)
 ----
 Constraint Error: Duplicate key
 
+# the variant_comparator bytes are stored as index keys: if they change, VARIANT_COMPARATOR_ENCODING_VERSION must too
+query I
+SELECT variant_comparator(v)::VARCHAR FROM (VALUES (1::VARIANT), (9000::VARIANT), ('hello'::VARIANT), ([1, 2]::VARIANT), ({'b': 1, 'a': 2}::VARIANT), (1.5::DOUBLE::VARIANT)) s(v)
+----
+\x02\x02\x80\x02\x00
+\x02\x02\x83\x0A\x00
+\x04ifmmp\x00
+\x0F\x02\x02\x80\x02\x00\x02\x02\x80\x03\x00\x00
+\x10b\x00\x02\x02\x80\x03\x00c\x00\x02\x02\x80\x02\x00\x00
+\x03\xBF\xF8\x00\x00\x00\x00\x00\x00
+
 statement ok
 CHECKPOINT
 
