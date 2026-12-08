@@ -113,7 +113,8 @@ public:
 	FunctionCallArguments() = default;
 	//! E.g. {LogicalType::INTEGER, {LogicalType::BIGINT, "opt"}} - the positional arguments come first
 	FunctionCallArguments(std::initializer_list<FunctionCallArgument> arguments); // NOLINT: allow implicit conversion
-	FunctionCallArguments(vector<LogicalType> positional,                         // NOLINT: allow implicit conversion
+	explicit FunctionCallArguments(vector<FunctionCallArgument> arguments);
+	FunctionCallArguments(vector<LogicalType> positional, // NOLINT: allow implicit conversion
 	                      vector<pair<Identifier, LogicalType>> named = {});
 	//! The types and locations of bound arguments
 	FunctionCallArguments(const vector<unique_ptr<Expression>> &positional, // NOLINT: allow implicit conversion
@@ -413,6 +414,13 @@ public:
 	SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
 	               const FunctionCallArguments &call, bool explicit_casts = false,
 	               optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr);
+	//! The first repeated named argument, if there is one. Check once before matching individual overloads.
+	static optional_idx FindDuplicateArgument(const FunctionCallArguments &call);
+	//! Match argument counts and names without considering types. On success, return the receiving parameter index
+	//! for every argument in the call.
+	static std::variant<vector<idx_t>, FunctionMismatch>
+	MatchOverloadShape(idx_t overload, const shared_ptr<const SimpleFunction> &function,
+	                   const FunctionCallArguments &call);
 	//! The fixed limit of the DECIMAL widths the binder constructs, if any: set while the keys of an index are bound,
 	//! and while a function is deserialized
 	optional_ptr<const DecimalWidthLimit> FixedDecimalWidthLimit() const;

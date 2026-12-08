@@ -77,6 +77,13 @@ FunctionCallArguments::FunctionCallArguments(std::initializer_list<FunctionCallA
 	}
 }
 
+FunctionCallArguments::FunctionCallArguments(vector<FunctionCallArgument> arguments_p) {
+	arguments.reserve(arguments_p.size());
+	for (auto &argument : arguments_p) {
+		AddArgument(std::move(argument));
+	}
+}
+
 FunctionCallArguments::FunctionCallArguments(vector<LogicalType> positional,
                                              vector<pair<Identifier, LogicalType>> named) {
 	for (auto &type : positional) {
@@ -359,10 +366,34 @@ static idx_t MismatchRank(const FunctionMismatch::Reason &reason) {
 	}
 }
 
-std::variant<FunctionBinding, FunctionMismatch>
-FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overload,
-                              shared_ptr<const SimpleFunction> function, const FunctionCallArguments &call,
-                              bool explicit_casts, optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+struct OverloadArgumentMapping {
+	const FunctionSignature &signature;
+	const FunctionCallArguments &call;
+	idx_t positional_parameters;
+	optional_idx args_parameter;
+	optional_idx kwargs_parameter;
+
+	idx_t GetParameterIndex(idx_t argument) const {
+		if (argument >= call.GetPositionalCount()) {
+			auto parameter = signature.GetParameterIndexByName(call.GetArgument(argument).name);
+			return parameter.IsValid() ? parameter.GetIndex() : kwargs_parameter.GetIndex();
+		}
+		return argument < positional_parameters ? argument : args_parameter.GetIndex();
+	}
+
+	vector<idx_t> GetArgumentToParameters() const {
+		vector<idx_t> result;
+		result.reserve(call.GetArgumentCount());
+		for (idx_t i = 0; i < call.GetArgumentCount(); i++) {
+			result.push_back(GetParameterIndex(i));
+		}
+		return result;
+	}
+};
+
+static std::variant<OverloadArgumentMapping, FunctionMismatch>
+MatchArgumentShape(idx_t overload, const shared_ptr<const SimpleFunction> &function,
+                   const FunctionCallArguments &call) {
 	// every mismatch is counted towards the distance, the most useful one is the reason
 	idx_t mismatches = 0;
 	optional<FunctionMismatch::Reason> reason;
@@ -443,7 +474,7 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 
 	if (reason) {
 		// the wrong shape is further away than arguments that cannot be cast, of which there are at most this many
-		return FunctionMismatch(overload, std::move(function), received_count + mismatches, std::move(*reason));
+		return FunctionMismatch(overload, function, received_count + mismatches, std::move(*reason));
 	}
 
 	// the shape matches, so every argument has a parameter that receives it: its position, "*args", its name or
@@ -463,19 +494,36 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 		}
 	}
 
-	auto get_parameter_index = [&](idx_t i) {
-		if (i >= received_positional_count) {
-			auto by_name = sig.GetParameterIndexByName(call.GetArgument(i).name);
-			return by_name.IsValid() ? by_name.GetIndex() : kwargs_idx.GetIndex();
-		}
-		return i < accepted_positional_count ? i : args_idx.GetIndex();
-	};
+	return OverloadArgumentMapping {sig, call, accepted_positional_count, args_idx, kwargs_idx};
+}
 
+std::variant<vector<idx_t>, FunctionMismatch>
+FunctionBinder::MatchOverloadShape(idx_t overload, const shared_ptr<const SimpleFunction> &function,
+                                   const FunctionCallArguments &call) {
+	auto shape = MatchArgumentShape(overload, function, call);
+	if (auto mismatch = std::get_if<FunctionMismatch>(&shape)) {
+		return std::move(*mismatch);
+	}
+	return std::get<OverloadArgumentMapping>(shape).GetArgumentToParameters();
+}
+
+std::variant<FunctionBinding, FunctionMismatch>
+FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overload,
+                              shared_ptr<const SimpleFunction> function, const FunctionCallArguments &call,
+                              bool explicit_casts, optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+	auto shape = MatchArgumentShape(overload, function, call);
+	if (auto mismatch = std::get_if<FunctionMismatch>(&shape)) {
+		return std::move(*mismatch);
+	}
+	const auto &mapping = std::get<OverloadArgumentMapping>(shape);
+	const auto &sig = function->GetSignature();
+	idx_t cast_mismatches = 0;
+	optional<FunctionMismatch::IncompatibleArgument> reason;
 	idx_t cost = 0;
 	bool has_unknown_argument = false;
-	for (idx_t i = 0; i < received_count; i++) {
+	for (idx_t i = 0; i < call.GetArgumentCount(); i++) {
 		auto &arg_type = call.GetArgument(i).type;
-		const bool is_named = i >= received_positional_count;
+		const bool is_named = i >= call.GetPositionalCount();
 		if (!is_named && arg_type.id() == LogicalTypeId::UNKNOWN) {
 			has_unknown_argument = true;
 			continue;
@@ -483,26 +531,26 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 		if (explicit_casts) {
 			continue;
 		}
-		auto param_idx = get_parameter_index(i);
-		int64_t cast_cost = ImplicitCastCost(context, arg_type, sig.GetParameter(param_idx).GetType());
+		const auto &param_type = sig.GetParameter(mapping.GetParameterIndex(i)).GetType();
+		int64_t cast_cost = ImplicitCastCost(context, arg_type, param_type);
 		if (cast_cost < 0) {
-			mismatch(FunctionMismatch::IncompatibleArgument {i, sig.GetParameter(param_idx).GetType()});
+			if (!reason) {
+				reason = FunctionMismatch::IncompatibleArgument {i, param_type};
+			}
+			cast_mismatches++;
 			continue;
 		}
 		cost += static_cast<idx_t>(cast_cost);
 	}
 	if (reason) {
-		return FunctionMismatch(overload, std::move(function), mismatches, std::move(*reason));
+		return FunctionMismatch(overload, std::move(function), cast_mismatches, std::move(*reason));
 	}
 
 	// Only candidates whose casts match need a materialized argument-to-parameter mapping.
 	FunctionBinding binding;
 	binding.overload = overload;
 	binding.function = function;
-	binding.argument_to_parameters.reserve(received_count);
-	for (idx_t i = 0; i < received_count; i++) {
-		binding.argument_to_parameters.push_back(get_parameter_index(i));
-	}
+	binding.argument_to_parameters = mapping.GetArgumentToParameters();
 	binding.return_type = sig.GetReturnType();
 	bool is_templated = binding.return_type.IsTemplated();
 	binding.parameter_types.reserve(sig.GetParameterCount());
@@ -527,17 +575,24 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 	return binding;
 }
 
-FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
-                                                  const FunctionCallArguments &call, bool explicit_casts,
-                                                  optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
-	// Look for duplicate names
+optional_idx FunctionBinder::FindDuplicateArgument(const FunctionCallArguments &call) {
 	identifier_set_t seen_names;
 	for (idx_t i = call.GetPositionalCount(); i < call.GetArgumentCount(); i++) {
 		if (!seen_names.insert(call.GetArgument(i).name).second) {
-			// no overload can take the same argument twice
-			auto kind = functions.GetOverloadCount() > 0 ? functions.GetOverload(0).GetKind() : FunctionKind::SCALAR;
-			return FunctionBindError::CreateDuplicateArgument(functions.GetName(), call, i, kind);
+			return i;
 		}
+	}
+	return optional_idx();
+}
+
+FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
+                                                  const FunctionCallArguments &call, bool explicit_casts,
+                                                  optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+	const auto duplicate = FindDuplicateArgument(call);
+	if (duplicate.IsValid()) {
+		// no overload can take the same argument twice
+		auto kind = functions.GetOverloadCount() > 0 ? functions.GetOverload(0).GetKind() : FunctionKind::SCALAR;
+		return FunctionBindError::CreateDuplicateArgument(functions.GetName(), call, duplicate.GetIndex(), kind);
 	}
 
 	// Try to match each overload, keeping the ones that match at the lowest cost
