@@ -230,7 +230,9 @@ unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &const
 
 unique_ptr<BoundConstraint> BindForeignKey(const Constraint &constraint) {
 	auto &fk = constraint.Cast<ForeignKeyConstraint>();
-	D_ASSERT((fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE && !fk.info.pk_keys.empty()) ||
+	// Catalogs that only describe their foreign keys, without resolving the referenced table, leave the keys empty
+	D_ASSERT((fk.info.pk_keys.empty() && fk.info.fk_keys.empty()) ||
+	         (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE && !fk.info.pk_keys.empty()) ||
 	         (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && !fk.info.pk_keys.empty()) ||
 	         fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE);
 

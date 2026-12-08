@@ -15,9 +15,6 @@
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
-#include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/lambda_expression.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -26,6 +23,7 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -196,6 +194,11 @@ public:
 		return virtual_column_map_t();
 	}
 
+	//! Without a row id, DELETE and UPDATE reach the catalog, which refuses them
+	vector<column_t> GetRowIdColumns() const override {
+		return vector<column_t>();
+	}
+
 	TableStorageInfo GetStorageInfo(ClientContext &context) override {
 		return TableStorageInfo();
 	}
@@ -329,6 +332,16 @@ public:
 	PhysicalOperator &PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
 	                             PhysicalOperator &plan) override {
 		throw NotImplementedException("UPDATE is not supported in %s databases", definition.name);
+	}
+
+	PhysicalOperator &PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
+	                                PhysicalOperator &plan) override {
+		throw NotImplementedException("MERGE INTO is not supported in %s databases", definition.name);
+	}
+
+	unique_ptr<LogicalOperator> BindCreateIndex(Binder &binder, CreateStatement &stmt, TableCatalogEntry &table,
+	                                            unique_ptr<LogicalOperator> plan) override {
+		throw NotImplementedException("Creating indexes is not supported in %s databases", definition.name);
 	}
 
 	DatabaseSize GetDatabaseSize(ClientContext &context) override {
@@ -499,6 +512,7 @@ public:
 		case ConstraintType::UNIQUE: {
 			auto &unique = constraint->Cast<UniqueConstraint>();
 			VerifyColumns(unique.GetColumnNames());
+			VerifyDistinct(unique.GetColumnNames(), unique.IsPrimaryKey() ? "primary key" : "unique constraint");
 			if (unique.IsPrimaryKey()) {
 				// As in CREATE TABLE, the columns of a primary key are NOT NULL
 				for (auto name : unique.GetColumnNames()) {
@@ -507,12 +521,20 @@ public:
 			}
 			break;
 		}
-		case ConstraintType::CHECK:
-			VerifyCheckColumns(*constraint->Cast<CheckConstraint>().expression);
+		case ConstraintType::CHECK: {
+			auto &check = constraint->Cast<CheckConstraint>();
+			if (check.HasLambda()) {
+				throw NotImplementedException("Lambda functions are currently not supported in CHECK constraints.");
+			}
+			VerifyColumns(check.GetReferencedColumns(info.GetTableName()));
 			break;
-		case ConstraintType::FOREIGN_KEY:
-			VerifyColumns(constraint->Cast<ForeignKeyConstraint>().fk_columns);
+		}
+		case ConstraintType::FOREIGN_KEY: {
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
+			VerifyColumns(fk.fk_columns);
+			VerifyDistinct(fk.fk_columns, "foreign key");
 			break;
+		}
 		default:
 			break;
 		}
@@ -548,19 +570,15 @@ private:
 		}
 	}
 
-	//! Verifies the columns a CHECK reads, resolved as duckdb_constraints() resolves them
-	void VerifyCheckColumns(const ParsedExpression &expr) const {
-		if (expr.GetExpressionClass() == ExpressionClass::LAMBDA &&
-		    expr.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
-			return;
+	void VerifyDistinct(const vector<Identifier> &names, const char *what) const {
+		for (idx_t i = 0; i < names.size(); i++) {
+			for (idx_t j = 0; j < i; j++) {
+				if (names[i] == names[j]) {
+					throw InvalidInputException("The column \"%s\" appears twice in the %s.",
+					                            names[i].GetIdentifierName(), what);
+				}
+			}
 		}
-		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-			auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
-			VerifyColumn(names[names.size() > 1 && names[0] == info.GetTableName() ? 1 : 0]);
-			return;
-		}
-		ParsedExpressionIterator::EnumerateChildren(expr,
-		                                            [&](const ParsedExpression &child) { VerifyCheckColumns(child); });
 	}
 
 private:

@@ -842,3 +842,86 @@ TEST_CASE("Stable C++API: virtual catalog refuses secure views", "[cpp_api][cpp_
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem'") == 2);
 	REQUIRE(QueryBigint(conn, "SELECT sum(twice)::BIGINT FROM mem.main.doubled") == 66);
 }
+
+TEST_CASE("Stable C++API: virtual catalog refuses DML and indexes", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	const char *statements[] = {
+	    "INSERT INTO mem.main.numbers VALUES (1)",
+	    "DELETE FROM mem.main.numbers",
+	    "DELETE FROM mem.main.numbers WHERE value = 10",
+	    "UPDATE mem.main.numbers SET value = value + 1",
+	    "TRUNCATE mem.main.numbers",
+	    "MERGE INTO mem.main.numbers USING (SELECT 10 AS v) s ON value = v WHEN MATCHED THEN DELETE",
+	    "MERGE INTO mem.main.numbers USING (SELECT 1 AS v) s ON value = v WHEN NOT MATCHED THEN INSERT VALUES (v)",
+	    "CREATE INDEX idx ON mem.main.numbers (value)",
+	    "CREATE UNIQUE INDEX idx ON mem.main.pairs (a, b)",
+	    "ALTER TABLE mem.main.pairs ADD PRIMARY KEY (a)"};
+	for (auto statement : statements) {
+		INFO(statement);
+		REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), NotImplementedException);
+		REQUIRE_THROWS_WITH(conn.Execute(statement).Drain(), Catch::Matchers::Contains("not supported"));
+		// The database is still usable.
+		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM mem.main.numbers") == 33);
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'mem'") == 0);
+	}
+	REQUIRE_THROWS_WITH(conn.Execute("CREATE INDEX idx ON mem.main.numbers (value)").Drain(),
+	                    Catch::Matchers::Contains("Creating indexes is not supported in vmem databases"));
+}
+
+TEST_CASE("Stable C++API: virtual catalog refuses DML on tables with constraints", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	const char *constraints[] = {"FOREIGN KEY (value) REFERENCES other (id)", "FOREIGN KEY (value) REFERENCES other",
+	                             "FOREIGN KEY (value) REFERENCES t (value)", "PRIMARY KEY (value)",
+	                             "CHECK (value > 0)"};
+	const char *statements[] = {"INSERT INTO v.main.t VALUES (1)",
+	                            "DELETE FROM v.main.t",
+	                            "UPDATE v.main.t SET value = 2",
+	                            "TRUNCATE v.main.t",
+	                            "MERGE INTO v.main.t USING (SELECT 1 AS id) s ON value = id WHEN MATCHED THEN DELETE "
+	                            "WHEN NOT MATCHED THEN INSERT VALUES (id)",
+	                            "CREATE INDEX idx ON v.main.t (value)"};
+	for (auto constraint : constraints) {
+		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + constraint + "')").Drain();
+		for (auto statement : statements) {
+			INFO(constraint << ": " << statement);
+			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), NotImplementedException);
+			// The database is still usable.
+			REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'v' AND "
+			                          "constraint_type <> 'NOT NULL'") == 1);
+		}
+		conn.Execute("DETACH v").Drain();
+	}
+}
+
+TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABLE refuses them",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	auto attach = [&](const char *constraint) {
+		conn.Execute(std::string("ATTACH 'x' AS bad (TYPE vconstrained, constraint '") + constraint + "')").Drain();
+	};
+	REQUIRE_THROWS_AS(attach("CHECK (list_transform([1], lambda x: x + missing) = [1])"), NotImplementedException);
+	REQUIRE_THROWS_AS(attach("CHECK (list_transform([value], lambda x: x + 1) = [1])"), NotImplementedException);
+	const char *invalid[] = {"UNIQUE (value, value)", "PRIMARY KEY (value, VALUE)",
+	                         "FOREIGN KEY (value, value) REFERENCES other (a, b)"};
+	for (auto constraint : invalid) {
+		INFO(constraint);
+		REQUIRE_THROWS_AS(attach(constraint), InvalidInputException);
+	}
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints()") == 0);
+	// What CREATE TABLE accepts is still accepted.
+	attach("CHECK (value IN (1, 2))");
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE constraint_type = 'CHECK'") == 1);
+}
