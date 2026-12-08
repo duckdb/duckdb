@@ -10,6 +10,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/planner/operator/list.hpp"
@@ -1958,10 +1959,6 @@ class UnionAggregateMerge {
 	//! The cost of a row for the merged aggregate, relative to its cost for the aggregate of a branch and to the
 	//! cost of a row for a scan
 	static constexpr double MERGED_AGGREGATE_COST = 2;
-	//! The rows that a scan hands out to a thread at a time where the row group size of the table is not known, a
-	//! row group of the default size. This is a number of rows and deliberately not derived from STANDARD_VECTOR_SIZE,
-	//! so that the choice does not change with it
-	static constexpr double DEFAULT_ROWS_PER_SCAN_TASK = 122880;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -2584,9 +2581,10 @@ private:
 		return true;
 	}
 
-	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table
+	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table, or of the default
+	//! row group size where the table is not known
 	static double ScanTasks(const LogicalGet &get, double rows) {
-		double task_rows = DEFAULT_ROWS_PER_SCAN_TASK;
+		double task_rows = DEFAULT_ROW_GROUP_SIZE;
 		auto table = get.GetTable();
 		if (table && table->IsDuckTable()) {
 			task_rows = double(table->Cast<DuckTableEntry>().GetStorage().GetRowGroupSize());
