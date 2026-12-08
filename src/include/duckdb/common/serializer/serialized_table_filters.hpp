@@ -12,11 +12,12 @@
 
 namespace duckdb {
 
-//! Wire-only filters. Historical table-column keys must be resolved before installing live scan bindings.
+//! Filters read from a plan, before converting old table column IDs to scan column indexes.
 struct SerializedTableFilters {
 	map<column_t, unique_ptr<TableFilter>> column_filters;
 	vector<unique_ptr<TableFilter>> mapped_filters;
 
+	void Serialize(Serializer &serializer) const;
 	static SerializedTableFilters Deserialize(Deserializer &deserializer);
 	TableFilterSet TakeFilters();
 };

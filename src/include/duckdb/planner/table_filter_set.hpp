@@ -28,7 +28,7 @@ public:
 	TableFilterSet(TableFilterSet &&other) noexcept;
 	TableFilterSet &operator=(TableFilterSet &&other) noexcept;
 
-	//! Iteration views are invalidated by changes to the owning set.
+	//! Iterators become invalid when the set changes.
 	template <class FILTER>
 	class FilterRange {
 	public:
@@ -77,16 +77,16 @@ public:
 	};
 
 public:
-	//! Install a predicate with its ordered scan inputs.
+	//! Add a filter whose column indexes are already set.
 	void PushFilter(unique_ptr<TableFilter> filter);
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
 	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
-	//! Normalize a completed batch of already-admitted scan filters, preserving their expression forms.
-	//! On contradiction, return UNSATISFIABLE without modifying the offending column's filter.
+	//! Simplify each column's filter; return UNSATISFIABLE if a contradiction is found.
+	//! A contradictory filter is left unchanged.
 	FilterResult Finalize();
-	//! Whether the set contains any predicate, including optional hints.
+	//! Includes optional filters.
 	bool HasFilters() const;
-	//! Number of entries processed by the single-column filter kernel.
+	//! Number of single-column filters.
 	idx_t ColumnFilterCount() const;
 	bool HasMultiColumnFilters() const;
 	bool HasFilter(ProjectionIndex col_idx) const;
@@ -109,17 +109,16 @@ public:
 	FilterRange<const TableFilter> GetMultiColumnFilters() const {
 		return FilterRange<const TableFilter>(filters, column_filter_count);
 	}
-	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
+	//! Column indexes map expression references to scan columns and are valid only during the callback.
 	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const;
-	//! Visits each dependency, including repeated columns shared by different filters.
+	//! Visit each filter's columns, including duplicates.
 	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
 	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
-	//! Check the stored predicates against their owning scan before consuming typed input statistics or vectors.
+	//! Check column indexes and types against the scan.
 	void Verify(const LogicalGet &get) const;
-	//! Return false to erase an entry, or true to retain it with an optional replacement expression.
-	//! Replacements use the entry's existing input mapping. The owner validates their shape, not reader support.
-	//! Callers are responsible for reader support and preserving evaluation semantics.
-	//! The callback must not modify this set; an erased entry cannot also have a replacement.
+	//! The callback returns false to remove a filter, or true to keep or replace it.
+	//! Replacements keep the column indexes. The caller must check reader support and preserve evaluation semantics.
+	//! The callback must not change this set or replace a filter it removes.
 	void TransformFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>,
 	                                               unique_ptr<Expression> &)> &transform);
 
@@ -127,7 +126,7 @@ public:
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
 
 	unique_ptr<TableFilterSet> Copy() const;
-	//! Copy static predicates for execution against the same scan inputs.
+	//! Copy filters for a new execution of the same scan.
 	unique_ptr<TableFilterSet> CopyForExecution() const;
 
 	void Serialize(Serializer &serializer) const;
@@ -141,7 +140,7 @@ public:
 		ProjectionIndex GetIndex() const;
 		TableFilter &Filter();
 		const TableFilter &Filter() const;
-		//! Consume during a traversal, then clear or destroy the set before using it again.
+		//! Moves the filter out. Clear or destroy the set after the traversal.
 		unique_ptr<TableFilter> TakeFilter();
 		bool operator!=(const TableFilterIteratorEntry &other) const {
 			return iterator != other.iterator;
@@ -233,9 +232,8 @@ private:
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization() const;
 	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization() const;
 
-	//! One owner for all predicates. Bindings stay with their predicate through rewrites and moves.
 	vector<unique_ptr<TableFilter>> filters;
-	//! Preserve column order for unary consumers, followed by wider predicates in insertion order.
+	//! Single-column filters are sorted by column index; the remaining filters keep insertion order.
 	idx_t column_filter_count = 0;
 };
 

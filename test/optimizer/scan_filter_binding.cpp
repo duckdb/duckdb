@@ -497,7 +497,7 @@ TEST_CASE("Scan filters retain their input bindings through ownership transfers"
 		predicate = BindFilter(std::move(predicate), {ProjectionIndex(column)});
 		filters.PushFilter(std::move(predicate));
 	}
-	// Unary and wider predicates may overlap. Traversal retains each predicate's ordered input domain.
+	// Filters can share columns. Each filter keeps its own column order.
 	vector<vector<ProjectionIndex>> bindings;
 	filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		bindings.push_back(filter.GetColumnIndexes());
@@ -533,7 +533,7 @@ TEST_CASE("Scan filters retain their input bindings through ownership transfers"
 	require_empty(moved);
 	REQUIRE(filters.Equals(*copy));
 
-	// Existing consuming iterators permit fetching the subject after moving the predicate out.
+	// The iterator still provides the column index after moving the filter out.
 	TableFilterSet transferred;
 	idx_t position = 0;
 	for (auto &entry : filters.ColumnFilters()) {
@@ -547,7 +547,7 @@ TEST_CASE("Scan filters retain their input bindings through ownership transfers"
 	require_empty(filters);
 	REQUIRE(transferred.ColumnFilterCount() == 2);
 
-	// Reader remapping can merge unary subjects while retaining wider predicates and repeated inputs.
+	// Remapping can put two single-column filters on the same column.
 	copy->RemapColumns([](ProjectionIndex column) { return ProjectionIndex(column.GetIndex() < 2 ? 2 : 3); });
 	REQUIRE(copy->ColumnFilterCount() == 1);
 	REQUIRE(copy->GetFilterByColumnIndex(ProjectionIndex(2)).GetColumnIndexes() ==
@@ -610,7 +610,7 @@ TEST_CASE("Unified scan filters preserve the legacy serialized representation", 
 	decoded.SetFilterByColumnIndex(ProjectionIndex(2), std::move(unary));
 	REQUIRE(decoded.Equals(filters));
 
-	// The legacy map key is authoritative; an embedded binding is malformed, not a reader remapping request.
+	// The map key specifies the column; the filter must not also store column indexes.
 	auto malformed = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42));
 	malformed = BindFilter(std::move(malformed), {ProjectionIndex(0)});
 	legacy.filters[ProjectionIndex(2)] = std::move(malformed);
@@ -663,7 +663,7 @@ TEST_CASE("Historical rowid filter keys resolve before scan binding validation",
 			if (!legacy_column_ids) {
 				serializer.WriteProperty(211, "column_indexes", get.GetColumnIds());
 			}
-			// Historical plans have no property 217: filter keys name table columns, including UINT64_MAX rowid.
+			// Without property 217, keys are table column IDs, including UINT64_MAX for rowid.
 		}
 	};
 	HistoricalFilters filters;
@@ -691,7 +691,7 @@ TEST_CASE("Historical rowid filter keys resolve before scan binding validation",
 	REQUIRE_NOTHROW(scan.table_filters.Verify(scan));
 
 #ifndef DUCKDB_CRASH_ON_ASSERT
-	// The same key is invalid in a current standalone set, where keys already name scan projections.
+	// Current filters use scan column indexes, where UINT64_MAX is invalid.
 	MemoryStream invalid_stream;
 	BinarySerializer::Serialize(filters, invalid_stream, options);
 	invalid_stream.Rewind();
@@ -724,7 +724,7 @@ TEST_CASE("Equivalent join constraints ignore positions in separate scans", "[op
 	                                                                         Value::INTEGER(same_predicate ? 7 : 8)));
 	const auto &probe_filter = probe->table_filters.GetFilterByColumnIndex(ProjectionIndex(1)).Cast<ExpressionFilter>();
 	const auto &build_filter = build->table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
-	// Full equality still distinguishes the bindings within one scan's collection.
+	// Filter equality also compares column indexes.
 	REQUIRE_FALSE(probe_filter.Equals(build_filter));
 	REQUIRE(probe_filter.expr->Equals(*build_filter.expr) == same_predicate);
 	LogicalComparisonJoin join(JoinType::INNER);

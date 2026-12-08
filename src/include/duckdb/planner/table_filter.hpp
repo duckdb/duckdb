@@ -48,7 +48,7 @@ public:
 	TableFilterType filter_type;
 
 public:
-	//! Ordered scan inputs for dense references; empty until bound.
+	//! Scan column indexes in expression input order; empty for unbound filters.
 	const vector<ProjectionIndex> &GetColumnIndexes() const {
 		return column_indexes;
 	}

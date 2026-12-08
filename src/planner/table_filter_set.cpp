@@ -21,8 +21,6 @@
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -797,22 +795,6 @@ vector<optional_ptr<const TableFilter>> TableFilterSet::GetMappedFiltersForSeria
 	for (const auto &filter : GetMultiColumnFilters()) {
 		result.emplace_back(*filter);
 	}
-	return result;
-}
-
-void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault(100, "filters", GetTableFiltersForSerialization());
-	serializer.WritePropertyWithDefault(101, "multi_column_filters", GetMappedFiltersForSerialization());
-}
-
-TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
-	return SerializedTableFilters::Deserialize(deserializer).TakeFilters();
-}
-
-SerializedTableFilters SerializedTableFilters::Deserialize(Deserializer &deserializer) {
-	SerializedTableFilters result;
-	deserializer.ReadPropertyWithDefault(100, "filters", result.column_filters);
-	deserializer.ReadPropertyWithDefault(101, "multi_column_filters", result.mapped_filters);
 	return result;
 }
 
