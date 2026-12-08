@@ -173,7 +173,7 @@ private:
 		result->helpers.push_back(binder.BindAggregateFunction(
 		    GetBuiltinAggregateFunction(optimizer.context, "bool_or", {LogicalType::BOOLEAN}), std::move(null_args),
 		    filter ? filter->Copy() : nullptr));
-		return std::move(result);
+		return result;
 	}
 
 private:
