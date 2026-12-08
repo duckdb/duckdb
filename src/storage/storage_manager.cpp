@@ -602,7 +602,10 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 		// in this case we can just remove the main WAL and re-instantiate it to empty
 		fs.TryRemoveFile(wal_path);
 		ResetWALEntriesCount();
-		wal = make_uniq<WriteAheadLog>(*this, wal_path);
+		// commits that do not write to the WAL (NO_WAL_WRITES) add their estimated size instead: keep the size of
+		// the commits that happened while the checkpoint was running, as they are not part of this checkpoint
+		auto concurrent_commit_size = GetWALSize();
+		wal = make_uniq<WriteAheadLog>(*this, wal_path, concurrent_commit_size);
 		return;
 	}
 
