@@ -682,6 +682,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	if (args[lambda_expr_idx].GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 		return BindResult("This scalar function requires a lambda expression!");
 	}
+	auto &lambda_expr = args[lambda_expr_idx].GetExpressionMutable()->Cast<LambdaExpression>();
 
 	vector<unique_ptr<Expression>> bound_children(args.size());
 
@@ -693,12 +694,15 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		auto &arg = args[i];
 		if (arg.GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA) {
 			auto &other = arg.GetExpression().Cast<LambdaExpression>();
-			if (other.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+			const bool json_arrow = other.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+			if (json_arrow) {
 				// Binding a JSON arrow consumes its operands. Keep the call intact for the legacy JSON fallback.
 				auto arrow = other.Copy();
 				bound_children[i] = BindChild(arrow, depth, error, arg.GetName());
 			}
-			if (!bound_children[i]) {
+			// Only a keyword lambda disambiguates the call from JSON before the children bind.
+			if (!json_arrow ||
+			    (error.HasError() && lambda_expr.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD)) {
 				return BindResult("No function matches the given name and argument types. "
 				                  "You might need to add explicit type casts.");
 			}
@@ -724,9 +728,6 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 			function_child_types.push_back(bound_children[call_index]->GetReturnType());
 		}
 	}
-
-	// bind the lambda parameter
-	auto &lambda_expr = args[lambda_expr_idx].GetExpressionMutable()->Cast<LambdaExpression>();
 
 	unique_ptr<ParsedExpression> lambda_expr_copy;
 	// the aliases of list_reduce (e.g. reduce) are separate catalog entries
