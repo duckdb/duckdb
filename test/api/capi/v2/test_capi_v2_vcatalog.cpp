@@ -2408,9 +2408,6 @@ TEST_CASE("V2 vcatalog: create and drop arguments are checked", "[capi_v2][vcata
 	idx_t count = 0;
 	void *state = nullptr;
 	bool flag = false;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
-	duckdb_v2_vcatalog_entry_handle table = nullptr;
-	duckdb_v2_vcatalog_entry_handle view = nullptr;
 	duckdb_v2_logical_type_handle type = nullptr;
 	REQUIRE(duckdb_v2_vcatalog_set_schema_create_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_set_view_drop_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);

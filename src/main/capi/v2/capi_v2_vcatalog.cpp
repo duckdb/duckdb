@@ -7,9 +7,9 @@
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -207,7 +207,7 @@ public:
 	}
 
 	//! Throws unless the table can be handed to DuckDB as a table of `schema`.
-	void Verify(const CV2VCatalogSchema &schema) const {
+	void VerifyParent(const CV2VCatalogSchema &schema) const {
 		if (&ParentSchema() != &schema) {
 			throw InvalidInputException("The table %s was built in a different schema.", name);
 		}
@@ -232,7 +232,7 @@ public:
 	}
 
 	//! Throws unless the view can be handed to DuckDB as a view of `schema`.
-	void Verify(const CV2VCatalogSchema &schema) const {
+	void VerifyParent(const CV2VCatalogSchema &schema) const {
 		if (&ParentSchema() != &schema) {
 			throw InvalidInputException("The view %s was built in a different schema.", name);
 		}
@@ -270,9 +270,9 @@ static auto GetEntryState(CatalogEntry &entry) -> void * {
 //! Throws unless the entry was built in `schema`
 static void VerifyEntry(CatalogEntry &entry, const CV2VCatalogSchema &schema) {
 	if (IsTableEntry(entry)) {
-		entry.Cast<CV2VCatalogTable>().Verify(schema);
+		entry.Cast<CV2VCatalogTable>().VerifyParent(schema);
 	} else {
-		entry.Cast<CV2VCatalogView>().Verify(schema);
+		entry.Cast<CV2VCatalogView>().VerifyParent(schema);
 	}
 }
 
@@ -480,7 +480,7 @@ public:
 	void AddConstraint(const string &sql) {
 		string statement = "CREATE TABLE t(";
 		for (auto &column : info.columns.Logical()) {
-			statement += KeywordHelper::WriteQuoted(column.Name().GetIdentifierName(), '"') + " INTEGER, ";
+			statement += SQLQuotedIdentifier::ToString(column.Name()) + " INTEGER, ";
 		}
 		statement += sql + ")";
 		auto parser = Parser::GetBuiltinParser();
@@ -2315,7 +2315,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_set_entry(duckdb_v2_vcatalog_tab
 	DUCKDB_CHECK_ARG(entry);
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
-		GetTable(*Convert(entry)).Verify(request.schema);
+		GetTable(*Convert(entry)).VerifyParent(request.schema);
 		request.result = Convert(entry);
 	});
 }
@@ -2361,7 +2361,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_set_entry(duckdb_v2_vcatalog_view
 		if (Convert(entry)->type != duckdb::CatalogType::VIEW_ENTRY) {
 			throw duckdb::InvalidInputException("The entry %s is not a view.", Convert(entry)->name);
 		}
-		Convert(entry)->Cast<CV2VCatalogView>().Verify(request.schema);
+		Convert(entry)->Cast<CV2VCatalogView>().VerifyParent(request.schema);
 		request.result = Convert(entry);
 	});
 }
