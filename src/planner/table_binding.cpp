@@ -27,7 +27,7 @@ void Binding::Initialize() {
 	name_map.reserve(names.size());
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto &name = names[i];
-		D_ASSERT(!name.empty());
+		D_ASSERT(name.IsSet());
 		if (!name_map.emplace(name, i).second) {
 			throw BinderException("table %s has duplicate column name %s", alias.GetAlias(), name);
 		}

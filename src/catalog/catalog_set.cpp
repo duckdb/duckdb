@@ -396,7 +396,6 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		options.storage_compatibility = StorageCompatibility::Latest();
 		BinarySerializer serializer(stream, options);
 		serializer.Begin();
-		serializer.WriteProperty(100, "column_name", alter_info.GetColumnName());
 		serializer.WriteProperty(101, "alter_info", &alter_info);
 		serializer.End();
 

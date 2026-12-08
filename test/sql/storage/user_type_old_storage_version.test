@@ -18,7 +18,10 @@ statement ok
 CHECKPOINT;
 
 statement ok
-USE memory;
+ATTACH ':memory:' AS scratch;
+
+statement ok
+USE scratch;
 
 statement ok
 DETACH old;

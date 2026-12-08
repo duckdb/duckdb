@@ -25,7 +25,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name,
 	for (auto &child : children_p) {
 		arguments.emplace_back(std::move(child));
 	}
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		order_bys = make_uniq<OrderModifier>();
 	}
@@ -45,7 +45,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name, vecto
       qualified_name(function_name.WithName(Identifier(StringUtil::Lower(function_name.Name().GetIdentifierName())))),
       is_operator(is_operator), arguments(std::move(children)), distinct(distinct), filter(std::move(filter)),
       order_bys(std::move(order_bys_p)), export_state(export_state) {
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		this->order_bys = make_uniq<OrderModifier>();
 	}
@@ -111,7 +111,7 @@ string FunctionExpression::ToString() const {
 }
 
 void FunctionExpression::Verify() const {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 optional_ptr<ParsedExpression> FunctionExpression::IsLambdaFunction() {

@@ -63,7 +63,7 @@ DESCRIBE ''
 statement error
 SUMMARIZE ''
 ----
-<REGEX>:.*(Table with name .*does not exist|zero-length delimited identifier).*
+<REGEX>:.*Table with name .*does not exist.*
 
 # The special MySQL-inherited forms keep working
 statement ok

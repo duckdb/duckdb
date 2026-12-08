@@ -114,6 +114,8 @@ TEST_CASE("Parser::IsQueryComplete follows grammar extensions", "[api]") {
 
 	// an empty quoted identifier is a regular identifier, so the block stays open
 	REQUIRE_FALSE(QueryIsComplete(con, "BEGIN_TEST_BLOCK SELECT \"\";"));
+	// input the matcher rejects outright inside an open block still submits - closing the block cannot repair it
+	REQUIRE(QueryIsComplete(con, "BEGIN_TEST_BLOCK SELECT 1e2e3;"));
 
 	// the completeness check matches without transforming
 	REQUIRE(completeness_block_transform_count == 0);

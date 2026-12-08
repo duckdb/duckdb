@@ -41,7 +41,7 @@ ColumnRefExpression::ColumnRefExpression(vector<Identifier> column_names_p)
 	}
 #ifdef DEBUG
 	for (auto &col_name : column_names) {
-		D_ASSERT(!col_name.empty());
+		D_ASSERT(col_name.IsSet());
 	}
 #endif
 }
