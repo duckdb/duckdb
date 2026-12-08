@@ -1,0 +1,61 @@
+# name: test/sql/aggregate/aggregates/minmax_n_mismatched_n.test
+# description: Rows of a group with different n values are rejected by min/max/arg_min/arg_max
+# group: [aggregates]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 1), (3, 2, 2), (4, 1, 2)) t(x, n, g);
+
+statement error
+SELECT min(x, n) FROM t;
+----
+Mismatched n values
+
+statement error
+SELECT max(x, n) FROM t;
+----
+Mismatched n values
+
+statement error
+SELECT arg_min(x, x, n) FROM t;
+----
+Mismatched n values
+
+statement error
+SELECT arg_max(x, x, n) FROM t;
+----
+Mismatched n values
+
+statement error
+SELECT g, min(x, n) FROM t GROUP BY g;
+----
+Mismatched n values
+
+# with the n of the first row valid, an invalid n in a later row is still rejected
+statement error
+SELECT min(x, CASE WHEN x = 1 THEN 1 ELSE 0 END) FROM t;
+----
+n value must be > 0
+
+statement error
+SELECT arg_max(x, x, CASE WHEN x = 1 THEN 1 ELSE NULL END) FROM t;
+----
+n value cannot be NULL
+
+# a per-row n that is the same within each group is fine
+query IIII
+SELECT n, min(x, n), max(x, n), arg_min(g, x, n) FROM t GROUP BY n ORDER BY n;
+----
+1	[1]	[4]	[1]
+2	[2, 3]	[3, 2]	[1, 2]
+
+# rows with a NULL value are skipped, along with their n
+query I
+SELECT min(x, CASE WHEN x IS NULL THEN 5 ELSE 2 END) FROM (VALUES (1), (NULL), (3)) t(x);
+----
+[1, 3]
+
+# a varying n is also rejected in a window
+statement error
+SELECT min(x, n) OVER () FROM t;
+----
+Mismatched n values

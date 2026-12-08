@@ -510,20 +510,23 @@ void MinMaxNUpdate(Vector inputs[], AggregateInputData &aggr_input, idx_t input_
 		const auto state_idx = state_format.sel->get_index(i);
 		auto &state = *states[state_idx];
 
-		// Initialize the heap if necessary and add the input to the heap
+		// Every row of a group must use the same n
+		const auto nidx = n_format.sel->get_index(i);
+		if (!n_format.validity.RowIsValid(nidx)) {
+			throw InvalidInputException("Invalid input for MIN/MAX: n value cannot be NULL");
+		}
+		const auto nval = UnifiedVectorFormat::GetData<int64_t>(n_format)[nidx];
+		if (nval <= 0) {
+			throw InvalidInputException("Invalid input for MIN/MAX: n value must be > 0");
+		}
+		if (nval >= MIN_MAX_N_MAX_VALUE) {
+			throw InvalidInputException("Invalid input for MIN/MAX: n value must be < %d", MIN_MAX_N_MAX_VALUE);
+		}
+		const auto n = UnsafeNumericCast<idx_t>(nval);
 		if (!state.is_initialized) {
-			const auto nidx = n_format.sel->get_index(i);
-			if (!n_format.validity.RowIsValid(nidx)) {
-				throw InvalidInputException("Invalid input for MIN/MAX: n value cannot be NULL");
-			}
-			const auto nval = UnifiedVectorFormat::GetData<int64_t>(n_format)[nidx];
-			if (nval <= 0) {
-				throw InvalidInputException("Invalid input for MIN/MAX: n value must be > 0");
-			}
-			if (nval >= MIN_MAX_N_MAX_VALUE) {
-				throw InvalidInputException("Invalid input for MIN/MAX: n value must be < %d", MIN_MAX_N_MAX_VALUE);
-			}
-			state.Initialize(aggr_input.allocator, UnsafeNumericCast<idx_t>(nval));
+			state.Initialize(aggr_input.allocator, n);
+		} else if (state.heap.Capacity() != n) {
+			throw InvalidInputException("Mismatched n values in min/max/arg_min/arg_max");
 		}
 
 		// Now add the input to the heap
