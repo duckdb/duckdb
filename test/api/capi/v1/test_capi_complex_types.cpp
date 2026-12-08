@@ -1221,12 +1221,19 @@ TEST_CASE("C API array value size validation", "[capi]") {
 	duckdb::vector<duckdb_value> values;
 	values.push_back(value);
 
-	auto valid_value = duckdb_create_array_value(int_type, values.data(), values.size());
-	REQUIRE(valid_value != nullptr);
-	duckdb_destroy_value(&valid_value);
+	auto size_one_value = duckdb_create_array_value(int_type, values.data(), values.size());
+	REQUIRE(size_one_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(size_one_value)) == 1);
+	duckdb_destroy_value(&size_one_value);
 
 	REQUIRE(duckdb_create_array_value(int_type, values.data(), 0) == nullptr);
 	REQUIRE(duckdb_create_array_value(int_type, values.data(), 100001) == nullptr);
+
+	duckdb::vector<duckdb_value> max_values(100000, value);
+	auto max_value = duckdb_create_array_value(int_type, max_values.data(), max_values.size());
+	REQUIRE(max_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(max_value)) == 100000);
+	duckdb_destroy_value(&max_value);
 
 	duckdb_destroy_value(&value);
 	duckdb_destroy_logical_type(&int_type);
