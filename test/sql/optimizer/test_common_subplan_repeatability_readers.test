@@ -1,5 +1,5 @@
 # name: test/sql/optimizer/test_common_subplan_repeatability_readers.test
-# description: Multi-file readers declare repeatable scans within one query
+# description: File readers declare repeatable scans within one query
 # group: [optimizer]
 
 require parquet
@@ -69,3 +69,26 @@ query II
 EXPLAIN (FORMAT JSON) SELECT * FROM read_csv('{TEST_DIR}/repeatability_rejects.csv', columns={'k': 'INTEGER'}, header=true, auto_detect=false, store_rejects=true) INTERSECT ALL SELECT * FROM read_csv('{TEST_DIR}/repeatability_rejects.csv', columns={'k': 'INTEGER'}, header=true, auto_detect=false, store_rejects=true);
 ----
 logical_opt	<!REGEX>:.*__common_subplan_.*
+
+# The single-file readers are bound again at each execution, but within a query the call identifies the scan
+statement ok
+SET disabled_optimizers = 'scalar_aggregate_merge';
+
+statement ok
+COPY (SELECT i AS v FROM range(10) t(i)) TO '{TEST_DIR}/single_shared.csv' (FORMAT csv, HEADER);
+
+query II
+EXPLAIN SELECT lhs.s, rhs.s FROM (SELECT sum(v) AS s FROM read_single_csv_file('{TEST_DIR}/single_shared.csv')) lhs CROSS JOIN (SELECT sum(v) AS s FROM read_single_csv_file('{TEST_DIR}/single_shared.csv')) rhs;
+----
+logical_opt	<REGEX>:.*__common_subplan_.*
+
+statement ok
+COPY (SELECT i AS v FROM range(10) t(i)) TO '{TEST_DIR}/single_shared.parquet' (FORMAT parquet);
+
+query II
+EXPLAIN SELECT lhs.s, rhs.s FROM (SELECT sum(v) AS s FROM read_single_parquet_file('{TEST_DIR}/single_shared.parquet')) lhs CROSS JOIN (SELECT sum(v) AS s FROM read_single_parquet_file('{TEST_DIR}/single_shared.parquet')) rhs;
+----
+logical_opt	<REGEX>:.*__common_subplan_.*
+
+statement ok
+RESET disabled_optimizers;

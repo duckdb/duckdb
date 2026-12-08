@@ -400,6 +400,9 @@ static void ConcatenateKeys(ArenaAllocator &allocator, const Vector &input, unsa
 
 template <bool IS_NOT_NULL>
 void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) {
+	if (input.size() == 0) {
+		return;
+	}
 	switch (input.data[0].GetType().InternalType()) {
 	case PhysicalType::BOOL:
 		TemplatedGenerateKeys<bool, IS_NOT_NULL>(allocator, input.data[0], keys);
@@ -549,6 +552,9 @@ static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
 
 void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
                              unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys) {
+	if (input.size() == 0) {
+		return;
+	}
 	auto key_input = &input;
 
 	DataChunk converted_chunk;
@@ -560,11 +566,8 @@ void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const 
 
 	GenerateKeys<>(allocator, *key_input, keys);
 
-	DataChunk row_id_chunk;
-	row_id_chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::ROW_TYPE},
-	                        key_input->size());
-	row_id_chunk.data[0].Reference(row_ids);
-	GenerateKeys<>(allocator, row_id_chunk, row_id_keys);
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
 }
 
 //===--------------------------------------------------------------------===//
@@ -684,7 +687,7 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	l.AssertHeld(*this);
 	// Execute all column expressions before inserting the data chunk.
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	try {
 		ExecuteExpressions(chunk, expr_chunk);
 	} catch (std::exception &ex) {
@@ -734,7 +737,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	auto row_count = entries.size();
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, row_count);
 	ExecuteExpressions(entries, expr_chunk);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
@@ -961,7 +964,7 @@ ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput 
 
 string ART::GenerateErrorKeyName(DataChunk &input, idx_t row_idx) const {
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, input.size());
 	ExecuteExpressions(input, expr_chunk);
 
 	string key_name;
@@ -1083,7 +1086,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	IndexLock l(*this);
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	ExecuteExpressions(chunk, expr_chunk);
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));

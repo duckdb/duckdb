@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/parallel/parallel_destroy_task.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -596,6 +597,10 @@ static bool CanUseDictSurvivingJoin(const PhysicalHashJoin &op, bool build_side_
 	if (build_side_multi_source) {
 		return false;
 	}
+	// A RIGHT delim join sinks the build side itself and leaves a dummy scan here, so its producers are unknown.
+	if (op.children[1].get().type == PhysicalOperatorType::DUMMY_SCAN) {
+		return false;
+	}
 	if (op.rhs_output_columns.col_types.empty()) {
 		return false;
 	}
@@ -1190,6 +1195,9 @@ private:
 			}
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
+		if (!sink.external) {
+			sink.hash_table->TryEnableExactMembershipLookup();
+		}
 
 		// Both finalize paths finish writing the chains before reaching here,
 		// so dictionary emission is safe on either path
@@ -1464,6 +1472,14 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		ht.Merge(local_ht.get());
 	}
 	sink.local_hash_tables.clear();
+	if (sink.owned_local_hash_tables.size() >= 64) {
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		const auto task_count = MinValue<idx_t>(4, scheduler.NumberOfThreads());
+		if (task_count > 1) {
+			ParallelDestroyTask<decltype(sink.owned_local_hash_tables)>::Schedule(
+			    scheduler, sink.owned_local_hash_tables.begin(), sink.owned_local_hash_tables.end(), task_count);
+		}
+	}
 	sink.owned_local_hash_tables.clear();
 	ht.Unpartition();
 

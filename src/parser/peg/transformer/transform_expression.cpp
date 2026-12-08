@@ -1242,11 +1242,15 @@ PEGTransformerFactory::TransformInExpressionList(PEGTransformer &transformer,
 	auto in_children = std::move(expression);
 	if (in_children.size() == 1 && in_children[0]->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery_expr = in_children[0]->Cast<SubqueryExpression>();
-		auto result = make_uniq<SubqueryExpression>();
-		result->GetSubqueryTypeMutable() = SubqueryType::ANY;
-		result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
-		result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
-		return std::move(result);
+		// only a bare parenthesized SELECT becomes "x IN (SELECT ...)" - a subquery predicate element
+		// (y IN (SELECT ...), EXISTS (...), y > ANY (...)) stays a regular single-element IN list
+		if (subquery_expr.GetSubqueryType() == SubqueryType::SCALAR && !subquery_expr.GetChild()) {
+			auto result = make_uniq<SubqueryExpression>();
+			result->GetSubqueryTypeMutable() = SubqueryType::ANY;
+			result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
+			result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
+			return std::move(result);
+		}
 	}
 	auto result = make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(in_children));
 	return std::move(result);
@@ -2850,20 +2854,15 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSimpleCaseExpressio
     PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, vector<SimpleCaseCheck> simple_case_when_then,
     optional<unique_ptr<ParsedExpression>> case_else) {
 	auto result = make_uniq<CaseExpression>();
-	for (auto &case_expr : simple_case_when_then) {
-		vector<unique_ptr<ParsedExpression>> comparisons;
-		for (auto &when : case_expr.when) {
-			comparisons.push_back(ApplyComparisonTail(expression->Copy(), std::move(when)));
-		}
-		CaseCheck new_case;
-		if (comparisons.size() == 1) {
-			new_case.when_expr = std::move(comparisons[0]);
-		} else {
-			new_case.when_expr =
-			    make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(comparisons));
-		}
-		new_case.then_expr = std::move(case_expr.then_expr);
-		result->CaseChecksMutable().push_back(std::move(new_case));
+	if (simple_case_when_then.size() == 1 && simple_case_when_then[0].when.size() == 1) {
+		auto &arm = simple_case_when_then[0];
+		CaseCheck check;
+		check.when_expr = ApplyComparisonTail(std::move(expression), std::move(arm.when[0]));
+		check.then_expr = std::move(arm.then_expr);
+		result->CaseChecksMutable().push_back(std::move(check));
+	} else {
+		result->CaseOperandMutable() = std::move(expression);
+		result->SimpleChecksMutable() = std::move(simple_case_when_then);
 	}
 	SetCaseElse(*result, std::move(case_else));
 	return std::move(result);

@@ -147,6 +147,10 @@ struct DuckDBPreparedStatementsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct DuckDBFileSystemsFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct DuckDBFunctionsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
@@ -168,6 +172,10 @@ struct DuckDBLogTypesFun {
 };
 
 struct DuckDBIndexesFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
+struct DuckDBIndexTypesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
@@ -204,6 +212,10 @@ struct DuckDBSecretTypesFun {
 };
 
 struct DuckDBSequencesFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
+struct DuckDBStorageExtensionsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 

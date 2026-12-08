@@ -16,7 +16,7 @@
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
 #include "lz4.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
@@ -832,7 +832,7 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 	case CompressionCodec::UNCOMPRESSED:
 		throw InternalException("Parquet data unexpectedly uncompressed");
 	case CompressionCodec::GZIP: {
-		MiniZStream s;
+		GZipStream s;
 		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
 		if (remaining_size != 0) {
 			throw DataCorruptionException(
@@ -1209,11 +1209,17 @@ void ColumnReader::DirectSelect(ColumnReaderInput &input, Vector &result, const 
 	auto read_now = ReadPageHeaders(to_read);
 
 	// we can only push the filter into the decoder if we are reading the ENTIRE vector in one go
-	if (!page_is_filtered_out && read_now == to_read && encoding == ColumnEncoding::PLAIN) {
+	const bool select_delta_lengths = encoding == ColumnEncoding::DELTA_LENGTH_BYTE_ARRAY &&
+	                                  DeltaLengthByteArrayDecoder::PrefersSelect(approved_tuple_count, read_now);
+	if (!page_is_filtered_out && read_now == to_read && (encoding == ColumnEncoding::PLAIN || select_delta_lengths)) {
 		BlockPinGuard pin_guard(*this);
 		const auto all_valid = PrepareRead(read_now, define_out, repeat_out, 0);
 		const auto define_ptr = all_valid ? nullptr : static_cast<uint8_t *>(define_out);
-		PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		if (select_delta_lengths) {
+			delta_length_byte_array_decoder.Select(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		} else {
+			PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		}
 
 		page_rows_available -= read_now;
 		FinishRead(to_read);

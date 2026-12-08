@@ -248,6 +248,8 @@ public:
 		return length;
 	}
 	VariantNode operator[](idx_t i) const;
+	//! The logical type id of element i (see VariantNode::GetTypeId), without materializing a cursor for it
+	LogicalTypeId GetTypeId(idx_t i) const;
 
 	class Iterator {
 	public:
@@ -352,6 +354,16 @@ public:
 	}
 	//! Materializes the entry at the given raw position (before missing-field skipping)
 	VariantObjectEntry RawEntry(idx_t raw_pos) const;
+	//! The typed fields of a shredded object, the same for every row of a vector. Null for an unshredded object.
+	optional_ptr<const ShreddedVariantIterator> GetTypedFields() const {
+		return content;
+	}
+	//! The number of typed fields, which are the first raw entries
+	idx_t GetTypedFieldCount() const {
+		return shredded ? typed_field_count : 0;
+	}
+	//! The value of a typed field of a shredded object, MISSING if the field is absent in this row
+	VariantNode TypedFieldValue(idx_t field) const;
 
 private:
 	//! The end position in the iteration space

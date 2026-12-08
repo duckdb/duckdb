@@ -9,6 +9,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/decimal.hpp"
@@ -1140,6 +1141,10 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 	// e.g. INTEGER and UINTEGER
 	// in this case we need to upcast to make sure the types fit
 
+	// no integer type holds both UHUGEINT and negative values, so casting to double is required
+	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::UHUGEINT) {
+		return LogicalType::DOUBLE;
+	}
 	if (left.id() == LogicalTypeId::BIGINT || right.id() == LogicalTypeId::UBIGINT) {
 		return LogicalType::HUGEINT;
 	}
@@ -1153,9 +1158,8 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 		return LogicalType::SMALLINT;
 	}
 
-	// No type is larger than (u)hugeint, so casting to double is required
-	// UHUGEINT is on the left because the enum is lower
-	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::HUGEINT) {
+	// No integer type is larger than hugeint, so casting to double is required
+	if (right.id() == LogicalTypeId::HUGEINT) {
 		return LogicalType::DOUBLE;
 	}
 	throw InternalException("Cannot combine these numeric types (%s & %s)", left.ToString(), right.ToString());
@@ -1485,19 +1489,11 @@ void LogicalType::Verify() const {
 		D_ASSERT(Decimal::IsValidWidthScale(DecimalType::GetWidth(*this), DecimalType::GetScale(*this)));
 		break;
 	case LogicalTypeId::STRUCT: {
-		// verify child types
+		// verify child types - names (including the empty name) must be unique
 		identifier_set_t child_names;
-		bool all_empty = true;
 		for (auto &entry : StructType::GetChildTypes(*this)) {
-			if (entry.first.empty()) {
-				D_ASSERT(all_empty);
-			} else {
-				// check for duplicate struct names
-				all_empty = false;
-				auto existing_entry = child_names.find(entry.first);
-				D_ASSERT(existing_entry == child_names.end());
-				child_names.insert(entry.first);
-			}
+			D_ASSERT(child_names.find(entry.first) == child_names.end());
+			child_names.insert(entry.first);
 			entry.second.Verify();
 		}
 		break;
@@ -1598,6 +1594,13 @@ void LogicalType::Serialize(Serializer &serializer) const {
 		type_info = type_info_.get();
 	}
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
+	// a STRUCT with only empty member names is read back as a TUPLE (see Deserialize), unless it is marked otherwise;
+	// readers before v2.1.0 do not skip the marker, such STRUCTs are not stored for them (see StorageManager)
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) && id() == LogicalTypeId::STRUCT && type_info &&
+	    type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+		serializer.WriteProperty<bool>(102, "is_tuple", false);
+	}
 }
 
 //! Whether a type cannot be used without its type info (the info holds the child types / members)
@@ -1624,9 +1627,10 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 		return LogicalType::BLOB;
 	}
 
-	// Convert unnamed (non-empty) STRUCTs back to TUPLE
+	// Convert STRUCTs with only empty member names back to TUPLE (older versions store a TUPLE as such a STRUCT)
 	if (id == LogicalTypeId::STRUCT && type_info && type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
-	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types) &&
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(102, "is_tuple", true)) {
 		id = LogicalTypeId::TUPLE;
 	}
 
@@ -1852,10 +1856,6 @@ bool StructType::AllUnnamed(const child_list_t<LogicalType> &children) {
 }
 
 LogicalType LogicalType::STRUCT(child_list_t<LogicalType> children) {
-	if (StructType::AllUnnamed(children)) {
-		// a struct without any member names is a TUPLE
-		return LogicalType::TUPLE(std::move(children));
-	}
 	auto info = make_uniq<StructTypeInfo>(std::move(children));
 	return LogicalType(LogicalTypeId::STRUCT, std::move(info));
 }

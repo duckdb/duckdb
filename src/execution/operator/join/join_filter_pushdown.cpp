@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/execution/join_hashtable.hpp"
@@ -269,18 +270,14 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
 	    {type, &op, info.dynamic_filters, column.Copy(), filter_col_idx, key_idx});
 }
 
-bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context,
-                                                          JoinHashTable &ht, const PhysicalOperator &op,
+bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
+                                                          const PhysicalOperator &op,
                                                           const JoinFilterPushdownColumn &column,
                                                           ProjectionIndex filter_col_idx, idx_t key_idx,
                                                           const Value &min_val, const Value &max_val, idx_t max_bits,
                                                           JoinFilterGlobalState &gstate) const {
 	if (!ht.GetPrefixRangeFilter(key_idx)) {
-		const auto key_type = ht.conditions[key_idx].GetLHS().GetReturnType();
-		auto prefix_filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
-		prefix_filter->Initialize(context, ht.Count(), min_val, max_val, max_bits);
-		ht.SetPrefixRangeFilter(key_idx, std::move(prefix_filter));
-		ht.SetBuildPrefixRangeFilter();
+		ht.InitializePrefixRangeFilter(key_idx, min_val, max_val, max_bits);
 	}
 
 	DeferRuntimeFilter(DeferredRuntimeFilterType::PREFIX_RANGE, op, info, column, filter_col_idx, key_idx, gstate);
@@ -410,6 +407,8 @@ static void PublishDeferredRuntimeFilters(ClientContext &context, JoinHashTable 
 		           {{"kind", GetRuntimeFilterTypeName(deferred.type)},
 		            {"storage_type", deferred.column.storage_type.ToString()},
 		            {"reconstruction_mode", GetRuntimeFilterReconstructionModeName(deferred.column.mode)},
+		            {"input_expression",
+		             deferred.column.input_expression ? deferred.column.input_expression->ToString() : string()},
 		            {"uses_try_cast", to_string(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(deferred.column))}});
 	}
 	gstate.deferred_runtime_filters.clear();
@@ -765,7 +764,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	    MinValue<idx_t>(JoinFilterPushdownConfig::SMALL_EXACT_PRF_BITS, prefix_range_bit_budget);
 	bool registered_prf =
 	    can_emit_prf && span < exact_prf_bits &&
-	    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+	    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 	                                          min_val_before_cast, max_val_before_cast, exact_prf_bits, *gstate);
 
 	if (can_emit_prf && !registered_prf) {
@@ -776,7 +775,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		const auto bloom_filter_bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
 		registered_prf =
 		    span <= bloom_filter_bits &&
-		    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+		    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 		                                          min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
 	}
 	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&
@@ -875,15 +874,17 @@ public:
 		if (phase == HashJoinFilterCopyPhase::PRIMARY || ((force || group == copy.replica_group.GetIndex()) &&
 		                                                  !copy.claimed.exchange(true, std::memory_order_relaxed))) {
 			try {
-				auto buffer = copy.filter->CopyBuffer(context);
+				auto buffer = BufferAllocator::Get(context).AllocateHuge(copy.filter->GetBitmapSize());
 				const auto home = buffer.GetAllocationShard();
 				if (force || home.IsValid()) {
 					const auto buffer_group =
 					    force ? group : BlockAllocator::GetShardGroup(home.GetIndex(), shard_count);
-					if (phase == HashJoinFilterCopyPhase::PRIMARY) {
-						copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
-						copy.buffer = std::move(buffer);
-					} else if (force || buffer_group == copy.replica_group.GetIndex()) {
+					if (phase == HashJoinFilterCopyPhase::PRIMARY || force ||
+					    buffer_group == copy.replica_group.GetIndex()) {
+						copy.filter->CopyBuffer(context, buffer);
+						if (phase == HashJoinFilterCopyPhase::PRIMARY) {
+							copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
+						}
 						copy.buffer = std::move(buffer);
 					}
 				}

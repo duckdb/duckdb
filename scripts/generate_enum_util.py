@@ -9,9 +9,11 @@ os.chdir(os.path.dirname(__file__))
 # Dont generate serialization for these enums
 blacklist = [
     "CMExpressionType",
+    "WakeState",
     "RegexOptions",
     "Flags",
     "FlushState",
+    "GroupingTraversal",
     "ReclaimMode",
     "PoolState",
     "ContainerType",
@@ -43,6 +45,7 @@ blacklist = [
     "ClaimState",
     "MoveBufferResult",
     "CSVBufferResidency",
+    "AggregatePartitionState",
     "AppendAdmission",
     "AppendReservationState",
     "BufferedPushState",
@@ -146,6 +149,7 @@ overrides = {
         "DELETE_REQUEST": "DELETE",
         "POST_REQUEST": "POST",
         "OPTIONS_REQUEST": "OPTIONS",
+        "PATCH_REQUEST": "PATCH",
     },
     "CompressionType": {
         "COMPRESSION_AUTO": "AUTO",

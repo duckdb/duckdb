@@ -51,6 +51,7 @@ static void ReplaceInFunction(unique_ptr<ParsedExpression> &expr, expression_lis
 	}
 
 	function_expr.GetArgumentsMutable().clear();
+	function_expr.GetArgumentsMutable().reserve(new_children.size());
 	for (auto &child : new_children) {
 		function_expr.GetArgumentsMutable().emplace_back(std::move(child));
 	}

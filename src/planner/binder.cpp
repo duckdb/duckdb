@@ -624,12 +624,12 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
                                      const Identifier &alias, TableIndex update_table_index,
                                      unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns) {
-	vector<LogicalType> types;
-	vector<Identifier> names;
+	auto types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
 
-	vector<ColumnIndex> bound_columns;
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t column_count = 0;
 	for (auto &col : table.GetColumns().Logical()) {
 		names.emplace_back(col.Name());
@@ -644,11 +644,13 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	                                  std::move(virtual_columns));
 	ReturningBinder returning_binder(*binder, context);
 
-	vector<unique_ptr<Expression>> projection_expressions;
 	LogicalType result_type;
 	vector<unique_ptr<ParsedExpression>> new_returning_list;
 	BoundStatement result;
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
+	auto projection_expressions = vector<unique_ptr<Expression>>::WithCapacity(new_returning_list.size());
+	result.names.reserve(new_returning_list.size());
+	result.types.reserve(new_returning_list.size());
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
 		auto expr = returning_binder.Bind(returning_expr, &result_type);

@@ -46,6 +46,7 @@ VariantDecimalData DecodeDecimalData(const string_t &blob, uint32_t byte_offset)
 	auto ptr = data + byte_offset;
 	auto width = VarintDecode<uint32_t>(ptr);
 	auto scale = VarintDecode<uint32_t>(ptr);
+	VariantUtils::VerifyDecimalType(width, scale);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 0);
 	return VariantDecimalData(width, scale, ptr);
 }
@@ -443,6 +444,16 @@ VariantNode VariantArrayIterator::operator[](idx_t i) const {
 	return VariantNode::MakeUnshredded(state_ref, row, state_ref.unshredded.GetValuesIndex(row, base + i));
 }
 
+LogicalTypeId VariantArrayIterator::GetTypeId(idx_t i) const {
+	auto &state_ref = state.get();
+	if (shredded) {
+		const auto element = (*this)[i];
+		return element.IsNull() || element.IsMissing() ? LogicalTypeId::SQLNULL : element.GetTypeId();
+	}
+	auto &unshredded = state_ref.unshredded;
+	return VariantTypeToLogicalTypeId(unshredded.GetTypeId(row, unshredded.GetValuesIndex(row, base + i)));
+}
+
 //===--------------------------------------------------------------------===//
 // VariantObjectIterator
 //===--------------------------------------------------------------------===//
@@ -506,6 +517,11 @@ VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
 	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
 	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
 	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
+}
+
+VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
+	D_ASSERT(shredded && field < typed_field_count);
+	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
 }
 
 void VariantObjectIterator::Iterator::Load() {

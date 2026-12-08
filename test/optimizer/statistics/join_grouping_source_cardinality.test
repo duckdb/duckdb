@@ -1,0 +1,221 @@
+# name: test/optimizer/statistics/join_grouping_source_cardinality.test
+# description: Grouping columns from one join input retain their source row bound
+# group: [statistics]
+
+# Exact plan estimates depend on sampled distinct counts.
+require vector_size 2048
+
+statement ok
+CREATE TABLE dimension AS SELECT i::INTEGER k,(100+i)::INTEGER j FROM range(16) t(i);
+
+statement ok
+CREATE TABLE fact AS SELECT (i%16)::INTEGER k,i::INTEGER payload FROM range(256) t(i);
+
+statement ok
+ANALYZE dimension;
+
+statement ok
+ANALYZE fact;
+
+statement ok
+SET explain_output='optimized_only';
+
+# No declared key is needed: multiplying source rows creates no new grouping tuples.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM dimension d JOIN fact f ON d.k=f.k GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT d.k,d.j,count(*) n FROM dimension d JOIN fact f ON d.k=f.k GROUP BY d.k,d.j
+);
+----
+16	256
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM dimension d CROSS JOIN fact f GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT d.k,d.j,count(*) n FROM dimension d CROSS JOIN fact f GROUP BY d.k,d.j
+);
+----
+16	4096
+
+# The preserved outer-join input can supply the bound.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM dimension d LEFT JOIN fact f ON d.k=f.k GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+# Follow a filtered CTE input; its estimated rows already include the filter.
+query II
+EXPLAIN (FORMAT compact)
+WITH d AS MATERIALIZED (SELECT * FROM dimension WHERE k<8)
+SELECT d.k,d.j,count(*) FROM d JOIN fact f ON d.k=f.k GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
+query II
+WITH d AS MATERIALIZED (SELECT * FROM dimension WHERE k<8)
+SELECT count(*),sum(n) FROM (
+    SELECT d.k,d.j,count(*) n FROM d JOIN fact f ON d.k=f.k GROUP BY d.k,d.j
+);
+----
+8	128
+
+# Keep RIGHT orientation and an interleaved payload to exercise positional routing.
+statement ok
+SET disabled_optimizers='build_side_probe_side';
+
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (
+    SELECT d.j a,f.payload p,d.k b FROM fact f RIGHT JOIN dimension d ON f.k=d.k
+)
+SELECT b,a,count(*),min(p) FROM g GROUP BY b,a;
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^\n]*Join Type: RIGHT.*AGGREGATE \(est=16\).*
+
+query III
+WITH g AS MATERIALIZED (
+    SELECT d.j a,f.payload p,d.k b FROM fact f RIGHT JOIN dimension d ON f.k=d.k
+)
+SELECT count(*),sum(n),sum(p) FROM (SELECT b,a,count(*) n,min(p) p FROM g GROUP BY b,a);
+----
+16	256	120
+
+# Group the nullable LEFT input of a RIGHT join, through reordered CTE output.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (
+    SELECT d.j a,f.payload p,d.k b FROM dimension d RIGHT JOIN fact f ON d.k=f.payload%17
+)
+SELECT b,a,count(*) FROM g GROUP BY b,a;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query III
+WITH g AS MATERIALIZED (
+    SELECT d.j a,f.payload p,d.k b FROM dimension d RIGHT JOIN fact f ON d.k=f.payload%17
+)
+SELECT count(*),sum(n),count(b) FROM (SELECT b,a,count(*) n FROM g GROUP BY b,a);
+----
+17	256	16
+
+# Keep the source on the LEFT side of a FULL join to exercise the other nullable route.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM dimension d FULL JOIN fact f ON d.k=f.payload%17 GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query III
+SELECT count(*),sum(n),count(k) FROM (
+    SELECT d.k,d.j,count(*) n FROM dimension d FULL JOIN fact f ON d.k=f.payload%17 GROUP BY d.k,d.j
+);
+----
+17	256	16
+
+statement ok
+RESET disabled_optimizers;
+
+# Columns from different inputs must not use either input's row bound.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,f.payload,count(*) FROM dimension d JOIN fact f ON d.k=f.k GROUP BY d.k,f.payload;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=227\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT d.k,f.payload,count(*) n FROM dimension d JOIN fact f ON d.k=f.k GROUP BY d.k,f.payload
+);
+----
+256	256
+
+# A nullable input can add one grouping tuple, even when all matches are absent.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM fact f LEFT JOIN dimension d ON d.k=f.k+16 GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query IIII
+SELECT count(*),sum(n),count(k),count(j) FROM (
+    SELECT d.k,d.j,count(*) n FROM fact f LEFT JOIN dimension d ON d.k=f.k+16 GROUP BY d.k,d.j
+);
+----
+1	256	0	0
+
+# All 16 source tuples and the extra NULL tuple are present.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM fact f LEFT JOIN dimension d ON d.k=f.payload%17 GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query III
+SELECT count(*),sum(n),count(k) FROM (
+    SELECT d.k,d.j,count(*) n FROM fact f LEFT JOIN dimension d ON d.k=f.payload%17 GROUP BY d.k,d.j
+);
+----
+17	256	16
+
+# Both inputs of a FULL join can be null-extended.
+query II
+EXPLAIN (FORMAT compact)
+SELECT d.k,d.j,count(*) FROM fact f FULL JOIN dimension d ON d.k=f.payload%17 GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query III
+SELECT count(*),sum(n),count(k) FROM (
+    SELECT d.k,d.j,count(*) n FROM fact f FULL JOIN dimension d ON d.k=f.payload%17 GROUP BY d.k,d.j
+);
+----
+17	256	16
+
+# Repeated null extension along the same CTE route adds that same tuple only once.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (
+    SELECT d.k,d.j,f.payload FROM fact f LEFT JOIN dimension d ON d.k=f.payload%17
+), h AS MATERIALIZED (
+    SELECT g.k,g.j FROM fact f LEFT JOIN g ON f.payload=g.payload+1
+)
+SELECT k,j,count(*) FROM h GROUP BY k,j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query III
+WITH g AS MATERIALIZED (
+    SELECT d.k,d.j,f.payload FROM fact f LEFT JOIN dimension d ON d.k=f.payload%17
+), h AS MATERIALIZED (
+    SELECT g.k,g.j FROM fact f LEFT JOIN g ON f.payload=g.payload+1
+)
+SELECT count(*),sum(n),count(k) FROM (SELECT k,j,count(*) n FROM h GROUP BY k,j);
+----
+17	256	16
+
+# An empty nullable input still produces a NULL group for a nonempty preserved input.
+query II
+EXPLAIN (FORMAT compact)
+WITH d AS MATERIALIZED (SELECT * FROM dimension WHERE k<0)
+SELECT d.k,d.j,count(*) FROM fact f LEFT JOIN d ON d.k=f.k GROUP BY d.k,d.j;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=1\).*
+
+query III
+WITH d AS MATERIALIZED (SELECT * FROM dimension WHERE k<0)
+SELECT count(*),sum(n),count(k) FROM (
+    SELECT d.k,d.j,count(*) n FROM fact f LEFT JOIN d ON d.k=f.k GROUP BY d.k,d.j
+);
+----
+1	256	0
