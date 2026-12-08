@@ -1,0 +1,188 @@
+# name: test/sql/constraints/foreignkey/test_fk_drop_child_failed.test
+# description: A failed DROP of a table with foreign keys leaves the table and its referenced tables as they were
+# group: [foreignkey]
+
+load {TEST_DIR}/fk_drop_child_failed.db
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE plain_parent(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE checked_parent(i INTEGER PRIMARY KEY, CHECK (is_positive(i)));
+
+statement ok
+CREATE TABLE child(i INTEGER REFERENCES checked_parent(i));
+
+# the constraint on plain_parent comes first in one table and last in the other
+statement ok
+CREATE TABLE child_first(i INTEGER REFERENCES plain_parent(i), j INTEGER REFERENCES checked_parent(i));
+
+statement ok
+CREATE TABLE child_last(i INTEGER REFERENCES checked_parent(i), j INTEGER REFERENCES plain_parent(i));
+
+statement ok
+INSERT INTO plain_parent VALUES (1), (2), (3);
+
+statement ok
+INSERT INTO checked_parent VALUES (1), (2), (3);
+
+statement ok
+INSERT INTO child VALUES (1);
+
+statement ok
+INSERT INTO child_first VALUES (1, 1);
+
+statement ok
+INSERT INTO child_last VALUES (1, 1);
+
+# removing the foreign key from checked_parent binds its CHECK constraint again: make that fail
+statement ok
+CREATE TEMP MACRO is_positive(x, y) AS x > y;
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+statement ok
+BEGIN;
+
+statement error
+DROP TABLE child;
+----
+Binder Error
+
+statement error
+DROP TABLE child_first;
+----
+Binder Error
+
+statement error
+DROP TABLE child_last;
+----
+Binder Error
+
+statement error
+CREATE OR REPLACE TABLE child_first(i INTEGER);
+----
+Binder Error
+
+# the errors did not invalidate the transaction
+statement ok
+INSERT INTO plain_parent VALUES (4);
+
+statement ok
+COMMIT;
+
+statement ok
+SET default_transaction_invalidation_policy = 'ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+statement ok
+DROP MACRO temp.is_positive;
+
+# none of the tables was dropped
+query I
+SELECT table_name FROM duckdb_tables() ORDER BY table_name;
+----
+checked_parent
+child
+child_first
+child_last
+plain_parent
+
+query II
+SELECT * FROM child_first;
+----
+1	1
+
+# every foreign key is still enforced in both directions
+statement error
+DELETE FROM checked_parent WHERE i = 1;
+----
+Constraint Error
+
+statement error
+DELETE FROM plain_parent WHERE i = 1;
+----
+Constraint Error
+
+statement error
+INSERT INTO child VALUES (10);
+----
+Constraint Error
+
+statement error
+INSERT INTO child_first VALUES (10, 1);
+----
+Constraint Error
+
+statement error
+INSERT INTO child_first VALUES (1, 10);
+----
+Constraint Error
+
+statement error
+INSERT INTO child_last VALUES (10, 1);
+----
+Constraint Error
+
+statement error
+INSERT INTO child_last VALUES (1, 10);
+----
+Constraint Error
+
+# keys that are not referenced can be deleted
+statement ok
+DELETE FROM checked_parent WHERE i = 2;
+
+statement ok
+DELETE FROM plain_parent WHERE i = 2;
+
+# the same holds after a restart
+restart
+
+statement error
+DELETE FROM checked_parent WHERE i = 1;
+----
+Constraint Error
+
+statement error
+DELETE FROM plain_parent WHERE i = 1;
+----
+Constraint Error
+
+statement error
+INSERT INTO child_last VALUES (1, 10);
+----
+Constraint Error
+
+statement ok
+DELETE FROM checked_parent WHERE i = 3;
+
+statement ok
+DELETE FROM plain_parent WHERE i = 3;
+
+# the drops succeed once the referenced table binds again
+statement ok
+DROP TABLE child;
+
+statement ok
+DROP TABLE child_first;
+
+statement ok
+DROP TABLE child_last;
+
+statement ok
+DELETE FROM checked_parent;
+
+statement ok
+DELETE FROM plain_parent;
+
+restart
+
+query I
+SELECT table_name FROM duckdb_tables() ORDER BY table_name;
+----
+checked_parent
+plain_parent
