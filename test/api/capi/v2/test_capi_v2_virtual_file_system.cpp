@@ -1125,6 +1125,50 @@ TEST_CASE("V2 virtual file system: a missing directory is told from an empty one
 	        DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND);
 }
 
+TEST_CASE("V2 virtual file system: every type of a listing entry comes through the engine", "[capi_v2][vfs]") {
+	EnvFixture fx;
+	duckdb_v2_vfs_handle vfs = nullptr;
+	REQUIRE(duckdb_v2_vfs_create_with_connection(fx.conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto name = std::string_view("types");
+	REQUIRE(duckdb_v2_vfs_set_name(vfs, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto scheme = std::string_view("types://");
+	REQUIRE(duckdb_v2_vfs_add_prefix(vfs, scheme.data(), scheme.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, MemOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, MemReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_list_callback(
+	            vfs,
+	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_list_info_handle, const char *, idx_t,
+	               duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
+		            duckdb_v2_file_listing_create(list, err);
+		            const std::pair<const char *, DUCKDB_V2_FILE_TYPE> entries[] = {
+		                {"file", DUCKDB_V2_FILE_TYPE_REGULAR},
+		                {"dir", DUCKDB_V2_FILE_TYPE_DIRECTORY},
+		                {"pipe", DUCKDB_V2_FILE_TYPE_PIPE},
+		                {"device", DUCKDB_V2_FILE_TYPE_OTHER}};
+		            for (auto &entry : entries) {
+			            duckdb_v2_file_listing_add_entry(*list, entry.first, std::strlen(entry.first), entry.second,
+			                                             nullptr, err);
+		            }
+	            },
+	            nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vfs_destroy(&vfs);
+
+	auto fs = VfsEngineFs(fx.conn);
+	duckdb_v2_file_listing_handle listing = nullptr;
+	auto path = std::string_view("types://x");
+	REQUIRE(duckdb_v2_file_system_list(fs, path.data(), path.size(), &listing, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::vector<DUCKDB_V2_FILE_TYPE> types;
+	for (idx_t i = 0; i < 4; i++) {
+		DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
+		REQUIRE(duckdb_v2_file_listing_view_get_entry_type(ViewOf(listing), i, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+		types.push_back(type);
+	}
+	duckdb_v2_file_listing_destroy(&listing);
+	REQUIRE(types == std::vector<DUCKDB_V2_FILE_TYPE> {DUCKDB_V2_FILE_TYPE_REGULAR, DUCKDB_V2_FILE_TYPE_DIRECTORY,
+	                                                   DUCKDB_V2_FILE_TYPE_PIPE, DUCKDB_V2_FILE_TYPE_OTHER});
+}
+
 TEST_CASE("V2 virtual file system: an open that reports nothing leaves what it was given", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;

@@ -849,10 +849,37 @@ public:
 		}
 	}
 
+	//! The "type" option of a file, which the engine reads as a directory or not. The local file system writes
+	//! "directory" and "file"; the other names are only read back here.
+	static const char *TypeName(DUCKDB_V2_FILE_TYPE type) {
+		switch (type) {
+		case DUCKDB_V2_FILE_TYPE_DIRECTORY:
+			return "directory";
+		case DUCKDB_V2_FILE_TYPE_PIPE:
+			return "pipe";
+		case DUCKDB_V2_FILE_TYPE_OTHER:
+			return "other";
+		default:
+			return "file";
+		}
+	}
+	static DUCKDB_V2_FILE_TYPE TypeFromName(const string &name) {
+		if (name == "directory") {
+			return DUCKDB_V2_FILE_TYPE_DIRECTORY;
+		}
+		if (name == "pipe") {
+			return DUCKDB_V2_FILE_TYPE_PIPE;
+		}
+		if (name == "other") {
+			return DUCKDB_V2_FILE_TYPE_OTHER;
+		}
+		return DUCKDB_V2_FILE_TYPE_REGULAR;
+	}
+
 	//! The options the engine carries from a listing to the open of a listed file.
 	void FillOptions(ExtendedOpenFileInfo &info) const {
 		if (HasType()) {
-			info.options["type"] = Value(data.file_type == FileType::FILE_TYPE_DIR ? "directory" : "file");
+			info.options["type"] = Value(TypeName(Type()));
 		}
 		if (HasSize()) {
 			info.options["file_size"] = Value::UBIGINT(NumericCast<uint64_t>(data.file_size));
@@ -883,7 +910,7 @@ public:
 		};
 		string type;
 		if (is_known("type") && info.TryGetOption("type", type)) {
-			result.data.file_type = type == "directory" ? FileType::FILE_TYPE_DIR : FileType::FILE_TYPE_REGULAR;
+			result.data.file_type = ToEngineType(TypeFromName(type));
 		}
 		idx_t size;
 		if (is_known("file_size") && info.TryGetOption("file_size", size)) {
