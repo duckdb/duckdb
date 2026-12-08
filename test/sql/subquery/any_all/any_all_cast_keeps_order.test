@@ -1,0 +1,237 @@
+# name: test/sql/subquery/any_all/any_all_cast_keeps_order.test
+# description: x < ALL / > ANY (subquery) where the cast of the subquery column to the compared type does not keep the order of the column
+# group: [any_all]
+
+statement ok
+CREATE TABLE ab AS SELECT * FROM (VALUES ({'a': 1, 'b': 9}), ({'a': 2, 'b': 0})) t(v)
+
+statement ok
+CREATE TABLE ab_null AS SELECT v FROM ab UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE ab_null_field AS SELECT * FROM (VALUES ({'a': 1, 'b': NULL}), ({'a': NULL, 'b': 0})) t(v)
+
+statement ok
+CREATE TABLE outer_rows AS SELECT range::INTEGER AS x FROM range(0, 3)
+
+statement ok
+CREATE TYPE zebra AS ENUM ('z', 'a')
+
+statement ok
+CREATE TYPE other AS ENUM ('m', 'a', 'z')
+
+statement ok
+CREATE TABLE stripes AS SELECT * FROM (VALUES ('z'::zebra), ('a'::zebra)) t(c)
+
+statement ok
+CREATE TABLE stripes_null AS SELECT c FROM stripes UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE big AS SELECT * FROM (VALUES (9007199254740993::BIGINT), (9007199254740992::BIGINT)) t(c)
+
+statement ok
+CREATE TABLE big_struct AS SELECT * FROM (VALUES ({'k': 9007199254740993::BIGINT, 'n': 1}), ({'k': 9007199254740992::BIGINT, 'n': 5})) t(v)
+
+statement ok
+CREATE TABLE days AS SELECT * FROM (VALUES (DATE '2019-01-01'), (DATE '5881580-07-10')) t(d)
+
+statement ok
+CREATE TABLE spans AS SELECT * FROM (VALUES (INTERVAL '30 days'), (INTERVAL '1 month'), (INTERVAL '45 days')) t(i)
+
+statement ok
+CREATE TABLE tags AS SELECT * FROM (VALUES (union_value(a := 7)::UNION(a INTEGER, b INTEGER)), (union_value(b := 1)::UNION(a INTEGER, b INTEGER))) t(u)
+
+# the STRUCT cast is by name: the compared type is STRUCT(b, a), the rows are (9, 1) and (0, 2) there
+# the comparison operators, row by row
+query III
+SELECT {'b': 1, 'a': 5} > v, {'b': 1, 'a': 5} < v, {'b': 0, 'a': 0} < v FROM ab ORDER BY v.a
+----
+false	true	true
+true	false	true
+
+query IIII
+SELECT {'b': 1, 'a': 5} > ANY (SELECT v FROM ab), {'b': 1, 'a': 5} < ALL (SELECT v FROM ab), {'b': 1, 'a': 5} >= ALL (SELECT v FROM ab), {'b': 1, 'a': 5} <= ANY (SELECT v FROM ab)
+----
+true	false	false	true
+
+# a NULL row decides only where no row does
+query IIIII
+SELECT {'b': 1, 'a': 5} > ANY (SELECT v FROM ab_null), {'b': 1, 'a': 5} < ALL (SELECT v FROM ab_null), {'b': 0, 'a': 0} < ALL (SELECT v FROM ab_null), {'b': 0, 'a': 0} > ANY (SELECT v FROM ab_null), {'b': 0, 'a': 0} < ALL (SELECT v FROM ab)
+----
+true	false	NULL	NULL	true
+
+# an empty subquery
+query II
+SELECT {'b': 1, 'a': 5} > ANY (SELECT v FROM ab WHERE false), {'b': 1, 'a': 5} < ALL (SELECT v FROM ab WHERE false)
+----
+false	true
+
+# a NULL field is not a NULL row: it is the largest value of its field
+query II
+SELECT {'b': 1, 'a': 5} < v, {'b': 1, 'a': 5} > v FROM ab_null_field ORDER BY v.b
+----
+false	true
+true	false
+
+query IIII
+SELECT {'b': 1, 'a': 5} < ALL (SELECT v FROM ab_null_field), {'b': 1, 'a': 5} > ANY (SELECT v FROM ab_null_field), {'b': 1, 'a': 5} < ANY (SELECT v FROM ab_null_field), {'b': 1, 'a': 5} > ALL (SELECT v FROM ab_null_field)
+----
+false	true	true	false
+
+# in a LIST, one level deeper, as the value of a MAP
+query IIII
+SELECT [{'b': 1, 'a': 5}] > ANY (SELECT [v] FROM ab), {'s': {'b': 1, 'a': 5}, 'n': 1} > ANY (SELECT {'s': v, 'n': 1} FROM ab), MAP {1: {'b': 1, 'a': 5}} > ANY (SELECT MAP {1: v} FROM ab), [{'b': 1, 'a': 5}] < ALL (SELECT [v] FROM ab)
+----
+true	true	true	false
+
+# correlated
+query III
+SELECT x, {'b': 1, 'a': 5} > ANY (SELECT {'a': v.a + x, 'b': v.b} FROM ab), (SELECT bool_or({'b': 1, 'a': 5} > {'a': v.a + x, 'b': v.b}) FROM ab) FROM outer_rows ORDER BY x
+----
+0	true	true
+1	true	true
+2	true	true
+
+# the compared type has a field the column lacks; the column has a field the compared value lacks
+query IIII
+SELECT {'b': 1, 'a': 5, 'c': 0} > ANY (SELECT v FROM ab), (SELECT bool_or({'b': 1, 'a': 5, 'c': 0} > v) FROM ab), {'b': 1} > ANY (SELECT v FROM ab), (SELECT bool_or({'b': 1} > v) FROM ab)
+----
+true	true	true	true
+
+# the compared type has a field the column lacks and the fields stand in one order: the column is cast first as well
+query IIII
+SELECT {'a': 5, 'b': 1, 'z': NULL} > ANY (SELECT v FROM ab), (SELECT bool_or({'a': 5, 'b': 1, 'z': NULL} > v) FROM ab), {'a': 1, 'b': 9, 'z': NULL} <= ALL (SELECT v FROM ab), (SELECT bool_and({'a': 1, 'b': 9, 'z': NULL} <= v) FROM ab)
+----
+true	true	true	true
+
+query II
+EXPLAIN SELECT {'a': 5, 'b': 1, 'z': NULL} > ANY (SELECT v FROM ab)
+----
+physical_plan	<REGEX>:.*Aggregate.*CAST\(.* AS STRUCT\(a INTEGER, b INTEGER, z "NULL"\)\).*
+
+# the same field order, a wider field type, a TUPLE (by position), no common name
+query IIIIII
+SELECT {'a': 5, 'b': 1} > ANY (SELECT v FROM ab), {'a': 1, 'b': 9} <= ALL (SELECT v FROM ab), {'a': 5::BIGINT, 'b': 1::BIGINT} > ANY (SELECT v FROM ab), (1, 10) > ANY (SELECT (v.a, v.b) FROM ab), {'x': 1, 'y': 10} > ANY (SELECT v FROM ab), (SELECT bool_or({'x': 1, 'y': 10} > v) FROM ab)
+----
+true	true	true	true	false	false
+
+# a leaf cast that makes two values equal: 9007199254740993 and 9007199254740992 are one DOUBLE, the next field decides
+query II
+SELECT {'k': 9007199254740992::DOUBLE, 'n': 3} < v, {'k': 9007199254740992::DOUBLE, 'n': 3} > v FROM big_struct ORDER BY v.n
+----
+false	true
+true	false
+
+query IIII
+SELECT {'k': 9007199254740992::DOUBLE, 'n': 3} < ALL (SELECT v FROM big_struct), {'k': 9007199254740992::DOUBLE, 'n': 3} > ANY (SELECT v FROM big_struct), [{'k': 9007199254740992::DOUBLE, 'n': 3}] < ALL (SELECT [v] FROM big_struct), {'k': [9007199254740992::DOUBLE], 'n': 3} < ALL (SELECT {'k': [v.k], 'n': v.n} FROM big_struct)
+----
+false	true	false	false
+
+# the same cast of a column that is not nested keeps the smallest value the smallest
+query IIII
+SELECT 9007199254740992::DOUBLE < ALL (SELECT c FROM big), 9007199254740992::DOUBLE <= ALL (SELECT c FROM big), 9007199254740992::DOUBLE >= ANY (SELECT c FROM big), 9007199254740992::DOUBLE > ANY (SELECT c FROM big)
+----
+false	true	true	false
+
+# and keeps its plan: the extremum is taken over the column, nothing is cast below the aggregate
+query II
+EXPLAIN SELECT 9007199254740992::DOUBLE < ALL (SELECT c FROM big)
+----
+physical_plan	<!REGEX>:.*Aggregate.*CAST.*
+
+# an ENUM is ordered by the position of its values and compared with a VARCHAR by their text
+query IIII
+SELECT c, 'm' < c, 'm' > c, 'm'::other < c FROM stripes ORDER BY c
+----
+z	true	false	true
+a	false	true	false
+
+query IIIIIIII
+SELECT 'm' < ALL (SELECT c FROM stripes), 'm' > ANY (SELECT c FROM stripes), 'm' <= ALL (SELECT c FROM stripes), 'm' >= ANY (SELECT c FROM stripes), 'm'::VARCHAR < ALL (SELECT c FROM stripes), 'm'::other < ALL (SELECT c FROM stripes), 'M' COLLATE NOCASE < ALL (SELECT c FROM stripes), 'M' COLLATE NOCASE > ANY (SELECT c FROM stripes)
+----
+false	true	false	true	false	false	false	true
+
+query IIIIIII
+SELECT 'm' < ALL (SELECT c FROM stripes_null), 'm' > ANY (SELECT c FROM stripes_null), '0' < ALL (SELECT c FROM stripes_null), '0' > ANY (SELECT c FROM stripes_null), 'm' < ALL (SELECT c FROM stripes WHERE false), 'm' > ANY (SELECT c FROM stripes WHERE false), NULL::VARCHAR < ALL (SELECT c FROM stripes)
+----
+false	true	NULL	NULL	true	false	NULL
+
+# the ENUM type itself keeps its own order
+query III
+SELECT 'a'::zebra > ANY (SELECT c FROM stripes), 'a'::zebra <= ALL (SELECT c FROM stripes), 'z'::zebra <= ALL (SELECT c FROM stripes)
+----
+true	false	true
+
+query III
+SELECT {'k': 'm', 'n': 1} < ALL (SELECT {'k': c, 'n': 1} FROM stripes), {'k': 'm', 'n': 1} > ANY (SELECT {'k': c, 'n': 1} FROM stripes), ['m'] < ALL (SELECT [c] FROM stripes)
+----
+false	true	false
+
+query III
+SELECT x, 'm' < ALL (SELECT c FROM stripes WHERE c = 'z' OR x > 0), (SELECT bool_and('m' < c) FROM stripes WHERE c = 'z' OR x > 0) FROM outer_rows ORDER BY x
+----
+0	true	true
+1	false	false
+2	false	false
+
+# a VARIANT compared type: an integer and an INTERVAL column keep their order
+query IIIIIIIIII
+SELECT 9007199254740992::VARIANT < ALL (SELECT c FROM big), (SELECT bool_and(9007199254740992::VARIANT < c) FROM big), 9007199254740992::VARIANT <= ALL (SELECT c FROM big), (SELECT bool_and(9007199254740992::VARIANT <= c) FROM big), (INTERVAL '1 month')::VARIANT <= ALL (SELECT i FROM spans), (SELECT bool_and((INTERVAL '1 month')::VARIANT <= i) FROM spans), (INTERVAL '31 days')::VARIANT > ANY (SELECT i FROM spans), (SELECT bool_or((INTERVAL '31 days')::VARIANT > i) FROM spans), (INTERVAL '1 month')::VARIANT > ANY (SELECT i FROM spans), (SELECT bool_or((INTERVAL '1 month')::VARIANT > i) FROM spans)
+----
+false	false	true	true	true	true	true	true	false	false
+
+# an ENUM column does not
+query IIII
+SELECT 'm'::VARIANT < ALL (SELECT c FROM stripes), (SELECT bool_and('m'::VARIANT < c) FROM stripes), 'm'::VARIANT > ANY (SELECT c FROM stripes), (SELECT bool_or('m'::VARIANT > c) FROM stripes)
+----
+false	false	true	true
+
+# a UNION is ordered by its tag first: the compared type has the members in another order
+query II
+SELECT union_value(a := 5)::UNION(b INTEGER, a INTEGER) > u, union_value(a := 5)::UNION(b INTEGER, a INTEGER) < u FROM tags ORDER BY u
+----
+false	true
+true	false
+
+query IIII
+SELECT union_value(a := 5)::UNION(b INTEGER, a INTEGER) > ANY (SELECT u FROM tags), union_value(a := 5)::UNION(b INTEGER, a INTEGER) < ALL (SELECT u FROM tags), union_value(a := 5)::UNION(b INTEGER, a INTEGER) <= ANY (SELECT u FROM tags), union_value(a := 5)::UNION(b INTEGER, a INTEGER) >= ALL (SELECT u FROM tags)
+----
+true	false	true	false
+
+# a column that is not nested: only the extremum is cast, and the row that has no TIMESTAMP is not the smallest
+query I
+SELECT TIMESTAMP '2020-01-01 00:00:00' > ANY (SELECT d FROM days)
+----
+true
+
+# a nested column of another type: every row is cast, as the comparison operators cast it
+statement error
+SELECT {'n': 1, 'd': TIMESTAMP '2020-01-01 00:00:00'} > {'d': d, 'n': 1} FROM days
+----
+Conversion Error
+
+statement error
+SELECT {'d': TIMESTAMP '2020-01-01 00:00:00', 'n': 1} > ANY (SELECT {'d': d, 'n': 1} FROM days)
+----
+Conversion Error
+
+statement error
+SELECT {'n': 1, 'd': TIMESTAMP '2020-01-01 00:00:00'} > ANY (SELECT {'d': d, 'n': 1} FROM days)
+----
+Conversion Error
+
+# the plans: an aggregate over the subquery, no MARK join
+query II
+EXPLAIN SELECT {'b': 1, 'a': 5} > ANY (SELECT v FROM ab)
+----
+physical_plan	<!REGEX>:.*MARK.*
+
+query II
+EXPLAIN SELECT 'm' < ALL (SELECT c FROM stripes)
+----
+physical_plan	<!REGEX>:.*MARK.*
+
+query II
+EXPLAIN SELECT 'm' < ALL (SELECT c FROM stripes)
+----
+physical_plan	<REGEX>:.*Aggregate.*CAST\(#0 AS VARCHAR\).*
