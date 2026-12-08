@@ -130,6 +130,71 @@ SELECT count(*) FROM t JOIN pk ON (t.v = pk.v)
 ----
 3
 
+# index_key generates the variant_comparator keys of the index
+statement ok
+CREATE TABLE kb(k BLOB);
+
+statement ok
+CREATE INDEX kb_idx ON kb(k);
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, v) = index_key({'table': 'kb', 'index': 'kb_idx'}, variant_comparator(v))
+FROM (VALUES (1::TINYINT::VARIANT), ('hello'::VARIANT), ([1, 2]::VARIANT), ({'b': 1, 'a': 2}::VARIANT)) s(v)
+----
+true
+true
+true
+true
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, 1::TINYINT::VARIANT) = index_key({'table': 't', 'index': 't_idx'}, 1::BIGINT::VARIANT)
+----
+true
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, NULL::VARIANT)
+----
+NULL
+
+statement ok
+CREATE INDEX c_idx ON c(a, v);
+
+query I
+SELECT index_key({'table': 'c', 'index': 'c_idx'}, 1, 'x'::VARIANT) = index_key({'table': 'c', 'index': 'c_idx'}, 1, 'x'::VARCHAR::VARIANT)
+----
+true
+
+# a VARIANT key does not apply the legacy GEOMETRY conversion to modern GEOMETRY keys
+statement ok
+CREATE TABLE geo AS
+SELECT ST_GeomFromWKB(from_hex(w)) AS g, 1::VARIANT AS v, 1 AS i
+FROM (VALUES
+    ('0101000000000000000000F87F000000000000F87F'),
+    ('0101000000010000000000F87F010000000000F87F')
+) s(w);
+
+query I
+SELECT count(DISTINCT g) FROM geo
+----
+2
+
+statement ok
+CREATE UNIQUE INDEX geo_gi ON geo(g, i);
+
+statement ok
+CREATE UNIQUE INDEX geo_gv ON geo(g, v);
+
+statement ok
+CREATE TABLE geo_unique(g GEOMETRY, v VARIANT, UNIQUE (g, v));
+
+statement ok
+INSERT INTO geo_unique SELECT g, v FROM geo;
+
+query I
+SELECT count(*) FROM geo_unique
+----
+2
+
 restart
 
 statement error

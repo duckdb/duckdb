@@ -274,19 +274,12 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 }
 
-static bool HasVariantKey(const vector<LogicalType> &types) {
-	for (auto &type : types) {
-		if (type.id() == LogicalTypeId::VARIANT) {
-			return true;
-		}
-	}
-	return false;
-}
-
 unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
-	if (HasVariantKey(logical_types)) {
-		// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
-		return nullptr;
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+			return nullptr;
+		}
 	}
 	Value low_value, high_value;
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
@@ -523,59 +516,71 @@ void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_ve
 	}
 }
 
+//! Whether the GEOMETRY keys of an index of the storage version are in the legacy (pre-v1.5.0) encoding.
+static bool HasLegacyGeometryEncoding(StorageVersion storage_version) {
+	// We only started tracking the storage version of the index in v1.5.0.
+	return storage_version == StorageVersion::INVALID || storage_version < StorageVersion::V1_5_0;
+}
+
+static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
+	if (!HasLegacyGeometryEncoding(storage_version)) {
+		return false;
+	}
+	for (auto &type : types) {
+		// ART does not support nested types, so we only need to check the top-level type.
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether the keys of a column are generated from a converted column rather than from the column itself.
+static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
+	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
+                                  StorageVersion storage_version) {
+	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
+	bool needs_conversion = false;
+	for (auto &type : input.GetTypes()) {
+		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+	}
+	if (!needs_conversion) {
+		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
+		return;
+	}
+
+	vector<LogicalType> new_types;
+	for (auto &type : input.GetTypes()) {
+		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
+	}
+	DataChunk converted;
+	converted.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto &type = input.data[i].GetType();
+		if (!KeyColumnNeedsConversion(type, legacy_geometry)) {
+			converted.data[i].Reference(input.data[i]);
+		} else if (type.id() == LogicalTypeId::VARIANT) {
+			CreateVariantComparatorKeys(input.data[i], input.size(), converted.data[i]);
+		} else {
+			Geometry::ToSpatialGeometry(input.data[i], converted.data[i], input.size());
+		}
+	}
+	// The keys are copied into the allocator, so they outlive the converted chunk.
+	GenerateKeysInternal<IS_NOT_NULL>(allocator, converted, keys);
+}
+
 template <>
 void ART::GenerateKeys<>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<false>(allocator, input, keys);
+	GenerateConvertedKeys<false>(allocator, input, keys, storage_version);
 }
 
 template <>
 void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<true>(allocator, input, keys);
-}
-
-static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
-	// We only started tracking the storage version of the index in v1.5.0.
-	// Old GEOMETRY columns (pre v1.5.0) had a different internal representation.
-	if (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0)) {
-		for (auto &type : types) {
-			// ART does not support nested types, so we only need to check the top-level type.
-			if (type.id() == LogicalTypeId::GEOMETRY) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
-	return HasVariantKey(types) || HasLegacyGeometryKey(types, storage_version);
-}
-
-static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
-	vector<LogicalType> new_types;
-
-	for (auto &type : input.GetTypes()) {
-		if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::VARIANT) {
-			new_types.push_back(LogicalType::BLOB);
-		} else {
-			new_types.push_back(type);
-		}
-	}
-
-	// Initialize the result chunk with the new types
-	result.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
-
-	// Reference or convert the input data into the result chunk
-	for (idx_t i = 0; i < input.ColumnCount(); i++) {
-		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
-			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
-		} else if (input.data[i].GetType().id() == LogicalTypeId::VARIANT) {
-			CreateVariantComparatorKeys(input.data[i], input.size(), result.data[i]);
-		} else {
-			result.data[i].Reference(input.data[i]);
-		}
-	}
+	GenerateConvertedKeys<true>(allocator, input, keys, storage_version);
 }
 
 void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
@@ -583,16 +588,7 @@ void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const 
 	if (input.size() == 0) {
 		return;
 	}
-	auto key_input = &input;
-
-	DataChunk converted_chunk;
-	// Do we need to convert the input first before generating keys?
-	if (KeyInputNeedConversion(input.GetTypes(), storage_version)) {
-		ConvertKeyInput(input, converted_chunk);
-		key_input = &converted_chunk;
-	}
-
-	GenerateKeys<>(allocator, *key_input, keys);
+	GenerateKeys<>(allocator, input, keys);
 
 	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
 	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
@@ -902,13 +898,7 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	}
 	ArenaAllocator arena(Allocator::Get(db));
 	unsafe_vector<ARTKey> keys(input.size());
-	if (KeyInputNeedConversion(logical_types, storage_version)) {
-		DataChunk converted;
-		ConvertKeyInput(input, converted);
-		GenerateKeys<>(arena, converted, keys);
-	} else {
-		GenerateKeys<>(arena, input, keys);
-	}
+	GenerateKeys<>(arena, input, keys);
 	IndexLock guard(*this);
 	for (const auto &key : keys) {
 		D_ASSERT(!key.Empty());
@@ -1119,13 +1109,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(expr_chunk.size());
-	if (KeyInputNeedConversion(expr_chunk.GetTypes(), storage_version)) {
-		DataChunk converted;
-		ConvertKeyInput(expr_chunk, converted);
-		GenerateKeys<>(arena_allocator, converted, keys);
-	} else {
-		GenerateKeys<>(arena_allocator, expr_chunk, keys);
-	}
+	GenerateKeys<>(arena_allocator, expr_chunk, keys);
 
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {
