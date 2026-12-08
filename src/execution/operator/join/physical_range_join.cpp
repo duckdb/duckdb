@@ -8,6 +8,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parallel/executor_task.hpp"
@@ -218,7 +219,8 @@ public:
 
 		// Schedule as many tasks as the sort will allow
 		auto &ts = TaskScheduler::GetScheduler(client);
-		auto num_threads = ts.NumberOfThreads();
+		// a local 'threads' value caps this connection's materialization tasks; the pool is the ceiling
+		auto num_threads = MinValue<idx_t>(ts.NumberOfThreads(), Settings::Get<ThreadsSetting>(client));
 		vector<shared_ptr<Task>> tasks;
 
 		const auto tasks_scheduled = MinValue<idx_t>(num_threads, table.global_source->MaxThreads());
