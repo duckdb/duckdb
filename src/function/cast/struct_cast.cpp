@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
@@ -109,6 +110,10 @@ static void SetChildrenOfNullStructsNull(Vector &result, idx_t count) {
 		return;
 	}
 	for (auto &child : StructVector::GetEntries(result)) {
+		if (!TypeVisitor::Contains(child.GetType(), LogicalTypeId::UNION)) {
+			// only a cast to a UNION produces a value for a NULL input
+			continue;
+		}
 		UnifiedVectorFormat child_format;
 		child.ToUnifiedFormat(child_format);
 		bool has_value = false;
