@@ -19,6 +19,7 @@
         "test/optimizer/case_to_filter_aggregate_exactness.test",
         "test/optimizer/case_to_filter_aggregate_guards.test",
         "test/optimizer/case_to_filter_aggregate_statistics.test",
+        "test/optimizer/case_to_filter_aggregate_throwing_when.test",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_limit.test",
         "test/optimizer/group_by_top_key_limit_guards.test",
@@ -88,7 +89,8 @@
         "test/sql/sql_export/function_result_types.test",
         "test/sql/sql_export/aggregate_results.test",
         "test/sql/sql_export/aggregate_topn_rewrites.test",
-        "test/sql/sql_export/rewrite_qualification.test"
+        "test/sql/sql_export/rewrite_qualification.test",
+        "test/sql/join/hash_join/hash_join_dict_surviving_right_delim_join.test"
       ]
     },
     {

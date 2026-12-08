@@ -319,6 +319,8 @@ public:
 	//! Whether the carriage return the iterator is on opens a \r\n pair, assumed when it ends its buffer
 	bool CarriageReturnPair() const;
 	inline bool AddRowInternal();
+	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
+	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Whether the record ended while a quote was still open, under line records
@@ -416,8 +418,6 @@ public:
 	inline void StoreLinePosition();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);
-	//! Force the throw of a Unicode error
-	void HandleUnicodeError(idx_t col_idx, LinePosition &error_position);
 	bool HandleTooManyColumnsError(const char *value_ptr, const idx_t size);
 	inline void AddValueToVector(const char *value_ptr, idx_t size, bool allocate = false,
 	                             bool escape_and_character = false);

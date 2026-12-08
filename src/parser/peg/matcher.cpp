@@ -91,13 +91,15 @@ void MatchState::AddSuggestion(MatcherSuggestion suggestion) {
 }
 
 MatcherAllocator::MatcherAllocator() = default;
+MatcherAllocator::MatcherAllocator(idx_t &next_packrat_id) : shared_packrat_ids(next_packrat_id) {
+}
 MatcherAllocator::MatcherAllocator(MatcherAllocator &&) noexcept = default;
 MatcherAllocator &MatcherAllocator::operator=(MatcherAllocator &&) noexcept = default;
 MatcherAllocator::~MatcherAllocator() = default;
 
 Matcher &MatcherAllocator::Allocate(unique_ptr<Matcher> matcher) {
 	auto &result = *matcher;
-	result.packrat_id = optional_idx(matchers.size());
+	result.packrat_id = optional_idx(shared_packrat_ids ? (*shared_packrat_ids)++ : matchers.size());
 	matchers.push_back(std::move(matcher));
 	return result;
 }
@@ -133,6 +135,10 @@ static bool SameFirstPredicate(const MatcherFirstSet &left, const MatcherFirstSe
 }
 
 void MatcherAllocator::InitializeListChains() {
+	if (shared_packrat_ids) {
+		// the chains are found through packrat ids that are positions in this allocator
+		throw InternalException("List chains cannot be prepared for matchers whose packrat ids are shared");
+	}
 	// Clear borrowed links before releasing their owners or making any allocation that can throw.
 	for (auto &matcher : matchers) {
 		if (matcher->IsStructural() && matcher->Type() == MatcherType::LIST) {
