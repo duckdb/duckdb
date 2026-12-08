@@ -1,0 +1,53 @@
+# name: test/sql/cte/materialized/cte_filter_exact_repeat.test
+# description: Enforce a shared materialized CTE predicate once and keep each reader's residual
+# group: [materialized]
+
+statement ok
+CREATE TABLE samples AS
+SELECT i AS k, CASE WHEN i % 4 = 0 THEN NULL ELSE i END AS nullable_key,
+       CASE WHEN i % 2 = 0 THEN 'open-us' ELSE 'open-eu' END AS status
+FROM range(100) t(i);
+
+statement ok
+SET explain_output='optimized_only';
+
+# The identical substring predicate is enforced by the producer.
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT status AS region FROM samples)
+SELECT count(*) FROM c WHERE contains(region, 'us')
+UNION ALL SELECT count(*) FROM c WHERE contains(region, 'us');
+----
+logical_opt	<!REGEX>:.*"name": "FILTER",\s*"children": \[\s*\{\s*"name": "CTE_SCAN".*
+
+query I
+WITH c AS MATERIALIZED (SELECT status AS region FROM samples)
+SELECT count(*) FROM c WHERE contains(region, 'us')
+UNION ALL SELECT count(*) FROM c WHERE contains(region, 'us');
+----
+50
+50
+
+# Both readers require the same NULL test. Their other predicates select different rows.
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT * FROM samples)
+SELECT count(*) FROM c WHERE nullable_key IS NULL AND k < 10
+UNION ALL SELECT count(*) FROM c WHERE nullable_key IS NULL AND k >= 20;
+----
+logical_opt	<!REGEX>:.*IS NULL.*IS NULL.*
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM samples)
+SELECT count(*) FROM c WHERE nullable_key IS NULL AND k < 10
+UNION ALL SELECT count(*) FROM c WHERE nullable_key IS NULL AND k >= 20;
+----
+3
+20
+
+# An OR across readers does not guarantee either arm, even when their lists overlap.
+query I
+WITH c AS MATERIALIZED (SELECT * FROM samples)
+SELECT count(*) FROM c WHERE k IN (1, 2)
+UNION ALL SELECT count(*) FROM c WHERE k IN (2, 3);
+----
+2
+2
