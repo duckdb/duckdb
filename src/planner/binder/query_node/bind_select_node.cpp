@@ -717,7 +717,14 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// where the flag would have no consumer, so such items bind as plain subqueries
 		select_binder.SetTransportTryErrors(i == 0 && IsBindingTrySubquery() &&
 		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
-		auto expr = select_binder.Bind(statement.select_list[i], &result_type, true);
+		unique_ptr<Expression> expr;
+		auto group_entry = bind_state.used_group_aliases.find(i);
+		if (group_entry != bind_state.used_group_aliases.end()) {
+			// a GROUP BY term took over this entry: it refers to that group, by position and not by a name
+			expr = select_binder.BindGroupReference(statement.select_list[i], group_entry->second, &result_type);
+		} else {
+			expr = select_binder.Bind(statement.select_list[i], &result_type, true);
+		}
 		select_binder.SetTransportTryErrors(false);
 		bool is_original_column = i < result.column_count;
 		bool can_group_by_all =
