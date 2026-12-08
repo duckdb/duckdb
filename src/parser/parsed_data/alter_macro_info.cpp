@@ -98,7 +98,6 @@ AddMacroOverloadInfo::~AddMacroOverloadInfo() {
 
 unique_ptr<AlterInfo> AddMacroOverloadInfo::Copy() const {
 	auto result = make_uniq<AddMacroOverloadInfo>(GetAlterEntryData(), member->Copy(), member_on_conflict);
-	result->descriptions = descriptions;
 	result->allow_internal = allow_internal;
 	return std::move(result);
 }

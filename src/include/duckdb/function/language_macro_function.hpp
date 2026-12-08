@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/function/macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_function_info.hpp"
 
 namespace duckdb {
 
@@ -27,6 +28,9 @@ public:
 	string language;
 	//! The verbatim source text, the durable form of the definition
 	string source;
+	//! The documentation the language's validator published for the member, stored with it so that it survives a
+	//! reload and a copy, which do not run the validator
+	vector<FunctionDescription> descriptions;
 
 public:
 	unique_ptr<MacroFunction> Copy() const override;

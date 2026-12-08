@@ -13,6 +13,7 @@ LanguageMacroFunction::LanguageMacroFunction() : MacroFunction(MacroType::LANGUA
 
 unique_ptr<MacroFunction> LanguageMacroFunction::Copy() const {
 	auto result = make_uniq<LanguageMacroFunction>(language, source);
+	result->descriptions = descriptions;
 	CopyProperties(*result);
 	return std::move(result);
 }

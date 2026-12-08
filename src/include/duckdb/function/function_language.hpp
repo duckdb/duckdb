@@ -200,7 +200,8 @@ struct LanguageMemberView {
 struct ScalarFunctionCreateValidateOutput {
 	//! The rewritten source of each member, if any
 	vector<optional<string>> member_sources;
-	vector<FunctionDescription> descriptions;
+	//! The descriptions published for each member
+	vector<vector<FunctionDescription>> descriptions;
 };
 
 //! The input of a language's create_validate callback. The members are copies with read-only type views, so the

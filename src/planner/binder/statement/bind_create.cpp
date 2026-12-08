@@ -483,13 +483,13 @@ static void ValidateLanguageMembers(ClientContext &context, scalar_function_crea
 	                                        std::move(description_types), output);
 	validate(input);
 	for (idx_t member_idx = 0; member_idx < info.macros.size(); member_idx++) {
+		auto &member = info.macros[member_idx]->Cast<LanguageMacroFunction>();
 		auto &source = output.member_sources[member_idx];
 		if (source.has_value()) {
-			info.macros[member_idx]->Cast<LanguageMacroFunction>().source = source.value();
+			member.source = source.value();
 		}
-	}
-	for (auto &description : output.descriptions) {
-		info.descriptions.push_back(std::move(description));
+		// the member stores what the validator published, so a reload or a copy keeps it without the validator
+		member.descriptions = std::move(output.descriptions[member_idx]);
 	}
 }
 
@@ -820,9 +820,7 @@ static unique_ptr<AlterInfo> TryBindLanguageOverloadAdd(ClientContext &context, 
 	// the alter keeps the entry's dependencies: a language member records none at CREATE
 	D_ASSERT(info.dependencies.Set().empty());
 	AlterEntryData data(schema.GetQualifiedName(name), OnEntryNotFound::THROW_EXCEPTION);
-	auto result = make_uniq<AddMacroOverloadInfo>(data, std::move(info.macros[0]), info.on_conflict);
-	result->descriptions = std::move(info.descriptions);
-	return std::move(result);
+	return make_uniq<AddMacroOverloadInfo>(data, std::move(info.macros[0]), info.on_conflict);
 }
 
 LogicalType Binder::BindLogicalType(const ParsedExpression &type_expr) {
