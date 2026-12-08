@@ -12,7 +12,6 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/enums/on_create_conflict.hpp"
 #include "duckdb/function/macro_function.hpp"
-#include "duckdb/parser/parsed_data/create_function_info.hpp"
 
 namespace duckdb {
 
@@ -77,8 +76,6 @@ struct AddMacroOverloadInfo : public AlterMacroInfo {
 	unique_ptr<MacroFunction> member;
 	//! How the member treats an existing overload it conflicts with
 	OnCreateConflict member_on_conflict;
-	//! Documentation published for the member, in-memory like all function descriptions
-	vector<FunctionDescription> descriptions;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;

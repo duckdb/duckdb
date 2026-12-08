@@ -32,6 +32,13 @@ MacroCatalogEntry::MacroCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schem
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
+	// a language member carries the documentation its validator published
+	for (auto &member : macros) {
+		if (member->type == MacroType::LANGUAGE_MACRO) {
+			auto &member_descriptions = member->Cast<LanguageMacroFunction>().descriptions;
+			descriptions.insert(descriptions.end(), member_descriptions.begin(), member_descriptions.end());
+		}
+	}
 }
 
 unique_ptr<MacroCatalogEntry> MacroCatalogEntry::Create(Catalog &catalog, SchemaCatalogEntry &schema,
@@ -101,7 +108,6 @@ unique_ptr<CreateInfo> MacroCatalogEntry::GetInfo() const {
 	}
 	info->extension_name = extension_name;
 	info->dependencies = dependencies;
-	info->descriptions = descriptions;
 	info->comment = comment;
 	info->tags = tags;
 	return std::move(info);
@@ -116,22 +122,6 @@ optional_idx MacroCatalogEntry::FindMember(const vector<LogicalType> &signature)
 		}
 	}
 	return optional_idx();
-}
-
-void MacroCatalogEntry::RemoveMemberDescriptions(vector<FunctionDescription> &descriptions,
-                                                 const MacroFunction &member) {
-	vector<LogicalType> documented;
-	for (idx_t i = 0; i < member.parameters.size(); i++) {
-		auto type = i < member.types.size() ? member.types[i] : LogicalType::UNKNOWN;
-		documented.push_back(type.id() == LogicalTypeId::UNKNOWN ? LogicalType::ANY : type);
-	}
-	vector<FunctionDescription> remaining;
-	for (auto &description : descriptions) {
-		if (description.parameter_types != documented) {
-			remaining.push_back(std::move(description));
-		}
-	}
-	descriptions = std::move(remaining);
 }
 
 string MacroCatalogEntry::ToSQL() const {
@@ -232,8 +222,6 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::RemoveOverload(RemoveMacroOverloadIn
 	}
 	auto new_info_base = GetInfo();
 	auto &new_info = new_info_base->Cast<CreateMacroInfo>();
-	// a dropped member takes its documentation with it
-	RemoveMemberDescriptions(new_info.descriptions, *new_info.macros[member_idx.GetIndex()]);
 	new_info.macros.erase(new_info.macros.begin() + NumericCast<int64_t>(member_idx.GetIndex()));
 	new_info.temporary = temporary;
 	// the entry keeps its registered dependencies: AlterObject carries them over when the alter brings no new list
@@ -309,14 +297,10 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AddOverload(AddMacroOverloadInfo &ad
 	auto new_info_base = GetInfo();
 	auto &new_info = new_info_base->Cast<CreateMacroInfo>();
 	if (replaced.IsValid()) {
-		// descriptions are member-owned: a replaced member's documentation leaves with it
-		RemoveMemberDescriptions(new_info.descriptions, *new_info.macros[replaced.GetIndex()]);
+		// a language member carries its documentation, so a replaced member's leaves with it
 		new_info.macros[replaced.GetIndex()] = add_info.member->Copy();
 	} else {
 		new_info.macros.push_back(add_info.member->Copy());
-	}
-	for (auto &description : add_info.descriptions) {
-		new_info.descriptions.push_back(description);
 	}
 	new_info.temporary = temporary;
 	auto function = MacroCatalogEntry::Create(ParentCatalog(), schema, new_info);
