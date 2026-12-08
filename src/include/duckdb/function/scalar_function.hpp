@@ -710,7 +710,6 @@ public:
 	      bound_function(bound_function_p), arguments(arguments_p) {
 	}
 
-	using BindFunctionInput::BindsIndexKey;
 	using BindFunctionInput::GetArgumentName;
 	using BindFunctionInput::GetClientContext;
 	using BindFunctionInput::GetConstant;

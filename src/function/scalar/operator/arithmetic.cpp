@@ -1568,17 +1568,6 @@ scalar_function_t GetBinaryFunctionZeroCheck(PhysicalType type, bool null_on_zer
 	return GetBinaryFunctionZeroCheck<OP, false>(type);
 }
 
-//! The value of a setting that selects the implementation of a function. The keys of an index are bound again by every
-//! session that loads the index, so they are bound by the default of the setting instead of the value of the session:
-//! all sessions then compute the same keys, whatever their settings are.
-template <class SETTING, class INPUT>
-bool ImplementationSetting(const INPUT &input) {
-	if (input.BindsIndexKey()) {
-		return BooleanValue::Get(Settings::GetDefaultValue<SETTING>());
-	}
-	return Settings::Get<SETTING>(input.GetClientContext());
-}
-
 template <class OP>
 struct IntegralDivisionSafety;
 
@@ -1609,8 +1598,9 @@ static bool IntegralDivisionCannotThrow(BindScalarFunctionInput &input) {
 
 template <class OP>
 unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
-	auto null_on_zero = !ImplementationSetting<ErrorOnDivisionByZeroSetting>(input);
+	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
 	if (IntegralDivisionCannotThrow<OP>(input)) {
@@ -1620,8 +1610,9 @@ unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 }
 
 unique_ptr<FunctionData> BindIntervalDivide(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
-	if (!ImplementationSetting<ErrorOnDivisionByZeroSetting>(input)) {
+	if (!Settings::Get<ErrorOnDivisionByZeroSetting>(context)) {
 		bound_function.SetFunctionCallback(BinaryScalarFunctionZeroCheck<interval_t, double, interval_t, DivideOperator,
 		                                                                 BinaryZeroCheckWrapper<true>>);
 	} else {
@@ -1657,10 +1648,11 @@ unique_ptr<BaseStatistics> PropagateFloatingZeroCheckStats(ClientContext &contex
 
 template <class OP>
 unique_ptr<FunctionData> BindBinaryFloatingPoint(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 
-	const auto ieee_ops = ImplementationSetting<IeeeFloatingPointOpsSetting>(input);
-	const auto null_on_zero = !ImplementationSetting<ErrorOnDivisionByZeroSetting>(input);
+	const auto ieee_ops = Settings::Get<IeeeFloatingPointOpsSetting>(context);
+	const auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	if (ieee_ops) {
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OP>(bound_function.GetReturnType().InternalType()));
 	} else {
@@ -1748,7 +1740,7 @@ static void BignumDivideOperation(DataChunk &args, ExpressionState &state, Vecto
 template <bool MODULO>
 static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
-	auto null_on_zero = !ImplementationSetting<ErrorOnDivisionByZeroSetting>(input);
+	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(input.GetClientContext());
 	if (null_on_zero) {
 		bound_function.SetFunctionCallback(BignumDivideOperation<true, MODULO>);
 	} else {
@@ -1812,7 +1804,7 @@ static void DecimalModuloResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetReturnType(LogicalType::DOUBLE);
 	}
 	auto &result_type = bound_function.GetReturnType();
-	auto null_on_zero = !ImplementationSetting<ErrorOnDivisionByZeroSetting>(input);
+	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(input.GetClientContext());
 	bound_function.SetFunctionCallback(GetBinaryFunctionZeroCheck<OP>(result_type.InternalType(), null_on_zero));
 }
 
