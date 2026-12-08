@@ -212,6 +212,10 @@ public:
 		return *delegate;
 	}
 
+	bool IsCAPIFileSystem() const override {
+		return true;
+	}
+
 	//===--------------------------------------------------------------------===//
 	// Open / close
 	//===--------------------------------------------------------------------===//
@@ -918,7 +922,8 @@ static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags) {
 }
 
 optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t count, idx_t location) {
-	if (typeid(handle) != typeid(CV2VirtualFile)) {
+	// Every handle this file system opens is a CV2VirtualFile.
+	if (!handle.file_system.IsCAPIFileSystem()) {
 		return nullopt;
 	}
 	auto &file = handle.Cast<CV2VirtualFile>();
