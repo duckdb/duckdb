@@ -1,0 +1,366 @@
+# name: test/sql/aggregate/aggregates/test_count_struct_star_outer_join.test
+# description: COUNT(<struct column>.*) counts the rows of the relation that holds the column, also behind an outer join
+# group: [aggregates]
+
+statement ok
+CREATE TABLE l(id INT);
+
+statement ok
+INSERT INTO l VALUES (40), (10), (30), (70), (20), (80);
+
+statement ok
+CREATE TABLE r(id INT, st STRUCT(x INT, y INT));
+
+statement ok
+INSERT INTO r VALUES (40, NULL), (20, {'x': 1, 'y': 2}), (40, {'x': NULL, 'y': NULL}), (90, {'x': 5, 'y': 6}), (30, NULL);
+
+# seven joined rows: four hold a real row of r (two of them with a stored NULL struct), three are padded
+query III
+SELECT count(*), count(r.id), count(r.st) FROM l LEFT JOIN r ON l.id = r.id
+----
+7	4	2
+
+# without an outer join every row counts, a stored NULL struct included
+query I
+SELECT count(st.*) FROM r
+----
+5
+
+query I
+SELECT count(st.*) FROM l JOIN r ON l.id = r.id
+----
+4
+
+# r is the preserved side
+query I
+SELECT count(st.*) FROM r LEFT JOIN l ON l.id = r.id
+----
+5
+
+# the table star and the presence count written by hand
+query II
+SELECT count(r.*), count(*) FILTER (WHERE r.rowid IS NOT NULL) FROM l LEFT JOIN r ON l.id = r.id
+----
+4	4
+
+# behind the outer join a real row with a stored NULL struct is still a row
+query I
+SELECT count(st.*) FROM l LEFT JOIN r ON l.id = r.id
+----
+4
+
+query I
+SELECT count(st.*) FROM r RIGHT JOIN l ON l.id = r.id
+----
+4
+
+query III
+SELECT count(st.*), count(r.*), count(*) FROM l FULL JOIN r ON l.id = r.id
+----
+5	5	8
+
+query II
+SELECT count(st.*) FILTER (WHERE l.id > 20), count(r.*) FILTER (WHERE l.id > 20) FROM l LEFT JOIN r ON l.id = r.id
+----
+3	3
+
+query III
+SELECT l.id, count(st.*), count(r.*) FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id ORDER BY l.id
+----
+10	0	0
+20	1	1
+30	1	1
+40	2	2
+70	0	0
+80	0	0
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id HAVING count(st.*) > 0 ORDER BY l.id
+----
+20
+30
+40
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id ORDER BY count(st.*) DESC, l.id
+----
+40
+20
+30
+10
+70
+80
+
+# window
+query II
+SELECT DISTINCT count(st.*) OVER (), count(r.*) OVER () FROM l LEFT JOIN r ON l.id = r.id
+----
+4	4
+
+query II
+SELECT l.id, count(st.*) OVER (PARTITION BY l.id) FROM l LEFT JOIN r ON l.id = r.id ORDER BY l.id
+----
+10	0
+20	1
+30	1
+40	2
+40	2
+70	0
+80	0
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id QUALIFY count(st.*) OVER (PARTITION BY l.id) = 2
+----
+40
+40
+
+# not changed by this fix: a window over a grouped node still counts the grouped struct column, so it
+# still skips the real rows whose stored struct is NULL (the relation star has no answer here: the row id is not grouped)
+query II
+SELECT l.id, count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, st ORDER BY l.id
+----
+10	2
+20	2
+30	2
+40	2
+40	2
+70	2
+80	2
+
+# not changed by this fix: the relation star answers 4 when its row id or its columns are grouped, the struct star keeps 2
+query II
+SELECT DISTINCT count(st.*) OVER (), count(r.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, r.rowid, st
+----
+2	4
+
+query II
+SELECT DISTINCT count(st.*) OVER (), count(t.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY l.id, t.id, t.st
+----
+2	4
+
+statement error
+SELECT l.id, count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id
+----
+column "st" must appear in the GROUP BY clause
+
+# a window beside a plain aggregate without GROUP BY is refused; the message names the marker of the relation
+statement error
+SELECT count(st.*) OVER (), count(*) FROM l LEFT JOIN r ON l.id = r.id
+----
+column "rowid" must appear in the GROUP BY clause
+
+statement error
+SELECT count(st.*) OVER (), count(*) FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id
+----
+column "st.*" must appear in the GROUP BY clause
+
+statement error
+SELECT l.id, st, count(st.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY ALL ORDER BY ALL
+----
+Cannot group on a window clause
+
+# lateral LEFT join, ASOF LEFT join, a recursive CTE, a view and a table whose row id is hidden by a column
+query II
+SELECT count(st.*), count(s.*) FROM l LEFT JOIN LATERAL (SELECT r.id, r.st FROM r WHERE r.id = l.id) s ON true
+----
+4	4
+
+query II
+SELECT count(st.*), count(r.*) FROM l ASOF LEFT JOIN r ON l.id >= r.id
+----
+5	5
+
+query II
+WITH RECURSIVE c(id, st) AS (SELECT id, st FROM r UNION ALL SELECT id + 100, st FROM c WHERE id < 100) SELECT count(st.*), count(c.*) FROM l LEFT JOIN c ON l.id = c.id
+----
+4	4
+
+statement ok
+CREATE VIEW rv AS SELECT * FROM r;
+
+query II
+SELECT count(st.*), count(rv.*) FROM l LEFT JOIN rv ON l.id = rv.id
+----
+4	4
+
+statement ok
+CREATE TABLE sh(id INT, st STRUCT(x INT), rowid INT);
+
+statement ok
+INSERT INTO sh VALUES (40, NULL, NULL), (30, {'x': 1}, NULL);
+
+query II
+SELECT count(st.*), count(sh.*) FROM l LEFT JOIN sh ON l.id = sh.id
+----
+2	2
+
+# a correlated subquery over a relation without a row id
+query II
+SELECT l.id, (SELECT count(st.*) FROM (SELECT 1) one LEFT JOIN (SELECT * FROM r) t ON t.id = l.id) FROM l ORDER BY l.id
+----
+10	0
+20	1
+30	1
+40	2
+70	0
+80	0
+
+# columns that are a LIST, a MAP and a UNION take the same rule
+statement ok
+CREATE TABLE o(k INT, ls INT[], mp MAP(INT, INT), u UNION(a INT, b VARCHAR));
+
+statement ok
+INSERT INTO o VALUES (40, NULL, NULL, NULL), (20, [1], MAP {1: 1}, 1), (40, [], MAP {}, 'x');
+
+query IIII
+SELECT count(ls.*), count(mp.*), count(u.*), count(o.*) FROM l LEFT JOIN o ON l.id = o.k
+----
+3	3	3	3
+
+# relations without a row id: the row-presence column of the join input
+query II
+SELECT count(st.*), count(t.*) FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id
+----
+4	4
+
+query II
+SELECT count(s.*), count(v.*) FROM l LEFT JOIN (VALUES (40, NULL::STRUCT(x INT)), (40, {'x': 1}), (30, {'x': NULL})) v(id, s) ON l.id = v.id
+----
+3	3
+
+query II
+WITH c AS MATERIALIZED (SELECT * FROM r) SELECT count(st.*), count(c.*) FROM l LEFT JOIN c ON l.id = c.id
+----
+4	4
+
+query II
+SELECT l.id, count(st.*) FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY l.id ORDER BY l.id
+----
+10	0
+20	1
+30	1
+40	2
+70	0
+80	0
+
+query I
+SELECT DISTINCT count(st.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id
+----
+4
+
+# a relation that wraps an outer join is not NULL-extended itself
+query II
+SELECT count(st.*), count(w.*) FROM (SELECT r.* FROM l LEFT JOIN r ON l.id = r.id) w
+----
+7	7
+
+# nested joins
+query II
+SELECT count(st.*), count(r.*) FROM l LEFT JOIN (r JOIN l l2 ON l2.id = r.id) ON l.id = r.id
+----
+4	4
+
+query II
+SELECT count(st.*), count(r.*) FROM l l0 FULL JOIN (l LEFT JOIN r ON l.id = r.id) ON l0.id = l.id + 10
+----
+4	4
+
+# positional join: the padded row of the shorter side is not counted
+query II
+SELECT count(st.*), count(r.*) FROM l POSITIONAL JOIN r
+----
+5	5
+
+# a struct field that is a struct, and a column that is no struct, follow the same rule
+statement ok
+CREATE TABLE n(id INT, i STRUCT(p INT, q INT), v INT);
+
+statement ok
+INSERT INTO n VALUES (40, NULL, NULL), (20, {'p': 1, 'q': 2}, 1), (40, {'p': NULL, 'q': NULL}, 2), (30, NULL, NULL);
+
+query III
+SELECT count(i.*), count(v.*), count(n.*) FROM n
+----
+4	4	4
+
+query III
+SELECT count(i.*), count(v.*), count(n.*) FROM l LEFT JOIN n ON l.id = n.id
+----
+4	4	4
+
+# correlated subqueries
+query II
+SELECT l.id, (SELECT count(st.*) FROM (SELECT 1) one LEFT JOIN r ON r.id = l.id) FROM l ORDER BY l.id
+----
+10	0
+20	1
+30	1
+40	2
+70	0
+80	0
+
+# statements that re-bind the expression
+statement ok
+CREATE VIEW v_count AS SELECT count(st.*) AS c FROM l LEFT JOIN r ON l.id = r.id;
+
+query I
+SELECT c FROM v_count
+----
+4
+
+statement ok
+CREATE MACRO m_count() AS TABLE SELECT count(st.*) AS c, count(r.*) AS d FROM l LEFT JOIN r ON l.id = r.id;
+
+query II
+SELECT c, d FROM m_count()
+----
+4	4
+
+statement ok
+CREATE TABLE c_count AS SELECT count(st.*) AS c FROM l LEFT JOIN r ON l.id = r.id;
+
+query I
+SELECT c FROM c_count
+----
+4
+
+statement ok
+PREPARE p_count AS SELECT count(st.*) FROM l LEFT JOIN r ON l.id = r.id WHERE l.id > $1;
+
+query I
+EXECUTE p_count(25)
+----
+3
+
+# the column keeps the name of the written call
+query I
+SELECT column_name FROM (DESCRIBE SELECT count(st.*) FROM l LEFT JOIN r ON l.id = r.id)
+----
+count(st.*)
+
+# a relation named like the column: the qualifier is the relation
+query I
+SELECT count(st.*) FROM l LEFT JOIN (SELECT id, st FROM r WHERE st IS NOT NULL) st ON l.id = st.id
+----
+2
+
+# forms that stay refused
+statement error
+SELECT count(DISTINCT st.*) FROM l LEFT JOIN r ON l.id = r.id
+----
+STAR expression is only allowed as the root element of an expression
+
+statement error
+SELECT sum(st.*) FROM l LEFT JOIN r ON l.id = r.id
+----
+STAR expression is only allowed as the root element of an expression
+
+statement error
+SELECT count(r.st.*) FROM l LEFT JOIN r ON l.id = r.id
+----
+Did not expect more than one column in front of a star expression
+
+statement error
+SELECT count(st.*) FROM r LEFT JOIN r r2 ON r.id = r2.id
+----
+Ambiguous reference to column name "st"
