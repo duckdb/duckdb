@@ -118,7 +118,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			}
 			auto &func = entry->Cast<AggregateFunctionCatalogEntry>();
 
-			vector<unique_ptr<Expression>> bound_children;
+			auto bound_children = vector<unique_ptr<Expression>>::WithCapacity(func_expr.GetArguments().size());
 
 			// Bind the children of the aggregate function
 			for (auto &child : func_expr.GetArgumentsMutable()) {

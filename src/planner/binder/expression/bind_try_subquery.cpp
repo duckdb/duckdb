@@ -372,7 +372,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 	// pack the masked value and the error flag into a single struct column for the use site
 	expr->SetAlias("value");
 	error_flag->SetAlias("error");
-	vector<pair<Identifier, unique_ptr<Expression>>> pack_children;
+	auto pack_children = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(2);
 	pack_children.emplace_back(Identifier(), std::move(expr));
 	pack_children.emplace_back(Identifier(), std::move(error_flag));
 	auto &system_catalog = Catalog::GetSystemCatalog(context);

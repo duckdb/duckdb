@@ -56,6 +56,8 @@ static void ExtractParameters(const LambdaExpression &expr, vector<Identifier> &
 		throw BinderException(error_message);
 	}
 
+	column_names.reserve(column_names.size() + column_refs.size());
+	column_aliases.reserve(column_aliases.size() + column_refs.size());
 	for (const auto &column_ref : column_refs) {
 		ExtractParameter(column_ref.get(), column_names, column_aliases);
 	}
@@ -77,10 +79,10 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	}
 
 	// extract and verify lambda parameters to create dummy columns
-	vector<LogicalType> column_types;
 	vector<Identifier> column_names;
 	vector<string> column_aliases;
 	ExtractParameters(expr, column_names, column_aliases);
+	auto column_types = vector<LogicalType>::WithCapacity(column_names.size());
 	for (idx_t i = 0; i < column_names.size(); i++) {
 		column_types.push_back((*bind_lambda_function)(context, function_child_types, i, bind_lambda_context));
 	}

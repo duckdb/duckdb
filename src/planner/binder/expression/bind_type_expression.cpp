@@ -75,7 +75,7 @@ BindResult ExpressionBinder::BindExpression(const TypeExpression &type_expr, idx
 	auto &unbound_parameters = type_expr.GetChildren();
 
 	// Bind value parameters
-	vector<TypeArgument> bound_parameters;
+	auto bound_parameters = vector<TypeArgument>::WithCapacity(unbound_parameters.size());
 
 	for (auto &param : unbound_parameters) {
 		// Otherwise, try to fold it to a constant value

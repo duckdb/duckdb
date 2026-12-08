@@ -389,7 +389,7 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 	ErrorData error;
 
 	// bind each child
-	vector<unique_ptr<Expression>> bound_children;
+	auto bound_children = vector<unique_ptr<Expression>>::WithCapacity(function.GetArguments().size());
 	for (idx_t i = 0; i < function.GetArguments().size(); i++) {
 		// legacy function calls cannot have named arguments, so we ignore the names of the arguments during binding
 		// and pass them all positionally. We do alias them by their name though, so that alias-capturing functions
@@ -426,7 +426,8 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 	if (!result && named_fallback) {
 		// a legacy call that does not bind positionally may use names the function declares (e.g. **kwargs)
 		ErrorData named_error;
-		vector<pair<Identifier, unique_ptr<Expression>>> named_arguments;
+		auto named_arguments =
+		    vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(function.GetArguments().size());
 		for (auto &arg : function.GetArguments()) {
 			auto bound_arg = BindChild(arg.GetExpression(), depth, named_error, arg.GetName());
 			if (named_error.HasError()) {
@@ -471,7 +472,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 		return BindResult("This scalar function requires a lambda expression!");
 	}
 
-	vector<LogicalType> function_child_types;
+	auto function_child_types = vector<LogicalType>::WithCapacity(function.GetArguments().size());
 	vector<unique_ptr<Expression>> bound_children(function.GetArguments().size());
 	ErrorData error;
 

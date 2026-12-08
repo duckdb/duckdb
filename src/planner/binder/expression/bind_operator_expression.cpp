@@ -165,7 +165,7 @@ BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t 
 		// GROUPING reports on the groups of a query, so it belongs to the innermost level that groups
 		// by all of its arguments
 		if (!binder.GetEnclosingScopes().empty()) {
-			vector<const_reference<ParsedExpression>> children;
+			auto children = vector<const_reference<ParsedExpression>>::WithCapacity(op.GetChildren().size());
 			for (auto &child : op.GetChildren()) {
 				children.push_back(*child);
 			}
@@ -180,7 +180,6 @@ BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t 
 	// Bind the children of the operator expression. We already create bound expressions.
 	// Only those children that trigger an error are not yet bound.
 	ErrorData error;
-	vector<unique_ptr<Expression>> children;
 	if (operator_type == ExpressionType::OPERATOR_TRY) {
 		D_ASSERT(op.GetChildren().size() == 1);
 		auto &try_child = op.GetChildren()[0];
@@ -190,6 +189,7 @@ BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t 
 			return BindTrySubquery(op, depth);
 		}
 	}
+	auto children = vector<unique_ptr<Expression>>::WithCapacity(op.GetChildren().size());
 	if (operator_type == ExpressionType::OPERATOR_TRY || operator_type == ExpressionType::OPERATOR_HAS_ERROR) {
 		D_ASSERT(op.GetChildren().size() == 1);
 		const auto was_inside_try = inside_try;

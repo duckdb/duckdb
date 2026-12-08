@@ -80,7 +80,7 @@ unique_ptr<ParsedExpression> Binder::GetSQLValueFunction(const Identifier &colum
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<ParsedExpression> base,
                                                                   const Identifier &field_name) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(std::move(base));
 	children.push_back(ConstantExpression::String(field_name.GetIdentifierName()));
 	auto extract_fun = make_uniq<OperatorExpression>(ExpressionType::STRUCT_EXTRACT, std::move(children));
@@ -90,18 +90,18 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 // Build the candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence
 // order (most top-level first): "catalog + schema path" before "schema path only".
 static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
-	vector<BindingAlias> result;
+	auto result = vector<BindingAlias>::WithCapacity(table_index >= 1 ? 2 : 1);
 	auto &table = names[table_index];
 	if (table_index >= 1) {
 		// interpret names[0] as the catalog and names[1..table_index-1] as the schema path
-		vector<Identifier> schema_path;
+		auto schema_path = vector<Identifier>::WithCapacity(table_index - 1);
 		for (idx_t i = 1; i < table_index; i++) {
 			schema_path.push_back(names[i]);
 		}
 		result.emplace_back(names[0], std::move(schema_path), table);
 	}
 	// interpret all qualifiers as a (nested) schema path with no catalog
-	vector<Identifier> schema_path;
+	auto schema_path = vector<Identifier>::WithCapacity(table_index);
 	for (idx_t i = 0; i < table_index; i++) {
 		schema_path.push_back(names[i]);
 	}

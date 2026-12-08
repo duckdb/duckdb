@@ -323,8 +323,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	extra_using_columns = RemoveDuplicateUsingColumns(extra_using_columns);
 
 	if (!extra_using_columns.empty()) {
-		vector<optional_ptr<UsingColumnSet>> left_using_bindings;
-		vector<optional_ptr<UsingColumnSet>> right_using_bindings;
+		auto left_using_bindings = vector<optional_ptr<UsingColumnSet>>::WithCapacity(extra_using_columns.size());
+		auto right_using_bindings = vector<optional_ptr<UsingColumnSet>>::WithCapacity(extra_using_columns.size());
+		extra_conditions.reserve(extra_conditions.size() + extra_using_columns.size());
 		for (idx_t i = 0; i < extra_using_columns.size(); i++) {
 			auto &using_column = extra_using_columns[i];
 			// we check if there is ALREADY a using column of the same name in the left and right set

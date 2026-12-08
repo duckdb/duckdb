@@ -53,6 +53,10 @@ public:
 	vector<ColumnBinding> GetColumnBindings() override;
 	//! Resolve this join's layout from already resolved children.
 	vector<ColumnBinding> GetColumnBindings(const vector<ColumnBinding> &left, const vector<ColumnBinding> &right);
+	//! Whether the input contributes output columns, before applying its projection map.
+	bool ProjectsInput(idx_t child_index) const;
+	//! Output width from the children's unprojected widths, including a MARK column if present.
+	idx_t GetOutputColumnCount(idx_t left_count, idx_t right_count) const;
 	vector<TableIndex> GetTableIndex() const override;
 	string GetName() const override;
 
