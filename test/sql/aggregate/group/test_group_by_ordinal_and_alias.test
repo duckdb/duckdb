@@ -1,0 +1,264 @@
+# name: test/sql/aggregate/group/test_group_by_ordinal_and_alias.test
+# description: GROUP BY that names one select-list entry by its ordinal and then by its alias: a later read of the alias reads the group, not the dropped duplicate key
+# group: [group]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (7), (9), (8), (11), (6);
+
+# the forms that never differed: one spelling, the alias first, the aggregate in a subquery
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1 ORDER BY 1
+----
+0	100	2
+1	101	3
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY x ORDER BY 1
+----
+0	100	2
+1	101	3
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY x, 1 ORDER BY 1
+----
+0	100	2
+1	101	3
+
+query III
+SELECT x, x + 100 AS y, c FROM (SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x) ORDER BY 1
+----
+0	100	2
+1	101	3
+
+# the alias behind the ordinal of its own entry, read again in the select list
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, x ORDER BY 1
+----
+0	100	2
+1	101	3
+
+# in HAVING
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x HAVING x = 1
+----
+1	3
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x HAVING x = 0
+----
+0	2
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x HAVING x = 42 ORDER BY 1
+----
+
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x HAVING a % 2 = 1
+----
+1	3
+
+# inside an ORDER BY expression
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x ORDER BY -x
+----
+1	3
+0	2
+
+# in QUALIFY and as a window partition
+query II
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1, x QUALIFY row_number() OVER (ORDER BY x DESC, c) = 1
+----
+1	3
+
+query III
+SELECT a % 2 AS x, sum(count(*)) OVER (PARTITION BY x) AS w, count(*) AS c FROM t GROUP BY 1, x ORDER BY 1
+----
+0	2	2
+1	3	3
+
+# beside an aggregate, in a CASE, in a scalar subquery
+query II
+SELECT a % 2 AS x, max(a) + x AS y FROM t GROUP BY 1, x ORDER BY 1
+----
+0	8
+1	12
+
+query ITI
+SELECT a % 2 AS x, CASE WHEN x = 1 THEN 'odd' ELSE 'even' END AS y, count(*) AS c FROM t GROUP BY 1, x ORDER BY 1
+----
+0	even	2
+1	odd	3
+
+query III
+SELECT (SELECT x + 100) AS y, a % 2 AS x, count(*) AS c FROM t GROUP BY 2, x ORDER BY 2
+----
+100	0	2
+101	1	3
+
+# inside an aggregate the alias is the select-list expression
+query II
+SELECT a % 2 AS x, max(a + x) AS y FROM t GROUP BY 1, x ORDER BY 1
+----
+0	8
+1	12
+
+# GROUPING over the alias answers as with the alias first
+query III
+SELECT a % 2 AS x, GROUPING(x) AS g, count(*) AS c FROM t GROUP BY 1, x ORDER BY 1
+----
+0	0	2
+1	0	3
+
+query III
+SELECT a % 2 AS x, GROUPING(x) AS g, count(*) AS c FROM t GROUP BY x, 1 ORDER BY 1
+----
+0	0	2
+1	0	3
+
+query IIII
+SELECT a % 2 AS x, GROUPING(a % 2) AS g, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, x ORDER BY 1
+----
+0	0	100	2
+1	0	101	3
+
+# more keys: the duplicate in the middle, at the end, behind another key, in a row
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, x, 1 ORDER BY 1
+----
+0	100	2
+1	101	3
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY (1, x) ORDER BY 1
+----
+0	100	2
+1	101	3
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, a, x ORDER BY 1, a
+----
+0	100	1
+0	100	1
+1	101	1
+1	101	1
+1	101	1
+
+# two select-list entries, each named twice
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, x * 10 + z AS y, count(*) AS c FROM t GROUP BY x, 1, z, 2 ORDER BY 1, 2
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, x * 10 + z AS y, count(*) AS c FROM t GROUP BY 1, 2, x, z ORDER BY 1, 2
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, x * 10 + z AS y, count(*) AS c FROM t GROUP BY 1, z, x ORDER BY 1, 2
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS z, x * 10 + z AS y, count(*) AS c FROM t GROUP BY 2, x, z ORDER BY 1, 2
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query III
+SELECT a % 2 AS x, a % 3 AS z, count(*) AS c FROM t GROUP BY 1, 2, x, z HAVING x = 1 AND z = 2
+----
+1	2	1
+
+# ROLLUP: the alias follows the key in every grouping set
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY ROLLUP (x, 1) ORDER BY 1 NULLS LAST, 2, 3
+----
+0	100	2
+0	100	2
+1	101	3
+1	101	3
+NULL	NULL	5
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY ROLLUP (1, x) ORDER BY 1 NULLS LAST, 2, 3
+----
+0	100	2
+0	100	2
+1	101	3
+1	101	3
+NULL	NULL	5
+
+# a key the statement writes as a constant itself is a key of its own
+query IIII
+SELECT a % 2 AS x, 42 AS k, k + 100 AS y, count(*) AS c FROM t GROUP BY 1, k ORDER BY 1
+----
+0	42	142	2
+1	42	142	3
+
+query III
+SELECT a % 2 AS x, 42 AS k, count(*) AS c FROM t GROUP BY 1, k HAVING k = 1
+----
+
+# a column of the FROM clause with the alias's name is the key, not the alias
+statement ok
+CREATE TABLE u(a INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO u VALUES (7, 10), (9, 10), (8, 20), (11, 20), (6, 30);
+
+query III
+SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM u GROUP BY 1, x ORDER BY 1, 2
+----
+0	120	1
+0	130	1
+1	110	2
+1	120	1
+
+# through a view, a prepared statement and CREATE TABLE AS
+statement ok
+CREATE VIEW v AS SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, x;
+
+query III
+SELECT * FROM v ORDER BY 1
+----
+0	100	2
+1	101	3
+
+statement ok
+PREPARE p AS SELECT a % 2 AS x, x + ? AS y, count(*) AS c FROM t GROUP BY 1, x HAVING x = 1;
+
+query III
+EXECUTE p(100)
+----
+1	101	3
+
+statement ok
+CREATE TABLE ct AS SELECT a % 2 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY 1, x;
+
+query III
+SELECT * FROM ct ORDER BY 1
+----
+0	100	2
+1	101	3

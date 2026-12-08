@@ -91,6 +91,15 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 		// e.g. GROUP BY k, k or GROUP BY 1, 1
 		// in this case, we can just replace the grouping with a constant since the second grouping has no effect
 		// (the constant grouping will be optimized out later)
+		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			// this entry is an alias: the alias map entry written above names this entry, which becomes the constant
+			// make the alias refer to the group that holds the select list expression instead
+			auto entry = bind_state.group_alias_map.find(Identifier(to_string(select_list_idx)));
+			if (entry != bind_state.group_alias_map.end()) {
+				auto original_group = entry->second;
+				bind_state.group_alias_map[expr.Cast<ColumnRefExpression>().GetColumnName()] = original_group;
+			}
+		}
 		expr_ptr = ConstantExpression::Integer(42);
 		return;
 	}
