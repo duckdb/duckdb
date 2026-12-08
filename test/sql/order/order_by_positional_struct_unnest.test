@@ -1,0 +1,258 @@
+# name: test/sql/order/order_by_positional_struct_unnest.test
+# description: A positional reference #n as an ORDER BY / DISTINCT ON key behind a struct unnest names the n-th result column
+# group: [order]
+
+# a struct unnest in the select list becomes one result column per field: the key #n answers what the ordinal n
+# and the subquery form answer
+
+statement ok
+CREATE TABLE m(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO m VALUES ({'a': 'p1', 'b': 'n3'}, 'B'), ({'a': 'p2', 'b': 'n1'}, 'a'), ({'a': 'p3', 'b': 'n2'}, 'C');
+
+# the yardsticks: the ordinal and the subquery form order by b
+query TTT
+SELECT unnest(s), x FROM m ORDER BY 2
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+query TTT
+SELECT * FROM (SELECT unnest(s), x FROM m) ORDER BY #2
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #2
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #2 DESC, #1
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #3
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+
+# the plain and the collated positional reference name one column
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #3 COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #1 DESC
+----
+p3	n2	C
+p2	n1	a
+p1	n3	B
+
+statement error
+SELECT unnest(s), x FROM m ORDER BY #4
+----
+ORDER term out of range - should be between 1 and 3
+
+# the unnest behind the column
+query TTT
+SELECT x, unnest(s) FROM m ORDER BY #3
+----
+a	p2	n1
+C	p3	n2
+B	p1	n3
+
+query TTT
+SELECT x, unnest(s) FROM m ORDER BY #2 DESC
+----
+C	p3	n2
+a	p2	n1
+B	p1	n3
+
+# two unnests
+query TTTTT
+SELECT unnest(s), unnest({'c': s.b, 'd': s.a}), x FROM m ORDER BY #3
+----
+p2	n1	n1	p2	a
+p3	n2	n2	p3	C
+p1	n3	n3	p1	B
+
+query TTTTT
+SELECT unnest(s), unnest({'c': s.b, 'd': s.a}), x FROM m ORDER BY #4 DESC
+----
+p3	n2	n2	p3	C
+p2	n1	n1	p2	a
+p1	n3	n3	p1	B
+
+query TTTTT
+SELECT unnest(s), unnest({'c': s.b, 'd': s.a}), x FROM m ORDER BY #5
+----
+p1	n3	n3	p1	B
+p3	n2	n2	p3	C
+p2	n1	n1	p2	a
+
+# a recursive unnest
+statement ok
+CREATE TABLE n(r STRUCT(p STRUCT(a VARCHAR, b VARCHAR), q VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO n VALUES ({'p': {'a': 'p1', 'b': 'n3'}, 'q': 'q2'}, 'B'), ({'p': {'a': 'p2', 'b': 'n1'}, 'q': 'q3'}, 'a'), ({'p': {'a': 'p3', 'b': 'n2'}, 'q': 'q1'}, 'C');
+
+query TTTT
+SELECT unnest(r, recursive := true), x FROM n ORDER BY #3
+----
+p3	n2	q1	C
+p1	n3	q2	B
+p2	n1	q3	a
+
+query TTTT
+SELECT unnest(r, recursive := true), x FROM n ORDER BY #4
+----
+p1	n3	q2	B
+p3	n2	q1	C
+p2	n1	q3	a
+
+# a star and COLUMNS beside the unnest
+query TTTT
+SELECT unnest(s), * FROM m ORDER BY #4
+----
+p1	n3	{'a': p1, 'b': n3}	B
+p3	n2	{'a': p3, 'b': n2}	C
+p2	n1	{'a': p2, 'b': n1}	a
+
+query TTT
+SELECT unnest(COLUMNS('s')), x FROM m ORDER BY #2
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+# an ORDER BY expression that is not in the select list becomes a hidden entry behind the written ones: #2 is
+# the second result column, not that entry
+query TT
+SELECT unnest(s) FROM m ORDER BY 2, lower(x)
+----
+p2	n1
+p3	n2
+p1	n3
+
+query TT
+SELECT unnest(s) FROM m ORDER BY #2, lower(x)
+----
+p2	n1
+p3	n2
+p1	n3
+
+query TT
+SELECT unnest(s) FROM m ORDER BY #3 DESC, lower(x)
+----
+p3	n2
+p1	n3
+p2	n1
+
+# the same column by a positional reference, an ordinal and a name is one DISTINCT ON column
+query T
+SELECT DISTINCT ON (#1, 1, x) x FROM m ORDER BY #1
+----
+B
+C
+a
+
+# LIMIT behind the key
+query TTT
+SELECT unnest(s), x FROM m ORDER BY #2 LIMIT 1
+----
+p2	n1	a
+
+# DISTINCT ON
+statement ok
+CREATE TABLE d(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO d VALUES ({'a': 'p1', 'b': 'n'}, 'k1'), ({'a': 'p2', 'b': 'n'}, 'k2'), ({'a': 'p3', 'b': 'n'}, 'K2'), ({'a': 'p4', 'b': 'n'}, 'k3');
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (2) unnest(s), x FROM d)
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (#2) unnest(s), x FROM d)
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (#3) unnest(s), x FROM d)
+----
+4
+
+query TTT
+SELECT DISTINCT ON (#2) unnest(s), x FROM d ORDER BY #2, #1 DESC
+----
+p4	n	k3
+
+query TTT
+SELECT DISTINCT unnest(s), x FROM d ORDER BY #3 DESC
+----
+p4	n	k3
+p2	n	k2
+p1	n	k1
+p3	n	K2
+
+# in a view and a prepared statement
+statement ok
+CREATE VIEW v AS SELECT unnest(s), x FROM m ORDER BY #2;
+
+query TTT
+SELECT * FROM v
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+statement ok
+PREPARE p AS SELECT unnest(s), x FROM m ORDER BY #2;
+
+query TTT
+EXECUTE p
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+# without an unnest, over a set operation and in the select list nothing changes
+query TTT
+SELECT s.a, s.b, x FROM m ORDER BY #2
+----
+p2	n1	a
+p3	n2	C
+p1	n3	B
+
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY #3, #1
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+# in the select list #n is the n-th column of the FROM clause
+query TTT
+SELECT #2, unnest(s) FROM m ORDER BY #1
+----
+B	p1	n3
+C	p3	n2
+a	p2	n1
