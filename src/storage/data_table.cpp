@@ -836,10 +836,15 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	auto local_verification = sibling_storage != nullptr;
 	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
 	if (local_verification) {
-		// A key that was added after the transaction started writing to the table has no transaction-local index:
-		// the transaction-local rows are verified against it when committing.
 		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
+		if (!local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type)) {
+			// The key was added after the transaction changed the table, so it has no transaction-local index and
+			// the rows the transaction inserted or deleted cannot be verified.
+			throw TransactionException(
+			    "Cannot verify the foreign key constraint: the key of table %s was added in this transaction "
+			    "after the transaction changed the table. Commit the transaction that adds the key first.",
+			    data_table.GetTableName());
+		}
 	}
 
 	// Local constraint verification.
