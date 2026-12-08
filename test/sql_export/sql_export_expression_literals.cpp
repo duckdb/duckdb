@@ -4,6 +4,8 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
@@ -143,18 +145,45 @@ TEST_CASE("Nested SQL cast reconstruction distinguishes collation and error sema
 			variants.push_back(std::move(expression));
 			for (auto &variant : variants) {
 				auto exported = BoundExpressionSQLExporter::Export(*variant, context);
-				if (same_type || try_cast) {
+				if (same_type) {
 					RequireIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
 					REQUIRE(exported.GetIssues()[0].construct ==
 					        LogicalPlanVerificationConstructIdentity::ExportFeature("nested_result_collation"));
 				} else {
 					REQUIRE(exported.IsSuccess());
+					// cast_to_type has no TRY form: a cast that can fail is written to the text of its type
+					auto sql = exported.GetValue()->ToString();
+					REQUIRE(StringUtil::Contains(sql, "TRY_CAST(") == try_cast);
+					REQUIRE(StringUtil::Contains(sql, "cast_to_type(") != try_cast);
 					auto rebound = connection.Query("SELECT " + exported.GetValue()->ToString());
 					REQUIRE_NO_FAIL(*rebound);
 					REQUIRE(rebound->GetTypes()[0].EqualsIncludingCollation(target));
 					REQUIRE(rebound->Collection().GetValue(0, 0).IsNull());
 				}
 			}
+		}
+	}
+	// An aggregate state has no type name, so no statement casts to one. A CAST to a list of states that hold a
+	// collation is written over a witness. A TRY_CAST to it has no text.
+	auto states = connection.Query("SELECT [min(x COLLATE nocase) EXPORT_STATE] FROM (VALUES ('a')) t(x)");
+	REQUIRE_NO_FAIL(*states);
+	const auto state_list = states->GetTypes()[0];
+	const auto source = LogicalType::LIST(LogicalType::INTEGER);
+	for (bool try_cast : {false, true}) {
+		CAPTURE(try_cast);
+		auto cast_info = CastFunctionSet::Get(*connection.context).GetCastFunction(source, state_list, input);
+		auto expression = BoundCastExpression::Create(make_uniq<BoundConstantExpression>(Value(source)), state_list,
+		                                              std::move(cast_info), try_cast);
+		auto exported = BoundExpressionSQLExporter::Export(*expression, context);
+		if (try_cast) {
+			RequireIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
+			REQUIRE(exported.GetIssues()[0].construct ==
+			        LogicalPlanVerificationConstructIdentity::ExportFeature("nested_result_collation"));
+		} else {
+			REQUIRE(exported.IsSuccess());
+			auto rebound = connection.Query("SELECT " + exported.GetValue()->ToString());
+			REQUIRE_NO_FAIL(*rebound);
+			REQUIRE(rebound->GetTypes()[0].EqualsIncludingCollation(state_list));
 		}
 	}
 	connection.Rollback();
@@ -192,6 +221,36 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	RequireStatementRoundTrip(connection, "SELECT k, {'a': v} FROM named ORDER BY k", "{'a': [a]}");
 	RequireStatementRoundTrip(connection, "SELECT k, coalesce(v, v) FROM named ORDER BY k", "[a]");
 	RequireStatementRoundTrip(connection, "SELECT k, CAST(v AS UNION(item ci_list)) FROM named ORDER BY k", "[a]");
+	// A TRY_CAST answers NULL where its operand binds to the list without its name. A column is no such operand.
+	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST(v AS UNION(item ci_list)) FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection,
+	                          "SELECT k, TRY_CAST({'a': v} AS STRUCT(a UNION(item ci_list))) FROM named ORDER BY k",
+	                          "{'a': [a]}");
+	RequireStatementRoundTrip(connection,
+	                          "SELECT k, TRY_CAST(coalesce(v, v) AS UNION(item ci_list)) FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([v] AS UNION(item ci_list)[]) FROM named ORDER BY k",
+	                          "[[a]]");
+}
+
+static BoundCastInfo CastThatReadsTargetCollation(BindCastInput &input, const LogicalType &source,
+                                                  const LogicalType &target) {
+	if (StringType::GetCollation(target).empty()) {
+		return BoundCastInfo(DefaultCasts::TryVectorNullCast);
+	}
+	return DefaultCasts::GetDefaultCastFunction(input, source, target);
+}
+
+// No statement registers a cast function. One that reads the collation of its target answers differently when the
+// text casts to the type without its collations first.
+TEST_CASE("A TRY_CAST to a nested collated type binds to the cast of the plan",
+          "[sql_export][bound_expression_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CastFunctionSet::Get(*db.instance)
+	    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, CastThatReadsTargetCollation);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE integers AS SELECT 1 AS i"));
+	RequireStatementRoundTrip(connection, "SELECT TRY_CAST([i] AS VARCHAR('nocase')[]) FROM integers", "[1]");
+	RequireStatementRoundTrip(connection, "SELECT TRY_CAST([i] AS VARCHAR[]) FROM integers", "[NULL]");
 }
 
 } // namespace bound_expression_sql_export_test
