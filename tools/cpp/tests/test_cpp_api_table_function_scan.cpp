@@ -459,8 +459,9 @@ TEST_CASE("Stable C++API: a multi-file function opens local files with what the 
 
 	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_multi_file_set_values";
 	std::filesystem::create_directories(directory);
-	std::ofstream((directory / "a.lines").string()) << "x is a long line\ny is a long line\n";
-	std::ofstream((directory / "b.lines").string()) << "z is a long line\n";
+	// Binary, so that Windows writes no CRLF: the file system hands over the bytes as they are.
+	std::ofstream((directory / "a.lines").string(), std::ios::binary) << "x is a long line\ny is a long line\n";
+	std::ofstream((directory / "b.lines").string(), std::ios::binary) << "z is a long line\n";
 
 	auto single = TableFunction::Create(factory);
 	single.SetName("cpp_lines_fs");
