@@ -144,7 +144,7 @@ EXPLAIN (FORMAT JSON)
 WITH ab AS MATERIALIZED (SELECT a.k x,b.k y,a.m v FROM a JOIN b ON a.k=b.k)
 SELECT ab.x,ab.y,sum(ab.v),sum(c.k) FROM ab JOIN c ON ab.x=c.k GROUP BY ab.x,ab.y;
 ----
-physical_plan	<REGEX>:(?s).*"Groups": [^}]*EXPORT_STATE[^}]*"Estimated Cardinality": "4".*
+physical_plan	<REGEX>:(?s).*"Groups": \[\s*"#0",\s*"#1"\s*\][^}]*EXPORT_STATE[^}]*"Estimated Cardinality": "4".*
 
 query IIII rowsort
 WITH ab AS MATERIALIZED (SELECT a.k x,b.k y,a.m v FROM a JOIN b ON a.k=b.k)

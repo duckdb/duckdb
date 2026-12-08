@@ -4909,9 +4909,9 @@ TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer]
 	DuckDB db;
 	Connection connection(db);
 	REQUIRE_NO_FAIL(
-	    connection.Query("CREATE TABLE alias_input AS SELECT (i%4)::INTEGER k, i::DOUBLE v FROM range(256) t(i)"));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE half_keys AS SELECT k FROM (VALUES(0),(1)) t(k)"));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE quarter_keys AS SELECT k FROM (VALUES(0)) t(k)"));
+	    connection.Query("CREATE TABLE alias_input AS SELECT (i%64)::INTEGER k, i::DOUBLE v FROM range(256) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE half_keys AS SELECT i::INTEGER k FROM range(32) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE quarter_keys AS SELECT i::INTEGER k FROM range(16) t(i)"));
 	REQUIRE_NO_FAIL(connection.Query("ANALYZE"));
 	connection.BeginTransaction();
 	for (auto keys : {"half_keys", "quarter_keys"}) {
