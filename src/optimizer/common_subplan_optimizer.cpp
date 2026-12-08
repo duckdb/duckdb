@@ -1895,15 +1895,15 @@ private:
 //===--------------------------------------------------------------------===//
 // Aggregates of UNION ALL branches over one input
 //===--------------------------------------------------------------------===//
-// The branches of a UNION ALL are often the same aggregate over the same input, restricted to a different value of
-// one column each:
+// The branches of a UNION ALL are often the same aggregate over the same input, each restricted to another value of
+// one column, such as
 //
 //     SELECT 'jan' AS month, sum(x) FROM t WHERE m = 1
 //     UNION ALL
 //     SELECT 'feb' AS month, sum(x) FROM t WHERE m = 2
 //
 // Every branch then reads the input again. As the values differ, a row of the input belongs to at most one branch,
-// and grouping by the column computes all of them at once:
+// and grouping by the column computes all of them at once
 //
 //     PROJECTION b.month, <the sum, or its value over no rows where the group is missing>
 //       LEFT JOIN b.m = a.m
@@ -1911,16 +1911,17 @@ private:
 //         AGGREGATE sum(x) GROUP BY m                                                   a
 //           t WHERE m IN (1, 2)
 //
-// What is matched are branches PROJECTION - [FILTER] - AGGREGATE whose plans are the same (PlanSignature) up to
-//  - the table filters of one scan below the aggregate, which is reached from it through inner joins, cross products
-//    and filters only, so that its columns are columns of the aggregate's input and each of its rows flows into the
-//    aggregate as it does in its branch. The filters have to differ in the constants of equality comparisons only
-//    (col = constant, on one or more columns), and the constants of two branches have to differ: branches that
-//    repeat the constants of an earlier one are left alone, as their rows are needed twice.
-//  - constants in the select list and constants among the groups (GROUP BY 'jan').
+// What is matched are branches of the form PROJECTION, optional FILTER, AGGREGATE whose plans are the same
+// (PlanSignature) up to constants in the select list and among the groups (GROUP BY 'jan'), and up to the table
+// filters of one scan below the aggregate. That scan is reached from the aggregate through inner joins, cross
+// products and filters only, so that its columns are columns of the aggregate's input and each of its rows flows into
+// the aggregate as it does in its branch. The filters have to differ in the constants of equality comparisons only
+// (col = constant, on one or more columns), and the constants of two branches have to differ. Branches that repeat
+// the constants of an earlier one are left alone, as their rows are needed twice.
+//
 // Branches in which an expression at or below the aggregate (its arguments and groups, a HAVING, the joins, filters
-// and table filters below it) can throw or is volatile are kept as they are: the merged plan evaluates such an
-// expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). The
+// and table filters below it) can throw or is volatile are kept as they are, because the merged plan evaluates such
+// an expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). The
 // select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
 // as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
 // LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
@@ -1929,13 +1930,13 @@ private:
 // The columns that are compared become group columns of the aggregate of the first branch, whose scan is restricted
 // to the constants of all branches. A grouped aggregate returns the rows of every branch then. If the branches
 // differ in constants of the select list or the groups, they are joined to the groups from a list of the branches.
-// A branch without groups returns a row also where no row has its constants: the list of the branches is LEFT
+// A branch without groups returns a row also where no row has its constants. The list of the branches is LEFT
 // joined then, and the aggregates of the missing groups are replaced by their values over an empty input, which an
 // aggregate over an empty result computes (as the decorrelation of aggregates does).
 //
 // The rows of the branches come out in a different order. The rewrite is therefore only done where the order of
 // the UNION ALL cannot be observed (below a sort, a hash aggregate, a join, ...), as determined like
-// RemoveRedundantOrder does, or where all children of the UNION ALL are such branches without groups: their one row
+// RemoveRedundantOrder does, or where all children of the UNION ALL are such branches without groups, whose one row
 // each is put back into the order of the branches by a sort on the position in the list.
 //
 // One pass is not always faster than the branches, see IsProfitable.
@@ -1963,7 +1964,7 @@ class UnionAggregateMerge {
 	static constexpr idx_t MAX_ZONEMAP_CHECKS = 100000;
 	static constexpr idx_t MAX_ZONEMAP_ROW_GROUPS = 16384;
 
-	//! A UNION ALL child of the form PROJECTION - [FILTER] - AGGREGATE
+	//! A UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
 	struct Branch {
 		explicit Branch(idx_t child_index_p) : child_index(child_index_p) {
 		}
@@ -2018,16 +2019,10 @@ private:
 	}
 
 	//! Whether an expression of the operator or of an operator below it, the table filters of scans included, can
-	//! throw or is volatile. (Expression::CanThrow / IsVolatile look into the bodies of lambdas.)
-	//!
-	//! The one rule for what a merged branch may contain at and below its aggregate: nothing of that kind. The merged
-	//! plan evaluates the expressions of a branch for rows that the branch never evaluates them for: the scan returns
-	//! the rows of all branches, and its other filters see them in any order relative to the comparison with the
-	//! constants; a branch that the statistics show to be empty with its constant (k = 21 AND k * k < 10, or a HAVING
-	//! that no group passes) is not computed at all on its own; an aggregate without groups keeps an aggregate that
-	//! nothing reads where the merged one drops it; and what does not depend on the compared columns is evaluated
-	//! once instead of once per branch. An error, or a call of a volatile function, could so appear or disappear.
-	//! The comparisons with the constants themselves cannot throw.
+	//! throw or is volatile. The merged plan evaluates such an expression for other rows, or another number of times,
+	//! than the branch does, so an error or a volatile call could appear or disappear. The scan returns the rows of
+	//! all branches, a branch that the statistics show to be empty is not computed on its own, an aggregate without
+	//! groups is dropped where nothing reads it, and what does not depend on the compared columns is evaluated once
 	static bool CanThrowOrIsVolatile(LogicalOperator &op) {
 		bool result = false;
 		LogicalOperatorVisitor::EnumerateExpressions(
@@ -2058,7 +2053,7 @@ private:
 		return false;
 	}
 
-	//! The aggregate of a UNION ALL child of the form PROJECTION - [FILTER] - AGGREGATE
+	//! The aggregate of a UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
 	static optional_ptr<LogicalOperator> BranchAggregate(LogicalOperator &child) {
 		if (child.type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			return nullptr;
@@ -2073,9 +2068,9 @@ private:
 		return below.get();
 	}
 
-	//! Whether the children of the UNION ALL are candidates, which is found without computing anything (a UNION ALL
-	//! can have thousands of children that are not): two of them are aggregates, and where the order of the UNION ALL
-	//! can be observed all of them are aggregates without groups
+	//! Whether the children of the UNION ALL are candidates, found without computing anything as a UNION ALL can have
+	//! thousands of children that are not. Two of them are aggregates, and where the order of the UNION ALL can be
+	//! observed all of them are aggregates without groups
 	static bool HasAggregateBranches(LogicalOperator &op, bool order_discarded) {
 		idx_t count = 0;
 		for (auto &child : op.children) {
@@ -2142,8 +2137,8 @@ private:
 		return signature;
 	}
 
-	//! The signature of a child of the UNION ALL, if it is PROJECTION - [FILTER] - AGGREGATE. The constants of the
-	//! select list and constant groups (GROUP BY 'a') are not part of it
+	//! The signature of a child of the form PROJECTION, optional FILTER, AGGREGATE. The constants of the select list
+	//! and constant groups (GROUP BY 'a') are not part of it
 	optional_ptr<const PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch,
 	                                                  bool order_discarded) {
 		auto branch_aggregate = BranchAggregate(*child);
@@ -2189,7 +2184,7 @@ private:
 		if (!signature || branch.scans.empty()) {
 			return nullptr;
 		}
-		// constants among the groups and in the select list are in the signature by their type only; their values
+		// constants among the groups and in the select list are in the signature by their type only, their values
 		// are compared (IdenticalValues) when the branches are merged
 		vector<unique_ptr<Expression>> constants;
 		auto hide_constants = [&](vector<unique_ptr<Expression>> &expressions) {
@@ -2225,17 +2220,16 @@ private:
 		return child_signature;
 	}
 
-	//! Whether two constants of different branches are the same value of the same type, not only equal: INTERVAL
+	//! Whether two constants of different branches are the same value of the same type, not only equal. INTERVAL
 	//! '1 month' equals INTERVAL '30 days' and 0.0 equals -0.0, but a branch that returns one of them, or computes
 	//! with it, is not the branch with the other. Only a constant that is identical in all branches stays in the
-	//! merged plan, any other one comes from the list of the branches. The serialized form holds the type with its
-	//! modifiers and the value as it is stored
+	//! merged plan, any other one comes from the list of the branches
 	static bool IdenticalValues(const Value &left, const Value &right) {
 		return left.type() == right.type() && left.IsNull() == right.IsNull() &&
 		       SerializedValue(left) == SerializedValue(right);
 	}
 
-	//! The serialized form of a value: its type with all modifiers and the value as it is stored
+	//! The serialized form of a value, its type with all modifiers and the value as it is stored
 	static string SerializedValue(const Value &value) {
 		MemoryStream stream;
 		BinarySerializer::Serialize(value, stream);
@@ -2248,13 +2242,12 @@ private:
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { ClearNames(child); });
 	}
 
-	//! Whether two expressions of different branches are the same expression: their serialized forms are the same
-	//! bytes, as for the operators of the branches (PlanSignature). That covers everything an expression consists
-	//! of - constants as they are stored, the types of casts with their modifiers and collations, the bind data of
-	//! functions, the bodies of lambdas - where Expression::Equals compares constants by SQL equality and a walk
-	//! over the children does not reach all of them. Aliases and positions in the query text are left out as far as
-	//! the walk reaches (not inside lambda bodies: two lambdas that are written twice count as different). An
-	//! expression that cannot be serialized is identical to none.
+	//! Whether two expressions of different branches are the same expression, which their serialized forms tell, as
+	//! for the operators of the branches (PlanSignature). That covers constants as they are stored, the types of casts
+	//! with their modifiers and collations, the bind data of functions and the bodies of lambdas, where
+	//! Expression::Equals compares constants by SQL equality and a walk over the children does not reach all of them.
+	//! Aliases and positions in the query text are left out as far as the walk reaches, so two lambdas that are
+	//! written twice count as different. An expression that cannot be serialized is identical to none
 	static bool IdenticalExpressions(const Expression &left, const Expression &right) {
 		try {
 			auto left_copy = left.Copy();
@@ -2339,12 +2332,12 @@ private:
 		return true;
 	}
 
-	//! Chooses the branches of one signature that can be computed by the aggregate of the first of them: `merged`
-	//! holds them, `varying_scan` the scan whose filters differ and `key_columns` its compared columns.
+	//! Chooses the branches of one signature that can be computed by the aggregate of the first of them. `merged`
+	//! holds them, `varying_scan` the scan whose filters differ and `key_columns` its compared columns
 	bool FindMergeableBranches(vector<Branch> &branches, vector<reference<Branch>> &merged, idx_t &varying_scan,
 	                           vector<idx_t> &key_columns, ScanFilters &primary_filters) {
 		auto &primary = branches[0];
-		// the scan whose table filters differ from those of the first branch: the same one in every branch
+		// the scan whose table filters differ from those of the first branch, the same one in every branch
 		optional_idx varying;
 		vector<reference<Branch>> candidates;
 		for (idx_t b = 1; b < branches.size(); b++) {
@@ -2382,7 +2375,7 @@ private:
 		if (!GetScanFilters(primary_get, primary_get, primary_filters) || primary_filters.equalities.empty()) {
 			return false;
 		}
-		// the filters of the other branches: the same comparisons, with other constants
+		// the filters of the other branches, the same comparisons with other constants
 		vector<map<idx_t, Value>> candidate_equalities;
 		vector<reference<Branch>> comparable;
 		for (auto &candidate : candidates) {
@@ -2439,8 +2432,8 @@ private:
 		return merged.size() >= 2;
 	}
 
-	//! The constants of the groups and of the select list that differ between the branches (as indexes into
-	//! Branch::constants)
+	//! The constants of the groups and of the select list that differ between the branches, as indexes into the
+	//! constants of a Branch
 	static vector<idx_t> DifferingConstants(const vector<reference<Branch>> &merged) {
 		auto &primary = merged[0].get();
 		vector<idx_t> result;
@@ -2456,8 +2449,8 @@ private:
 	}
 
 	//! The rows of the row groups that the varying scan reads, as far as the zonemaps of a sample of its row groups
-	//! tell: in all branches together (a row group counts for every branch whose constants it can hold), and in the
-	//! merged plan (it counts once if it can hold the constants of any branch). False if that is not known
+	//! tell. A row group counts for every branch whose constants it can hold in branch_rows, and once in merged_rows
+	//! if it can hold the constants of any branch. False if that is not known
 	bool VaryingScanRows(LogicalGet &get, const vector<reference<Branch>> &merged, const vector<idx_t> &key_columns,
 	                     double &branch_rows, double &merged_rows) {
 		auto &context = optimizer.context;
@@ -2489,8 +2482,8 @@ private:
 		if (partitions.empty() || partitions.size() > MAX_ZONEMAP_ROW_GROUPS) {
 			return false;
 		}
-		// only so many row groups are looked at, evenly spread over the table: whether the rows are clustered by
-		// the compared columns shows in any part of it, and the work stays the same for a table of any size
+		// only so many row groups are looked at, evenly spread over the table, as whether the rows are clustered by
+		// the compared columns shows in any part of it and the work stays the same for a table of any size
 		idx_t sample_size = MAX_SAMPLED_ROW_GROUPS;
 		if (!sorted_keys) {
 			sample_size = MinValue(sample_size, MAX_ZONEMAP_CHECKS / (merged.size() * key_columns.size()));
@@ -2597,10 +2590,10 @@ private:
 
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
-	//! What the merged plan saves are scans: every branch reads the tables below it again, except for the row groups
+	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
 	//! of the varying scan that its constants rule out. The rows that reach the aggregates are the same in both
 	//! plans, but the merged aggregate has more groups and columns to group by, and where the branches have no
-	//! groups it is a hash aggregate instead of a simple one: a row is taken to cost it twice as much. So where the
+	//! groups it is a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the
 	//! rows of the varying table are clustered by the compared column, and the branches read disjoint parts of it,
 	//! or where a join below the aggregate returns many more rows than the scans read, there is nothing to gain.
 	//!
@@ -2638,8 +2631,7 @@ private:
 			return branch_work / branch_threads >= MIN_GAIN * merged_work / merged_threads;
 		};
 		if (branch_count * other_rows + branch_rows <= other_rows + merged_rows || !is_ahead(0)) {
-			// the scans alone decide against it: the merged plan reads no less, or not enough less - the rows that
-			// reach the aggregates only add to the merged plan
+			// the merged plan reads no less, or not enough less, and the rows that reach the aggregates only add to it
 			return false;
 		}
 
@@ -2656,7 +2648,7 @@ private:
 		if (IsUngrouped(aggregate) || DifferingConstants(merged).empty()) {
 			return true;
 		}
-		// the constants of the select list are joined to the groups: every row of the result is probed, where the
+		// the constants of the select list are joined to the groups, so every row of the result is probed where the
 		// branches attach a constant. This is only little work if the aggregate reduces its input to few groups
 		bool constant_groups = true;
 		for (auto &group : aggregate.groups) {
@@ -2737,7 +2729,7 @@ private:
 		scan = pushdown.Rewrite(std::move(filter));
 	}
 
-	//! Replaces the references to the aggregates of a branch without groups: where its group is missing, an
+	//! Replaces the references to the aggregates of a branch without groups. Where its group is missing, an
 	//! aggregate has the value that it has over an empty input
 	static void ReplaceMissingAggregates(unique_ptr<Expression> &expr, TableIndex aggregate_index,
 	                                     TableIndex empty_index, const ColumnBinding &marker,
@@ -2819,7 +2811,7 @@ private:
 		if (!ungrouped && constants.empty()) {
 			return;
 		}
-		// the list of the branches: their keys, constants and position
+		// the list of the branches with their keys, constants and position
 		vector<LogicalType> list_types = key_types;
 		for (auto c : constants) {
 			list_types.push_back(primary.constants[c].second.type());
@@ -2872,7 +2864,7 @@ private:
 			const auto list_binding = ColumnBinding(list_index, ProjectionIndex(key_types.size() + c));
 			auto &constant = primary.constants[constants[c]];
 			if (constants[c] < primary.group_constant_count) {
-				// a constant group: what reads it above the aggregate reads the list
+				// what reads a constant group above the aggregate reads the list instead
 				group_replacer.replacement_bindings.emplace_back(
 				    ColumnBinding(aggregate.group_index, ProjectionIndex(constant.first)), list_binding);
 				continue;
@@ -2970,7 +2962,7 @@ private:
 			op->children = std::move(children);
 			return;
 		}
-		// one branch is left: it takes the place of the UNION ALL
+		// one branch is left, which takes the place of the UNION ALL
 		auto &child = children[0];
 		child->ResolveOperatorTypes();
 		auto bindings = child->GetColumnBindings();
