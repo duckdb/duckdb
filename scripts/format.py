@@ -248,6 +248,10 @@ def file_is_ignored(full_path):
     return False
 
 
+def is_v2_api_spec(full_path):
+    return os.path.relpath(full_path).split(os.path.sep)[:2] == ['api_spec', 'v2']
+
+
 def can_format_file(full_path):
     global extensions, formatted_directories, ignored_files
     if not os.path.isfile(full_path):
@@ -260,6 +264,8 @@ def can_format_file(full_path):
             found = True
             break
     if not found:
+        return False
+    if full_path.endswith(('.yaml', '.yml')) and not is_v2_api_spec(full_path):
         return False
     # check ignored files
     if file_is_ignored(full_path):
@@ -419,7 +425,7 @@ def get_formatted_text(f, full_path, directory, ext):
             from format_yaml import format_yaml
         except ImportError as e:
             raise RuntimeError('YAML formatting requires `pip install ruamel.yaml==0.18.16`') from e
-        api_spec = os.path.relpath(full_path).split(os.path.sep)[:2] == ['api_spec', 'v2']
+        api_spec = is_v2_api_spec(full_path)
         with open_utf8(full_path, 'r') as source:
             return format_yaml(source.read(), api_spec=api_spec)
 

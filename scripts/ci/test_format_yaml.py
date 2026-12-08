@@ -294,37 +294,89 @@ Reconstruct the integer as (-1)\*\*out_is_negative * unsigned_big_endian(out_dat
 
 
 class TestApiFormatScope(unittest.TestCase):
+    def run_formatter(self, directory, arguments, paths=()):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / 'scripts' / 'format.py'),
+                '--workdir',
+                str(directory),
+                '--fix',
+                '--noconfirm',
+                '--skip-typos',
+                *arguments,
+            ],
+            input=''.join(str(path.relative_to(directory)) + '\n' for path in paths),
+            capture_output=True,
+            text=True,
+        )
+
     def test_only_v2_specs_are_formatted(self):
-        script = REPO_ROOT / 'scripts' / 'format.py'
         source = 'description: |\n    First line\n    continues here.\n'
-        for arguments in (('--all',), ('--files-from', '-'), ('--all', '--directories', 'api_spec')):
+        for arguments in (
+            ('--all',),
+            ('--files-from', '-'),
+            ('--all', '--directories', 'api_spec', 'scripts', 'src'),
+        ):
             with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 for name in ('src', 'benchmark', 'test', 'tools', 'examples', 'extension', 'scripts'):
                     (root / name).mkdir()
                 (root / 'CMakeLists.txt').write_text('# Formatter fixture\n', encoding='utf8')
-                paths = [root / 'api_spec' / version / 'example.yaml' for version in ('v1', 'v2')]
+                paths = [
+                    root / parent / ('example' + extension)
+                    for parent in (
+                        'api_spec/v1',
+                        'api_spec/v2',
+                        'api_spec/v2/nested',
+                        'api_spec/v20',
+                        'scripts/parser',
+                        'src',
+                    )
+                    for extension in ('.yaml', '.yml')
+                ]
+                paths += [
+                    root / 'scripts/parser' / name for name in ('grammar_types.yml', 'transformer_trampoline.yml')
+                ]
                 for path in paths:
-                    path.parent.mkdir(parents=True)
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(source, encoding='utf8')
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(script),
-                        '--workdir',
-                        directory,
-                        '--fix',
-                        '--noconfirm',
-                        '--skip-typos',
-                        *arguments,
-                    ],
-                    input=''.join(str(path.relative_to(root)) + '\n' for path in paths),
-                    capture_output=True,
-                    text=True,
-                )
+                result = self.run_formatter(root, arguments, paths)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(paths[0].read_text(encoding='utf8'), source)
-                self.assertEqual(paths[1].read_text(encoding='utf8'), 'description: |\n  First line continues here.\n')
+                for path in paths:
+                    with self.subTest(path=path.relative_to(root)):
+                        expected = source
+                        if path.is_relative_to(root / 'api_spec/v2'):
+                            expected = 'description: |\n  First line continues here.\n'
+                        self.assertEqual(path.read_text(encoding='utf8'), expected)
+
+    def test_explicit_selections_and_force(self):
+        source = 'description: |\n    First line\n    continues here.\n'
+        for parent in ('api_spec/v2', 'api_spec/v1', 'api_spec/v20', 'scripts/parser'):
+            for selection in ('example.yaml', 'example.yml', None):
+                with self.subTest(parent=parent, selection=selection), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    folder = root / parent
+                    folder.mkdir(parents=True)
+                    paths = [folder / name for name in ('example.yaml', 'example.yml')]
+                    for path in paths:
+                        path.write_text(source, encoding='utf8')
+                    target = str(Path(parent) / selection) if selection else parent
+                    result = self.run_formatter(root, (target,))
+                    eligible = parent == 'api_spec/v2'
+                    self.assertEqual(result.returncode, 0 if eligible else 1, result.stdout + result.stderr)
+                    for path in paths:
+                        selected = selection is None or path.name == selection
+                        expected = 'description: |\n  First line continues here.\n' if eligible and selected else source
+                        self.assertEqual(path.read_text(encoding='utf8'), expected)
+                    if not eligible:
+                        self.assertIn('Use --force', result.stdout)
+                        result = self.run_formatter(root, (target, '--force'))
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        for path in paths:
+                            selected = selection is None or path.name == selection
+                            expected = 'description: |\n  First line\n  continues here.\n' if selected else source
+                            self.assertEqual(path.read_text(encoding='utf8'), expected)
 
 
 if __name__ == '__main__':
