@@ -1,0 +1,66 @@
+# name: test/sql/settings/threads_local_cap_paths.test
+# description: query paths that size work by thread count run correctly under a session-scoped 'threads' cap
+# group: [settings]
+
+statement ok
+SET GLOBAL threads = 8;
+
+statement ok
+SET SESSION threads = 2;
+
+# range join materialization schedules its tasks directly from the scheduler
+query II
+SELECT count(*), sum(a) FROM range(20000) t(a), range(50) s(b) WHERE a > b;
+----
+998725	9999479175
+
+# MERGE INTO runs through a parallel broadcast exchange
+statement ok
+CREATE TABLE mt(k INTEGER, v VARCHAR);
+
+statement ok
+CREATE TABLE ms(k INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO mt SELECT i, 't' || i FROM range(100000) t(i);
+
+statement ok
+INSERT INTO ms SELECT i, CASE WHEN i % 3 = 0 THEN 'u' || i ELSE 't' || i END FROM range(100000) t(i);
+
+statement ok
+MERGE INTO mt USING ms ON mt.k = ms.k WHEN MATCHED AND mt.v <> ms.v THEN UPDATE SET v = ms.v WHEN NOT MATCHED THEN INSERT (k, v) VALUES (ms.k, ms.v);
+
+query III
+SELECT count(*), count(DISTINCT v), sum(length(v)) FROM mt;
+----
+100000	100000	588890
+
+# large scans are split into ranges sized by the effective thread count
+statement ok
+CREATE TABLE pt AS SELECT i % 1000 AS g, i FROM range(5000000) t(i);
+
+query II
+SELECT count(*), sum(i) FROM pt WHERE g > 500 AND i % 7 = 3;
+----
+356429	891160536856
+
+# recursive CTEs reuse hash aggregate sink state between iterations
+query II
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 2000) SELECT count(*), sum(n) FROM r;
+----
+2000	2001000
+
+# set-operation aggregate plans are chosen by a thread-count heuristic
+query II
+SELECT count(*), sum(g) FROM (SELECT i % 97 AS g FROM range(200000) t(i) UNION ALL SELECT i % 97 FROM range(200000) t2(i));
+----
+400000	19198838
+
+# index builds go through meta pipelines
+statement ok
+CREATE INDEX pt_idx ON pt(g);
+
+query I
+SELECT count(*) FROM pt WHERE g = 500;
+----
+5000
