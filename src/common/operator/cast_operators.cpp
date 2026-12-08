@@ -64,6 +64,39 @@ string TryCast::UnimplementedCastMessage(const LogicalType &source, const Logica
 	return StringUtil::Format("Unimplemented type for cast (%s -> %s)", source, target);
 }
 
+string CastExceptionTextShared(const string &value, PhysicalType source, bool source_is_number, bool source_is_string,
+                               PhysicalType target, bool target_is_number) {
+	if (source_is_string) {
+		return "Could not convert string '" + value + "' to " + TypeIdToString(target);
+	}
+	if (source_is_number && target_is_number) {
+		return "Type " + TypeIdToString(source) + " with value " + value +
+		       " can't be cast because the value is out of range for the destination type " + TypeIdToString(target);
+	}
+	return "Type " + TypeIdToString(source) + " with value " + value + " can't be cast to the destination type " +
+	       TypeIdToString(target);
+}
+
+void ThrowCastExceptionShared(const string &value, PhysicalType source, bool source_is_number, bool source_is_string,
+                              PhysicalType target, bool target_is_number) {
+	throw InvalidInputException(
+	    CastExceptionTextShared(value, source, source_is_number, source_is_string, target, target_is_number));
+}
+
+string CastExceptionTextShared(const string &value, PhysicalType source, bool source_is_string,
+                               const LogicalType &target_type) {
+	if (source_is_string) {
+		return StringUtil::Format("Could not convert string '%s' to %s", value, target_type.ToString());
+	}
+	return StringUtil::Format("Type %s with value %s can't be cast to the destination type %s", TypeIdToString(source),
+	                          value, target_type.ToString());
+}
+
+string CastExceptionTextShared(const string &value, const LogicalType &source_type, const LogicalType &target_type) {
+	return StringUtil::Format("Type %s with value %s can't be cast to the destination type %s", source_type.ToString(),
+	                          value, target_type.ToString());
+}
+
 //===--------------------------------------------------------------------===//
 // Cast bool -> Numeric
 //===--------------------------------------------------------------------===//

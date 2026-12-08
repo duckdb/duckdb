@@ -58,47 +58,45 @@ struct TryCastErrorMessageCommaSeparated {
 	}
 };
 
+//! Message / throw helpers shared by every CastExceptionText / ThrowCastException instantiation
+DUCKDB_API string CastExceptionTextShared(const string &value, PhysicalType source, bool source_is_number,
+                                          bool source_is_string, PhysicalType target, bool target_is_number);
+[[noreturn]] DUCKDB_API void ThrowCastExceptionShared(const string &value, PhysicalType source, bool source_is_number,
+                                                      bool source_is_string, PhysicalType target,
+                                                      bool target_is_number);
+DUCKDB_API string CastExceptionTextShared(const string &value, PhysicalType source, bool source_is_string,
+                                          const LogicalType &target_type);
+DUCKDB_API string CastExceptionTextShared(const string &value, const LogicalType &source_type,
+                                          const LogicalType &target_type);
+
 //! The message of a failed cast to the physical type target; instantiated per source type only
 template <class SRC>
-static string CastExceptionText(SRC input, PhysicalType target, bool target_is_number) {
-	auto value = ConvertToString::Operation<SRC>(input);
-	if (std::is_same<SRC, string_t>()) {
-		return "Could not convert string '" + value + "' to " + TypeIdToString(target);
-	}
-	if (TypeIsNumber<SRC>() && target_is_number) {
-		return "Type " + TypeIdToString(GetTypeId<SRC>()) + " with value " + value +
-		       " can't be cast because the value is out of range for the destination type " + TypeIdToString(target);
-	}
-	return "Type " + TypeIdToString(GetTypeId<SRC>()) + " with value " + value +
-	       " can't be cast to the destination type " + TypeIdToString(target);
+inline string CastExceptionText(SRC input, PhysicalType target, bool target_is_number) {
+	return CastExceptionTextShared(ConvertToString::Operation<SRC>(input), GetTypeId<SRC>(), TypeIsNumber<SRC>(),
+	                               std::is_same<SRC, string_t>::value, target, target_is_number);
 }
 
 template <class SRC, class DST>
-static string CastExceptionText(SRC input) {
+inline string CastExceptionText(SRC input) {
 	return CastExceptionText<SRC>(input, GetTypeId<DST>(), TypeIsNumber<DST>());
 }
 
 //! Throws for a failed Cast::Operation; the destination types of one source type share the instantiation
 template <class SRC>
-[[noreturn]] static void ThrowCastException(SRC input, PhysicalType target, bool target_is_number) {
-	throw InvalidInputException(CastExceptionText<SRC>(input, target, target_is_number));
+[[noreturn]] inline void ThrowCastException(SRC input, PhysicalType target, bool target_is_number) {
+	ThrowCastExceptionShared(ConvertToString::Operation<SRC>(input), GetTypeId<SRC>(), TypeIsNumber<SRC>(),
+	                         std::is_same<SRC, string_t>::value, target, target_is_number);
 }
 
 template <class SRC>
-static string CastExceptionText(SRC input, const LogicalType &target_type) {
-	if constexpr (std::is_same<SRC, string_t>::value) {
-		return StringUtil::Format("Could not convert string '%s' to %s", ConvertToString::Operation<SRC>(input),
-		                          target_type.ToString());
-	}
-	return StringUtil::Format("Type %s with value %s can't be cast to the destination type %s",
-	                          TypeIdToString(GetTypeId<SRC>()), ConvertToString::Operation<SRC>(input),
-	                          target_type.ToString());
+inline string CastExceptionText(SRC input, const LogicalType &target_type) {
+	return CastExceptionTextShared(ConvertToString::Operation<SRC>(input), GetTypeId<SRC>(),
+	                               std::is_same<SRC, string_t>::value, target_type);
 }
 
 template <class SRC>
-static string CastExceptionText(SRC input, const LogicalType &source_type, const LogicalType &target_type) {
-	return StringUtil::Format("Type %s with value %s can't be cast to the destination type %s", source_type.ToString(),
-	                          ConvertToString::Operation<SRC>(input), target_type.ToString());
+inline string CastExceptionText(SRC input, const LogicalType &source_type, const LogicalType &target_type) {
+	return CastExceptionTextShared(ConvertToString::Operation<SRC>(input), source_type, target_type);
 }
 
 struct Cast {
