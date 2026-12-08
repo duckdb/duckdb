@@ -1242,11 +1242,15 @@ PEGTransformerFactory::TransformInExpressionList(PEGTransformer &transformer,
 	auto in_children = std::move(expression);
 	if (in_children.size() == 1 && in_children[0]->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery_expr = in_children[0]->Cast<SubqueryExpression>();
-		auto result = make_uniq<SubqueryExpression>();
-		result->GetSubqueryTypeMutable() = SubqueryType::ANY;
-		result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
-		result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
-		return std::move(result);
+		// only a bare parenthesized SELECT becomes "x IN (SELECT ...)" - a subquery predicate element
+		// (y IN (SELECT ...), EXISTS (...), y > ANY (...)) stays a regular single-element IN list
+		if (subquery_expr.GetSubqueryType() == SubqueryType::SCALAR && !subquery_expr.GetChild()) {
+			auto result = make_uniq<SubqueryExpression>();
+			result->GetSubqueryTypeMutable() = SubqueryType::ANY;
+			result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
+			result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
+			return std::move(result);
+		}
 	}
 	auto result = make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(in_children));
 	return std::move(result);
