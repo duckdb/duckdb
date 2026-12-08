@@ -145,6 +145,16 @@ optional_ptr<LogicalOperator> JoinOrderOptimizer::GetMaterializedCTEDefinition(T
 	return it == materialized_cte_stats.end() ? nullptr : it->second.definition;
 }
 
+optional_ptr<const RelationStats>
+JoinOrderOptimizer::GetMaterializedCTEDefinitionStats(TableIndex index, const LogicalOperator &definition) const {
+	auto it = materialized_cte_stats.find(index);
+	if (it == materialized_cte_stats.end() || it->second.definition.get() != &definition ||
+	    !it->second.stats.stats_initialized) {
+		return nullptr;
+	}
+	return it->second.stats;
+}
+
 void JoinOrderOptimizer::AddDelimScanStats(RelationStats &stats) {
 	delim_scan_stats = &stats;
 }

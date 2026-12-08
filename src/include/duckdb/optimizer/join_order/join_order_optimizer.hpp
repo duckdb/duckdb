@@ -37,6 +37,8 @@ public:
 	                             optional_ptr<LogicalOperator> definition = nullptr);
 	RelationStats GetMaterializedCTEStats(TableIndex index);
 	optional_ptr<LogicalOperator> GetMaterializedCTEDefinition(TableIndex index) const;
+	optional_ptr<const RelationStats> GetMaterializedCTEDefinitionStats(TableIndex index,
+	                                                                    const LogicalOperator &definition) const;
 	//! Adds/gets delim scan stats
 	void AddDelimScanStats(RelationStats &stats);
 	RelationStats GetDelimScanStats();

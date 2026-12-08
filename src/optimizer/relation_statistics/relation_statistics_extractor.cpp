@@ -24,8 +24,10 @@ RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, CTEDefini
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
                                                shared_ptr<const JoinOrderSourceStats> source_stats,
-                                               CTEDefinitionScope::lookup_t cte_lookup)
-    : context(context), cte_scope(std::move(cte_lookup)), inherited_source_stats(std::move(source_stats)) {
+                                               CTEDefinitionScope::lookup_t cte_lookup,
+                                               cte_stats_lookup_t cte_stats_lookup)
+    : context(context), cte_scope(std::move(cte_lookup)), cte_stats_lookup(std::move(cte_stats_lookup)),
+      inherited_source_stats(std::move(source_stats)) {
 }
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup_p,
@@ -386,6 +388,13 @@ optional<RelationStats> RelationStatsExtractor::ExtractCTERef(LogicalCTERef &cte
 	auto definition = GetCTEDefinition(cte_ref);
 	if (!definition) {
 		return {};
+	}
+	if (cte_stats_lookup) {
+		// Reuse estimates for CTEs the caller has already visited.
+		auto stats = cte_stats_lookup(cte_ref.cte_index, *definition);
+		if (stats) {
+			return RelationStatisticsHelper::RebindOutputStats(*stats, cte_ref);
+		}
 	}
 	// Inherited snapshots already contain the entire plan and remain read-only.
 	if (source_stats && cache.find(*definition) == cache.end()) {

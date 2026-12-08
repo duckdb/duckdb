@@ -24,6 +24,7 @@ class LogicalOperator;
 class JoinOrderSourceStats;
 
 using relation_stats_lookup_t = std::function<optional_ptr<const RelationStats>(LogicalOperator &)>;
+using cte_stats_lookup_t = std::function<optional_ptr<const RelationStats>(TableIndex, const LogicalOperator &)>;
 
 //! Cached estimates require unchanged operators and CTE definitions unless invalidated after rewriting them.
 class RelationStatsExtractor {
@@ -31,7 +32,7 @@ public:
 	explicit RelationStatsExtractor(ClientContext &context);
 	RelationStatsExtractor(ClientContext &context, CTEDefinitionScope::lookup_t cte_lookup);
 	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats,
-	                       CTEDefinitionScope::lookup_t cte_lookup = {});
+	                       CTEDefinitionScope::lookup_t cte_lookup = {}, cte_stats_lookup_t cte_stats_lookup = {});
 	//! Extract reads caller-owned facts and leaves missing entries unknown.
 	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
 	                       CTEDefinitionScope::lookup_t cte_lookup,
@@ -90,6 +91,7 @@ private:
 	CTEDefinitionScope cte_scope;
 	optional_ptr<const CTEDefinitionScope> local_cte_scope;
 	relation_stats_lookup_t lookup;
+	cte_stats_lookup_t cte_stats_lookup;
 
 	//! Walking extraction caches successful, active and failed operators.
 	reference_map_t<LogicalOperator, RelationStats> cache;
