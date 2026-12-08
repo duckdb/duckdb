@@ -799,6 +799,32 @@ for run in range(1, runs + 1):
             process.stdout,
         )
 
+    def test_geomean_uses_confirmed_measurements_after_initial_noise(self):
+        for initial_timing in ("1.2", "0.8"):
+            for early_stop in (False, True):
+                with self.subTest(initial_timing=initial_timing, early_stop=early_stop):
+                    process, _, summary = self.run_regression_test(
+                        self.adaptive_early_stop_runner_source.replace("1.04", initial_timing),
+                        extra_args=["--early-stop"] if early_stop else [],
+                        ci=True,
+                        step_summary=True,
+                    )
+                    self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                    self.assertIn("geomean: 1.0 s -> 1.0 s", process.stdout)
+                    self.assertIn("(adaptive samples)", process.stdout)
+                    self.assertNotIn("Geomean Regression", summary)
+
+    def test_confirmed_geomean_regression_fails_after_initial_speedup(self):
+        source = self.adaptive_early_stop_runner_source.replace(
+            '1.04 if label == "new" and invocation < 2 else 1.0',
+            '(0.8 if invocation < 2 else 1.2) if label == "new" else 1.0',
+        )
+        process, _, summary = self.run_regression_test(source, ci=True, step_summary=True)
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertIn("::error title=Geomean benchmark regression::", process.stdout)
+        self.assertIn("geomean: 1.0 s -> 1.2 s", process.stdout)
+        self.assertIn("## Geomean Regression", summary)
+
     def test_fixed_samples_round_up_and_run_every_sample(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, extra_args=["--samples", "12"])
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
