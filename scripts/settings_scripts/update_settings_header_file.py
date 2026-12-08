@@ -60,6 +60,8 @@ def extract_declarations(setting) -> str:
     if setting.is_generic_setting:
         if setting.default_scope is not None:
             definition += f"    static constexpr SettingScopeTarget Scope = SettingScopeTarget::{setting.default_scope}_DEFAULT;\n"
+        elif setting.scope == "GLOBAL_LOCAL":
+            definition += f"    static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;\n"
         else:
             definition += f"    static constexpr SettingScopeTarget Scope = SettingScopeTarget::{setting.scope}_ONLY;\n"
         definition += f"    static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();\n"
