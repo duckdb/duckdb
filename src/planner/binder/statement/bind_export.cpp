@@ -94,7 +94,7 @@ void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t
 			remaining.push_back(table_entry);
 		}
 	}
-	unordered = remaining;
+	unordered = std::move(remaining);
 }
 
 void ReorderTableEntries(catalog_entry_vector_t &tables) {
@@ -107,7 +107,7 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 		// if the tables they reference are already moved
 		ScanForeignKeyTable(ordered, unordered, false);
 	}
-	tables = ordered;
+	tables = std::move(ordered);
 }
 
 string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
@@ -266,8 +266,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 		exported_data.file_path = info->file_path;
 
-		ExportedTableInfo table_info(table, std::move(exported_data), not_null_columns);
-		exported_tables->data.push_back(table_info);
+		exported_tables->data.emplace_back(table, std::move(exported_data), std::move(not_null_columns));
 		id++;
 
 		// generate the copy statement and bind it
