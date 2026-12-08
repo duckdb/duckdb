@@ -193,7 +193,8 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 	}
 
 	auto &scheduler = TaskScheduler::GetScheduler(executor.context);
-	auto active_threads = scheduler.NumberOfThreads();
+	// a local 'threads' value (if set) caps this connection's pipelines; the pool size is the global ceiling
+	auto active_threads = MinValue<idx_t>(scheduler.NumberOfThreads(), Settings::Get<ThreadsSetting>(executor.context));
 	if (max_threads > active_threads) {
 		max_threads = active_threads;
 	}
