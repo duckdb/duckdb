@@ -141,10 +141,7 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 	// Transfer the macro function attributes
 	auto &window_expr = window->Cast<WindowExpression>();
 	window_expr.SetQualifiedName(agg_fn_expr.GetQualifiedName());
-	window_expr.GetArgumentsMutable().clear();
-	for (auto &arg : agg_fn_expr.GetArgumentsMutable()) {
-		window_expr.GetArgumentsMutable().push_back(std::move(arg));
-	}
+	window_expr.GetArgumentsMutable() = std::move(agg_fn_expr.GetArgumentsMutable());
 	if (!window_expr.Distinct()) {
 		window_expr.DistinctMutable() = agg_fn_expr.Distinct();
 	}
