@@ -25,20 +25,13 @@ optional<VariantNode> VariantPathFunction::ResolveIndex(const VariantNode &node,
 void VariantPathFunction::TypedFieldLookup::Update(const ShreddedVariantIterator &typed_fields_p, const string_t &key) {
 	typed_fields = typed_fields_p;
 	field.SetInvalid();
-	compare_from = typed_fields_p.children.size();
 	const auto &names = StructType::GetChildTypes(typed_fields_p.logical_type);
 	for (idx_t field_idx = 0; field_idx < names.size(); field_idx++) {
 		const auto &name = names[field_idx].first;
-		if (string_t(name.c_str(), NumericCast<uint32_t>(name.size())) != key) {
-			continue;
-		}
-		if (field.IsValid()) {
-			//! the first present field with the key wins, so every entry is compared as for an unshredded object
-			field.SetInvalid();
-			compare_from = 0;
+		if (string_t(name.c_str(), NumericCast<uint32_t>(name.size())) == key) {
+			field = field_idx;
 			return;
 		}
-		field = field_idx;
 	}
 }
 
@@ -65,10 +58,11 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 	}
 	const auto children = root.GetObjectChildren();
 	const auto raw_count = children.GetRawCount();
-	idx_t compare_from = 0;
+	idx_t leftover_from = 0;
 	const auto typed_fields = children.GetTypedFields();
 	if (typed_fields) {
-		compare_from = children.GetTypedFieldCount();
+		//! a path whose key is a typed field is settled here, present or not: the leftover fields never have its key
+		leftover_from = children.GetTypedFieldCount();
 		for (idx_t path_idx = 0; path_idx < path_count; path_idx++) {
 			const auto &key = key_data[path_idx];
 			if (!key) {
@@ -78,29 +72,26 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 			if (lookup.typed_fields != typed_fields) {
 				lookup.Update(*typed_fields, *key);
 			}
-			compare_from = MinValue(compare_from, lookup.compare_from);
 			if (!lookup.field.IsValid()) {
 				continue;
 			}
 			auto value = children.TypedFieldValue(lookup.field.GetIndex());
 			if (!value.IsMissing()) {
 				selected_data[path_idx] = value;
-				pending--;
 			}
+			pending--;
 		}
 		if (pending == 0) {
 			return;
 		}
 	}
+	//! leftover and unshredded fields are never missing
 	if (info.key_index) {
 		//! the first child with a key is selected for all the paths with that key
 		const auto &key_index = *info.key_index;
 		const auto positions = key_index.GetPositions();
-		for (idx_t raw_pos = compare_from; raw_pos < raw_count; raw_pos++) {
+		for (idx_t raw_pos = leftover_from; raw_pos < raw_count; raw_pos++) {
 			const auto entry = children.RawEntry(raw_pos);
-			if (entry.value.IsMissing()) {
-				continue;
-			}
 			const auto match = key_index.Find(entry.key);
 			if (match.length == 0 || selected_data[positions[match.offset]]) {
 				continue;
@@ -115,11 +106,8 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 		}
 		return;
 	}
-	for (idx_t raw_pos = compare_from; raw_pos < raw_count; raw_pos++) {
+	for (idx_t raw_pos = leftover_from; raw_pos < raw_count; raw_pos++) {
 		const auto entry = children.RawEntry(raw_pos);
-		if (entry.value.IsMissing()) {
-			continue;
-		}
 		for (idx_t path_idx = 0; path_idx < path_count; path_idx++) {
 			auto &value = selected_data[path_idx];
 			const auto &key = key_data[path_idx];

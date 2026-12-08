@@ -116,11 +116,8 @@ private:
 	//! vector, so they are only searched again when they change.
 	struct TypedFieldLookup {
 		optional_ptr<const ShreddedVariantIterator> typed_fields;
-		//! The typed field named after the key
+		//! The typed field named after the key, if any. A key is either a typed field or a leftover field.
 		optional_idx field;
-		//! The raw entry from which on the keys are compared per row: the first leftover field, or the first entry if
-		//! more than one typed field has the key
-		idx_t compare_from = 0;
 
 		void Update(const ShreddedVariantIterator &typed_fields_p, const string_t &key);
 	};
@@ -178,15 +175,17 @@ private:
 			}
 			if (lookup.field.IsValid()) {
 				auto value = children.TypedFieldValue(lookup.field.GetIndex());
-				if (!value.IsMissing()) {
-					return value;
+				if (value.IsMissing()) {
+					return {};
 				}
+				return value;
 			}
-			raw_pos = lookup.compare_from;
+			raw_pos = children.GetTypedFieldCount();
 		}
+		//! leftover and unshredded fields are never missing
 		for (const auto raw_count = children.GetRawCount(); raw_pos < raw_count; raw_pos++) {
 			const auto entry = children.RawEntry(raw_pos);
-			if (!entry.value.IsMissing() && entry.key == key) {
+			if (entry.key == key) {
 				return entry.value;
 			}
 		}
