@@ -1,0 +1,40 @@
+# COPY, EXPORT, ATTACH, PIVOT, UNPIVOT
+
+# fires: COPY t 'x.csv'
+# valid: COPY t TO 'x.csv'
+CopyWithoutDirection <- 'COPY' BaseTableName @ StringLiteral => "COPY needs a direction: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table"
+
+# fires: COPY t INTO 'x.csv'
+# valid: COPY t TO 'x.csv'
+CopyTableInto <- 'COPY' BaseTableName @ 'INTO' => "COPY takes TO or FROM, not INTO: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table"
+
+# fires: COPY t TO 'x.csv' FORMAT csv
+# fires: COPY t TO 'x.csv' WITH FORMAT csv, HEADER
+# fires: COPY (SELECT 1) TO 'x.csv' COMPRESSION gzip
+# fires: COPY t TO 'x.csv' WITH HEADER FORMAT csv
+# valid: COPY t TO 'x.csv' (FORMAT csv, HEADER)
+CopyOptionsWithoutParentheses <- ('COPY' BaseTableName InsertColumnList? ('TO' / 'FROM') / ')' 'TO' / 'EXPORT' 'DATABASE') StringLiteral 'WITH'? (SpecializedOption ','?)* @ option:('FORMAT' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "{option} is an option that goes in parentheses: (FORMAT csv, HEADER)"
+
+# fires: COPY t TO 'x.csv' (FORMAT = csv)
+# valid: COPY t TO 'x.csv' (FORMAT csv)
+CopyOptionWithEquals <- ('TO' / 'FROM') StringLiteral 'WITH'? '(' Identifier @ '=' => "COPY options are written without =: (FORMAT csv, HEADER true)"
+
+# fires: EXPORT DATABASE TO 'd'
+# valid: EXPORT DATABASE 'd'
+ExportDatabaseTo <- statement:('EXPORT' / 'IMPORT') 'DATABASE' @ ('TO' / 'FROM') => "the directory follows DATABASE directly: {statement} DATABASE 'directory'; EXPORT DATABASE name TO 'directory' exports the database of that name"
+
+# fires: ATTACH 'x.db' AS y READ_ONLY
+# valid: ATTACH 'x.db' AS y (READ_ONLY)
+AttachOptionWithoutParentheses <- 'ATTACH' OrReplace? IfNotExists? Database? DatabasePath AttachAlias @ option:('READ_ONLY' / 'READ_WRITE') => "the options of ATTACH go in parentheses" -> "({option})"
+
+# fires: SELECT * FROM t PIVOT (sum(c) FOR a (1, 2))
+# valid: SELECT * FROM t PIVOT (sum(c) FOR a IN (1, 2))
+PivotForWithoutIn <- 'PIVOT' '(' TargetList 'FOR' @ Identifier Parens(List(Expression)) ')' => "the values of a pivot column follow IN: FOR column IN (value, ...)"
+
+# fires: PIVOT t ON a GROUP BY b USING sum(c)
+# valid: PIVOT t ON a USING sum(c) GROUP BY b
+PivotGroupByBeforeUsing <- ('PIVOT' / 'PIVOT_WIDER') TableRef PivotOn? PivotGroupByList @ 'USING' => "in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ..."
+
+# fires: UNPIVOT t ON a, c NAME n VALUE v
+# valid: UNPIVOT t ON a, c INTO NAME n VALUE v
+UnpivotWithoutInto <- (Identifier / ')' / '*') @ 'NAME' Identifier ('VALUE' / 'VALUES') => "the output columns of UNPIVOT follow INTO: INTO NAME name_column VALUE value_column"

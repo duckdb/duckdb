@@ -1,0 +1,66 @@
+# CREATE, ALTER, DROP
+
+# fires: CREATE TABLE x AS (a INT, b INT)
+# valid: CREATE TABLE x (a INT, b INT)
+CreateTableAsColumns <- 'TABLE' IfNotExists? QualifiedName @ 'AS' '(' Identifier Type (',' / ')') => "AS is followed by a query; column definitions follow the table name directly: CREATE TABLE name (column type, ...)"
+
+# fires: CREATE TABLE x IF NOT EXISTS (a INT)
+# valid: CREATE TABLE IF NOT EXISTS x (a INT)
+IfNotExistsAfterName <- before:('CREATE' / 'REPLACE' / 'TEMP' / 'TEMPORARY' / 'UNIQUE') kind:('TABLE' / 'VIEW' / 'SCHEMA' / 'SEQUENCE' / 'TYPE' / 'MACRO' / 'FUNCTION' / 'INDEX') name:QualifiedName @ 'IF' 'NOT' 'EXISTS' => "IF NOT EXISTS comes before the name" ->* "{before} {kind} IF NOT EXISTS {name}"
+
+# fires: DROP TABLE t IF EXISTS
+# valid: DROP TABLE IF EXISTS t
+IfExistsAfterName <- 'DROP' kind:('TABLE' / 'VIEW' / 'SCHEMA' / 'SEQUENCE' / 'TYPE' / 'MACRO' / 'FUNCTION' / 'INDEX') name:QualifiedName @ 'IF' 'EXISTS' => "IF EXISTS comes before the name" ->* "DROP {kind} IF EXISTS {name}"
+
+# fires: CREATE VIEW v (SELECT 1)
+# valid: CREATE VIEW v AS (SELECT 1)
+CreateViewWithoutAs <- 'VIEW' IfNotExists? QualifiedName @ '(' 'SELECT' => "the query of a view follows AS: CREATE VIEW name AS SELECT ..."
+
+# fires: CREATE TABLE x (a NOT NULL INTEGER)
+# valid: CREATE TABLE x (a INTEGER NOT NULL)
+TypeAfterNotNull <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier 'NOT' 'NULL' @ Type (',' / ')') => "the type comes right after the column name, in front of NOT NULL"
+
+# fires: CREATE TABLE x (a INT = 5)
+# valid: CREATE TABLE x (a INT DEFAULT 5)
+DefaultWithEquals <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type @ '=' => "the default value of a column is written with DEFAULT, not =: column type DEFAULT value"
+
+# fires: CREATE TABLE x (a INT NOTNULL)
+# valid: CREATE TABLE x (a INT NOT NULL)
+NotNullAsOneWord <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type @ 'NOTNULL' & (',' / ')') => "NOTNULL is not a column constraint: it is written as two words" -> "NOT NULL"
+
+# fires: CREATE TABLE x (a INT, CONSTRAINT PRIMARY KEY (a))
+# valid: CREATE TABLE x (a INT, CONSTRAINT pk PRIMARY KEY (a))
+ConstraintWithoutName <- 'CONSTRAINT' @ constraint:('PRIMARY' / 'UNIQUE' / 'FOREIGN' / 'CHECK') => "CONSTRAINT is followed by a name: CONSTRAINT name {constraint} ...; without a name, leave CONSTRAINT out"
+
+# fires: CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a))
+# valid: CREATE TABLE x (a INT, FOREIGN KEY (a) REFERENCES t (a))
+KeyColumnsWithoutParentheses <- ',' ('PRIMARY' / 'FOREIGN') 'KEY' @ column:Identifier & (')' / 'REFERENCES') => "the columns of a key go in parentheses" -> "({column})"
+
+# fires: CREATE TABLE x (a INT, UNIQUE KEY u (a))
+# valid: CREATE TABLE x (a INT, UNIQUE (a))
+UniqueKey <- 'UNIQUE' @ 'KEY' => "a unique constraint is written UNIQUE (columns), without KEY; to give it a name, write CONSTRAINT name UNIQUE (columns)"
+
+# fires: CREATE TYPE x AS (a int, b text)
+# valid: CREATE TYPE x AS STRUCT(a int, b text)
+CreateCompositeType <- 'CREATE' 'TYPE' Identifier 'AS' @ '(' Identifier Type (',' / ')') => "a composite type is written with STRUCT: CREATE TYPE name AS STRUCT(field type, ...)"
+
+# fires: DROP INDEX i ON t
+# valid: DROP INDEX i
+DropIndexOnTable <- 'DROP' 'INDEX' IfExists? Identifier @ 'ON' BaseTableName => "DROP INDEX takes the name of the index and no table: DROP INDEX name; an index in another schema is named schema.name"
+
+# fires: DROP COLUMN t.a
+# valid: ALTER TABLE t DROP COLUMN a
+DropColumnStatement <- ^ 'DROP' @ 'COLUMN' => "a column is dropped with ALTER TABLE table_name DROP COLUMN column_name"
+
+# fires: ALTER TABLE t ADD (x INT)
+# fires: ALTER TABLE t ADD COLUMNS (x INT, y INT)
+# valid: ALTER TABLE t ADD COLUMN x INT -- instead: ADD has no form with several columns
+AlterAddInParentheses <- 'ALTER' 'TABLE' IfExists? BaseTableName 'ADD' 'COLUMN'? @ ('COLUMNS' '(' / '(') ColumnDefinition => "ADD takes one column, without parentheses: ADD COLUMN name type; each further column needs its own ALTER TABLE statement"
+
+# fires: ALTER TABLE t RENAME AS u
+# valid: ALTER TABLE t RENAME TO u
+AlterRenameAs <- 'ALTER' ('TABLE' / 'VIEW') IfExists? BaseTableName 'RENAME' @ 'AS' => "the new name is not introduced by AS" -> "TO"
+
+# fires: CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
+# valid: CREATE TABLE x (a INTEGER, b INTEGER, PRIMARY KEY (a))
+ColumnPrimaryKeyWithColumnList <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type ('NOT' 'NULL')? 'PRIMARY' 'KEY' @ '(' Identifier ')' => "a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, PRIMARY KEY follows its type, without a column list"
