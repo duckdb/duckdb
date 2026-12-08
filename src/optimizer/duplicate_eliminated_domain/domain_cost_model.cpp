@@ -147,12 +147,12 @@ optional<TupleDomainRestrictionEstimate> DomainCostModel::EstimateRestriction(co
 			return {};
 		}
 		auto binding = existing.GetCondition(0).GetLHS().Cast<BoundColumnRefExpression>().Binding();
-		auto column = restricted->GetColumnStats(binding);
-		if (!column) {
+		auto column = restricted->FindColumn(binding);
+		if (!column.IsValid()) {
 			return {};
 		}
-		auto groups =
-		    RelationStatisticsHelper::EstimateDistinctCardinality({column->current_domain}, restricted->cardinality);
+		auto groups = RelationStatisticsHelper::EstimateGroupCardinality(*restriction.children[0], *restricted,
+		                                                                 {column.GetIndex()}, extractor);
 		return TupleDomainRestrictionEstimate {restricted->cardinality.GetDouble(), groups.GetDouble()};
 	}
 	return RelationStatisticsHelper::EstimateTupleDomainRestriction(restriction, input, keys, extractor);
@@ -168,13 +168,13 @@ DomainChoice DomainCostModel::ChooseInsertion(LogicalComparisonJoin &restriction
 	if (!restricted) {
 		return {};
 	}
-	auto column = restricted->GetColumnStats(aggregate.groups[0]->Cast<BoundColumnRefExpression>().Binding());
-	if (!column) {
+	auto column = restricted->FindColumn(aggregate.groups[0]->Cast<BoundColumnRefExpression>().Binding());
+	if (!column.IsValid()) {
 		return {};
 	}
-	// The inserted SEMI is the new aggregate input; old input-shape refinements no longer apply.
-	auto group_count =
-	    RelationStatisticsHelper::EstimateDistinctCardinality({column->current_domain}, restricted->cardinality);
+	// A SEMI restriction preserves aliases and cannot add groups to the original input.
+	auto group_count = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], *restricted,
+	                                                                      {column.GetIndex()}, extractor);
 	auto input_rows = input->cardinality.GetDouble();
 	auto restricted_rows = restricted->cardinality.GetDouble();
 	auto original_groups = groups->cardinality.GetDouble();

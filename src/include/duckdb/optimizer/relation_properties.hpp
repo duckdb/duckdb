@@ -30,6 +30,7 @@ class LogicalProjection;
 struct JoinCondition;
 
 //! One merge in a dependency-ordered sequence, with indices into the original requested columns.
+//! Each merge absorbs a live representative; an absorbed index never appears in a later merge.
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {

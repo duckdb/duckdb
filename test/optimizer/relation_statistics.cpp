@@ -30,6 +30,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_restriction.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_scan_source.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -3766,16 +3767,17 @@ TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][r
 		});
 		auto estimate = RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor);
 		REQUIRE(estimate == expected);
-		REQUIRE(lookups <= 2 * (depth + 1));
+		// Each request also resolves aliases at the root CTE, stopping at its UNION.
+		REQUIRE(lookups <= 2 * (depth + 1) + 1);
 		// Source extraction stays in the four shared leaf operators.
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		auto first_lookups = lookups;
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {1, 0}, extractor) == expected);
-		REQUIRE(lookups == first_lookups);
+		REQUIRE(lookups == first_lookups + 1);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		extractor.Invalidate(*input);
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor) == expected);
-		REQUIRE(lookups <= first_lookups + 2);
+		REQUIRE(lookups <= first_lookups + 4);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 	}
 }
@@ -4606,6 +4608,12 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	RelationStatsExtractor extractor(*connection.context);
 	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input, {0, 1, 2}, extractor) ==
 	        stats->cardinality);
+	// A join merges the first two columns before the CTE proves that the third is also equal.
+	// Its smaller domain must reach the live representative, not one already absorbed by the join.
+	auto joined = PlanStatisticsQuery(connection, "WITH r AS MATERIALIZED (SELECT k x,k y FROM alias_domains) "
+	                                              "SELECT a.k,r.x,r.y FROM alias_domains a JOIN r ON a.k=r.x");
+	auto joined_stats = CreateStats(joined->GetColumnBindings(), {4, 4, 2}, 100);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*joined, joined_stats, {0, 1, 2}, extractor) == 2);
 	connection.Rollback();
 }
 
@@ -4895,6 +4903,38 @@ static void SummarizeDomainTestPlan(LogicalOperator &root, DomainAnalysis &analy
 		entry->get().ResolveOperatorTypesFromChildren();
 		analysis.Summarize(entry->get());
 	}
+}
+
+TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE alias_input AS SELECT (i%4)::INTEGER k, i::DOUBLE v FROM range(256) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE half_keys AS SELECT k FROM (VALUES(0),(1)) t(k)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE quarter_keys AS SELECT k FROM (VALUES(0)) t(k)"));
+	REQUIRE_NO_FAIL(connection.Query("ANALYZE"));
+	connection.BeginTransaction();
+	for (auto keys : {"half_keys", "quarter_keys"}) {
+		CAPTURE(keys);
+		auto plan = PlanStatisticsQuery(
+		    connection, string("SELECT p.x,p.y,sum(p.v) FROM (SELECT k x,k y,v FROM alias_input) p SEMI JOIN "
+		                       "(SELECT k x,k y FROM ") +
+		                    keys + ") q ON p.x=q.x AND p.y=q.y GROUP BY p.x,p.y");
+		auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		DomainRestriction restriction(analysis, aggregate,
+		                              {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_EQUAL});
+		REQUIRE(restriction.GetJoin());
+		REQUIRE(restriction.CanRemove());
+		DomainCostModel costs(analysis, aggregate);
+		auto choice = costs.ChooseRestriction(restriction);
+		// Removing a half-domain restriction saves its join work; a quarter-domain restriction
+		// saves enough aggregate input work to keep. Both alternatives have one grouping dimension.
+		REQUIRE(choice.restriction ==
+		        (string(keys) == "half_keys" ? RestrictionAction::REMOVE : RestrictionAction::KEEP));
+	}
+	connection.Rollback();
 }
 
 TEST_CASE("Domain costing retains join predicate estimates", "[optimizer][relation_statistics]") {
