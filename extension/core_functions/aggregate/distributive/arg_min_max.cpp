@@ -185,9 +185,12 @@ struct ArgMinMaxBase {
 			return;
 		}
 
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
-			Assign(target, source.arg, source.value, !source.arg_is_valid, false, aggregate_input_data);
+		// a source that only holds a row with a NULL "by" value (the NULLS LAST variants) fills an empty target, but
+		// never replaces a row the target already holds; the target takes the validity of the source's "by" value
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
+			Assign(target, source.arg, source.value, !source.arg_is_valid, !source.value_is_valid,
+			       aggregate_input_data);
 			target.is_set = true;
 		}
 	}
@@ -348,8 +351,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 		if (!source.is_set) {
 			return;
 		}
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
+		// see ArgMinMaxBase::Combine: a NULL "by" value in the source never replaces a row of the target
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
 			target.value_is_valid = source.value_is_valid;
 			if (target.value_is_valid) {
 				target.AssignBy(source.value, aggregate_input_data);
