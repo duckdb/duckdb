@@ -1722,14 +1722,15 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 	AllocationCacheTestAffinity affinity;
 	const auto cpus = affinity.CPUs();
 	REQUIRE_FALSE(cpus.empty());
-	REQUIRE(affinity.Pin(cpus.front()));
+	const auto cpu = GENERATE_COPY(cpus.front(), cpus.back());
+	REQUIRE(affinity.Pin(cpu));
 	atomic<idx_t> fallback_bytes {0};
 	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
 	                   make_uniq<AllocationCacheTestData>(fallback_bytes));
 	auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
 	const auto shards = BlockAllocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 0).GetFallbackShardCount();
 	const idx_t classes = capacity == 512 * 1024 ? 1 : 6;
-	// Reserve two usable slots per shard in the requested class.
+	// Reserve at least two usable slots per shard in the requested class.
 	BlockAllocator allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 8 * classes * 3 * capacity * shards);
 	idx_t current_size = capacity;
 	auto release = [&](data_ptr_t pointer) {
@@ -1782,9 +1783,14 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 		auto release_other = [&](data_ptr_t pointer) {
 			allocator.FreeData(pointer, capacity);
 		};
-		unique_ptr<data_t, decltype(release_other)> other(allocator.AllocateData(capacity), release_other);
-		REQUIRE(allocator.GetAllocationShard(other.get(), capacity).IsValid());
-		REQUIRE(allocator.GetAllocationShard(other.get(), capacity) == allocator.GetAllocationShard(first, capacity));
+		const auto home = allocator.GetAllocationShard(first, capacity);
+		// The final shard has no guard slot.
+		const idx_t local_slots = home.GetIndex() + 1 == shards ? 3 : 2;
+		vector<unique_ptr<data_t, decltype(release_other)>> others;
+		for (idx_t i = 1; i < local_slots; i++) {
+			others.emplace_back(allocator.AllocateData(capacity), release_other);
+			REQUIRE(allocator.GetAllocationShard(others.back().get(), capacity) == home);
+		}
 		owned.reset();
 		allocator.FlushAll();
 		REQUIRE(allocator.GetCachedMemory() == 0);
