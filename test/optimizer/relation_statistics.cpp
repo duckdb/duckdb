@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -33,6 +34,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -76,6 +78,79 @@ static RelationStats CreateStats(const vector<ColumnBinding> &bindings, const ve
 	}
 	result.Verify(bindings);
 	return result;
+}
+
+TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	LogicalDummyScan definition(TableIndex(100));
+	auto add_stats = [&](JoinOrderOptimizer &optimizer, idx_t index, idx_t rows) {
+		auto cte = TableIndex(index);
+		optimizer.AddMaterializedCTEStats(cte, CreateStats({ColumnBinding(cte, ProjectionIndex(0))}, {rows}, rows),
+		                                  definition);
+	};
+	auto require_missing = [&](JoinOrderOptimizer &optimizer, idx_t index) {
+		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinition(TableIndex(index)));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		REQUIRE_THROWS_MATCHES(
+		    optimizer.GetMaterializedCTEStats(TableIndex(index)), std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Unable to find materialized CTE stats")));
+#endif
+	};
+
+	JoinOrderOptimizer parent(*connection.context);
+	auto empty_child = parent.CreateChildOptimizer();
+	add_stats(parent, 10, 10);
+	require_missing(empty_child, 10);
+
+	auto child = parent.CreateChildOptimizer();
+	auto sibling = parent.CreateChildOptimizer();
+	add_stats(parent, 20, 20);
+	require_missing(child, 20);
+	require_missing(sibling, 20);
+	add_stats(child, 30, 30);
+	require_missing(parent, 30);
+	require_missing(sibling, 30);
+	auto descendant = child.CreateChildOptimizer();
+	add_stats(child, 40, 40);
+	require_missing(descendant, 40);
+	REQUIRE(descendant.GetMaterializedCTEStats(TableIndex(30)).cardinality == 30);
+	REQUIRE(descendant.GetMaterializedCTEDefinition(TableIndex(10)).get() == &definition);
+
+	add_stats(child, 10, 999);
+	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
+	auto returned = child.GetMaterializedCTEStats(TableIndex(10));
+	returned.cardinality = 1;
+	returned.columns[0].current_domain.distinct_count = 1;
+	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).columns[0].current_domain.distinct_count == 10);
+	REQUIRE(sibling.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
+
+	auto surviving_child = [&]() {
+		JoinOrderOptimizer temporary(*connection.context);
+		add_stats(temporary, 50, 50);
+		return temporary.CreateChildOptimizer();
+	}();
+	REQUIRE(surviving_child.GetMaterializedCTEStats(TableIndex(50)).cardinality == 50);
+	REQUIRE(surviving_child.GetMaterializedCTEDefinition(TableIndex(50)).get() == &definition);
+}
+
+TEST_CASE("Child join optimizers share inherited materialized statistics", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer parent(*connection.context);
+	auto cte = TableIndex(10);
+	auto stats = CreateStats({ColumnBinding(cte, ProjectionIndex(0))}, {10}, 10);
+	auto base_stats = make_shared_ptr<BaseStatistics>(NumericStats::CreateUnknown(LogicalType::INTEGER));
+	stats.columns[0].base_stats = base_stats;
+	parent.AddMaterializedCTEStats(cte, std::move(stats));
+	auto owners = base_stats.use_count();
+
+	auto child = parent.CreateChildOptimizer();
+	auto sibling = parent.CreateChildOptimizer();
+	auto descendant = child.CreateChildOptimizer();
+	REQUIRE(base_stats.use_count() == owners);
+	REQUIRE(descendant.GetMaterializedCTEStats(cte).cardinality == 10);
+	REQUIRE(sibling.GetMaterializedCTEStats(cte).cardinality == 10);
 }
 
 static JoinOrderOperator &AddOperator(vector<unique_ptr<JoinOrderOperator>> &operators, JoinRelationSetManager &sets,
@@ -2126,6 +2201,88 @@ TEST_CASE("Projection and window preserve the statistics source", "[optimizer][r
 	REQUIRE(windowed);
 	REQUIRE(windowed->row_retention == child_stats.row_retention);
 	REQUIRE(*windowed->columns[0].GetSupportedSemiAntiDomainSize() == 10);
+}
+
+class DomainCopyCountingColumn : public BoundColumnRefExpression {
+public:
+	DomainCopyCountingColumn(LogicalType type, ColumnBinding binding, idx_t &copies)
+	    : BoundColumnRefExpression(std::move(type), binding), copies(copies) {
+	}
+
+	unique_ptr<Expression> Copy() const override {
+		copies++;
+		return BoundColumnRefExpression::Copy();
+	}
+
+private:
+	idx_t &copies;
+};
+
+TEST_CASE("Projection domains avoid copying expressions with unsupported result types",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	auto child_stats = CreateStats({input}, {1000}, 1000);
+	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+	NumericStats::SetMin(base_stats, Value::INTEGER(1));
+	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
+
+	vector<LogicalType> types {LogicalType::VARCHAR,       LogicalType::FLOAT,    LogicalType::DOUBLE,
+	                           LogicalType::HUGEINT,       LogicalType::UHUGEINT, LogicalType::DECIMAL(19, 2),
+	                           LogicalType::DECIMAL(38, 2)};
+	for (auto &type : types) {
+		CAPTURE(type.ToString());
+		idx_t copies = 0;
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(BoundCastExpression::AddCastToType(
+		    *connection.context, make_uniq<DomainCopyCountingColumn>(LogicalType::INTEGER, input, copies), type));
+		copies = 0;
+		LogicalProjection projection(TableIndex(20), std::move(expressions));
+		auto projected = RelationStatisticsHelper::ExtractProjectionStats(projection, child_stats, *connection.context);
+		REQUIRE(projected);
+		REQUIRE(projected->columns[0].total_domain.distinct_count == 1000);
+		REQUIRE(projected->columns[0].current_domain.distinct_count == 1000);
+		REQUIRE(copies == 0);
+	}
+}
+
+TEST_CASE("Projection domains still derive boolean, integer and narrow decimal ranges",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	auto child_stats = CreateStats({input}, {1000}, 1000);
+	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+	NumericStats::SetMin(base_stats, Value::INTEGER(1));
+	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
+
+	vector<LogicalType> types {LogicalType::BOOLEAN,  LogicalType::BIGINT,        LogicalType::UBIGINT,
+	                           LogicalType::UTINYINT, LogicalType::DECIMAL(9, 2), LogicalType::DECIMAL(18, 2)};
+	for (auto &type : types) {
+		CAPTURE(type.ToString());
+		auto column = make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input);
+		vector<unique_ptr<Expression>> expressions;
+		idx_t expected;
+		if (type.id() == LogicalTypeId::BOOLEAN) {
+			auto condition = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(column),
+			                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+			expressions.push_back(make_uniq<BoundCaseExpression>(
+			    std::move(condition), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+			expected = 2;
+		} else {
+			expressions.push_back(BoundCastExpression::AddCastToType(*connection.context, std::move(column), type));
+			expected = type.id() == LogicalTypeId::DECIMAL ? 201 : 3;
+		}
+		LogicalProjection projection(TableIndex(20), std::move(expressions));
+		auto projected = RelationStatisticsHelper::ExtractProjectionStats(projection, child_stats, *connection.context);
+		REQUIRE(projected);
+		REQUIRE(projected->columns[0].total_domain.distinct_count == expected);
+		REQUIRE(projected->columns[0].current_domain.distinct_count == expected);
+	}
 }
 
 TEST_CASE("Grouping sets discard inherited SEMI domain evidence", "[optimizer][relation_statistics]") {
