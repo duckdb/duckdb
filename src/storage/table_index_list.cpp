@@ -172,6 +172,30 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 	}
 }
 
+void TableIndexList::RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const {
+	D_ASSERT(this != &local_indexes);
+	vector<idx_t> dropped_oids;
+	{
+		annotated_lock_guard local_lock(local_indexes.index_entries_lock);
+		for (const auto &local_entry : local_indexes.index_entries) {
+			dropped_oids.push_back(local_entry->GetIndexOid());
+		}
+	}
+	if (dropped_oids.empty()) {
+		return;
+	}
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (const auto &entry : index_entries) {
+			dropped_oids.erase(std::remove(dropped_oids.begin(), dropped_oids.end(), entry->GetIndexOid()),
+			                   dropped_oids.end());
+		}
+	}
+	for (const auto index_oid : dropped_oids) {
+		local_indexes.RemoveIndex(index_oid);
+	}
+}
+
 void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {

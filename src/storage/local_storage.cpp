@@ -525,6 +525,7 @@ void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, D
 	state.storage = table_manager.GetOrCreateStorage(context, table);
 	state.append_lock = state.storage->LockAppend();
 	state.storage->table_entry = &table_entry;
+	state.storage->RemoveDroppedIndexes();
 	state.storage->GetCollection().InitializeAppend(TransactionData(transaction), state.append_state);
 }
 
@@ -533,6 +534,14 @@ void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, 
 	state.context = &context;
 	state.storage = table_manager.GetOrCreateStorage(context, table);
 	state.storage->table_entry = &table_entry;
+}
+
+void LocalTableStorage::RemoveDroppedIndexes() {
+	// The transaction-local indexes are created with the storage. An index that has left the table since, such as an
+	// index whose creation was rolled back by another transaction, is no longer enforced.
+	auto &table_indexes = table_ref.get().GetDataTableInfo()->GetIndexes();
+	table_indexes.RemoveDroppedLocalIndexes(GetAppendIndexes());
+	table_indexes.RemoveDroppedLocalIndexes(GetDeleteIndexes());
 }
 
 void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk) {
@@ -606,6 +615,7 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
+	storage.RemoveDroppedIndexes();
 	if (!storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
