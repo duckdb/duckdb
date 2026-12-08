@@ -1,0 +1,48 @@
+# name: test/sql/settings/threads_local_scope.test
+# description: 'threads' can be set globally (task scheduler pool size) or per session (query parallelism cap)
+# group: [settings]
+
+statement ok
+SET GLOBAL threads = 4;
+
+query II
+SELECT value, scope FROM duckdb_settings() WHERE name = 'threads';
+----
+4	GLOBAL
+
+# a session-scoped set shadows the global value for this connection only
+statement ok
+SET SESSION threads = 2;
+
+query II
+SELECT value, scope FROM duckdb_settings() WHERE name = 'threads';
+----
+2	LOCAL
+
+query I
+SELECT current_setting('threads');
+----
+2
+
+statement ok
+RESET SESSION threads;
+
+query I
+SELECT current_setting('threads');
+----
+4
+
+# validation applies to session-scoped sets too
+statement error
+SET SESSION threads = 0;
+----
+<REGEX>:Syntax Error.*Must have at least 1 thread.*
+
+statement error
+SET SESSION threads = NULL;
+----
+Invalid Input Error: threads must be a positive integer
+
+# the global value is restored
+statement ok
+SET GLOBAL threads = DEFAULT;

@@ -121,7 +121,50 @@ TEST_CASE("Test external threads", "[api]") {
 	REQUIRE(db.NumberOfThreads() == DBConfig().GetSystemMaxThreads());
 }
 
+TEST_CASE("Test local threads scope", "[api]") {
+	DuckDB db(nullptr);
+	Connection con1(db);
+	REQUIRE_NO_FAIL(con1.Query("SET GLOBAL threads = 4"));
+	REQUIRE(db.NumberOfThreads() == 4);
+
+	Connection con2(db);
+	// bare SET acts on the global scope for GLOBAL_DEFAULT settings and relaunches the pool
+	REQUIRE_NO_FAIL(con2.Query("SET threads = 2"));
+	REQUIRE(db.NumberOfThreads() == 2);
+	REQUIRE_NO_FAIL(con2.Query("SET GLOBAL threads = 4"));
+	REQUIRE(db.NumberOfThreads() == 4);
+
+	// a session-scoped set caps only this connection; the pool is untouched
+	REQUIRE_NO_FAIL(con2.Query("SET SESSION threads = 1"));
+	REQUIRE(Settings::Get<ThreadsSetting>(*con2.context) == 1);
+	REQUIRE(Settings::Get<ThreadsSetting>(*con1.context) == 4);
+	REQUIRE(db.NumberOfThreads() == 4);
+
+	// validation still applies to session-scoped sets
+	REQUIRE(con2.Query("SET SESSION threads = 0")->HasError());
+
+	// resetting the session value falls back to the global one
+	REQUIRE_NO_FAIL(con2.Query("RESET SESSION threads"));
+	REQUIRE(Settings::Get<ThreadsSetting>(*con2.context) == 4);
+}
+
 #ifndef DUCKDB_NO_THREADS
+TEST_CASE("Test local threads cap produces identical results", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads = 8"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i % 97 AS g, i FROM range(200000) t(i)"));
+
+	auto uncapped = con.Query("SELECT g, sum(i), count(*) FROM t GROUP BY g ORDER BY g");
+	REQUIRE(!uncapped->HasError());
+
+	REQUIRE_NO_FAIL(con.Query("SET SESSION threads = 1"));
+	auto capped = con.Query("SELECT g, sum(i), count(*) FROM t GROUP BY g ORDER BY g");
+	REQUIRE(!capped->HasError());
+
+	REQUIRE(capped->ToString() == uncapped->ToString());
+}
+
 namespace {
 
 struct ThreadCapSourceState : public GlobalSourceState {
