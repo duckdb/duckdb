@@ -69,8 +69,8 @@ unique_ptr<ExpressionFilter> MakeMappedComparison(bool optional) {
 	return make_uniq<ExpressionFilter>(std::move(expression), std::move(columns));
 }
 
-TableFilterSet RoundTripMappedFilters(ClientContext &context, const TableFilterSet &filters,
-                                      const StorageCompatibility &compatibility) {
+TableFilterSet RoundTripTableFilters(ClientContext &context, const TableFilterSet &filters,
+                                     const StorageCompatibility &compatibility) {
 	SerializationOptions options;
 	options.storage_compatibility = compatibility;
 	MemoryStream stream(Allocator::Get(context));
@@ -86,17 +86,19 @@ TableFilterSet RoundTripMappedFilters(ClientContext &context, const TableFilterS
 	return result;
 }
 
-struct RawMappedFilters {
+struct RawTableFilters {
+	map<ProjectionIndex, unique_ptr<TableFilter>> legacy_columns;
 	vector<unique_ptr<TableFilter>> legacy;
 	vector<unique_ptr<TableFilter>> current;
 
 	void Serialize(Serializer &serializer) const {
+		serializer.WritePropertyWithDefault(100, "filters", legacy_columns);
 		serializer.WritePropertyWithDefault(101, "multi_column_filters", legacy);
-		serializer.WritePropertyWithDefault(102, "mapped_filters", current);
+		serializer.WritePropertyWithDefault(102, "all_filters", current);
 	}
 };
 
-TableFilterSet ReadMappedFilters(ClientContext &context, MemoryStream &stream) {
+TableFilterSet ReadTableFilters(ClientContext &context, MemoryStream &stream) {
 	stream.Rewind();
 	bound_parameter_map_t parameters;
 	BinaryDeserializer deserializer(stream);
@@ -166,11 +168,11 @@ TEST_CASE("Mapped optional serialization validates private argument domains",
 		REQUIRE_THROWS_MATCHES(get.table_filters.Verify(get), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains(message)));
 	}
-	RawMappedFilters stored;
+	RawTableFilters stored;
 	stored.current.push_back(filter.Copy());
 	MemoryStream stream(Allocator::Get(*con.context));
 	BinarySerializer::Serialize(stored, stream);
-	REQUIRE_THROWS_MATCHES(ReadMappedFilters(*con.context, stream), std::exception,
+	REQUIRE_THROWS_MATCHES(ReadTableFilters(*con.context, stream), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains(message)));
 	// Missing private predicates retain the supported no-op behavior.
 	if (adaptive) {
@@ -385,30 +387,76 @@ TEST_CASE("Stored required mapped filters install the accepted unary binding", "
 }
 
 TEST_CASE("Mapped filter serialization retains row obligations and ordered hints", "[optimizer][serialization]") {
+	const bool include_defaults = GENERATE(false, true);
 	DuckDB db;
 	Connection con(db);
 	con.BeginTransaction();
 	const auto legacy = StorageCompatibility::FromString("v2.0.1");
 	TableFilterSet hints;
 	hints.PushMultiColumnFilter(MakeMappedComparison(true));
-	auto legacy_copy = RoundTripMappedFilters(*con.context, hints, legacy);
-	auto latest_copy = RoundTripMappedFilters(*con.context, hints, StorageCompatibility::Latest());
+	auto legacy_copy = RoundTripTableFilters(*con.context, hints, legacy);
+	auto latest_copy = RoundTripTableFilters(*con.context, hints, StorageCompatibility::Latest());
 	REQUIRE(hints.Equals(legacy_copy));
 	REQUIRE(hints.Equals(latest_copy));
+	for (bool optional_unary : {false, true}) {
+		for (bool include_mapped : {false, true}) {
+			CAPTURE(optional_unary, include_mapped, include_defaults);
+			TableFilterSet filters;
+			auto unary = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42));
+			if (optional_unary) {
+				unary->expr = CreateOptionalFilterExpression(std::move(unary->expr), LogicalType::INTEGER);
+			}
+			unary->expr->SetAlias("unary");
+			unary->expr->SetQueryLocation(QueryLocation(7, 11));
+			filters.PushFilter(ProjectionIndex(2), std::move(unary));
+			if (include_mapped) {
+				filters.PushMultiColumnFilter(MakeMappedComparison(true));
+				filters.PushMultiColumnFilter(MakeMappedComparison(false));
+			}
+			struct CurrentFilterList {
+				vector<optional_ptr<const TableFilter>> filters;
+				void Serialize(Serializer &serializer) const {
+					serializer.WritePropertyWithDefault(102, "all_filters", filters);
+				}
+			};
+			CurrentFilterList expected;
+			for (auto filter : filters.GetFilters()) {
+				expected.filters.emplace_back(*filter);
+			}
+			SerializationOptions options;
+			options.storage_compatibility = StorageCompatibility::Latest();
+			options.serialize_default_values = include_defaults;
+			MemoryStream actual_stream;
+			MemoryStream expected_stream;
+			BinarySerializer::Serialize(filters, actual_stream, options);
+			BinarySerializer::Serialize(expected, expected_stream, options);
+			REQUIRE(actual_stream.GetPosition() == expected_stream.GetPosition());
+			for (idx_t i = 0; i < expected_stream.GetPosition(); i++) {
+				REQUIRE(actual_stream.GetData()[i] == expected_stream.GetData()[i]);
+			}
+			auto restored = ReadTableFilters(*con.context, actual_stream);
+			REQUIRE(restored.Equals(filters));
+			REQUIRE(restored.ColumnFilterCount() == 1);
+			const auto &restored_unary = restored.GetFilterByColumnIndex(ProjectionIndex(2)).Cast<ExpressionFilter>();
+			REQUIRE(restored_unary.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(2)});
+			REQUIRE(restored_unary.expr->GetAlias() == "unary");
+			REQUIRE(restored_unary.expr->GetQueryLocation() == QueryLocation(7, 11));
+		}
+	}
 	for (bool optional_first : {false, true}) {
 		TableFilterSet filters;
 		filters.PushMultiColumnFilter(MakeMappedComparison(optional_first));
 		filters.PushMultiColumnFilter(MakeMappedComparison(!optional_first));
-		auto copied = RoundTripMappedFilters(*con.context, filters, StorageCompatibility::Latest());
+		auto copied = RoundTripTableFilters(*con.context, filters, StorageCompatibility::Latest());
 		REQUIRE(filters.Equals(copied));
 		REQUIRE(ExpressionFilter::IsOptionalFilter(*copied.GetMultiColumnFilters()[0]) == optional_first);
 		REQUIRE(ExpressionFilter::IsOptionalFilter(*copied.GetMultiColumnFilters()[1]) != optional_first);
-		REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, filters, legacy), std::exception,
+		REQUIRE_THROWS_MATCHES(RoundTripTableFilters(*con.context, filters, legacy), std::exception,
 		                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 	}
 	TableFilterSet required;
 	required.PushMultiColumnFilter(MakeMappedComparison(false));
-	REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, required, legacy), std::exception,
+	REQUIRE_THROWS_MATCHES(RoundTripTableFilters(*con.context, required, legacy), std::exception,
 	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 	con.Rollback();
 }
@@ -590,7 +638,7 @@ TEST_CASE("Required mapped predicates cannot use optional names to enter the leg
 	TableFilterSet filters;
 	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 	    std::move(expression), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
-	REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1")),
+	REQUIRE_THROWS_MATCHES(RoundTripTableFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1")),
 	                       std::exception,
 	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 }
@@ -625,23 +673,105 @@ TEST_CASE("Mapped filter ingress rejects volatile row predicates and conflicting
 		TableFilterSet filters;
 		REQUIRE_THROWS_MATCHES(filters.PushMultiColumnFilter(filter->Copy()), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("volatile")));
-		RawMappedFilters raw;
+		RawTableFilters raw;
 		raw.current.push_back(std::move(filter));
 		MemoryStream stream(Allocator::Get(context));
 		BinarySerializer::Serialize(raw, stream, options);
-		REQUIRE_THROWS_MATCHES(ReadMappedFilters(context, stream), std::exception,
+		REQUIRE_THROWS_MATCHES(ReadTableFilters(context, stream), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("volatile")));
 	}
 #endif
-	SECTION("Two nonempty mapped encodings cannot be combined") {
-		RawMappedFilters raw;
-		raw.legacy.push_back(MakeMappedComparison(true));
-		raw.current.push_back(MakeMappedComparison(false));
+	SECTION("Current filters cannot be combined with either legacy encoding") {
+		const bool legacy_unary = GENERATE(false, true);
+		const bool current_unary = GENERATE(false, true);
+		RawTableFilters raw;
+		if (legacy_unary) {
+			raw.legacy_columns.emplace(
+			    ProjectionIndex(0), make_uniq<LegacyConstantFilter>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
+		} else {
+			raw.legacy.push_back(MakeMappedComparison(true));
+		}
+		auto current = current_unary
+		                   ? make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+		                                                 vector<ProjectionIndex> {ProjectionIndex(0)})
+		                   : MakeMappedComparison(false);
+		raw.current.push_back(std::move(current));
 		MemoryStream stream(Allocator::Get(context));
 		BinarySerializer::Serialize(raw, stream, options);
-		REQUIRE_THROWS_MATCHES(ReadMappedFilters(context, stream), std::exception,
+		REQUIRE_THROWS_MATCHES(ReadTableFilters(context, stream), std::exception,
 		                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Cannot combine")));
 	}
+	SECTION("Current unary filters must keep their canonical prefix") {
+		const string invalid = GENERATE("duplicate", "reversed", "after_mapped");
+		RawTableFilters raw;
+		if (invalid == "after_mapped") {
+			raw.current.push_back(MakeMappedComparison(false));
+		} else {
+			raw.current.push_back(
+			    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			                                vector<ProjectionIndex> {ProjectionIndex(invalid == "reversed" ? 1 : 0)}));
+		}
+		raw.current.push_back(make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+		                                                  vector<ProjectionIndex> {ProjectionIndex(0)}));
+		MemoryStream stream(Allocator::Get(context));
+		BinarySerializer::Serialize(raw, stream, options);
+		REQUIRE_THROWS_MATCHES(ReadTableFilters(context, stream), std::exception,
+		                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("in column order")));
+	}
+	SECTION("Current entries require an expression with a valid input binding") {
+		const string invalid = GENERATE("null", "legacy", "expression", "mapping", "projection");
+		RawTableFilters raw;
+		string message;
+		if (invalid == "null" || invalid == "legacy") {
+			if (invalid == "null") {
+				raw.current.push_back(nullptr);
+			} else {
+				raw.current.push_back(
+				    make_uniq<LegacyConstantFilter>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
+			}
+			message = "Expected an expression filter";
+		} else {
+			unique_ptr<Expression> expression;
+			if (invalid != "expression") {
+				expression = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+			}
+			vector<ProjectionIndex> columns;
+			if (invalid != "mapping") {
+				columns.push_back(invalid == "projection" ? ProjectionIndex() : ProjectionIndex(0));
+			}
+			raw.current.push_back(make_uniq<ExpressionFilter>(std::move(expression), std::move(columns)));
+			message = invalid == "projection" ? "invalid projection" : "expression and its input mapping";
+		}
+		MemoryStream stream(Allocator::Get(context));
+		BinarySerializer::Serialize(raw, stream, options);
+		REQUIRE_THROWS_MATCHES(ReadTableFilters(context, stream), std::exception,
+		                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains(message)));
+	}
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	SECTION("Current unary expressions validate result and reference domains") {
+		const string invalid = GENERATE("result", "reference", "logical");
+		unique_ptr<Expression> expression;
+		string message;
+		if (invalid == "result") {
+			expression = make_uniq<BoundConstantExpression>(Value::INTEGER(42));
+			message = "must return BOOLEAN";
+		} else if (invalid == "reference") {
+			expression = make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1ULL);
+			message = "reference does not match its scan inputs";
+		} else {
+			expression = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN,
+			                                                 ColumnBinding(TableIndex(42), ProjectionIndex(0)));
+			message = "logical column binding";
+		}
+		RawTableFilters raw;
+		raw.current.push_back(
+		    make_uniq<ExpressionFilter>(std::move(expression), vector<ProjectionIndex> {ProjectionIndex(0)}));
+		MemoryStream stream(Allocator::Get(context));
+		BinarySerializer::Serialize(raw, stream, options);
+		REQUIRE_THROWS_MATCHES(ReadTableFilters(context, stream), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains(message)));
+	}
+#endif
 	con.Rollback();
 }
 
@@ -812,7 +942,7 @@ TEST_CASE("Mapped replacements preserve accepted occurrences and their metadata"
 			REQUIRE(filter.expr->GetVerificationStats().get() == annotations[i]);
 		}
 	}
-	auto restored = RoundTripMappedFilters(*con.context, filters, StorageCompatibility::Latest());
+	auto restored = RoundTripTableFilters(*con.context, filters, StorageCompatibility::Latest());
 	REQUIRE(restored.GetMultiColumnFilters().size() == 2);
 	for (idx_t i = 0; i < 2; i++) {
 		const auto &filter = restored.GetMultiColumnFilters()[i]->Cast<ExpressionFilter>();
@@ -824,7 +954,7 @@ TEST_CASE("Mapped replacements preserve accepted occurrences and their metadata"
 		REQUIRE_FALSE(filter.expr->GetVerificationStats());
 	}
 	if (optional) {
-		auto legacy = RoundTripMappedFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1"));
+		auto legacy = RoundTripTableFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1"));
 		REQUIRE(legacy.GetMultiColumnFilters().size() == 1);
 		REQUIRE(ExpressionFilter::IsOptionalFilter(*legacy.GetMultiColumnFilters()[0]));
 	}
@@ -855,14 +985,14 @@ TEST_CASE("Mapped filter deduplication preserves errors in differently ordered p
 
 	TableFilterSet filters;
 	if (mode == "deserialize") {
-		RawMappedFilters raw;
+		RawTableFilters raw;
 		raw.current.push_back(make_uniq<ExpressionFilter>(std::move(first), columns));
 		raw.current.push_back(make_uniq<ExpressionFilter>(std::move(second), columns));
 		SerializationOptions options;
 		options.storage_compatibility = StorageCompatibility::Latest();
 		MemoryStream stream(Allocator::Get(context));
 		BinarySerializer::Serialize(raw, stream, options);
-		filters = ReadMappedFilters(context, stream);
+		filters = ReadTableFilters(context, stream);
 	} else {
 		filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(std::move(first), columns));
 		if (mode == "replace") {

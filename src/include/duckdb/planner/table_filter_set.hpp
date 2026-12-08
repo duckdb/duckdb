@@ -244,8 +244,8 @@ private:
 	void SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter);
 	//! Keep equal filters separate when restoring or remapping them.
 	void AppendMultiColumnFilter(unique_ptr<TableFilter> filter);
-	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization() const;
-	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization(bool legacy) const;
+	map<ProjectionIndex, unique_ptr<TableFilter>> GetLegacyColumnFiltersForSerialization() const;
+	vector<optional_ptr<const TableFilter>> GetLegacyMappedFiltersForSerialization() const;
 
 	vector<unique_ptr<TableFilter>> filters;
 	//! Single-column filters are sorted by column index; the remaining filters keep insertion order.

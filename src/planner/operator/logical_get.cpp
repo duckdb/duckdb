@@ -41,14 +41,14 @@ static void ConvertLegacyTableFilters(LogicalGet &get) {
 }
 
 //! Pre-v2.0.0 versions key their table filters by table column index. Map each key to the scanned column it names.
-static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilters &filters) {
-	if (!filters.legacy_mapped_filters.empty() || !filters.mapped_filters.empty()) {
+static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilters &serialized_filters) {
+	if (!serialized_filters.legacy_mapped_filters.empty() || !serialized_filters.filters.empty()) {
 		throw SerializationException(
-		    "LogicalGet::Deserialize - unexpected multi-column filters in legacy table filters");
+		    "LogicalGet::Deserialize - unexpected scan input bindings in legacy table filters");
 	}
 	auto &column_ids = get.GetColumnIds();
 	map<column_t, unique_ptr<TableFilter>> remapped;
-	for (auto &entry : filters.column_filters) {
+	for (auto &entry : serialized_filters.legacy_column_filters) {
 		auto table_column = entry.first;
 		optional_idx projection_index;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -64,7 +64,7 @@ static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilte
 		}
 		remapped.emplace(projection_index.GetIndex(), std::move(entry.second));
 	}
-	filters.column_filters = std::move(remapped);
+	serialized_filters.legacy_column_filters = std::move(remapped);
 }
 
 LogicalGet::LogicalGet() : LogicalOperator(LogicalOperatorType::LOGICAL_GET) {

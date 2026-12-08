@@ -683,19 +683,42 @@ void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &ca
 }
 
 TableFilterSet SerializedTableFilters::TakeFilters() {
-	if (!legacy_mapped_filters.empty() && !mapped_filters.empty()) {
-		throw SerializationException("Cannot combine legacy and current multi-column filter encodings");
+	if (!filters.empty() && (!legacy_column_filters.empty() || !legacy_mapped_filters.empty())) {
+		throw SerializationException("Cannot combine legacy and current table filter encodings");
 	}
-	const bool legacy = !legacy_mapped_filters.empty();
-	auto &serialized_filters = legacy ? legacy_mapped_filters : mapped_filters;
 	TableFilterSet result;
-	for (auto &entry : column_filters) {
+	for (auto &filter : filters) {
+		if (!filter || filter->filter_type != TableFilterType::EXPRESSION_FILTER) {
+			throw SerializationException("Expected an expression filter in serialized table filters");
+		}
+		auto &expression_filter = filter->Cast<ExpressionFilter>();
+		const auto &columns = filter->GetColumnIndexes();
+		if (!expression_filter.expr || columns.empty()) {
+			throw SerializationException("Serialized table filter requires an expression and its input mapping");
+		}
+		if (columns.size() == 1) {
+			if (!columns[0].IsValid()) {
+				throw SerializationException("Serialized table filter has an invalid projection");
+			}
+			if (result.HasMultiColumnFilters() ||
+			    (result.ColumnFilterCount() && result.filters.back()->GetColumnIndexes()[0] >= columns[0])) {
+				throw SerializationException(
+				    "Serialized single-column filters must precede mapped filters in column order");
+			}
+			VerifyFilterInputs(*expression_filter.expr, 1);
+			result.filters.push_back(std::move(filter));
+			result.column_filter_count++;
+		} else {
+			result.AppendMultiColumnFilter(std::move(filter));
+		}
+	}
+	for (auto &entry : legacy_column_filters) {
 		if (entry.second && !entry.second->GetColumnIndexes().empty()) {
 			throw SerializationException("Serialized single-column filter has an embedded input binding");
 		}
 		result.SetFilterByColumnIndex(ProjectionIndex(entry.first), std::move(entry.second));
 	}
-	for (auto &filter : serialized_filters) {
+	for (auto &filter : legacy_mapped_filters) {
 		if (!filter || filter->filter_type != TableFilterType::EXPRESSION_FILTER) {
 			throw SerializationException("Expected an expression filter in serialized multi-column filters");
 		}
@@ -703,20 +726,16 @@ TableFilterSet SerializedTableFilters::TakeFilters() {
 		if (!expression_filter.expr) {
 			throw SerializationException("Missing expression in serialized multi-column filter");
 		}
-		// Older plans store raw pruning predicates; current plans retain the optional expression and its inputs.
-		if (legacy && !ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
+		// Older plans store raw pruning predicates.
+		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
 			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
 			                                                expression_filter.GetColumnIndexes());
 		}
-		if (legacy) {
-			result.PushMultiColumnFilter(std::move(filter));
-		} else {
-			result.AppendMultiColumnFilter(std::move(filter));
-		}
+		result.PushMultiColumnFilter(std::move(filter));
 	}
-	column_filters.clear();
+	legacy_column_filters.clear();
 	legacy_mapped_filters.clear();
-	mapped_filters.clear();
+	filters.clear();
 	return result;
 }
 
@@ -844,11 +863,11 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 	return result;
 }
 
-map<ProjectionIndex, unique_ptr<TableFilter>> TableFilterSet::GetTableFiltersForSerialization() const {
+map<ProjectionIndex, unique_ptr<TableFilter>> TableFilterSet::GetLegacyColumnFiltersForSerialization() const {
 	map<ProjectionIndex, unique_ptr<TableFilter>> result;
 	for (auto &entry : ColumnFilters()) {
-		auto &expr_filter =
-		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "TableFilterSet::GetTableFiltersForSerialization");
+		auto &expr_filter = ExpressionFilter::GetExpressionFilter(
+		    entry.Filter(), "TableFilterSet::GetLegacyColumnFiltersForSerialization");
 		auto serialized_filter = SerializeExpressionToLegacyFilter(*expr_filter.expr);
 		if (!serialized_filter) {
 			throw SerializationException(
@@ -860,11 +879,11 @@ map<ProjectionIndex, unique_ptr<TableFilter>> TableFilterSet::GetTableFiltersFor
 	return result;
 }
 
-vector<optional_ptr<const TableFilter>> TableFilterSet::GetMappedFiltersForSerialization(bool legacy) const {
+vector<optional_ptr<const TableFilter>> TableFilterSet::GetLegacyMappedFiltersForSerialization() const {
 	vector<optional_ptr<const TableFilter>> result;
 	result.reserve(filters.size() - column_filter_count);
 	for (const auto &filter : GetMultiColumnFilters()) {
-		if (legacy && !ExpressionFilter::IsRootNonSelectivityOptionalFilter(*filter)) {
+		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(*filter)) {
 			throw NotImplementedException(
 			    "Multi-column row filters require serialization compatibility v2.1.0 or later");
 		}
