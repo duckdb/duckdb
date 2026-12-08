@@ -32,7 +32,11 @@ static thread_local size_t protection_calls = 0;
 static thread_local void *tracked_mapping = nullptr;
 static thread_local size_t tracked_length = 0;
 static thread_local size_t released_mappings = 0;
-static thread_local duckdb::TempBufferPoolReservation *release_on_discard = nullptr;
+struct DiscardPressureRelief {
+	duckdb::TempBufferPoolReservation &reservation;
+	duckdb::idx_t remaining;
+};
+static thread_local DiscardPressureRelief *release_on_discard = nullptr;
 
 extern "C" {
 void *__real_malloc(size_t size);
@@ -47,7 +51,7 @@ int __real_madvise(void *address, size_t length, int advice);
 int __wrap_madvise(void *address, size_t length, int advice) {
 	const auto result = __real_madvise(address, length, advice);
 	if (result == 0 && advice == MADV_DONTNEED && release_on_discard) {
-		release_on_discard->Resize(0);
+		release_on_discard->reservation.Resize(release_on_discard->remaining);
 		release_on_discard = nullptr;
 	}
 	return result;
@@ -317,11 +321,12 @@ static void CheckPressureSubsidesDuringDiscard() {
 	Check(allocator.GetCachedMemory() == blocks.size() * BLOCK_SIZE, "fixture caches both shards");
 
 	TempBufferPoolReservation reservation(MemoryTag::EXTENSION, pool, LIMIT - BLOCK_SIZE);
-	release_on_discard = &reservation;
+	DiscardPressureRelief pressure_relief {reservation, LIMIT - 4 * BLOCK_SIZE};
+	release_on_discard = &pressure_relief;
 	Check(pool.TryReserveMemory(MemoryTag::EXTENSION, BLOCK_SIZE, 0), "reservation at the limit succeeds");
-	Check(!release_on_discard && reservation.size == 0, "pressure subsided during the first discard");
-	// Each batch takes blocks from one shard. The other shard now fits within the limit.
-	Check(allocator.GetCachedMemory() >= (blocks.size() - 8) * BLOCK_SIZE, "later batches keep reusable backing");
+	Check(!release_on_discard && reservation.size == pressure_relief.remaining, "pressure partially subsided");
+	// With the additional reservation, three blocks now fit within the limit.
+	Check(allocator.GetCachedMemory() == 3 * BLOCK_SIZE, "later batches trim to the refreshed budget");
 	pool.UpdateUsedMemory(MemoryTag::EXTENSION, -int64_t(BLOCK_SIZE));
 }
 

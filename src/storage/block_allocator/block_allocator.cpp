@@ -1689,8 +1689,8 @@ void BlockAllocator::TrimCachedMemory(const CacheTrimBudget &budget, optional_id
 		allocation_cache->Flush(total - headroom, optional_idx(), &fallback_freed);
 		estimated_unflushed_memory.fetch_add(fallback_freed, std::memory_order_relaxed);
 	}
-	// Live buffers can become cached while another worker trims. Recheck the
-	// budget at each batch claim.
+	// Released reservations can leave room for more cached backing. Recheck
+	// the budget before each batch claim.
 	const auto get_pool_limit = [&]() -> optional_idx {
 		const auto large_cached = allocation_cache->GetCachedMemory();
 		const auto headroom = get_headroom();
