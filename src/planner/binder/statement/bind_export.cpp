@@ -105,7 +105,22 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 	while (!unordered.empty()) {
 		// Now we will start moving tables that have foreign key constraints
 		// if the tables they reference are already moved
+		auto remaining = unordered.size();
 		ScanForeignKeyTable(ordered, unordered, false);
+		if (unordered.size() == remaining) {
+			// No table moved: none of their referenced tables can be created before them
+			string names;
+			for (auto &entry : unordered) {
+				auto &table = entry.get().Cast<TableCatalogEntry>();
+				if (!names.empty()) {
+					names += ", ";
+				}
+				names += table.schema.name + "." + table.name;
+			}
+			throw BinderException("Cannot order the tables %s by their foreign keys, which reference their own "
+			                      "table, a table that is not in their schema, or each other",
+			                      names);
+		}
 	}
 	tables = ordered;
 }
