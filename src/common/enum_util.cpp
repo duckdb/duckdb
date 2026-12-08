@@ -3302,6 +3302,25 @@ HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *va
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPErrorPolicyValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_ALL_ERRORS), "THROW_ALL_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_REQUEST_ERRORS), "THROW_REQUEST_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::RETURN_ERRORS), "RETURN_ERRORS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value) {
+	return StringUtil::EnumToString(GetHTTPErrorPolicyValues(), 3, "HTTPErrorPolicy", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value) {
+	return static_cast<HTTPErrorPolicy>(StringUtil::StringToEnum(GetHTTPErrorPolicyValues(), 3, "HTTPErrorPolicy", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRequestErrorTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRequestErrorType::NONE), "NONE" },

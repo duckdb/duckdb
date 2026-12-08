@@ -239,7 +239,7 @@ static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_
 	params.skip_external_access_check = true;
 
 	GetRequestInfo get_request(url, headers, params, nullptr, nullptr);
-	get_request.try_request = true;
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 
 	return session.Request(get_request);
 }

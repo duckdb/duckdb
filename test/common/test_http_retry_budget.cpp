@@ -472,14 +472,15 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
 
 } // namespace
 
-TEST_CASE("HTTP request failures consistently respect try_request", "[http]") {
+TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 	const bool use_retry_loop = GENERATE(false, true);
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	HTTPStatusCode status;
 	bool request_error;
 	std::tie(status, request_error) = GENERATE(table<HTTPStatusCode, bool>({
@@ -504,7 +505,8 @@ TEST_CASE("HTTP request failures consistently respect try_request", "[http]") {
 		return use_retry_loop ? HTTPUtil::RunRequestWithRetry(http_util.on_request, request, {})
 		                      : http_util.Request(request);
 	};
-	if (request.try_request) {
+	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS ||
+	    (request.error_policy == HTTPErrorPolicy::THROW_REQUEST_ERRORS && !request_error)) {
 		auto response = send_request();
 		REQUIRE(response->status == status);
 		REQUIRE(response->HasRequestError() == request_error);
@@ -525,7 +527,8 @@ TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
 	params.retries = GENERATE(0, 1);
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
 		return HTTPRetryAction::RETRY;
 	};
@@ -537,7 +540,7 @@ TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
 	auto quota = http_util.GetRetryQuota(request.proto_host_port);
 	REQUIRE(quota->TryAcquire(100));
 	const auto available = quota->Available();
-	if (request.try_request) {
+	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
 		auto response = http_util.Request(request);
 		CHECK(response->Success());
 		CHECK(response->status == HTTPStatusCode::OK_200);
@@ -557,7 +560,8 @@ TEST_CASE("Consumer-authorized POST retries reset attempt output and preserve in
 	params.retry_wait_ms = 0;
 	const uint8_t input[] = {42};
 	PostRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, input, sizeof(input));
-	request.try_request = true;
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	request.buffer_out = "stale";
 	request.have_time_to_fst_byte = true;
 	request.time_to_fst_byte_sec = 1;
@@ -587,10 +591,15 @@ TEST_CASE("Consumer-authorized POST retries reset attempt output and preserve in
 		callbacks++;
 		return response.Success() ? HTTPRetryAction::DEFAULT : action;
 	};
-	auto response = http_util.Request(request);
+	if (action == HTTPRetryAction::DEFAULT && request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
+		REQUIRE_THROWS_MATCHES(http_util.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 500")));
+	} else {
+		auto response = http_util.Request(request);
+		CHECK(response->Success() == (action == HTTPRetryAction::RETRY));
+	}
 	CHECK(attempts == (action == HTTPRetryAction::DEFAULT ? 1 : 2));
 	CHECK(callbacks == attempts);
-	CHECK(response->Success() == (action == HTTPRetryAction::RETRY));
 	CHECK(request.buffer_out == (attempts == 1 ? "retry" : "complete"));
 }
 
@@ -613,7 +622,7 @@ TEST_CASE("Consumer retry actions retain core classification and quota admission
 	params.retry_quota_throttled = false;
 	HTTPRetryBudget budget(params);
 	HeadRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
-	request.try_request = true;
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	request.retry_budget = budget;
 	request.retry_callback = [=](const BaseRequest &, const HTTPResponse &) {
 		return action;
@@ -643,7 +652,8 @@ TEST_CASE("Provider and consumer exceptions stop HTTP retries", "[http]") {
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	const bool in_callback = GENERATE(false, true);
 	idx_t attempts = 0;
 	idx_t callbacks = 0;
@@ -691,7 +701,8 @@ TEST_CASE("HTTP setup failures are terminal", "[http]") {
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	idx_t attempts = 0;
 	http_util.on_request = [&]() {
 		attempts++;
@@ -731,7 +742,7 @@ TEST_CASE("Core retries a final-looking status only when the consumer says so", 
 		GetRequestInfo request(
 		    url, headers, params, [](const HTTPResponse &) { return true; },
 		    [](const_data_ptr_t, idx_t) { return true; });
-		request.try_request = true;
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		if (consumer_policy) {
 			request.retry_callback = ErrorDocumentRetryPolicy::Decide;
 		}
@@ -777,7 +788,7 @@ TEST_CASE("The coordinator's explicit outcome settles the host quota", "[http]")
 		budget.Run([&]() {
 			PostRequestInfo request(url, headers, params, nullptr, 0);
 			request.retry_budget = budget;
-			request.try_request = true;
+			request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 			last = HTTPUtil::RunRequestWithRetry(
 			    [&]() {
 				    auto &scripted = script[MinValue<idx_t>(sends, script.size() - 1)];
@@ -931,7 +942,7 @@ TEST_CASE("A coordinator that validates after its loop owns the settlement", "[h
 		budget.Run([&]() {
 			PostRequestInfo request(url, headers, params, nullptr, 0);
 			request.retry_budget = budget;
-			request.try_request = true;
+			request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 			last = HTTPUtil::RunRequestWithRetry(
 			    [&]() {
 				    auto &scripted = script[MinValue<idx_t>(sends, script.size() - 1)];
@@ -1015,7 +1026,7 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 		budget.Run([&]() {
 			HeadRequestInfo request(url, headers, params);
 			request.retry_budget = budget;
-			request.try_request = true;
+			request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 			auto response = HTTPUtil::RunRequestWithRetry(
 			    [&]() {
 				    return MakeResponse(corrected < corrections ? HTTPStatusCode::Forbidden_403
@@ -1069,7 +1080,7 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	params.retry_wait_ms = 0;
 	HTTPHeaders headers;
 	HeadRequestInfo request("http://flaky.example.com/file", headers, params);
-	request.try_request = true;
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto quota = http_util.GetRetryQuota("http://flaky.example.com");
 	// Room for exactly one transport-failure retry
 	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
@@ -1103,7 +1114,7 @@ TEST_CASE("A received HTTP error retains its details when the retry quota is exh
 	params.retry_wait_ms = 0;
 	HTTPHeaders headers;
 	HeadRequestInfo request("http://throttled.example.com/file", headers, params);
-	request.try_request = true;
+	request.error_policy = GENERATE(HTTPErrorPolicy::RETURN_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS);
 	auto quota = http_util.GetRetryQuota("http://throttled.example.com");
 	HTTPResponse throttled(HTTPStatusCode::TooManyRequests_429);
 	throttled.reason = "Too Many Requests";

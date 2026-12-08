@@ -540,7 +540,7 @@ static unique_ptr<HTTPResponse> RunManagedRequest(HTTPTransportManager::Session 
                                                   const string &url) {
 	HTTPHeaders headers;
 	GetRequestInfo request(url, headers, params, nullptr, nullptr);
-	request.try_request = true;
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	return session.Request(request);
 }
 
@@ -1366,7 +1366,8 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	auto &params = session.Parameters();
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 
 	SECTION("non-retryable HTTP failure") {
 		provider->state->response_mode = MockResponseMode::HTTP_ERROR;
@@ -1382,7 +1383,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 		};
 	}
 
-	if (request.try_request) {
+	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
 		REQUIRE_NOTHROW(session.Request(request));
 	} else {
 		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
@@ -1405,7 +1406,8 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 	GetRequestInfo request("http://mock.test/execution_error", HTTPHeaders(), session.Parameters(), nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	// A previously healthy client must still be discarded on execution failure.
 	REQUIRE(session.Request(request)->Success());
 
@@ -1427,7 +1429,8 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 		};
 	}
 
-	if (request.try_request && provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
+	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS &&
+	    provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
 		REQUIRE(session.Request(request)->HasRequestError());
 	} else {
 		REQUIRE_THROWS(session.Request(request));
@@ -1463,8 +1466,10 @@ TEST_CASE("Deferred HTTP errors are cleared for non-throwing outcomes", "[http_t
 	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
 	CHECK(StringUtil::Contains(message, "\"header_test-header\":\"retained\""));
 
-	request.try_request = GENERATE(false, true);
-	status = request.try_request ? HTTPStatusCode::NotFound_404 : HTTPStatusCode::OK_200;
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	status = request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS ? HTTPStatusCode::OK_200
+	                                                                   : HTTPStatusCode::NotFound_404;
 	response = HTTPUtil::RunRequestWithRetry(send, request, {}, deferred_error);
 	REQUIRE(response->status == status);
 	CHECK_FALSE(deferred_error);
@@ -1477,7 +1482,8 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 	params.retry_wait_ms = 0;
 	params.retry_throttled_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/request_exception", HTTPHeaders(), params, nullptr, nullptr);
-	request.try_request = GENERATE(false, true);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	string message;
 	std::exception_ptr error;
 	auto set_error = [&](const auto &exception) {

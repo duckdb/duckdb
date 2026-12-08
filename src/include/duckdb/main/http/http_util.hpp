@@ -242,6 +242,15 @@ public:
 	bool ShouldRetry() const;
 };
 
+enum class HTTPErrorPolicy : uint8_t {
+	//! Throw for any final failure.
+	THROW_ALL_ERRORS,
+	//! Return completed HTTP responses, throw for typed request errors.
+	THROW_REQUEST_ERRORS,
+	//! Return both HTTP failures and typed request errors.
+	RETURN_ERRORS
+};
+
 enum class HTTPRetryAction : uint8_t {
 	//! Use the default response and method policy.
 	DEFAULT,
@@ -266,15 +275,14 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Return unsuccessful HTTP responses and typed request errors instead of throwing, regardless of retry
-	//! eligibility. Exceptions from attempts still propagate.
-	bool try_request = false;
+	//! Final failure reporting after retries. Exceptions from execution always propagate.
+	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
 	//! Consumers must ensure request inputs and response handlers can be replayed.
-	//! Retry decisions do not change HTTP success. With try_request, consumers must still validate the final
-	//! response when retries are exhausted.
+	//! Retry decisions do not change HTTP success. Consumers must validate returned responses when retries are
+	//! exhausted.
 	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings
@@ -500,7 +508,7 @@ private:
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
 
 public:
-	//! Exceptions and null responses from attempts are terminal, even with try_request or deferred_error.
+	//! Exceptions and null responses from attempts are terminal, regardless of error policy or deferral.
 	static duckdb::unique_ptr<HTTPResponse>
 	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
 	                    const std::function<void(void)> &retry_cb,

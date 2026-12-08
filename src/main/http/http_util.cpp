@@ -532,7 +532,21 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		quota_note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
 		                                request.proto_host_port);
 	}
-	if (request.try_request) {
+	bool return_error;
+	switch (request.error_policy) {
+	case HTTPErrorPolicy::RETURN_ERRORS:
+		return_error = true;
+		break;
+	case HTTPErrorPolicy::THROW_REQUEST_ERRORS:
+		return_error = !response->HasRequestError();
+		break;
+	case HTTPErrorPolicy::THROW_ALL_ERRORS:
+		return_error = false;
+		break;
+	default:
+		throw InternalException("Invalid HTTP error policy");
+	}
+	if (return_error) {
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
 			if (response->HasRequestError()) {
