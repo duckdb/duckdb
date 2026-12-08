@@ -399,6 +399,19 @@ public:
 	explicit FileNotFoundException(const std::string &message, std::string raw_message = {});
 };
 
+/// An I/O failure other than a missing file: a read, write or request that did not go through.
+class IOException : public Exception {
+public:
+	explicit IOException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation the configuration does not allow, e.g. one that needs external access while `enable_external_access`
+/// is off.
+class PermissionException : public Exception {
+public:
+	explicit PermissionException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------

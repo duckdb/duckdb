@@ -299,6 +299,14 @@ FileNotFoundException::FileNotFoundException(const std::string &message, std::st
     : Exception(DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND, message, std::move(raw_message)) {
 }
 
+IOException::IOException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_IO_GENERAL, message, std::move(raw_message)) {
+}
+
+PermissionException::PermissionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_CONFIGURATION_PERMISSION, message, std::move(raw_message)) {
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Error Handling Helpers
 //----------------------------------------------------------------------------------------------------------------------
@@ -341,6 +349,10 @@ namespace {
 		throw InternalException(message, std::move(raw));
 	case DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND:
 		throw FileNotFoundException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_IO_GENERAL:
+		throw IOException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_CONFIGURATION_PERMISSION:
+		throw PermissionException(message, std::move(raw));
 	default:
 		throw Exception(code, message, std::move(raw));
 	}
