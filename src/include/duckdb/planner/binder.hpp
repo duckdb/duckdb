@@ -703,6 +703,10 @@ private:
 	unique_ptr<LogicalOperator> CastLogicalOperatorToTypes(const vector<LogicalType> &source_types,
 	                                                       const vector<LogicalType> &target_types,
 	                                                       unique_ptr<LogicalOperator> op);
+	static void CheckSetOperationColumnCount(const BoundStatement &left, const BoundStatement &right);
+	bool BindPositionalSetOpTypes(BoundSetOperationNode &result);
+	unique_ptr<LogicalOperator> PlanSetOperationChild(BoundStatement &child, const vector<LogicalType> &target_types,
+	                                                  bool use_placeholder);
 
 	BindingAlias FindBinding(const Identifier &using_column, const string &join_side);
 	bool TryFindBinding(const Identifier &using_column, const string &join_side, BindingAlias &result);

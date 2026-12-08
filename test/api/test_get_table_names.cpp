@@ -746,3 +746,41 @@ TEST_CASE("GetTableNames extracts both sides of row-valued subquery comparisons"
 	}
 	REQUIRE_FAIL(con.Query("SELECT (1, 2, 3) IN (SELECT * FROM wide)"));
 }
+
+TEST_CASE("GetTableNames preserves positional widths in recursive CTEs", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_source(a INTEGER, b INTEGER)"));
+	const unordered_set<string> names {"width_source", "missing_width_source"};
+	const char *unknown_recursive =
+	    "WITH RECURSIVE r AS (SELECT * FROM width_source UNION ALL "
+	    "SELECT missing_width_source.* FROM missing_width_source CROSS JOIN r WHERE false) SELECT r.b FROM r";
+	const char *unknown_anchor =
+	    "WITH RECURSIVE r AS (SELECT * FROM missing_width_source UNION ALL "
+	    "SELECT r.* FROM r CROSS JOIN width_source WHERE false) SELECT * FROM r UNION ALL SELECT * FROM width_source";
+	const char *unknown_self_reference =
+	    "WITH RECURSIVE r AS (SELECT * FROM missing_width_source UNION ALL "
+	    "(SELECT r.* FROM r WHERE false UNION ALL SELECT * FROM width_source WHERE false)) SELECT * FROM r";
+	const char *wider_recursive = "WITH RECURSIVE r AS (SELECT * FROM missing_width_source UNION ALL "
+	                              "SELECT width_source.* FROM width_source CROSS JOIN r WHERE false) "
+	                              "SELECT * FROM r UNION ALL SELECT * FROM width_source";
+	const char *incompatible =
+	    "WITH RECURSIVE r AS (SELECT * FROM width_source UNION ALL SELECT r.a FROM r WHERE false) SELECT * FROM r";
+
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(unknown_recursive, qualified) == names);
+		CHECK(con.GetTableNames(unknown_anchor, qualified) == names);
+		CHECK(con.GetTableNames(unknown_self_reference, qualified) == names);
+		CHECK(con.GetTableNames(wider_recursive, qualified) == names);
+		CHECK_THROWS_WITH(
+		    con.GetTableNames(incompatible, qualified),
+		    Catch::Contains("Set operations can only apply to expressions with the same number of result columns"));
+	}
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_width_source(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(unknown_recursive));
+	REQUIRE_NO_FAIL(con.Query(unknown_anchor));
+	REQUIRE_NO_FAIL(con.Query(unknown_self_reference));
+	REQUIRE_NO_FAIL(con.Query(wider_recursive));
+	REQUIRE_FAIL(con.Query(incompatible));
+}

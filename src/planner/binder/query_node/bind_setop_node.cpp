@@ -329,8 +329,14 @@ static unique_ptr<SelectNode> WrapSetOpForOrdering(const SetOperationNode &state
 	return outer;
 }
 
+void Binder::CheckSetOperationColumnCount(const BoundStatement &left, const BoundStatement &right) {
+	if (!left.has_unknown_column_count && !right.has_unknown_column_count && left.types.size() != right.types.size()) {
+		throw BinderException("Set operations can only apply to expressions with the same number of result columns");
+	}
+}
+
 //! Pick a shape for positional set operations after every operand has been bound.
-static bool BindPositionalSetOpTypes(Binder &binder, BoundSetOperationNode &result) {
+bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
 	optional_idx known_width_child;
 	idx_t widest_child = 0;
 	for (idx_t i = 0; i < result.bound_children.size(); i++) {
@@ -343,9 +349,8 @@ static bool BindPositionalSetOpTypes(Binder &binder, BoundSetOperationNode &resu
 		}
 		if (!known_width_child.IsValid()) {
 			known_width_child = i;
-		} else if (result.bound_children[known_width_child.GetIndex()].types.size() != child.types.size()) {
-			throw BinderException(
-			    "Set operations can only apply to expressions with the same number of result columns");
+		} else {
+			CheckSetOperationColumnCount(result.bound_children[known_width_child.GetIndex()], child);
 		}
 	}
 
@@ -367,11 +372,11 @@ static bool BindPositionalSetOpTypes(Binder &binder, BoundSetOperationNode &resu
 			     child_idx++) {
 				auto &child = result.bound_children[child_idx];
 				if (!child.has_unknown_column_count) {
-					type = LogicalType::ForceMaxLogicalType(binder.context, type, child.types[i]);
+					type = LogicalType::ForceMaxLogicalType(context, type, child.types[i]);
 				}
 			}
 		}
-		if (!binder.CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
+		if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
 			type = ExpressionBinder::ExchangeNullType(type);
 		}
 		result.types.push_back(type);
@@ -417,7 +422,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		}
 		BuildUnionByNameInfo(result);
 	} else {
-		has_unknown_column_count = BindPositionalSetOpTypes(*this, result);
+		has_unknown_column_count = BindPositionalSetOpTypes(result);
 	}
 
 	if (!statement.setop_all) {

@@ -36,6 +36,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
 	result.types = left.types;
+	result.has_unknown_column_count = left.has_unknown_column_count;
 	vector<LogicalType> internal_types = left.types;
 	vector<unique_ptr<Expression>> key_targets, payload_aggregates;
 
@@ -49,7 +50,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	}
 
 	// This allows the right side to reference the CTE recursively
-	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
+	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types,
+	                               result.has_unknown_column_count);
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
@@ -227,12 +229,15 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	auto right_binder = Binder::CreateBinder(context, this);
 
 	// Add bindings of left side to temporary CTE bindings context
-	BindingAlias cte_alias(statement.ctename);
+	auto add_recursive_binding = [&](BindingAlias alias, const vector<LogicalType> &types) {
+		auto binding =
+		    make_uniq<CTEBinding>(std::move(alias), types, result.names, setop_index, CTEType::CAN_BE_REFERENCED);
+		binding->has_unknown_column_count = result.has_unknown_column_count;
+		right_binder->bind_context.AddCTEBinding(std::move(binding));
+	};
 	auto &recursive_types = is_using_key && !union_all ? result.types : internal_types;
-	right_binder->bind_context.AddCTEBinding(setop_index, std::move(cte_alias), result.names, recursive_types);
-
-	BindingAlias recurring_alias("recurring", statement.ctename);
-	right_binder->bind_context.AddCTEBinding(setop_index, std::move(recurring_alias), result.names, result.types);
+	add_recursive_binding(BindingAlias(statement.ctename), recursive_types);
+	add_recursive_binding(BindingAlias("recurring", statement.ctename), result.types);
 
 	auto right = right_binder->BindNode(*statement.right);
 	for (auto &c : left_binder->correlated_columns) {
@@ -244,10 +249,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	MoveCorrelatedExpressions(*right_binder);
 
 	// now both sides have been bound we can resolve types
-	if (left.types.size() != right.types.size()) {
-		throw BinderException("Set operations can only apply to expressions with the "
-		                      "same number of result columns");
-	}
+	CheckSetOperationColumnCount(left, right);
 
 	if (!statement.modifiers.empty()) {
 		throw NotImplementedException("FIXME: bind modifiers in recursive CTE");
@@ -257,12 +259,9 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	left_binder->is_outside_flattened = is_outside_flattened;
 	right_binder->is_outside_flattened = is_outside_flattened;
 
-	auto left_node = std::move(left.plan);
-	auto right_node = std::move(right.plan);
-
-	// for both the left and right sides, cast them to the same types
-	left_node = CastLogicalOperatorToTypes(left.types, internal_types, std::move(left_node));
-	right_node = CastLogicalOperatorToTypes(right.types, internal_types, std::move(right_node));
+	auto left_node = CastLogicalOperatorToTypes(left.types, internal_types, std::move(left.plan));
+	auto use_placeholder = left.has_unknown_column_count || right.has_unknown_column_count;
+	auto right_node = PlanSetOperationChild(right, internal_types, use_placeholder);
 
 	auto recurring_binding = right_binder->GetCTEBinding(BindingAlias("recurring", ctename));
 	bool ref_recurring = recurring_binding && recurring_binding->IsReferenced();
