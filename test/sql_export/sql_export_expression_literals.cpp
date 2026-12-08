@@ -1,7 +1,10 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -155,6 +158,40 @@ TEST_CASE("Nested SQL cast reconstruction distinguishes collation and error sema
 		}
 	}
 	connection.Rollback();
+}
+
+//! The statement and the text EXPLAIN (SQL) gives for it return the same types and rows
+static void RequireStatementRoundTrip(Connection &connection, const string &query, const string &first_row) {
+	CAPTURE(query);
+	auto native = connection.Query(query);
+	REQUIRE_NO_FAIL(*native);
+	REQUIRE(native->Collection().GetValue(native->ColumnCount() - 1, 0).ToString() == first_row);
+	auto explained = connection.Query("EXPLAIN (SQL) " + query);
+	REQUIRE_NO_FAIL(*explained);
+	auto text = explained->Collection().GetValue(1, 0).ToString();
+	CAPTURE(text);
+	auto rebound = connection.Query(text);
+	REQUIRE_NO_FAIL(*rebound);
+	REQUIRE(rebound->GetTypes() == native->GetTypes());
+	REQUIRE(rebound->ToString() == native->ToString());
+}
+
+// SQL gives a type no name of its own: a column declared under a CREATE TYPE name is of the type the name stands
+// for. A type keeps its name only when it is registered with one.
+TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_export][bound_expression_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CreateTypeInfo info("ci_list", LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")).WithAlias("ci_list"));
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*db.instance).CreateType(CatalogTransaction::GetSystemTransaction(*db.instance), info);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, v ci_list)"));
+	// a list literal is no cast to the named list for the binder either, a string is
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named VALUES (1, '[a]'), (2, '[A]'), (3, NULL)"));
+	// each expression is restated over a witness of a type that holds the named list
+	RequireStatementRoundTrip(connection, "SELECT k, {'a': v} FROM named ORDER BY k", "{'a': [a]}");
+	RequireStatementRoundTrip(connection, "SELECT k, coalesce(v, v) FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, CAST(v AS UNION(item ci_list)) FROM named ORDER BY k", "[a]");
 }
 
 } // namespace bound_expression_sql_export_test
