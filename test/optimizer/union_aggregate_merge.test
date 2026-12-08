@@ -83,6 +83,15 @@ SELECT month, sum(amount) FILTER (WHERE store > 1), count(DISTINCT category), fi
 1	7200	1	96	1000
 2	7450	1	99	1275
 
+# without DISTINCT, aggregates with their own ORDER BY or FILTER are merged; the branch over the empty month 4 is the
+# aggregate over no rows
+query IIII
+SELECT * FROM (SELECT 'jan' AS name, list(amount ORDER BY amount DESC, store)[1:3] AS top, sum(amount) FILTER (WHERE store > 1) AS s, count(*) FILTER (WHERE amount IS NULL) AS nulls FROM sales WHERE month = 1 UNION ALL SELECT 'apr', list(amount ORDER BY amount DESC, store)[1:3], sum(amount) FILTER (WHERE store > 1), count(*) FILTER (WHERE amount IS NULL) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', list(amount ORDER BY amount DESC, store)[1:3], sum(amount) FILTER (WHERE store > 1), count(*) FILTER (WHERE amount IS NULL) FROM sales WHERE month = 2) ORDER BY ALL;
+----
+apr	NULL	NULL	0
+feb	[99, 99, 99]	7450	0
+jan	[96, 96, 96]	7200	50
+
 # grouped branches below a sort: other group columns, the compared column as a group, a constant per branch
 
 query II
@@ -330,6 +339,31 @@ SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SE
 4	2200
 4	2700
 4	2950
+
+# two filter shapes in one UNION ALL: the branches of each shape are merged with each other
+query III
+SELECT store, sum(amount), count(*) FROM sales WHERE month = 1 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 7 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 5 GROUP BY store ORDER BY ALL;
+----
+0	2750	50
+0	NULL	50
+0	NULL	50
+0	NULL	50
+1	2300	50
+1	2550	50
+1	2800	50
+1	2800	50
+2	2100	50
+2	2350	50
+2	2600	50
+2	2600	50
+3	2150	50
+3	2400	50
+3	2400	50
+3	2900	50
+4	2200	50
+4	2200	50
+4	2700	50
+4	2950	50
 
 query II
 SELECT store, sum(amount) FROM pairs WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM pairs WHERE other = 2 GROUP BY store ORDER BY ALL;

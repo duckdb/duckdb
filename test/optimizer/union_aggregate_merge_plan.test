@@ -66,6 +66,13 @@ EXPLAIN SELECT month, sum(amount) FILTER (WHERE store > 1), count(DISTINCT categ
 ----
 physical_plan	<REGEX>:.*Union.*
 
+# without DISTINCT, aggregates with their own ORDER BY or FILTER are merged; the branch over the empty month 4 is the
+# aggregate over no rows
+query II
+EXPLAIN SELECT * FROM (SELECT 'jan' AS name, list(amount ORDER BY amount DESC, store)[1:3] AS top, sum(amount) FILTER (WHERE store > 1) AS s, count(*) FILTER (WHERE amount IS NULL) AS nulls FROM sales WHERE month = 1 UNION ALL SELECT 'apr', list(amount ORDER BY amount DESC, store)[1:3], sum(amount) FILTER (WHERE store > 1), count(*) FILTER (WHERE amount IS NULL) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', list(amount ORDER BY amount DESC, store)[1:3], sum(amount) FILTER (WHERE store > 1), count(*) FILTER (WHERE amount IS NULL) FROM sales WHERE month = 2) ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*month IN \(1, 2, 4\).*
+
 # grouped branches below a sort: other group columns, the compared column as a group, a constant per branch
 
 query II
@@ -180,6 +187,12 @@ query II
 EXPLAIN SELECT store, sum(amount) FROM sales WHERE month > 10 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 3 GROUP BY store ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*Filters:.*month IN \(1, 3\).*
+
+# two filter shapes in one UNION ALL: the branches of each shape are merged with each other
+query II
+EXPLAIN SELECT store, sum(amount), count(*) FROM sales WHERE month = 1 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 7 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 5 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*month IN \(1, 7\).*month IN \(2, 5\).*
 
 # comparisons of different columns, where the branches read other columns of the table
 query II
