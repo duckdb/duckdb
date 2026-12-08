@@ -1,0 +1,109 @@
+# name: test/sql/transactions/test_runtime_error_after_write_invalidation.test
+# description: A statement that fails while it is writing invalidates the transaction, also for an error type that the invalidation policy lets pass
+# group: [transactions]
+
+require json
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+# the last row raises a Parser Error at run time
+statement ok
+CREATE TABLE src AS SELECT range AS i, CASE WHEN range = 999999 THEN '{}' ELSE json_serialize_sql('SELECT 1')::VARCHAR END AS s FROM range(1000000);
+
+statement ok
+CREATE TABLE tbl (i BIGINT, s VARCHAR);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tbl VALUES (-1, 'before');
+
+# a statement that fails before it runs does not invalidate the transaction
+statement error
+INSERT INTO tbl SELEC 1;
+----
+Parser Error
+
+statement error
+INSERT INTO tbl SELECT nope, nope FROM src;
+----
+Binder Error
+
+query I
+SELECT count(*) FROM tbl;
+----
+1
+
+# a statement that fails while it runs does: part of its rows are already written
+statement error
+INSERT INTO tbl SELECT i, json_deserialize_sql(s::JSON) FROM src;
+----
+Parser Error: Error parsing json: no statements array
+
+statement error
+SELECT count(*) FROM tbl;
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM tbl;
+----
+0
+
+# the same for CREATE TABLE AS
+statement ok
+BEGIN;
+
+statement error
+CREATE TABLE tbl2 AS SELECT i, json_deserialize_sql(s::JSON) AS s FROM src;
+----
+Parser Error: Error parsing json: no statements array
+
+statement error
+SELECT 42;
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK;
+
+statement error
+SELECT count(*) FROM tbl2;
+----
+Table with name tbl2 does not exist
+
+# a failing CREATE TABLE and a failing read do not invalidate the transaction
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tbl VALUES (-1, 'before');
+
+statement error
+CREATE TABLE tbl (i INTEGER);
+----
+already exists
+
+statement error
+SELECT json_deserialize_sql('{}'::JSON);
+----
+Parser Error: Error parsing json: no statements array
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM tbl;
+----
+1
