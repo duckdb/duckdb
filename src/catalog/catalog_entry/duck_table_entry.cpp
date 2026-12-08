@@ -89,7 +89,17 @@ static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDataba
 	db.GetStorageManager().CheckTypeIsSupported(logical_type);
 }
 
-static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info) {
+static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &info, AlterInfo &alter_info,
+                                 optional_ptr<const LogicalDependencyList> previous_dependencies = nullptr) {
+	if (previous_dependencies) {
+		// The types of the columns of an existing table are bound already, so binding the altered table does not look
+		// up the user types of its columns - keep the dependencies on types that the table has
+		for (auto &dependency : previous_dependencies->Set()) {
+			if (dependency.entry.type == CatalogType::TYPE_ENTRY) {
+				info.Base().dependencies.AddDependency(dependency);
+			}
+		}
+	}
 	// The foreign key dependency on the referenced parent table is registered when the table is created
 	// (DuckSchemaEntry::CreateTable), but it is not part of the stored create info - re-add it here,
 	// otherwise ALTER silently drops the dependency edge and allows the parent to be renamed or dropped.
@@ -528,7 +538,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 	}
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 
 	// Update any UPDATE OF triggers whose column list references the renamed column.
 	// Also detect concurrent uncommitted (or recently-committed) triggers that reference the same
@@ -619,7 +629,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 		binder->BindDefaultValue(info.new_column, bound_defaults, catalog_name.GetIdentifierName(),
 		                         schema.GetSchemaPath());
 	}
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 	auto new_storage = make_shared_ptr<DataTable>(context, *storage, info.new_column, *bound_defaults.back());
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
 }
@@ -1153,7 +1163,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -1176,7 +1186,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetNotNull(ClientContext &context, SetN
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 
 	// Early return
 	if (has_not_null) {
@@ -1215,7 +1225,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropNotNull(ClientContext &context, Dro
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -1416,7 +1426,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext 
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -1509,7 +1519,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddConstraint(ClientContext &context, A
 	const auto bound_constraint =
 	    binder->BindConstraint(*info.constraint, table_info.GetTableName(), table_info.columns);
 	const auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 
 	auto new_storage = make_shared_ptr<DataTable>(context, *storage, *bound_constraint, constraint_index_count);
 	auto new_entry = make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
