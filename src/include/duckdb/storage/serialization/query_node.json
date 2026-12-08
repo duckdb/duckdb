@@ -217,7 +217,7 @@
         "type": "vector<TrampolineBranchOptions>"
       },
       {
-        "id": 207,
+        "id": 206,
         "name": "emit_distinct",
         "type": "bool"
       }

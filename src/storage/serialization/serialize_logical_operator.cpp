@@ -954,7 +954,7 @@ void LogicalTrampoline::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<idx_t>(203, "selector_idx", selector_idx);
 	serializer.WritePropertyWithDefault<vector<TrampolineBranchOptions>>(204, "branch_options", branch_options);
 	serializer.WritePropertyWithDefault<bool>(205, "reads_frontier", reads_frontier);
-	serializer.WritePropertyWithDefault<bool>(207, "emit_distinct", emit_distinct);
+	serializer.WritePropertyWithDefault<bool>(206, "emit_distinct", emit_distinct);
 }
 
 unique_ptr<LogicalOperator> LogicalTrampoline::Deserialize(Deserializer &deserializer) {
@@ -965,7 +965,7 @@ unique_ptr<LogicalOperator> LogicalTrampoline::Deserialize(Deserializer &deseria
 	deserializer.ReadPropertyWithDefault<idx_t>(203, "selector_idx", result->selector_idx);
 	deserializer.ReadPropertyWithDefault<vector<TrampolineBranchOptions>>(204, "branch_options", result->branch_options);
 	deserializer.ReadPropertyWithDefault<bool>(205, "reads_frontier", result->reads_frontier);
-	deserializer.ReadPropertyWithDefault<bool>(207, "emit_distinct", result->emit_distinct);
+	deserializer.ReadPropertyWithDefault<bool>(206, "emit_distinct", result->emit_distinct);
 	return std::move(result);
 }
 
