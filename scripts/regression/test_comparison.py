@@ -777,6 +777,16 @@ for run in range(1, runs + 1):
         self.assertNotIn("10+30", plain_output)
         self.assertIn("result: failed; geomean regression; no query regressions", plain_output)
 
+    def test_confirmed_noise_does_not_fail_geomean(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
+        process, order, _ = self.run_regression_test(runner_source)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(40))
+        plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+        self.assertIn("initial: fake.benchmark: 10 pairs | median change +20.0%", plain_output)
+        self.assertIn("geomean: 1.0 s -> 1.0 s", plain_output)
+        self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
+
     def test_adaptive_early_stop_after_ten_confirmation_samples(self):
         process, order, _ = self.run_regression_test(
             self.adaptive_early_stop_runner_source, extra_args=["--early-stop"]

@@ -824,16 +824,19 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,
                                   const GlobalTableFunctionState *global_state) -> double {
-	const auto &data = bind_data->Cast<CV2DataSourceBindData>();
+	// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
+	void *state = global_state ? global_state->Cast<CV2DataSourceGlobalState>().handle->GetData() : nullptr;
+	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
+}
+
+auto CV2DataSourceReportProgress(ClientContext &context, const CV2DataSourceBindData &data, void *global_state)
+    -> double {
 	const auto &info = *data.source;
 
 	CV2TableProgressInfo args = {};
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = data.handle ? data.handle->GetData() : nullptr;
-	if (global_state) {
-		// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
-		args.in_global_state = global_state->Cast<CV2DataSourceGlobalState>().handle->GetData();
-	}
+	args.in_global_state = global_state;
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);

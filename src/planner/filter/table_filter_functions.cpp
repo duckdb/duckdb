@@ -14,6 +14,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -89,13 +90,13 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 }
 
 unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression) {
-	D_ASSERT(expression.Function().GetName() == OptionalFilterScalarFun::NAME);
-	if (!expression.BindInfo()) {
+	D_ASSERT(expression.Function().GetName() == OptionalFilterScalarFun::NAME ||
+	         expression.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME);
+	auto predicate = ExpressionFilter::GetOptionalFilterChild(expression);
+	if (!predicate) {
 		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 	}
-	auto &data = expression.BindInfo()->Cast<OptionalFilterFunctionData>();
-	auto result = data.child_filter_expr ? data.child_filter_expr->Copy()
-	                                     : make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	auto result = predicate->Copy();
 	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
 	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
 		    if (ref.Index() >= expression.GetChildren().size() ||
