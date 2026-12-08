@@ -881,7 +881,8 @@ Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_t
 			unique_keys.insert(keys.begin(), keys.begin() + NumericCast<int64_t>(i));
 			check_cast_keys = true;
 		}
-		auto key = keys[i].DefaultCastAs(key_type);
+		// A key that is not checked has the key type, the cast would only copy it.
+		auto key = check_cast_keys ? keys[i].DefaultCastAs(key_type) : keys[i];
 		if (check_cast_keys) {
 			MapKeyCheck(unique_keys, key);
 		}
