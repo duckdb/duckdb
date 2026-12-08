@@ -1,6 +1,7 @@
 #include "catch.hpp"
 
 #include "test_config.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/file_lookup_info.hpp"
@@ -1358,6 +1359,117 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
+TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto &params = session.Parameters();
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
+	request.try_request = GENERATE(false, true);
+
+	SECTION("non-retryable HTTP failure") {
+		provider->state->response_mode = MockResponseMode::HTTP_ERROR;
+	}
+	SECTION("exhausted HTTP retries") {
+		params.retries = 1;
+		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+	}
+	SECTION("exhausted consumer retries behind HTTP 200") {
+		params.retries = 1;
+		request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
+			return HTTPRetryAction::RETRY;
+		};
+	}
+
+	if (request.try_request) {
+		REQUIRE_NOTHROW(session.Request(request));
+	} else {
+		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("Request returned HTTP")));
+	}
+	CHECK(provider->state->live == 1);
+	CHECK(HTTPTransportManagerTestHelper::IdleClients(*manager) == 1);
+	auto created = provider->state->created.load();
+	auto last_client = provider->state->request_client_ids.back();
+
+	provider->state->response_mode = MockResponseMode::SUCCESS;
+	request.retry_callback = nullptr;
+	REQUIRE(session.Request(request)->Success());
+	CHECK(provider->state->created == created);
+	CHECK(provider->state->request_client_ids.back() == last_client);
+}
+
+TEST_CASE("Request execution failures still invalidate a pooled client", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	GetRequestInfo request("http://mock.test/execution_error", HTTPHeaders(), session.Parameters(), nullptr, nullptr);
+	request.try_request = GENERATE(false, true);
+	// A previously healthy client must still be discarded on execution failure.
+	REQUIRE(session.Request(request)->Success());
+
+	SECTION("typed request error") {
+		provider->state->response_mode = MockResponseMode::REQUEST_ERROR;
+	}
+	SECTION("null provider response") {
+		provider->state->response_mode = MockResponseMode::NULL_RESPONSE;
+	}
+	SECTION("provider HTTP exception") {
+		provider->state->request_callback = []() {
+			HTTPResponse response(HTTPStatusCode::NotFound_404);
+			throw HTTPException(response, "provider failure");
+		};
+	}
+	SECTION("consumer HTTP exception") {
+		request.retry_callback = [](const BaseRequest &, const HTTPResponse &response) -> HTTPRetryAction {
+			throw HTTPException(response, "consumer failure");
+		};
+	}
+
+	if (request.try_request && provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
+		REQUIRE(session.Request(request)->HasRequestError());
+	} else {
+		REQUIRE_THROWS(session.Request(request));
+	}
+	CHECK(provider->state->live == 0);
+	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
+	auto created = provider->state->created.load();
+
+	provider->state->response_mode = MockResponseMode::SUCCESS;
+	provider->state->request_callback = nullptr;
+	request.retry_callback = nullptr;
+	REQUIRE(session.Request(request)->Success());
+	CHECK(provider->state->created == created + 1);
+}
+
+TEST_CASE("Deferred HTTP errors are cleared for non-throwing outcomes", "[http_transport_manager]") {
+	HTTPUtil http;
+	HTTPParams params(http);
+	params.retries = 0;
+	GetRequestInfo request("http://mock.test/deferred_error", HTTPHeaders(), params, nullptr, nullptr);
+	auto status = HTTPStatusCode::NotFound_404;
+	auto send = [&]() {
+		auto response = make_uniq<HTTPResponse>(status);
+		response->headers.Append("test-header", "retained");
+		return response;
+	};
+	std::exception_ptr deferred_error;
+	auto response = HTTPUtil::RunRequestWithRetry(send, request, {}, deferred_error);
+	REQUIRE(response->status == status);
+	REQUIRE(deferred_error);
+	auto message = CaptureExceptionMessage([&]() { std::rethrow_exception(deferred_error); });
+	CHECK(StringUtil::Contains(message, "\"exception_type\":\"HTTP\""));
+	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
+	CHECK(StringUtil::Contains(message, "\"header_test-header\":\"retained\""));
+
+	request.try_request = GENERATE(false, true);
+	status = request.try_request ? HTTPStatusCode::NotFound_404 : HTTPStatusCode::OK_200;
+	response = HTTPUtil::RunRequestWithRetry(send, request, {}, deferred_error);
+	REQUIRE(response->status == status);
+	CHECK_FALSE(deferred_error);
+}
+
 TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
 	HTTPUtil http;
 	HTTPParams params(http);
@@ -1412,6 +1524,7 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 
 	idx_t attempts = 0;
 	idx_t retries = 0;
+	std::exception_ptr deferred_error;
 	auto quota = http.GetRetryQuota(request.proto_host_port);
 	CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
 	                      [&]() -> unique_ptr<HTTPResponse> {
@@ -1421,8 +1534,9 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 		                      }
 		                      return nullptr;
 	                      },
-	                      request, [&]() { retries++; }),
+	                      request, [&]() { retries++; }, deferred_error),
 	                  message);
+	CHECK_FALSE(deferred_error);
 	CHECK(attempts == 1);
 	CHECK(retries == 0);
 	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);

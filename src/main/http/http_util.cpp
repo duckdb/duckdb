@@ -208,14 +208,16 @@ shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port
 	return quota;
 }
 
-[[noreturn]] static void ThrowRequestError(const BaseRequest &request, const HTTPResponse &response,
-                                           const string &quota_note = string()) {
+static std::exception_ptr CreateRequestError(const BaseRequest &request, const HTTPResponse &response,
+                                             const string &quota_note) {
 	auto method = EnumUtil::ToString(request.type);
 	if (!response.HasRequestError()) {
-		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                    static_cast<int>(response.status), method, request.url, quota_note);
+		return std::make_exception_ptr(HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
+		                                             static_cast<int>(response.status), method, request.url,
+		                                             quota_note));
 	}
-	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, quota_note);
+	return std::make_exception_ptr(
+	    IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, quota_note));
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
@@ -223,7 +225,8 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 	return Request(request, client);
 }
 
-unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client) {
+unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client,
+                                           optional_ptr<std::exception_ptr> deferred_error) {
 	if (request.params.db && !request.params.skip_external_access_check) {
 		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
@@ -255,7 +258,7 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 			throw InvalidConfigurationException("HTTP provider returned a null client during retry");
 		}
 	};
-	return RunRequestWithRetry(send_attempt, request, prepare_retry);
+	return RunRequestWithRetry(send_attempt, request, prepare_retry, deferred_error);
 }
 
 BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
@@ -481,7 +484,11 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 // A coordinator-owned budget waits for the consumer's final outcome report.
 duckdb::unique_ptr<HTTPResponse>
 HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-                              const std::function<void(void)> &retry_cb) {
+                              const std::function<void(void)> &retry_cb,
+                              optional_ptr<std::exception_ptr> deferred_error) {
+	if (deferred_error) {
+		*deferred_error = nullptr;
+	}
 	auto &params = request.params;
 	HTTPRetryBudget local_retry_budget(params);
 	auto retry_budget = request.retry_budget;
@@ -537,7 +544,12 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		}
 		return response;
 	}
-	ThrowRequestError(request, *response, quota_note);
+	auto error = CreateRequestError(request, *response, quota_note);
+	if (!deferred_error) {
+		std::rethrow_exception(error);
+	}
+	*deferred_error = std::move(error);
+	return response;
 }
 
 void HTTPParams::Initialize(Context &context) {

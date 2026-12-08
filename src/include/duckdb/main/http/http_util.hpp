@@ -17,6 +17,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
+#include <exception>
 #include <functional>
 
 namespace duckdb {
@@ -461,7 +462,9 @@ public:
 	//! Perform a checked request with the consumer's retry policy and core retry admission.
 	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
-	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
+	//! If provided, deferred_error receives final failures that would otherwise be thrown.
+	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client,
+	                                 optional_ptr<std::exception_ptr> deferred_error = nullptr);
 
 	//! Perform one attempt, retries belong to the checked Request wrappers.
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
@@ -497,9 +500,10 @@ private:
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
 
 public:
-	//! Exceptions and null responses from attempts are terminal, even with try_request.
+	//! Exceptions and null responses from attempts are terminal, even with try_request or deferred_error.
 	static duckdb::unique_ptr<HTTPResponse>
 	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-	                    const std::function<void(void)> &retry_cb);
+	                    const std::function<void(void)> &retry_cb,
+	                    optional_ptr<std::exception_ptr> deferred_error = nullptr);
 };
 } // namespace duckdb
