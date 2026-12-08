@@ -303,9 +303,9 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 
 static unique_ptr<Expression> CreateOrderExpression(unique_ptr<Expression> expr, const vector<Identifier> &names,
                                                     const vector<LogicalType> &sql_types, TableIndex table_index,
-                                                    ProjectionIndex index) {
-	if (index >= sql_types.size()) {
-		throw BinderException(*expr, "ORDER term out of range - should be between 1 and %lld", sql_types.size());
+                                                    ProjectionIndex index, idx_t column_count) {
+	if (index >= column_count) {
+		throw BinderException(*expr, "ORDER term out of range - should be between 1 and %lld", column_count);
 	}
 	Identifier alias;
 	if (index < names.size()) {
@@ -327,7 +327,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 	case LogicalTypeId::UBIGINT: {
 		// index
 		auto index = UBigIntValue::Get(constant.GetValue());
-		return CreateOrderExpression(std::move(expr), names, sql_types, table_index, bind_state.GetFinalIndex(index));
+		return CreateOrderExpression(std::move(expr), names, sql_types, table_index, bind_state.GetFinalIndex(index),
+		                             sql_types.size());
 	}
 	case LogicalTypeId::VARCHAR: {
 		// ORDER BY ALL
@@ -344,7 +345,9 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		if (struct_values.size() == 2) {
 			collation = StringValue::Get(struct_values[1]);
 		}
-		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
+		// a position is a column of the result: the names do not cover the columns that are only sorted or grouped on
+		auto result =
+		    CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index), names.size());
 		if (!collation.empty()) {
 			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
 				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way

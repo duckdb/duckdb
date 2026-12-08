@@ -21,6 +21,7 @@ struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
 class QueryNode;
+struct CreateInfo;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -171,6 +172,10 @@ public:
 	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
 	//! The same check over every expression of a stored query (a view or a table macro)
 	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
+	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
+	void CheckLimitByIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

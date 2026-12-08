@@ -352,6 +352,101 @@ SELECT id FROM limit_by INTERSECT ALL SELECT id FROM limit_by ORDER BY id LIMIT 
 1
 2
 
+# an expression over the columns of a set operation
+query I
+SELECT val FROM limit_by UNION ALL SELECT val + 100 FROM limit_by ORDER BY val LIMIT 1 BY val % 2
+----
+10
+11
+
+query I
+SELECT val FROM limit_by UNION SELECT val FROM limit_by ORDER BY val DESC LIMIT 2 OFFSET 1 BY val // 10 LIMIT 3
+----
+20
+11
+10
+
+# the ORDER BY keeps referring to what the children select
+query I
+SELECT val + 1 AS x FROM limit_by UNION ALL SELECT val + 1 FROM limit_by ORDER BY val + 1 DESC LIMIT 1 BY x % 2
+----
+22
+21
+
+query I
+SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY limit_by.val DESC LIMIT 1 BY val % 2
+----
+21
+20
+
+query T
+SELECT 'a' AS s UNION ALL SELECT 'A' UNION ALL SELECT 'b' ORDER BY s COLLATE NOCASE, s LIMIT 1 BY lower(s)
+----
+A
+b
+
+# all columns of a set operation: the columns of UNION BY NAME are those of all children
+query II
+SELECT * FROM (VALUES (1)) t(k) UNION ALL BY NAME SELECT * FROM (VALUES (1, 10), (1, 20)) u(k, v) ORDER BY k, v LIMIT 1 BY *
+----
+1	10
+1	20
+1	NULL
+
+query II
+SELECT val AS v, id AS k FROM limit_by UNION ALL BY NAME SELECT id AS k, val AS v FROM limit_by ORDER BY k, v LIMIT 1 BY * EXCLUDE (v)
+----
+10	1
+20	2
+
+query II
+SELECT id, val % 2 FROM limit_by UNION ALL SELECT id, val % 2 FROM limit_by ORDER BY 1, 2 LIMIT 1 BY *
+----
+1	0
+1	1
+2	0
+2	1
+
+query II
+SELECT id, val FROM limit_by UNION ALL SELECT id, val FROM limit_by ORDER BY id, val LIMIT 1 BY COLUMNS('i.*')
+----
+1	10
+2	20
+
+query TT
+SELECT 'a' AS s UNION ALL BY NAME SELECT 'B' AS t, 'A' AS s UNION ALL BY NAME SELECT 'b' AS t, 'a' AS s ORDER BY s, t LIMIT 1 BY COLUMNS(*) COLLATE NOCASE
+----
+A	B
+a	NULL
+
+# columns of a set operation with the same name
+query II
+SELECT 1 AS a, 2 AS a UNION ALL SELECT 1, 3 ORDER BY 1, 2 LIMIT 1 BY #1 % 2
+----
+1	2
+
+# a set operation that is a child of a set operation, a subquery and a correlated subquery
+query I
+(SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY val LIMIT 1 BY val % 2) UNION ALL SELECT 5 ORDER BY val
+----
+5
+10
+11
+
+query I
+SELECT sum(val) FROM (SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY val LIMIT 1 BY val % 2)
+----
+21
+
+query II
+SELECT id, (SELECT o.val AS k UNION ALL SELECT o.val + 2 ORDER BY k DESC LIMIT 1 BY k % 2) FROM limit_by o ORDER BY ALL
+----
+1	12
+1	13
+1	14
+2	22
+2	23
+
 # VALUES and FROM-first
 query II
 VALUES (1, 'a'), (1, 'b'), (2, 'c') ORDER BY 1, 2 DESC LIMIT 1 BY 1
@@ -415,9 +510,9 @@ SELECT * FROM limit_by ORDER BY ALL DESC LIMIT 1 BY id
 2	21
 1	12
 
-# views and macros keep the clause
+# views and macros keep the clause, test_limit_by_storage.test covers the stored ones
 statement ok
-CREATE VIEW limit_by_view AS SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 2 OFFSET 1 BY id LIMIT 3
+CREATE TEMP VIEW limit_by_view AS SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 2 OFFSET 1 BY id LIMIT 3
 
 query II
 FROM limit_by_view
@@ -432,7 +527,7 @@ SELECT regexp_extract(sql, ' AS (.*);$', 1) FROM duckdb_views() WHERE view_name 
 SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 2 OFFSET 1 BY id LIMIT 3
 
 statement ok
-CREATE MACRO top_vals(n) AS TABLE SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 1 BY id LIMIT n
+CREATE TEMP MACRO top_vals(n) AS TABLE SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 1 BY id LIMIT n
 
 query II
 FROM top_vals(1)
@@ -564,6 +659,48 @@ SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY 3
 ----
 <REGEX>:Binder Error:.*out of range.*
 
+# a position is a column of the result, not a column that only the ORDER BY or the LIMIT BY uses
+query I
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY val // 10
+----
+1
+2
+
+statement error
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY #2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY 2 LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY #2 LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY val, 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT DISTINCT ON (val) id FROM limit_by ORDER BY 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY #2 % 2
+----
+<REGEX>:Binder Error:.*Positional reference 2 out of range.*
+
 statement error
 SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY 'a'
 ----
@@ -578,6 +715,16 @@ statement error
 SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY val
 ----
 <REGEX>:Binder Error:.*Could not LIMIT BY column.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY val % 2
+----
+<REGEX>:Binder Error:.*Referenced column "val" not found.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by LIMIT 1 BY *
+----
+<REGEX>:Not implemented Error:.*LIMIT BY without ORDER BY is not supported.*
 
 statement error
 SELECT id FROM limit_by GROUP BY id ORDER BY id LIMIT 1 BY val

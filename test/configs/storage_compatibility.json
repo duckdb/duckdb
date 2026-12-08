@@ -298,12 +298,6 @@
       ]
     },
     {
-      "reason": "LIMIT BY is a new result modifier that older versions cannot deserialize.",
-      "paths": [
-        "test/sql/order/test_limit_by.test"
-      ]
-    },
-    {
       "reason": "test_all_types() require latest storage",
       "paths": [
         "test/fuzzer/sqlsmith/statistics_assertion_trigger.test",

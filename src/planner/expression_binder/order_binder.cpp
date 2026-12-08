@@ -106,7 +106,13 @@ optional_idx OrderBinder::TryGetProjectionReference(ParsedExpression &expr) cons
 	}
 	case ExpressionClass::POSITIONAL_REFERENCE: {
 		auto &posref = expr.Cast<PositionalReferenceExpression>();
-		return posref.Index() - 1;
+		auto index = posref.Index() - 1;
+		auto column_count = bind_state.original_expressions.size();
+		if (extra_list && index >= column_count) {
+			// a position is an entry of the select list, not an entry that this binder added to it
+			throw BinderException(expr, "ORDER term out of range - should be between 1 and %lld", column_count);
+		}
+		return index;
 	}
 	default:
 		break;
@@ -132,6 +138,33 @@ unique_ptr<Expression> OrderBinder::BindConstant(ParsedExpression &expr) {
 	auto result =
 	    make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)), expr.GetAlias(), expr.GetQueryLocation());
 	return std::move(result);
+}
+
+optional_idx OrderBinder::FindProjection(unique_ptr<ParsedExpression> &expr) {
+	// first bind the table names of this entry
+	for (auto &binder : binders) {
+		ExpressionBinder::QualifyColumnNames(binder.get(), expr);
+	}
+	auto entry = bind_state.projection_map.find(*expr);
+	if (entry == bind_state.projection_map.end()) {
+		return optional_idx();
+	}
+	if (entry->second == DConstants::INVALID_INDEX) {
+		throw BinderException("Ambiguous reference to column");
+	}
+	return entry->second;
+}
+
+optional_idx OrderBinder::TryGetProjection(const ParsedExpression &expr) {
+	// a copy, the lookup qualifies the column names
+	auto copy = expr.Copy();
+	if (copy->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto index = TryGetProjectionReference(*copy);
+		if (index.IsValid()) {
+			return index;
+		}
+	}
+	return FindProjection(copy);
 }
 
 unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
@@ -174,19 +207,12 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		break;
 	}
 	// general case
-	// first bind the table names of this entry
-	for (auto &binder : binders) {
-		ExpressionBinder::QualifyColumnNames(binder.get(), expr);
-	}
 	// first check if the ORDER BY clause already points to an entry in the projection list
-	auto entry = bind_state.projection_map.find(*expr);
-	if (entry != bind_state.projection_map.end()) {
-		if (entry->second == DConstants::INVALID_INDEX) {
-			throw BinderException("Ambiguous reference to column");
-		}
+	auto index = FindProjection(expr);
+	if (index.IsValid()) {
 		// there is a matching entry in the projection list
 		// just point to that entry
-		return CreateProjectionReference(*expr, entry->second);
+		return CreateProjectionReference(*expr, index.GetIndex());
 	}
 	if (!extra_list) {
 		// no extra list specified: we cannot push an extra ORDER BY clause

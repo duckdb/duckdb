@@ -90,6 +90,7 @@ struct QueryExpressionIterator {
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
+	optional_ptr<const std::function<void(QueryNode &)>> node_callback;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -205,6 +206,9 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 }
 
 void QueryExpressionIterator::Visit(QueryNode &node) {
+	if (node_callback) {
+		(*node_callback)(node);
+	}
 	switch (node.type) {
 	case QueryNodeType::RECURSIVE_CTE_NODE: {
 		auto &rcte_node = node.Cast<RecursiveCTENode>();
@@ -398,6 +402,29 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
 	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodes(QueryNode &node,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	std::function<void(unique_ptr<ParsedExpression> &)> expr_callback = [&](unique_ptr<ParsedExpression> &expr) {
+		EnumerateQueryNodes(*expr, callback);
+	};
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, &callback}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expression,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			EnumerateQueryNodes(*expr.Cast<SubqueryExpression>().Subquery()->node, callback);
+		}
+		EnumerateChildren(expr, [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(

@@ -1,11 +1,14 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -292,23 +295,99 @@ static bool SetOpNeedsOrderWrap(const SetOperationNode &statement) {
 	return false;
 }
 
-static unique_ptr<SelectNode> WrapSetOpForOrdering(const SetOperationNode &statement) {
-	auto inner = statement.Copy();
-	auto &inner_setop = inner->Cast<SetOperationNode>();
+// a SELECT * that takes over the ORDER BY and LIMIT clauses of a set operation, the caller sets its FROM clause
+static unique_ptr<SelectNode> MoveSetOpModifiersToSelect(SetOperationNode &setop) {
 	auto outer = make_uniq<SelectNode>();
 	vector<unique_ptr<ResultModifier>> inner_modifiers;
-	for (auto &modifier : inner_setop.modifiers) {
+	for (auto &modifier : setop.modifiers) {
 		if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
 			inner_modifiers.push_back(std::move(modifier));
 		} else {
 			outer->modifiers.push_back(std::move(modifier));
 		}
 	}
-	inner_setop.modifiers = std::move(inner_modifiers);
+	setop.modifiers = std::move(inner_modifiers);
+	outer->select_list.push_back(make_uniq<StarExpression>());
+	return outer;
+}
+
+static unique_ptr<SelectNode> WrapSetOpForOrdering(const SetOperationNode &statement) {
+	auto inner = statement.Copy();
+	auto outer = MoveSetOpModifiersToSelect(inner->Cast<SetOperationNode>());
 	auto subquery = make_uniq<SelectStatement>();
 	subquery->node = std::move(inner);
-	outer->select_list.push_back(make_uniq<StarExpression>());
 	outer->from_table = make_uniq<SubqueryRef>(std::move(subquery));
+	return outer;
+}
+
+static bool HasStar(const ParsedExpression &expr) {
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(expr, [&](const StarExpression &) { has_star = true; });
+	return has_star;
+}
+
+// LIMIT BY * and LIMIT BY expressions that no child provides are evaluated over the result of the set operation
+static bool SetOpLimitByNeedsResult(OrderBinder &order_binder, const SetOperationNode &statement) {
+	for (auto &modifier : statement.modifiers) {
+		if (modifier->type != ResultModifierType::LIMIT_BY_MODIFIER) {
+			continue;
+		}
+		for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+			if (HasStar(*target)) {
+				return true;
+			}
+			if (!OrderExpressionIsSimple(*target) && !order_binder.TryGetProjection(*target).IsValid()) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// an expression that the set operation resolves to one of its columns becomes the position of that column, which
+// means the same over the result of the set operation
+static void ReplaceByPosition(OrderBinder &order_binder, unique_ptr<ParsedExpression> &expr) {
+	if (HasStar(*expr)) {
+		// expands to the columns of the result
+		return;
+	}
+	switch (expr->GetExpressionClass()) {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::POSITIONAL_REFERENCE:
+	case ExpressionClass::PARAMETER:
+		return;
+	case ExpressionClass::COLLATE: {
+		// the collation applies to the position of its child
+		auto &child = expr->Cast<CollateExpression>().ChildMutable();
+		ReplaceByPosition(order_binder, child);
+		if (child->GetExpressionClass() == ExpressionClass::POSITIONAL_REFERENCE) {
+			return;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	auto index = order_binder.TryGetProjection(*expr);
+	if (index.IsValid()) {
+		expr = make_uniq<PositionalReferenceExpression>(index.GetIndex() + 1);
+	}
+}
+
+// the ORDER BY and LIMIT clauses move to a SELECT * over the result, which resolves what the set operation cannot
+static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_binder, SetOperationNode &statement) {
+	auto outer = MoveSetOpModifiersToSelect(statement);
+	for (auto &modifier : outer->modifiers) {
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				ReplaceByPosition(order_binder, order.expression);
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				ReplaceByPosition(order_binder, target);
+			}
+		}
+	}
 	return outer;
 }
 
@@ -379,6 +458,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	}
 
 	SelectBindState bind_state;
+	unique_ptr<SelectNode> result_select;
 	if (!statement.modifiers.empty()) {
 		// handle the ORDER BY/DISTINCT clauses
 		vector<reference<Binder>> binders;
@@ -387,6 +467,9 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 
 		// now we perform the actual resolution of the ORDER BY/DISTINCT expressions
 		OrderBinder order_binder(binders, bind_state);
+		if (SetOpLimitByNeedsResult(order_binder, statement)) {
+			result_select = MoveSetOpModifiersToResult(order_binder, statement);
+		}
 		PrepareModifiers(order_binder, statement, result);
 	}
 
@@ -400,7 +483,21 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_statement.extra_info.setop_type = statement.setop_type;
 	result_statement.extra_info.bound_children = std::move(result.bound_children);
 	result_statement.extra_info.child_binders = std::move(result.child_binders);
-	return result_statement;
+	if (!result_select) {
+		return result_statement;
+	}
+	// bind SELECT * FROM (set operation) ORDER BY ... LIMIT ... BY ... over the set operation that is already bound
+	// the columns keep their names, a binding renames duplicates
+	auto names = result_statement.names;
+	auto result_binder = Binder::CreateBinder(context, this);
+	result_binder->bind_context.AddGenericBinding(
+	    result_statement.plan->GetRootIndex(), Identifier("unnamed_subquery"),
+	    BindContext::AliasColumnNames(Identifier("unnamed_subquery"), names, vector<Identifier>()),
+	    result_statement.types);
+	result_select->from_table = make_uniq<BoundRefWrapper>(std::move(result_statement), std::move(result_binder));
+	auto bound_select = BindNode(*result_select);
+	bound_select.names = std::move(names);
+	return bound_select;
 }
 
 } // namespace duckdb
