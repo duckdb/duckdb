@@ -1,0 +1,261 @@
+# name: test/sql/parser/test_stacked_result_modifiers.test
+# description: Result modifiers behind a parenthesized select that has modifiers of its own: ToString must parse back to the same statement
+# group: [parser]
+
+# A parenthesized select hands its own node up, and the modifiers behind the parentheses are appended to that
+# node's modifier list, which is applied in order. ToString has to print the inner levels in parentheses again:
+# printed flat, the text does not parse (ORDER BY ... LIMIT ... ORDER BY ...) or parses as another statement
+# ((... LIMIT 2) OFFSET 1 is not LIMIT 2 OFFSET 1).
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 'a'), (2, 'a'), (3, 'b'), (4, 'b'), (5, 'c')) v(x, g);
+
+# the statements answer in the order written: the modifiers inside the parentheses first
+query I
+(SELECT x FROM t ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+----
+4
+
+query I
+(SELECT x FROM t ORDER BY x LIMIT 3) ORDER BY x DESC;
+----
+3
+2
+1
+
+query I
+(SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1;
+----
+2
+
+query I
+(SELECT x FROM t ORDER BY x OFFSET 1) LIMIT 2;
+----
+2
+3
+
+query I
+((SELECT x FROM t ORDER BY x DESC LIMIT 4) ORDER BY x LIMIT 3) ORDER BY x DESC LIMIT 1;
+----
+4
+
+query I
+(SELECT x FROM t UNION ALL SELECT x + 10 FROM t ORDER BY 1 DESC LIMIT 3) ORDER BY 1 LIMIT 1;
+----
+13
+
+# the modifiers behind the parentheses belong to the same select: they see its FROM clause
+query I
+(SELECT x AS y FROM t ORDER BY y DESC LIMIT 2) ORDER BY x LIMIT 1;
+----
+4
+
+# a clause written twice
+statement ok
+CREATE VIEW v_twice AS (SELECT x FROM t ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_twice';
+----
+CREATE VIEW v_twice AS (SELECT x FROM t ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+
+# an ORDER BY behind a LIMIT
+statement ok
+CREATE VIEW v_order AS (SELECT x FROM t ORDER BY x LIMIT 3) ORDER BY x DESC;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_order';
+----
+CREATE VIEW v_order AS (SELECT x FROM t ORDER BY x LIMIT 3) ORDER BY x DESC;
+
+# an OFFSET behind a LIMIT: the flat text parses, as another statement (LIMIT 2 OFFSET 1 answers 2, 3)
+statement ok
+CREATE VIEW v_offset AS (SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_offset';
+----
+CREATE VIEW v_offset AS (SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1;
+
+# a LIMIT behind an OFFSET: two modifiers, two levels
+statement ok
+CREATE VIEW v_limit AS (SELECT x FROM t ORDER BY x OFFSET 1) LIMIT 2;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_limit';
+----
+CREATE VIEW v_limit AS (SELECT x FROM t ORDER BY x OFFSET 1) LIMIT 2;
+
+# three levels, a percentage, DISTINCT ON, ORDER BY ALL
+statement ok
+CREATE VIEW v_three AS ((SELECT DISTINCT ON (g) x, g FROM t ORDER BY g, x DESC LIMIT 80%) ORDER BY ALL DESC LIMIT 2) ORDER BY x OFFSET 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_three';
+----
+CREATE VIEW v_three AS ((SELECT DISTINCT ON (g) x, g FROM t ORDER BY g, x DESC LIMIT (80) %) ORDER BY COLUMNS(*) DESC LIMIT 2) ORDER BY x OFFSET 1;
+
+# a set operation, and a WITH clause inside the parentheses
+statement ok
+CREATE VIEW v_setop AS (SELECT x FROM t UNION ALL SELECT x + 10 FROM t ORDER BY 1 DESC LIMIT 3) ORDER BY 1 LIMIT 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_setop';
+----
+CREATE VIEW v_setop AS ((SELECT x FROM t) UNION ALL (SELECT (x + 10) FROM t) ORDER BY 1 DESC LIMIT 3) ORDER BY 1 LIMIT 1;
+
+statement ok
+CREATE VIEW v_with AS (WITH c AS (SELECT x FROM t) SELECT x FROM c ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_with';
+----
+CREATE VIEW v_with AS (WITH c AS (SELECT x FROM t) SELECT x FROM c ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+
+# inside a subquery, an IN list position and a CTE
+statement ok
+CREATE VIEW v_inner AS WITH c AS ((SELECT x FROM t ORDER BY x LIMIT 4) OFFSET 1) SELECT (SELECT max(x) FROM ((SELECT x FROM c ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1)) AS m FROM t WHERE x IN ((SELECT x FROM c ORDER BY x LIMIT 2) OFFSET 1);
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_inner';
+----
+CREATE VIEW v_inner AS WITH c AS ((SELECT x FROM t ORDER BY x LIMIT 4) OFFSET 1) SELECT (SELECT max(x) FROM ((SELECT x FROM c ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1)) AS m FROM t WHERE (x = ANY((SELECT x FROM c ORDER BY x LIMIT 2) OFFSET 1));
+
+# one level prints as before: no parentheses
+statement ok
+CREATE VIEW v_one AS (SELECT x FROM t ORDER BY x DESC) LIMIT 2 OFFSET 1;
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_one';
+----
+CREATE VIEW v_one AS SELECT x FROM t ORDER BY x DESC LIMIT 2 OFFSET 1;
+
+# both macro kinds
+statement ok
+CREATE MACRO tm_twice() AS TABLE (SELECT x FROM t ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1;
+
+statement ok
+CREATE MACRO tm_offset() AS TABLE (SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1;
+
+statement ok
+CREATE MACRO sm_order() AS ((SELECT x FROM t ORDER BY x LIMIT 3) ORDER BY x DESC LIMIT 1);
+
+query TT
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE function_name IN ('tm_twice', 'tm_offset', 'sm_order') ORDER BY function_name;
+----
+sm_order	((SELECT x FROM t ORDER BY x LIMIT 3) ORDER BY x DESC LIMIT 1)
+tm_offset	(SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1
+tm_twice	(SELECT x FROM t ORDER BY x DESC LIMIT 2) ORDER BY x LIMIT 1
+
+# what the views and macros answer
+query IIIIII
+SELECT (SELECT x FROM v_twice), (SELECT list(x ORDER BY x DESC) FROM v_order), (SELECT list(x ORDER BY x) FROM v_offset), (SELECT list(x ORDER BY x) FROM v_limit), (SELECT x FROM v_setop), (SELECT x FROM v_with);
+----
+4	[3, 2, 1]	[2]	[2, 3]	13	4
+
+query II
+SELECT * FROM v_three;
+----
+4	b
+
+query I
+SELECT DISTINCT m FROM v_inner;
+----
+3
+
+query III
+SELECT (SELECT x FROM tm_twice()), (SELECT list(x ORDER BY x) FROM tm_offset()), sm_order();
+----
+4	[2]	3
+
+# the printed texts are statements with the same answers
+query I
+(SELECT x FROM t ORDER BY x LIMIT 2) OFFSET 1;
+----
+2
+
+query II
+((SELECT DISTINCT ON (g) x, g FROM t ORDER BY g, x DESC LIMIT (80) %) ORDER BY COLUMNS(*) DESC LIMIT 2) ORDER BY x OFFSET 1;
+----
+4	b
+
+query I
+((SELECT x FROM t) UNION ALL (SELECT (x + 10) FROM t) ORDER BY 1 DESC LIMIT 3) ORDER BY 1 LIMIT 1;
+----
+13
+
+# EXPORT writes the printed texts and IMPORT reads them back: the same views and macros
+statement ok
+EXPORT DATABASE '{TEST_DIR}/stacked_result_modifiers' (FORMAT CSV);
+
+statement ok
+DROP VIEW v_twice;
+
+statement ok
+DROP VIEW v_order;
+
+statement ok
+DROP VIEW v_offset;
+
+statement ok
+DROP VIEW v_limit;
+
+statement ok
+DROP VIEW v_three;
+
+statement ok
+DROP VIEW v_setop;
+
+statement ok
+DROP VIEW v_with;
+
+statement ok
+DROP VIEW v_inner;
+
+statement ok
+DROP VIEW v_one;
+
+statement ok
+DROP MACRO TABLE tm_twice;
+
+statement ok
+DROP MACRO TABLE tm_offset;
+
+statement ok
+DROP MACRO sm_order;
+
+statement ok
+DROP TABLE t;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/stacked_result_modifiers';
+
+query IIIIII
+SELECT (SELECT x FROM v_twice), (SELECT list(x ORDER BY x DESC) FROM v_order), (SELECT list(x ORDER BY x) FROM v_offset), (SELECT list(x ORDER BY x) FROM v_limit), (SELECT x FROM v_setop), (SELECT x FROM v_with);
+----
+4	[3, 2, 1]	[2]	[2, 3]	13	4
+
+query II
+SELECT * FROM v_three;
+----
+4	b
+
+query I
+SELECT DISTINCT m FROM v_inner;
+----
+3
+
+query I
+SELECT list(x ORDER BY x DESC) FROM v_one;
+----
+[4, 3]
+
+query III
+SELECT (SELECT x FROM tm_twice()), (SELECT list(x ORDER BY x) FROM tm_offset()), sm_order();
+----
+4	[2]	3
+
+query T
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_three';
+----
+CREATE VIEW v_three AS ((SELECT DISTINCT ON (g) x, g FROM t ORDER BY g, x DESC LIMIT (80) %) ORDER BY COLUMNS(*) DESC LIMIT 2) ORDER BY x OFFSET 1;

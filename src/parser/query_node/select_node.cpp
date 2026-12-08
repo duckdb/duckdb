@@ -110,7 +110,7 @@ string SelectNode::ToString() const {
 		result += ")";
 	}
 
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SelectNode::Equals(const QueryNode *other_p) const {
