@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Formats the V2 YAML specs, regenerates the C API headers and bridge stubs,
+# Checks the V2 YAML specs, regenerates the C API headers and bridge stubs,
 # then formats the outputs. Invoked manually after editing YAML and
 # automatically by the matching pre-commit hook.
 set -euo pipefail
@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 find api_spec/v2 -type f \( -name '*.yaml' -o -name '*.yml' \) -print |
-	uv run --project api_spec --group dev python scripts/format.py --files-from - --fix --noconfirm --silent --skip-typos
+	uv run --project api_spec --group dev python scripts/format.py --files-from - --check --silent
 
 uv run --project api_spec --group generate capigen c \
     --spec-dir api_spec/v2 \
