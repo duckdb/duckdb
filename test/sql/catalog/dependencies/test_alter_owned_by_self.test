@@ -1,0 +1,59 @@
+# name: test/sql/catalog/dependencies/test_alter_owned_by_self.test
+# description: A sequence cannot become its own owner
+# group: [dependencies]
+
+# ownership is not persisted
+require skip_reload
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement error
+ALTER SEQUENCE seq OWNED BY seq;
+----
+<REGEX>:.*Dependency Error.*can not become its own owner.*
+
+query I
+SELECT count(*) FROM duckdb_dependencies();
+----
+0
+
+# the sequence can still be owned by another entry and be dropped
+
+statement ok
+CREATE SEQUENCE other_seq;
+
+statement ok
+ALTER SEQUENCE seq OWNED BY other_seq;
+
+statement error
+ALTER SEQUENCE other_seq OWNED BY seq;
+----
+<REGEX>:.*Dependency Error.*can not become the owner, it is already owned by.*
+
+statement ok
+DROP SEQUENCE other_seq CASCADE;
+
+statement error
+SELECT nextval('seq');
+----
+<REGEX>:.*Catalog Error.*Sequence with name seq does not exist.*
+
+# a table named like the sequence is found first and becomes the owner
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE s (i INTEGER);
+
+statement ok
+ALTER SEQUENCE s OWNED BY s;
+
+statement ok
+DROP TABLE s;
+
+statement error
+SELECT nextval('s');
+----
+<REGEX>:.*Catalog Error.*Sequence with name s does not exist.*

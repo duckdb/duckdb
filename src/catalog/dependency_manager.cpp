@@ -873,6 +873,11 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 		return;
 	}
 
+	// An entry cannot own itself
+	if (&owner == &entry) {
+		throw DependencyException("%s can not become its own owner. Cannot have circular dependencies", entry.name);
+	}
+
 	// If the owner is already owned by something else, throw an error
 	const auto owner_info = GetLookupProperties(owner);
 	ScanDependents(transaction, owner_info, [&](DependencyEntry &dep) {
