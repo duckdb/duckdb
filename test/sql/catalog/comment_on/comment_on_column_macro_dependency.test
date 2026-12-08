@@ -2,6 +2,10 @@
 # description: COMMENT ON COLUMN must keep the table's macro dependency so checkpointing orders the macro first (issue #28983)
 # group: [comment_on]
 
+# the test scripts its own restarts and relies on the ALTERs staying in the WAL until then;
+# a forced restart after every statement checkpoints them (and drops the shutdown pragma)
+require skip_reload
+
 load {TEST_DIR}/comment_on_column_macro_check.db
 
 # session 1: a table with a CHECK on a macro, referenced by another table's FOREIGN KEY
