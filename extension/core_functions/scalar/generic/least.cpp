@@ -181,6 +181,11 @@ unique_ptr<BaseStatistics> PropagateLeastGreatestStats(ClientContext &context, F
 	    return_type.InternalType() == PhysicalType::BOOL) {
 		return nullptr;
 	}
+	if (return_type.id() == LogicalTypeId::TIME_TZ) {
+		// the min/max of TIMETZ statistics follow the stored bits (time first, then offset), while least/greatest
+		// pick by the instant: the bounds of the arguments do not bound the value that is picked
+		return nullptr;
+	}
 	constexpr bool IS_LEAST = std::is_same_v<LEAST_GREATER_OP, LeastOp>;
 
 	auto merge = [](Value &bound, const Value &candidate, bool keep_smaller) {
@@ -309,11 +314,20 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(LeastGreatestFunction<string_t, OP, StandardLeastGreatest<true>>);
 		break;
 #endif
+	case PhysicalType::INTERVAL:
+		// sort keys do not normalize intervals, so compare them as interval_t
+		bound_function.SetFunctionCallback(LeastGreatestFunction<interval_t, OP>);
+		break;
 	default:
 		// fallback with sort keys
 		bound_function.SetFunctionCallback(LeastGreatestFunction<string_t, OP, SortKeyLeastGreatest>);
 		bound_function.SetInitStateCallback(LeastGreatestSortKeyInit<LEAST_GREATER_OP>);
 		break;
+	}
+	if (child_type.id() == LogicalTypeId::TIME_TZ) {
+		// TIMETZ is stored as an INT64 but is ordered by its instant (dtime_tz_t::sort_key), not by the stored bits
+		bound_function.SetFunctionCallback(LeastGreatestFunction<dtime_tz_t, OP>);
+		bound_function.SetInitStateCallback(nullptr);
 	}
 	for (auto &arg : bound_function.GetArguments()) {
 		arg = child_type;
