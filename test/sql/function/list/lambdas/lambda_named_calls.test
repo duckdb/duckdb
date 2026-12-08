@@ -1,0 +1,81 @@
+# name: test/sql/function/list/lambdas/lambda_named_calls.test
+# description: Resolve lambda arguments in calls with named parameters
+# group: [lambdas]
+
+query I
+SELECT list_transform("lambda" := lambda x: x + 1, list := [4])[1];
+----
+5
+
+query I
+SELECT invoke(arg1 := 4, "lambda" := lambda x: x + 1);
+----
+5
+
+query I
+SELECT invoke(lambda x, y, z: 100 * x + 10 * y + z, 1, 2, 3);
+----
+123
+
+query I
+SELECT list_reduce(initial_value := 0::INTEGER, "lambda" := lambda a, b: a + b, list := [3000000000::BIGINT, 2]);
+----
+3000000002
+
+statement error
+SELECT list_transform(no_such_parameter := [4], "lambda" := lambda x: x + 1);
+----
+<REGEX>:Binder Error:.*no_such_parameter.*
+
+statement error
+SELECT list_transform(list := [4], list := [5], "lambda" := lambda x: x + 1);
+----
+Duplicate named argument "list"
+
+statement error
+SELECT list_transform([4], list := [5], "lambda" := lambda x: x + 1);
+----
+Parameter "list" has already been provided as a positional argument
+
+statement error
+SELECT list_transform("lambda" := lambda x: x + 1);
+----
+Required parameter "list" is missing
+
+statement error
+SELECT list_transform("lambda" := lambda x: x + 1, list := 4);
+----
+Invalid LIST argument during lambda function binding!
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_calls_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE VIEW v15.v AS
+    SELECT list_reduce(initial_value := 0, "lambda" := lambda a, b: a + b, list := [4]);
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_calls_v15.db' AS v15;
+
+query I
+SELECT * FROM v15.v;
+----
+4
+
+statement ok
+DETACH v15;
+
+require json
+
+query I
+SELECT invoke(arg1 := ('{"a":4}'::JSON -> 'a'), "lambda" := lambda x: x::INTEGER + 1);
+----
+5
+
+statement error
+SELECT invoke(lambda x, y: x, ('{"a":4}'::JSON -> 'a'), lambda p: p);
+----
+No function matches the given name and argument types

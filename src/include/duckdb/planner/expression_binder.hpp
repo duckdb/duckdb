@@ -34,6 +34,7 @@ class ColumnQualifier;
 class QueryNode;
 
 class ScalarFunctionCatalogEntry;
+class ScalarFunctionSet;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
@@ -264,6 +265,9 @@ public:
 	static bool IsUnnestFunction(const Identifier &function_name);
 
 	static idx_t GetLambdaArgumentIndex(const Identifier &function_name);
+
+	//! The argument supplying the signature's lambda parameter, in call order.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);

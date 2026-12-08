@@ -257,7 +257,7 @@ LogicalType LambdaFunctions::DetermineListChildType(const LogicalType &child_typ
 		} else if (child_type.id() == LogicalTypeId::LIST) {
 			return ListType::GetChildType(child_type);
 		}
-		throw InternalException("The first argument must be a list or array type");
+		throw BinderException("Invalid LIST argument during lambda function binding!");
 	}
 
 	return child_type;
