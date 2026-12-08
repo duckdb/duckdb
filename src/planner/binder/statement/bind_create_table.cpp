@@ -771,9 +771,15 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		// Bind the constraints by first looking into the same catalog/schema as the table.
 		// If this binder does not search the temporary catalog (the stored expressions of an altered table are bound
 		// again), the constraints are not looked up there either.
-		auto constraint_binder = CreateBinderWithSearchPath(catalog.GetName(), schema.GetSchemaPath(),
-		                                                    entry_retriever.GetSearchPath().IncludesTemp());
-		bound_constraints = constraint_binder->BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
+		// A catalog that binds its tables before it is registered (while it is being attached) cannot be looked up
+		// by name yet: its constraints are bound with the search path of this binder.
+		shared_ptr<Binder> constraint_binder;
+		if (Catalog::GetCatalogEntry(entry_retriever, catalog.GetName())) {
+			constraint_binder = CreateBinderWithSearchPath(catalog.GetName(), schema.GetSchemaPath(),
+			                                               entry_retriever.GetSearchPath().IncludesTemp());
+		}
+		auto &binder = constraint_binder ? *constraint_binder : *this;
+		bound_constraints = binder.BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}
