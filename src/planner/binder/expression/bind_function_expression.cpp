@@ -103,8 +103,6 @@ struct ListReduceRebindResult {
 	vector<LogicalType> capture_child_types;
 	bind_lambda_function_t override_bind_lambda = nullptr;
 	unique_ptr<BindLambdaContext> override_bind_lambda_context;
-	LogicalType override_accumulator_type_storage;
-	bool override_has_accumulator_type = false;
 };
 
 //! Avoid repeated rebinds for DECIMAL type widening by forcing the lambda return type to the chosen accumulator type
@@ -197,8 +195,6 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, const
 		}
 		CastDecimalLambdaToAccumulatorType(context, bind_lambda_result, accumulator_type);
 		result.did_rebind = true;
-		result.override_accumulator_type_storage = accumulator_type;
-		result.override_has_accumulator_type = true;
 	}
 
 	return result;
