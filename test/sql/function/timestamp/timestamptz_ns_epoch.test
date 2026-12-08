@@ -1,5 +1,5 @@
 # name: test/sql/function/timestamp/timestamptz_ns_epoch.test
-# description: Extract milliseconds and microseconds from TIMESTAMPTZ_NS
+# description: Extract epoch values from nanosecond timestamps
 # group: [timestamp]
 
 query II
@@ -22,3 +22,31 @@ ORDER BY id;
 NULL	NULL
 NULL	NULL
 NULL	NULL
+
+query III
+SELECT epoch_ms('1970-01-01 00:00:00.000500000'::TIMESTAMP_NS),
+       epoch_ms('1970-01-01 00:00:00.001'::TIMESTAMP_MS),
+       epoch_ms('1969-12-31 23:59:59'::TIMESTAMP_S);
+----
+1	1	-1000
+
+statement ok
+CREATE TABLE epoch_bounds AS
+SELECT ts, ts::TIMESTAMP_NS AS ts_ns
+FROM (VALUES ('1970-01-01 00:00:00.000499999+00'::TIMESTAMPTZ_NS),
+             ('1970-01-01 00:00:00.000500000+00'::TIMESTAMPTZ_NS)) AS v(ts);
+
+query I
+SELECT count(*) FROM epoch_bounds WHERE epoch_ms(ts) = 1 AND epoch_ms(ts_ns) = 1;
+----
+1
+
+query I
+SELECT count(*) FROM epoch_bounds WHERE epoch_ms(ts) > 1;
+----
+0
+
+query I
+SELECT count(*) FROM epoch_bounds WHERE epoch_us(ts) > 500;
+----
+0
