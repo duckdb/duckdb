@@ -235,7 +235,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			auto name = CreateFileName(id_suffix, table, copy_function.function.extension);
 			auto directory = stmt.info->file_path;
 			auto full_path = fs.JoinPath(directory, name);
-			info->file_path = full_path;
+			info->file_path = std::move(full_path);
 			auto insert_result = table_name_index.insert(info->file_path);
 			if (insert_result.second) {
 				// this name was not yet taken: take it
