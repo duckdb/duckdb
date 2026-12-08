@@ -767,6 +767,10 @@ inline auto Convert(CV2File *handle) -> duckdb_v2_file_handle {
 	return reinterpret_cast<duckdb_v2_file_handle>(handle);
 }
 
+//! Reads from a file of a registered virtual file system until the buffer is full or the file ends, without asking
+//! for its size; nothing for any other file.
+optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t count, idx_t location);
+
 // What is known about one file or directory: the engine's own metadata, whose extended info holds the named values.
 // Behind both an owned file_metadata handle and a read-only file_metadata_view.
 class CV2FileMetadata {

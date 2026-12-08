@@ -343,6 +343,11 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 	*bytes_read = 0;
 	return WithErrorHandler(err, [&]() {
 		auto &f = *Convert(file);
+		// A registered file system reads like pread, and says where the file ends without being asked its size.
+		if (auto read = TryReadVirtualFileAt(f.Handle(), buffer, buffer_size, location)) {
+			*bytes_read = *read;
+			return;
+		}
 		// The engine's positional read is all or nothing, so a read crossing the end of the file is clamped to it.
 		auto count = buffer_size;
 		if (count > duckdb::NumericLimits<idx_t>::Maximum() - location || location + count > f.known_size) {
@@ -415,7 +420,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_sync(duckdb_v2_file_handle file, duckdb_v2_error_
 
 DUCKDB_V2_ERROR duckdb_v2_file_truncate(duckdb_v2_file_handle file, idx_t size, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(file);
-	return WithErrorHandler(err, [&]() { Convert(file)->Handle().Truncate(duckdb::NumericCast<int64_t>(size)); });
+	return WithErrorHandler(err, [&]() {
+		auto &f = *Convert(file);
+		f.Handle().Truncate(duckdb::NumericCast<int64_t>(size));
+		// What a read knew about the end of the file is gone.
+		f.known_size = 0;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_abort(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err) {

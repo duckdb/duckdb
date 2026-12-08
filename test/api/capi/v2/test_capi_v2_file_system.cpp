@@ -350,6 +350,22 @@ TEST_CASE("V2 file system: truncate and abort", "[capi_v2][file_system]") {
 	REQUIRE(duckdb_v2_file_truncate(nullptr, 4, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_file_destroy(&handle);
 
+	// A positional read after a truncate through the same file comes up short at the new end.
+	auto reread_path = duckdb::TestCreatePath("v2_fs_truncate_read.bin");
+	auto reread =
+	    FsOpen(fs, reread_path, {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write_at(reread, "abcdef", 6, 0, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	char buffer[6];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(reread, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 6);
+	REQUIRE(duckdb_v2_file_truncate(reread, 2, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(reread, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "ab");
+	duckdb_v2_file_destroy(&reread);
+
 	// Aborting a file created exclusively removes it, and leaves the handle to be destroyed.
 	auto aborted_path = duckdb::TestCreatePath("v2_fs_abort.bin");
 	std::remove(aborted_path.c_str());

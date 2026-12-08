@@ -1287,6 +1287,33 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 	REQUIRE(mem.opens == mem.closes);
 }
 
+TEST_CASE("V2 virtual file system: a positional read needs no size and comes up short at the end", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://r.bin"] = "abcdef";
+	// Neither a file stat nor a size reported by the open: the size of the file is not known.
+	mem.open_reports_metadata = false;
+	MemFsOptions options;
+	options.file_stat = false;
+	RegisterMemFs(fx.conn, mem, options);
+	auto fs = VfsEngineFs(fx.conn);
+
+	auto handle = VfsOpen(fs, "mem://r.bin",
+	                      {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
+	char buffer[8];
+	idx_t read = 0;
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 8, 2, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string(buffer, read) == "cdef");
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 8, 6, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(read == 0);
+
+	// After a truncate through the same file, a read comes up short at the new end.
+	REQUIRE(duckdb_v2_file_truncate(handle, 2, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 8, 0, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string(buffer, read) == "ab");
+	duckdb_v2_file_destroy(&handle);
+}
+
 TEST_CASE("V2 virtual file system: the engine keeps the position of sequential reads and writes", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;

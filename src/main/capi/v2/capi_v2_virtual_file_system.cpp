@@ -9,6 +9,8 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
 
+#include <typeinfo>
+
 namespace duckdb::capiv2 {
 
 struct CV2VirtualFileSystemCallbacks {
@@ -312,18 +314,28 @@ public:
 	void Read(FileHandle &handle_p, void *buffer, int64_t nr_bytes, idx_t location) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
 		auto total = NumericCast<idx_t>(nr_bytes);
+		// The engine's contract here is all or nothing.
+		auto done = ReadUpTo(handle, buffer, total, location);
+		if (done < total) {
+			throw IOException("Could not read all bytes from file \"%s\": wanted %llu bytes at offset %llu, but "
+			                  "the file ended after %llu",
+			                  handle.path, total, location, done);
+		}
+	}
+
+	//! Reads at an offset until the buffer is full or the file ends, which is what `file_read_at` promises.
+	idx_t ReadUpTo(CV2VirtualFile &handle, void *buffer, idx_t total, idx_t location) {
 		auto *out = static_cast<data_ptr_t>(buffer);
-		// The callback may come up short; the engine's contract here is all or nothing.
+		// The callback may come up short anywhere, and only a zero says that the file ended.
 		idx_t done = 0;
 		while (done < total) {
 			auto read = ReadAt(handle, out + done, total - done, location + done);
 			if (read == 0) {
-				throw IOException("Could not read all bytes from file \"%s\": wanted %llu bytes at offset %llu, but "
-				                  "the file ended after %llu",
-				                  handle.path, total, location, done);
+				break;
 			}
 			done += read;
 		}
+		return done;
 	}
 
 	void Write(FileHandle &handle_p, void *buffer, int64_t nr_bytes, idx_t location) override {
@@ -899,6 +911,14 @@ static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags) {
 		}
 	}
 	return result;
+}
+
+optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t count, idx_t location) {
+	if (typeid(handle) != typeid(CV2VirtualFile)) {
+		return nullopt;
+	}
+	auto &file = handle.Cast<CV2VirtualFile>();
+	return file.file_system.Cast<CV2VirtualFileSystem>().ReadUpTo(file, buffer, count, location);
 }
 
 } // namespace duckdb::capiv2
