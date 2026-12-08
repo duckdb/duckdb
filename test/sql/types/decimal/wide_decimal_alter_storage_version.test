@@ -1,0 +1,63 @@
+# name: test/sql/types/decimal/wide_decimal_alter_storage_version.test
+# description: ALTER TABLE refuses an expression with a wide DECIMAL on a storage version that cannot store it, as CREATE TABLE does
+# group: [decimal]
+
+statement ok
+ATTACH '{TEST_DIR}/wide_decimal_alter_storage_version.db' AS old_db (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+CREATE TABLE old_db.tbl (i INTEGER);
+
+statement ok
+INSERT INTO old_db.tbl VALUES (1);
+
+statement error
+CREATE TABLE old_db.tbl2 (i INTEGER DEFAULT (1::DECIMAL(39,0))::INTEGER);
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+
+statement error
+ALTER TABLE old_db.tbl ALTER i SET DEFAULT (1::DECIMAL(39,0))::INTEGER;
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+
+statement error
+ALTER TABLE old_db.tbl ADD COLUMN j INTEGER DEFAULT 1::DECIMAL(39,0);
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+
+statement error
+ALTER TABLE old_db.tbl ADD COLUMN IF NOT EXISTS j INTEGER DEFAULT 1::DECIMAL(39,0);
+----
+DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+
+# expressions without a wide decimal are accepted
+
+statement ok
+ALTER TABLE old_db.tbl ALTER i SET DEFAULT (1::DECIMAL(38,0))::INTEGER;
+
+statement ok
+ALTER TABLE old_db.tbl ADD COLUMN j INTEGER DEFAULT 1::DECIMAL(38,0);
+
+statement ok
+INSERT INTO old_db.tbl (i) VALUES (DEFAULT);
+
+statement ok
+CHECKPOINT old_db;
+
+statement ok
+DETACH old_db;
+
+# the file opens again
+
+statement ok
+ATTACH '{TEST_DIR}/wide_decimal_alter_storage_version.db' AS old_db;
+
+query II
+SELECT * FROM old_db.tbl ORDER BY ALL;
+----
+1	1
+1	1
+
+statement ok
+DETACH old_db;
