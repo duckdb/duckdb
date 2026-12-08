@@ -895,6 +895,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.types = result.types;
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
+	for (idx_t i = 0; i < result.bind_state.original_expressions.size(); i++) {
+		result_statement.extra_info.original_expression_columns.push_back(
+		    result.bind_state.GetFinalIndex(i).GetIndex());
+	}
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
 	return result_statement;
 }

@@ -27,6 +27,9 @@ struct ExtraBoundInfo {
 	vector<shared_ptr<Binder>> child_binders;
 	vector<BoundStatement> bound_children;
 	vector<unique_ptr<ParsedExpression>> original_expressions;
+	//! The (first) result column of each original expression - these differ from the position in
+	//! original_expressions if a preceding expression is expanded into multiple columns (e.g. UNNEST of a struct)
+	vector<idx_t> original_expression_columns;
 };
 
 struct BoundStatement {
