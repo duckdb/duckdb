@@ -79,6 +79,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
+		select_list.reserve(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
 		}

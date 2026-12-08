@@ -100,7 +100,7 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEn
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
                                                             const Identifier &table_name, const ColumnList &columns) {
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	auto bound_constraints = vector<unique_ptr<BoundConstraint>>::WithCapacity(constraints.size());
 	for (const auto &constr : constraints) {
 		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
 	}
@@ -206,6 +206,7 @@ unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &const
 	}
 
 	// The UNIQUE constraint is defined on a list of columns.
+	indexes.reserve(unique.GetColumnNames().size());
 	for (auto &col_name : unique.GetColumnNames()) {
 		if (!columns.ColumnExists(col_name)) {
 			throw CatalogException("table %s does not have a column named %s", table, col_name);
@@ -282,8 +283,8 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		return;
 	}
 
-	vector<Identifier> names;
-	vector<LogicalType> types;
+	auto names = vector<Identifier>::WithCapacity(base.columns.LogicalColumnCount());
+	auto types = vector<LogicalType>::WithCapacity(base.columns.LogicalColumnCount());
 
 	D_ASSERT(base.type == CatalogType::TABLE_ENTRY);
 	for (auto &col : base.columns.Logical()) {

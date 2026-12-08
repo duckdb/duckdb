@@ -273,10 +273,10 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		if (pattern.GetLiteral().kind == LiteralKind::STRING) {
 			child_expr = ConstantExpression::String("^(?:" + pattern.GetLiteral().text + ")$");
 		} else {
-			vector<unique_ptr<ParsedExpression>> prefix_children;
+			auto prefix_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			prefix_children.push_back(ConstantExpression::String("^(?:"));
 			prefix_children.push_back(std::move(right.GetExpressionMutable()));
-			vector<unique_ptr<ParsedExpression>> anchored_children;
+			auto anchored_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			anchored_children.push_back(make_uniq<FunctionExpression>("||", std::move(prefix_children)));
 			anchored_children.push_back(ConstantExpression::String(")$"));
 			child_expr = make_uniq<FunctionExpression>("||", std::move(anchored_children));
@@ -298,7 +298,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		}
 		auto lambda = make_uniq<LambdaExpression>(std::move(named_parameters), std::move(lambda_body));
 
-		vector<unique_ptr<ParsedExpression>> filter_children;
+		auto filter_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 		filter_children.push_back(std::move(star_expr.GetExpressionMutable()));
 		filter_children.push_back(std::move(lambda));
 		child_expr = make_uniq<FunctionExpression>("list_filter", std::move(filter_children));
