@@ -199,7 +199,7 @@ void DestroyTransactionState(void *ptr) {
 	delete state;
 }
 
-void Fail(duckdb_v2_error_info_handle *err, std::string_view text) {
+void VCatalogFail(duckdb_v2_error_info_handle *err, std::string_view text) {
 	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_error_info_set_text(*err, text.data(), text.size());
 }
@@ -284,7 +284,7 @@ void Attach(duckdb_v2_vcatalog_attach_info_handle info, duckdb_v2_vcatalog_datab
 		recorder.states_seen = false;
 	}
 	if (recorder.fail_attach) {
-		Fail(err, "attach refused");
+		VCatalogFail(err, "attach refused");
 	}
 }
 
@@ -315,7 +315,7 @@ void Begin(duckdb_v2_vcatalog_transaction_begin_info_handle info, duckdb_v2_vcat
 		return;
 	}
 	if (recorder.fail_begin) {
-		Fail(err, "begin refused");
+		VCatalogFail(err, "begin refused");
 	}
 }
 
@@ -341,7 +341,7 @@ void Commit(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalo
 	recorder.commits++;
 	CheckStates(recorder, catalog_state, transaction_state);
 	if (recorder.fail_commit) {
-		Fail(err, "commit refused");
+		VCatalogFail(err, "commit refused");
 	}
 }
 
@@ -359,7 +359,7 @@ void Rollback(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcata
 	recorder.rollbacks++;
 	CheckStates(recorder, catalog_state, transaction_state);
 	if (recorder.fail_rollback) {
-		Fail(err, "rollback refused");
+		VCatalogFail(err, "rollback refused");
 	}
 }
 
@@ -492,7 +492,7 @@ void SchemaFind(duckdb_v2_vcatalog_schema_find_info_handle info, duckdb_v2_vcata
 		recorder->states_seen = false;
 	}
 	if (recorder->fail_schema_find) {
-		Fail(err, "schema find refused");
+		VCatalogFail(err, "schema find refused");
 		return;
 	}
 	if (recorder->resolve_to_first_schema && recorder->first_schema) {
@@ -628,7 +628,7 @@ void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vca
 		return;
 	}
 	if (recorder->fail_scan_bind) {
-		Fail(err, "scan bind refused");
+		VCatalogFail(err, "scan bind refused");
 	}
 }
 
@@ -1150,7 +1150,7 @@ bool BeginCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vca
 		recorder->states_seen = false;
 	}
 	if (recorder->fail_ddl) {
-		Fail(err, "create refused");
+		VCatalogFail(err, "create refused");
 		return false;
 	}
 	return !recorder->skip_create_report;
@@ -1173,7 +1173,7 @@ bool BeginDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalo
 		recorder->states_seen = false;
 	}
 	if (recorder->fail_ddl) {
-		Fail(err, "drop refused");
+		VCatalogFail(err, "drop refused");
 		return false;
 	}
 	return true;
@@ -1214,7 +1214,7 @@ void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatal
 			return;
 		}
 	}
-	Fail(err, "the schema is built in");
+	VCatalogFail(err, "the schema is built in");
 }
 
 // The text of a type, without the assertions of Render(): this runs inside callbacks.
@@ -1379,7 +1379,7 @@ void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalo
 			return;
 		}
 	}
-	Fail(err, "the table is built in");
+	VCatalogFail(err, "the table is built in");
 }
 
 void ViewCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vcatalog_view_create_info_handle view_info,
@@ -1441,7 +1441,7 @@ void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog
 			return;
 		}
 	}
-	Fail(err, "the view is built in");
+	VCatalogFail(err, "the view is built in");
 }
 
 // A vcatalog with every callback set, recording into `recorder`.
