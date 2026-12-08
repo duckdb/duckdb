@@ -802,11 +802,14 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
                       const bool combine, optional_ptr<Pipeline> pipeline = nullptr) {
 	auto &config = gstate.config;
 	auto &ht = *lstate.ht;
-	const auto total_size = ht.GetSizeInBytes();
+	// The next chunk may double the pointer table, the old one stays allocated during the resize
+	const auto resize_size =
+	    !combine && ht.ResizeRequired(STANDARD_VECTOR_SIZE) ? ht.GetResizeCapacity() * sizeof(ht_entry_t) : 0;
+	const auto total_size = ht.GetSizeInBytes() + resize_size;
 	UpdateSinkReservation(context, gstate, lstate, total_size);
 	config.ObserveMaterializedRows(lstate.partitioning, ht);
 
-	if (gstate.SpillableSize(ht) > SpillableLimit(gstate, ht)) {
+	if (gstate.SpillableSize(ht) + resize_size > SpillableLimit(gstate, ht)) {
 		if (gstate.config.SetRadixBitsToExternal()) {
 			lstate.PrepareForSpill(gstate);
 			// We're approaching the memory limit, unpin the data
@@ -820,6 +823,11 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 			}
 			ht.SetRadixBits(external_radix_bits);
 			ht.AcquirePartitionedData()->Repartition(context, *lstate.abandoned_data);
+		} else if (resize_size != 0) {
+			// Another thread already combined, so the sink cannot go external anymore;
+			// clear the pointer table instead of doubling it
+			gstate.any_abandoned = true;
+			ht.Abandon();
 		}
 	}
 
