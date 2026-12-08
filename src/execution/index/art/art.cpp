@@ -71,6 +71,14 @@ struct ARTIndexScanState : public IndexScanState {
 // ART
 //===--------------------------------------------------------------------===//
 
+//! The physical type the keys of a column are generated from: VARIANT keys are variant_comparator BLOBs.
+static PhysicalType GetKeyPhysicalType(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARIANT) {
+		return PhysicalType::VARCHAR;
+	}
+	return type.InternalType();
+}
+
 static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVersion storage_version) {
 	// Preserve the oversized mask and padding of the persisted legacy layout.
 	struct LegacyNode256Leaf {
@@ -100,11 +108,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
       allocators(allocators_ptr), owns_data(false) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
-		if (logical_types[i].id() == LogicalTypeId::VARIANT) {
-			// VARIANT keys are the byte-comparable variant_comparator encoding.
-			continue;
-		}
-		switch (types[i]) {
+		switch (GetKeyPhysicalType(logical_types[i])) {
 		case PhysicalType::BOOL:
 		case PhysicalType::INT8:
 		case PhysicalType::INT16:
@@ -1308,8 +1312,8 @@ void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	}
 
 	idx_t compound_size = 0;
-	for (const auto &type : types) {
-		compound_size += GetTypeIdSize(type);
+	for (const auto &type : logical_types) {
+		compound_size += GetTypeIdSize(GetKeyPhysicalType(type));
 	}
 
 	// Get the maximum possible prefix size.
