@@ -24,12 +24,6 @@
       ]
     },
     {
-      "reason": "The deserialized CREATE INDEX plan binds the index keys again by the settings of the session, the test checks that they are bound by the defaults.",
-      "paths": [
-        "test/sql/index/art/create_index_setting_dependent_function.test"
-      ]
-    },
-    {
       "reason": "Plan serialization discards cardinality estimates, so the probe consumer is kept materialized by cost and no cycle demotion occurs.",
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
