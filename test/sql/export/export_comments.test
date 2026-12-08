@@ -59,6 +59,23 @@ CREATE INDEX idx ON s1.tbl (i);
 statement ok
 COMMENT ON INDEX s1.idx IS 'index comment';
 
+# a view with a column alias list: the comment is exported under the name of the view column
+statement ok
+CREATE VIEW v2 (x, y) AS SELECT 1 AS a, 2 AS b, 3 AS c;
+
+statement ok
+COMMENT ON COLUMN v2.x IS 'aliased view column';
+
+statement ok
+COMMENT ON COLUMN v2.c IS 'behind the alias list';
+
+# an alias that is the name of another column of the query
+statement ok
+CREATE VIEW v3 (q2, q1) AS SELECT 1 AS q1, 2 AS q2;
+
+statement ok
+COMMENT ON COLUMN v3.q2 IS 'swapped alias';
+
 # an entry without a comment
 statement ok
 CREATE TABLE plain (i INTEGER);
@@ -87,9 +104,14 @@ ORDER BY ALL;
 ----
 column	a	NULL
 column	b	view column
+column	c	behind the alias list
 column	i	NULL
 column	i	NULL
 column	j k	it's a column
+column	q1	NULL
+column	q2	swapped alias
+column	x	aliased view column
+column	y	NULL
 index	idx	index comment
 macro	m1	macro comment
 macro	tm1	table macro comment
@@ -98,3 +120,5 @@ table	plain	NULL
 table	tbl	table comment
 type	mood	type comment
 view	v1	view comment
+view	v2	NULL
+view	v3	NULL
