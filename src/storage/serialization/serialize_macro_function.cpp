@@ -9,6 +9,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/function/language_macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_function_info.hpp"
 
 namespace duckdb {
 
@@ -52,16 +53,36 @@ unique_ptr<MacroFunction> MacroFunction::Deserialize(Deserializer &deserializer)
 	return result;
 }
 
+void FunctionDescription::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<vector<LogicalType>>(100, "parameter_types", parameter_types);
+	serializer.WritePropertyWithDefault<vector<string>>(101, "parameter_names", parameter_names);
+	serializer.WritePropertyWithDefault<string>(102, "description", description);
+	serializer.WritePropertyWithDefault<vector<string>>(103, "examples", examples);
+	serializer.WritePropertyWithDefault<vector<string>>(104, "categories", categories);
+}
+
+FunctionDescription FunctionDescription::Deserialize(Deserializer &deserializer) {
+	FunctionDescription result;
+	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(100, "parameter_types", result.parameter_types);
+	deserializer.ReadPropertyWithDefault<vector<string>>(101, "parameter_names", result.parameter_names);
+	deserializer.ReadPropertyWithDefault<string>(102, "description", result.description);
+	deserializer.ReadPropertyWithDefault<vector<string>>(103, "examples", result.examples);
+	deserializer.ReadPropertyWithDefault<vector<string>>(104, "categories", result.categories);
+	return result;
+}
+
 void LanguageMacroFunction::Serialize(Serializer &serializer) const {
 	MacroFunction::Serialize(serializer);
 	serializer.WritePropertyWithDefault<string>(200, "language", language);
 	serializer.WritePropertyWithDefault<string>(201, "source", source);
+	serializer.WritePropertyWithDefault<vector<FunctionDescription>>(202, "descriptions", descriptions);
 }
 
 unique_ptr<MacroFunction> LanguageMacroFunction::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<LanguageMacroFunction>(new LanguageMacroFunction());
 	deserializer.ReadPropertyWithDefault<string>(200, "language", result->language);
 	deserializer.ReadPropertyWithDefault<string>(201, "source", result->source);
+	deserializer.ReadPropertyWithDefault<vector<FunctionDescription>>(202, "descriptions", result->descriptions);
 	return std::move(result);
 }
 

@@ -216,6 +216,7 @@ ScalarFunctionCreateValidateInput::ScalarFunctionCreateValidateInput(ClientConte
       description_types(std::move(description_types_p)), output(output) {
 	D_ASSERT(description_types.size() == members.size());
 	output.member_sources.resize(members.size());
+	output.descriptions.resize(members.size());
 }
 
 void ScalarFunctionCreateValidateInput::SetMemberSource(idx_t member_idx, string source) {
@@ -235,7 +236,7 @@ void ScalarFunctionCreateValidateInput::AddDescription(idx_t member_idx, Functio
 		description.parameter_names.push_back(name.GetIdentifierName());
 	}
 	description.parameter_types = description_types[member_idx];
-	output.descriptions.push_back(std::move(description));
+	output.descriptions[member_idx].push_back(std::move(description));
 }
 
 optional_ptr<ScalarFunctionCatalogEntry> TryGetLanguageFunction(ClientContext &context, const string &language) {
