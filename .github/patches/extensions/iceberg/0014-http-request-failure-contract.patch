@@ -38,6 +38,26 @@ index ab58496..37ea596 100644
  	}
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
+diff --git a/src/catalog/rest/api/iceberg_scan_planning.cpp b/src/catalog/rest/api/iceberg_scan_planning.cpp
+index 491c974..d3f708c 100644
+--- a/src/catalog/rest/api/iceberg_scan_planning.cpp
++++ b/src/catalog/rest/api/iceberg_scan_planning.cpp
+@@ -514,8 +514,13 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
+ 				cancel_endpoint.AddPathComponent(IRCPathComponent::RegularComponent(*active_plan_id));
+ 				auto cancel_headers = PlanningHeaders(context);
+ 				cancel_headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
+-				table_info.catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context, cancel_endpoint,
+-				                                         cancel_headers);
++				auto cancel_response = table_info.catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context,
++				                                                                cancel_endpoint, cancel_headers);
++				// Tolerate 404/410 during best-effort cleanup.
++				if (!cancel_response->Success() && cancel_response->status != HTTPStatusCode::NotFound_404 &&
++				    cancel_response->status != HTTPStatusCode::Gone_410) {
++					ThrowResponseError(cancel_endpoint, *cancel_response);
++				}
+ 			} catch (std::exception &e) {
+ 				auto error = ErrorData(e);
+ 				DUCKDB_LOG(context, IcebergLogType,
 diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
 index d057d5d..99e25b9 100644
 --- a/src/catalog/rest/storage/aws.cpp
