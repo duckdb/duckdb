@@ -117,7 +117,9 @@ class QueryMetrics;
 class QueryMetricsNode;
 class FileSystem;
 class FileHandle;
+class FileMetadataView;
 class FileMetadata;
+class FileListingView;
 class FileListing;
 class VirtualFile;
 class VirtualFileSystem;
@@ -207,6 +209,10 @@ struct HandleFactory {
 		return T(std::forward<ARGS>(args)...);
 	}
 };
+
+/// @internal
+/// Detaches what a virtual file system's callback returns, for the engine to take ownership of.
+struct VfsReport;
 
 template <class T>
 struct always_false : std::false_type {};
@@ -7653,18 +7659,23 @@ enum class FileType : uint8_t {
 	OTHER = 4,
 };
 
-/// What is known about a file: what it is, and when known its size, modification time and version tag.
-/// Owned when obtained from `FileSystem::Stat` or `FileHandle::Stat`; borrowed when read from a listing or handed to a
-/// virtual file system callback to fill in, and then valid only as long as the listing or the callback is.
-/// Unstable API.
-class FileMetadata final : public detail::Handle<FileMetadata> {
+/// A read-only view of what is known about a file: what it is, and when known its size, modification time and
+/// version tag, plus any named values. Borrowed: obtained from `FileMetadata::AsView`, from
+/// `FileListingView::GetEntryMetadata`, or handed to a virtual file system's open callback, and valid only as long as
+/// what it views. Copying a view copies the reference, not the metadata. Unstable API.
+class FileMetadataView final : public detail::Handle<FileMetadataView> {
 	friend detail::HandleFactory;
 
 public:
-	FileMetadata(FileMetadata &&) noexcept = default;
-	FileMetadata &operator=(FileMetadata &&) noexcept = default;
-
-	~FileMetadata() override;
+	FileMetadataView(const FileMetadataView &other) : detail::Handle<FileMetadataView>(other.impl) {
+	}
+	FileMetadataView &operator=(const FileMetadataView &other) {
+		impl = other.impl;
+		return *this;
+	}
+	FileMetadataView(FileMetadataView &&) noexcept = default;
+	FileMetadataView &operator=(FileMetadataView &&) noexcept = default;
+	~FileMetadataView() override = default;
 
 	/// What the path refers to. A type that was never set reads as a regular file.
 	auto GetType() const -> FileType;
@@ -7674,9 +7685,43 @@ public:
 	auto GetLastModified() const -> std::optional<timestamp_t>;
 	/// The tag identifying this version of the file's contents, such as an ETag, when known.
 	auto GetVersionTag() const -> std::optional<std::string>;
+	/// A named value: what a file system reported or attached to a listing entry, or a hint set for an open.
+	auto GetValue(std::string_view name) const -> std::optional<Value>;
 
-	/// Reports what the path refers to. From a virtual file system's path-level stat callback this is what reports
-	/// existence: until it is called the path is reported as not existing.
+private:
+	explicit FileMetadataView(void *impl);
+};
+
+/// What is known about a file, owned and to fill in: obtained from `Create`, `FileSystem::Stat` or
+/// `FileHandle::Stat`, and what a virtual file system's stat callbacks return to report a file. Read through
+/// `AsView`, or the getters, which read through it. Unstable API.
+class FileMetadata final : public detail::Handle<FileMetadata> {
+	friend detail::HandleFactory;
+	friend detail::VfsReport;
+
+public:
+	FileMetadata(FileMetadata &&) noexcept = default;
+	FileMetadata &operator=(FileMetadata &&) noexcept = default;
+
+	~FileMetadata() override;
+
+	/// Creates empty metadata, to fill in.
+	static auto Create() -> FileMetadata;
+
+	/// A read-only view, valid as long as this is, reading what this holds at the time of each call.
+	auto AsView() const -> FileMetadataView;
+	/// What the path refers to. A type that was never set reads as a regular file.
+	auto GetType() const -> FileType;
+	/// The size in bytes, when known.
+	auto GetSize() const -> std::optional<idx_t>;
+	/// When the file was last modified, when known.
+	auto GetLastModified() const -> std::optional<timestamp_t>;
+	/// The tag identifying this version of the file's contents, such as an ETag, when known.
+	auto GetVersionTag() const -> std::optional<std::string>;
+	/// A named value, or nothing when there is none under that name.
+	auto GetValue(std::string_view name) const -> std::optional<Value>;
+
+	/// Reports what the path refers to.
 	auto SetType(FileType type) -> FileMetadata &;
 	/// Reports the size in bytes.
 	auto SetSize(idx_t size) -> FileMetadata &;
@@ -7684,18 +7729,13 @@ public:
 	auto SetLastModified(timestamp_t time) -> FileMetadata &;
 	/// Reports the tag identifying this version of the file's contents.
 	auto SetVersionTag(std::string_view tag) -> FileMetadata &;
-
-	/// Creates empty metadata, to fill in and pass to `FileSystem::OpenFile`. Owned.
-	static auto Create() -> FileMetadata;
-	/// A named value: what a file system reported or attached to a listing entry, or a hint set for an open.
-	auto GetValue(std::string_view name) const -> std::optional<Value>;
 	/// Attaches a named value, replacing any under the same name. What a name means is up to the file system that
 	/// handles the file.
 	/// @throws InvalidInputException When the name is one of the typed fields' (`type`, `file_size`,
 	/// `last_modified`, `etag`).
 	auto SetValue(std::string_view name, const Value &value) -> FileMetadata &;
 	/// Replaces everything this holds with a copy of what `source` holds, named values included.
-	auto CopyFrom(const FileMetadata &source) -> FileMetadata &;
+	auto CopyFrom(const FileMetadataView &source) -> FileMetadata &;
 	/// Attaches the options a file is specified with, as table functions that read files take it: a STRUCT holding
 	/// the path of the file in its `filename` field, and an option to open the file with in every other field - e.g.
 	/// `{'filename': 'f.parquet', 'file_size': 42}`. A field set to NULL is an option that was not specified. A
@@ -7705,29 +7745,30 @@ public:
 	auto SetValues(const Value &file) -> FileMetadata &;
 
 private:
-	FileMetadata(void *impl, bool owned);
+	explicit FileMetadata(void *impl);
 
-	bool owned;
+	//! For `detail::VfsReport`: leaves this empty, for a callback that hands the handle to the engine.
+	auto Detach() noexcept -> void * {
+		return release();
+	}
 };
 
-/// The entries of a directory listing or a glob expansion, in the order they were added.
-/// Owned when obtained from `FileSystem::List`; borrowed when handed to a virtual file system
-/// callback to fill in, and then valid only for the duration of that callback. Unstable API.
-class FileListing final : public detail::Handle<FileListing> {
+/// A read-only view of the entries of a directory listing or a glob expansion, in the order they were added.
+/// Borrowed: obtained from `FileListing::AsView`, and valid only as long as the listing is. Copying a view copies the
+/// reference, not the listing. Unstable API.
+class FileListingView final : public detail::Handle<FileListingView> {
 	friend detail::HandleFactory;
 
 public:
-	FileListing(FileListing &&) noexcept = default;
-	FileListing &operator=(FileListing &&) noexcept = default;
-
-	~FileListing() override;
-
-	/// Adds an entry: a name relative to the listed directory for a listing, which the caller joins onto it, and
-	/// a full path for a glob, which the engine opens as given. Every entry of a glob is a file to open, so its
-	/// type is `REGULAR`, or `PIPE` for a stream.
-	/// @return The entry's metadata, borrowed and valid as long as the listing is, to fill in what is already known
-	/// about the entry, such as its size. Its type is the one given here.
-	auto AddEntry(std::string_view path, FileType type) -> FileMetadata;
+	FileListingView(const FileListingView &other) : detail::Handle<FileListingView>(other.impl) {
+	}
+	FileListingView &operator=(const FileListingView &other) {
+		impl = other.impl;
+		return *this;
+	}
+	FileListingView(FileListingView &&) noexcept = default;
+	FileListingView &operator=(FileListingView &&) noexcept = default;
+	~FileListingView() override = default;
 
 	/// How many entries the listing holds.
 	auto GetEntryCount() const -> idx_t;
@@ -7737,14 +7778,61 @@ public:
 	/// What an entry is.
 	/// @throws InvalidInputException When the index is out of range.
 	auto GetEntryType(idx_t index) const -> FileType;
-	/// What is known about an entry, borrowed and valid as long as the listing is.
+	/// What is known about an entry, borrowed and valid as long as the listing is. Pass it to `FileSystem::OpenFile`
+	/// to open the entry.
 	/// @throws InvalidInputException When the index is out of range.
-	auto GetEntryMetadata(idx_t index) const -> FileMetadata;
+	auto GetEntryMetadata(idx_t index) const -> FileMetadataView;
 
 private:
-	FileListing(void *impl, bool owned);
+	explicit FileListingView(void *impl);
+};
 
-	bool owned;
+/// The entries of a directory listing or a glob expansion, owned and to fill in: obtained from `Create` or
+/// `FileSystem::List`, and what a virtual file system's list and glob callbacks return. Read through `AsView`, or the
+/// getters, which read through it. Unstable API.
+class FileListing final : public detail::Handle<FileListing> {
+	friend detail::HandleFactory;
+	friend detail::VfsReport;
+
+public:
+	FileListing(FileListing &&) noexcept = default;
+	FileListing &operator=(FileListing &&) noexcept = default;
+
+	~FileListing() override;
+
+	/// Creates an empty listing, to fill in.
+	static auto Create() -> FileListing;
+
+	/// Adds an entry: a name relative to the listed directory for a listing, which the caller joins onto it, and
+	/// a full path for a glob, which the engine opens as given. Every entry of a glob is a file to open, so its
+	/// type is `REGULAR`, or `PIPE` for a stream.
+	auto AddEntry(std::string_view path, FileType type) -> FileListing &;
+	/// Adds an entry along with what is already known about it, such as its size, which the engine hands back to
+	/// the open callback when it opens the entry. The metadata is copied, and the entry's type is `type` whatever
+	/// type the metadata holds.
+	auto AddEntry(std::string_view path, FileType type, const FileMetadataView &metadata) -> FileListing &;
+
+	/// A read-only view, valid as long as this is, reading the entries this holds at the time of each call.
+	auto AsView() const -> FileListingView;
+	/// How many entries the listing holds.
+	auto GetEntryCount() const -> idx_t;
+	/// The path of an entry.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryPath(idx_t index) const -> std::string;
+	/// What an entry is.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryType(idx_t index) const -> FileType;
+	/// What is known about an entry, borrowed and valid as long as the listing is.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryMetadata(idx_t index) const -> FileMetadataView;
+
+private:
+	explicit FileListing(void *impl);
+
+	//! For `detail::VfsReport`: leaves this empty, for a callback that hands the handle to the engine.
+	auto Detach() noexcept -> void * {
+		return release();
+	}
 };
 
 /// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction.
@@ -7843,7 +7931,7 @@ public:
 	/// came from, and any hints set on it as named values for the file system that handles the path. Unstable API.
 	/// @throws FileNotFoundException When the file does not exist.
 	/// @throws Exception When the file cannot be opened.
-	auto OpenFile(const std::string &path, const std::vector<FileFlags> &flags, const FileMetadata &metadata) const
+	auto OpenFile(const std::string &path, const std::vector<FileFlags> &flags, const FileMetadataView &metadata) const
 	    -> FileHandle;
 
 	/// What a path refers to, without opening it. Unstable API.
@@ -7936,19 +8024,19 @@ public:
 	/// Opens a file, returning its per-file state. Required. Report a missing file by throwing an `Exception` with
 	/// the `IO_FILE_NOT_FOUND` code, which lets callers that asked for it receive no file instead of an error.
 	using OpenCallback = std::unique_ptr<VirtualFile> (*)(OpenInput &input);
-	/// Reports whether a path exists, and what it refers to by filling `metadata` in. A path without a type is a
-	/// regular file. A path that does not exist is not an error, and filling `metadata` in for one is.
-	/// @return Whether the path exists.
-	using StatCallback = bool (*)(Info &info, std::string_view path, FileMetadata &metadata);
+	/// Reports whether a path exists, and what it refers to. A path without a type is a regular file. A path that
+	/// does not exist is not an error.
+	/// @return What is known about the path, or nothing when it does not exist.
+	using StatCallback = std::optional<FileMetadata> (*)(Info &info, std::string_view path);
 	/// Lists a directory: one entry per file and subdirectory directly inside it, by name relative to it. Report a
 	/// directory that does not exist by throwing an `Exception` with the `IO_FILE_NOT_FOUND` code; a backend
-	/// without directories cannot tell it from an empty one and adds no entries instead.
-	using ListCallback = void (*)(Info &info, std::string_view path, FileListing &listing);
+	/// without directories cannot tell it from an empty one and returns no entries instead.
+	using ListCallback = FileListing (*)(Info &info, std::string_view path);
 	/// Resolves a path to the full path of every file it names. Globbing is opt-in: without this callback every
 	/// path names exactly one file, and with it every path the engine reads goes through here as written, so the
-	/// pattern syntax is the file system's own. A path naming one existing file is added as its own single match,
-	/// and a pattern or path matching nothing adds nothing.
-	using GlobCallback = void (*)(Info &info, std::string_view pattern, FileListing &listing);
+	/// pattern syntax is the file system's own. A path naming one existing file is returned as its own single match,
+	/// and a pattern or path matching nothing returns no entries.
+	using GlobCallback = FileListing (*)(Info &info, std::string_view pattern);
 	/// Removes a file, or creates or removes a directory. Removing a file or directory that does not exist throws
 	/// an `Exception` with the `IO_FILE_NOT_FOUND` code; a backend without directories cannot tell a missing
 	/// directory from an empty one and succeeds instead. Creating a directory that exists, or whose parents are
@@ -7971,9 +8059,9 @@ public:
 	using FileWriteAtCallback = idx_t (*)(Info &info, VirtualFile &file, const void *buffer, idx_t size,
 	                                      idx_t location);
 	/// Reports the file's size, and when known its modification time and version tag. Optional: without it the
-	/// engine reports what the open callback left in `OpenInput::GetMetadata`, and no longer knows the size of a
-	/// file once it is written.
-	using FileStatCallback = void (*)(Info &info, VirtualFile &file, FileMetadata &metadata);
+	/// engine reports what the open callback set with `OpenInput::SetMetadata`, or else what `OpenInput::GetMetadata`
+	/// held, and no longer knows the size of a file once it is written.
+	using FileStatCallback = FileMetadata (*)(Info &info, VirtualFile &file);
 	/// Flushes buffered writes to durable storage. The engine calls it where it needs durability, and not before
 	/// a close, which means publishing and nothing more.
 	using FileSyncCallback = void (*)(Info &info, VirtualFile &file);
@@ -8090,6 +8178,7 @@ public:
 	/// callback duration, as is the path view it hands out.
 	class OpenInput : public Info {
 		friend detail::HandleFactory;
+		friend detail::VfsReport;
 
 	public:
 		/// The path of the file to open.
@@ -8099,11 +8188,14 @@ public:
 		auto GetFlags() const -> const std::vector<FileFlags> &;
 		/// Whether the file is being opened with the given flag.
 		auto HasFlag(FileFlags flag) const -> bool;
-		/// What accompanies the open, to read and to fill in. It starts out holding what a listing of this file
-		/// system reported, so the backend need not fetch it again, and the hints the caller set as named values.
-		/// What it holds when the open callback returns is what the engine reports about the file when there is no
-		/// file stat callback. An overlay passes it on to `FileSystem::OpenFile` with the flags. Borrowed.
-		auto GetMetadata() const -> FileMetadata;
+		/// What accompanies the open, read-only: what a listing of this file system reported, so the backend need
+		/// not fetch it again, and the hints the caller set as named values. An overlay passes it on to
+		/// `FileSystem::OpenFile` with the flags. Borrowed.
+		auto GetMetadata() const -> const FileMetadataView &;
+		/// Reports what the open learned about the file, which the engine reports about it when there is no file
+		/// stat callback. Without it, the engine reports what `GetMetadata` holds. Start from a copy of that with
+		/// `FileMetadata::CopyFrom` to complete it rather than replace it.
+		auto SetMetadata(FileMetadata metadata) -> void;
 		/// Reports whether the file can be read and written at arbitrary offsets; true unless reported otherwise.
 		/// A file that cannot, such as a stream or an upload to an object store, is only ever read or written from
 		/// where the previous call ended.
@@ -8113,11 +8205,13 @@ public:
 
 	private:
 		OpenInput(void *info, void *open_info, std::string_view path, std::vector<FileFlags> flags, void *metadata)
-		    : Info(info), open_info(open_info), metadata(metadata), path(path), flags(std::move(flags)) {
+		    : Info(info), open_info(open_info), metadata(detail::HandleFactory::Make<FileMetadataView>(metadata)),
+		      path(path), flags(std::move(flags)) {
 		}
 
 		void *open_info;
-		void *metadata;
+		FileMetadataView metadata;
+		std::optional<FileMetadata> reported;
 		std::string_view path;
 		std::vector<FileFlags> flags;
 	};

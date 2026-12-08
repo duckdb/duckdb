@@ -768,7 +768,7 @@ inline auto Convert(CV2File *handle) -> duckdb_v2_file_handle {
 }
 
 // What is known about one file or directory: the engine's own metadata, whose extended info holds the named values.
-// Filled in by a virtual file system's callbacks, read by consumers.
+// Behind both an owned file_metadata handle and a read-only file_metadata_view.
 class CV2FileMetadata {
 public:
 	FileMetadata data;
@@ -899,20 +899,30 @@ inline auto Convert(duckdb_v2_file_metadata_handle metadata) -> CV2FileMetadata 
 inline auto Convert(CV2FileMetadata *metadata) -> duckdb_v2_file_metadata_handle {
 	return reinterpret_cast<duckdb_v2_file_metadata_handle>(metadata);
 }
+//! A view reads the metadata it was made from, and nothing writes through it.
+inline auto Convert(duckdb_v2_file_metadata_view_handle metadata) -> const CV2FileMetadata * {
+	return reinterpret_cast<const CV2FileMetadata *>(metadata);
+}
+inline auto ConvertView(CV2FileMetadata *metadata) -> duckdb_v2_file_metadata_view_handle {
+	return reinterpret_cast<duckdb_v2_file_metadata_view_handle>(metadata);
+}
 
-// The entries of one listing or glob. Filled in by a virtual file system's callbacks, read by consumers.
+// The entries of one listing or glob. Behind both an owned file_listing handle and a read-only file_listing_view.
 class CV2FileListing {
 public:
 	struct Entry {
 		string path;
-		CV2FileMetadata metadata;
+		//! On the heap, so the view handed out for an entry stays valid while more entries are added.
+		unique_ptr<CV2FileMetadata> metadata;
 	};
-	//! A deque, so the metadata handed out for an entry stays valid while more entries are added.
-	std::deque<Entry> entries;
+	vector<Entry> entries;
 
+	void Add(string path, CV2FileMetadata metadata) {
+		entries.push_back({std::move(path), make_uniq<CV2FileMetadata>(std::move(metadata))});
+	}
 	//! Adds an entry the engine reported, decoding what its options carry.
 	void Add(const OpenFileInfo &info) {
-		entries.push_back({info.path, CV2FileMetadata::FromOptions(info)});
+		Add(info.path, CV2FileMetadata::FromOptions(info));
 	}
 };
 
@@ -921,6 +931,12 @@ inline auto Convert(duckdb_v2_file_listing_handle listing) -> CV2FileListing * {
 }
 inline auto Convert(CV2FileListing *listing) -> duckdb_v2_file_listing_handle {
 	return reinterpret_cast<duckdb_v2_file_listing_handle>(listing);
+}
+inline auto Convert(duckdb_v2_file_listing_view_handle listing) -> const CV2FileListing * {
+	return reinterpret_cast<const CV2FileListing *>(listing);
+}
+inline auto ConvertView(CV2FileListing *listing) -> duckdb_v2_file_listing_view_handle {
+	return reinterpret_cast<duckdb_v2_file_listing_view_handle>(listing);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

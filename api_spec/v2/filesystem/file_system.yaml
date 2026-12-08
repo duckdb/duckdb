@@ -104,22 +104,36 @@ handles:
 
   file_metadata:
     description: |
-      An opaque handle to everything that travels with one file or directory: its type, and when known its size,
-      modification time and version tag, plus any number of named values. It is the one such handle of the file
-      system API, used wherever something is said about a file: the result of a stat, an entry of a listing, and
-      what accompanies an open, in both directions. Produced owned by `[[file_metadata_create]]`,
-      `[[file_system_stat]]` and `[[file_stat]]`, to be destroyed with `[[file_metadata_destroy]]`; handed out
-      borrowed to a virtual file system's callbacks and by `[[file_listing_get_entry_metadata]]`, where it must
-      not be destroyed. Read with the `file_metadata_get_*` functions, filled in with the `file_metadata_set_*`
-      functions. Whether a named value is a fact about the file or a hint for opening it is up to the file system
-      that handles the path.
+      An owned opaque handle to everything that travels with one file or directory: its type, and when known its
+      size, modification time and version tag, plus any number of named values. Owned and mutable: produced by
+      `[[file_metadata_create]]`, `[[file_system_stat]]` and `[[file_stat]]`, filled in with the
+      `file_metadata_set_*` functions, and destroyed with `[[file_metadata_destroy]]`. It is read through the view
+      `[[file_metadata_as_view]]` hands out. A virtual file system's callbacks report what they know about a file by
+      creating one, filling it in and handing it to the engine, which takes ownership. Whether a named value is a
+      fact about the file or a hint for opening it is up to the file system that handles the path.
+
+  file_metadata_view:
+    description: |
+      A borrowed, read-only opaque handle to the metadata of one file or directory, read with the
+      `file_metadata_view_get_*` functions. Never destroyed: it is valid only as long as what it views. Obtained
+      from `[[file_metadata_as_view]]`, valid as long as the viewed `[[file_metadata]]` is, and reading what it holds
+      at the time of each call; from `[[file_listing_view_get_entry_metadata]]`, valid as long as the listing is; and as the input of a
+      virtual file system's "open" callback, valid for the duration of the callback. Passed where a function only
+      reads metadata, as `[[file_system_open]]`, `[[file_metadata_copy]]` and `[[file_listing_add_entry]]` do.
 
   file_listing:
     description: |
-      An opaque handle to the entries of one directory listing or glob expansion. Produced owned by
-      `[[file_system_list]]`, to be destroyed with `[[file_listing_destroy]]`; handed
-      out borrowed to a virtual file system's "list" and "glob" callbacks, which fill it with
-      `[[file_listing_add_entry]]`, where it must not be destroyed. Entries are read by index.
+      An owned opaque handle to the entries of one directory listing or glob expansion. Owned and mutable: produced
+      by `[[file_listing_create]]` and `[[file_system_list]]`, filled in with `[[file_listing_add_entry]]`, and
+      destroyed with `[[file_listing_destroy]]`. It is read through the view `[[file_listing_as_view]]` hands out. A
+      virtual file system's "list" and "glob" callbacks report their entries by creating one, filling it in and
+      handing it to the engine, which takes ownership.
+
+  file_listing_view:
+    description: |
+      A borrowed, read-only opaque handle to the entries of one listing, read by index with the
+      `file_listing_view_get_*` functions. Never destroyed. Obtained from `[[file_listing_as_view]]`, valid as long
+      as the viewed `[[file_listing]]` is, and reading the entries it holds at the time of each call.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -248,11 +262,13 @@ functions:
       twice is harmless. `FILE_FLAG_INVALID` names no behaviour and is rejected, as is any value that is not a
       `[[FILE_FLAG]]`.
 
-      The optional metadata accompanies the open. It carries what is already known about the file, such as the
-      metadata of the listing entry the path came from, so that the file system need not fetch it again, and any
-      named values set with `[[file_metadata_set_value]]` as hints for whichever file system ends up handling the
-      path. What a hint means is that file system's business: one it does not recognise is ignored rather than
-      rejected. The metadata is borrowed for the call only, and can be reused or destroyed right after.
+      The optional metadata accompanies the open, and is only read. It carries what is already known about the
+      file, such as the metadata of the listing entry the path came from as `[[file_listing_view_get_entry_metadata]]`
+      hands it out, so that the file system need not fetch it again, and any named values set with
+      `[[file_metadata_set_value]]` as hints for whichever file system ends up handling the path. To add hints to
+      what a listing knew, copy the entry's metadata into an owned one with `[[file_metadata_copy]]`, set the hints
+      on that and pass its view. What a hint means is that file system's business: one it does not recognise is
+      ignored rather than rejected. The view is borrowed for the call only.
 
       Failure to open -- a missing file without `FILE_FLAG_CREATE`, insufficient permissions, an existing file
       under `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as
@@ -283,7 +299,7 @@ functions:
         type: idx
         description: The number of flags. At least one.
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: Optional. What is known about the file, and any hints for opening it. Borrowed for the call only.
       file:
         type: file
@@ -928,11 +944,12 @@ functions:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
-      Creates empty metadata, to accompany an open.
+      Creates empty metadata, owned by the caller.
 
       Nothing is known yet: fill in hints with `[[file_metadata_set_value]]`, or what is already known about the
-      file with the other setters, and pass it to `[[file_system_open]]`. The caller owns the returned handle and
-      must destroy it with `[[file_metadata_destroy]]`.
+      file with the other setters, and pass its view to `[[file_system_open]]`. A virtual file system's callback
+      creates one the same way to report what it knows about a file, and hands it to the engine, which then owns it.
+      Otherwise the caller must destroy it with `[[file_metadata_destroy]]`.
     parameters:
       metadata:
         type: file_metadata
@@ -966,14 +983,38 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_metadata_get_type:
+  file_metadata_as_view:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-12-08" ]
+    description: |
+      Views owned metadata read-only, so that the `file_metadata_view_get_*` functions read it, and so that it can
+      be passed where a function takes a view.
+
+      The view is borrowed: it is valid as long as the metadata is, reads what the metadata holds at the time of
+      each call, and must not be destroyed.
+    parameters:
+      metadata:
+        type: file_metadata
+        description: The metadata to view.
+      view:
+        type: file_metadata_view
+        indirection: 1
+        kind: OUT_BORROW
+        description: Receives the borrowed view.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_metadata_view_get_type:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
       Reads what the path refers to. A type that was never set reads as a regular file.
     parameters:
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to read.
       type:
         type: FILE_TYPE
@@ -986,14 +1027,14 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_metadata_get_size:
+  file_metadata_view_get_size:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
       Reads the size of the file in bytes, and whether one is known at all.
     parameters:
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to read.
       size:
         type: idx
@@ -1011,14 +1052,14 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_metadata_get_last_modified:
+  file_metadata_view_get_last_modified:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
       Reads when the file was last modified, and whether that is known at all.
     parameters:
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to read.
       last_modified:
         type: i64
@@ -1036,14 +1077,15 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_metadata_get_version_tag:
+  file_metadata_view_get_version_tag:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
-      Reads the tag that identifies this version of the file's contents, and whether one is known at all. Borrowed; valid as long as the metadata is.
+      Reads the tag that identifies this version of the file's contents, and whether one is known at all. The tag
+      is borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
     parameters:
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to read.
       version_tag:
         type: char
@@ -1067,7 +1109,7 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_metadata_get_value:
+  file_metadata_view_get_value:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
@@ -1080,7 +1122,7 @@ functions:
       reachable by name. The returned value is owned by the caller and must be destroyed via `[[value_destroy]]`.
     parameters:
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to read.
       name:
         type: char
@@ -1110,11 +1152,11 @@ functions:
 
       This is how a caller hands a hint to the file system that opens a file, and how a virtual file system carries
       something of its own from a listing to the open of a listed file, such as an object's generation: set on the
-      entry's metadata in the "glob" callback, it is there again in the metadata of the "open" callback when the
-      engine opens that entry. The name and the value are borrowed and copied. Setting the same name again replaces
-      the previous value. Names are case-sensitive and values are kept as given: a file system that reads a value
-      casts it to the type it needs, and fails the open for one that cannot be. The names `type`, `file_size`,
-      `last_modified` and `etag`, in any case, belong to the typed fields and are rejected.
+      metadata of an entry the "glob" callback reports, it is there again in the metadata the "open" callback
+      receives when the engine opens that entry. The name and the value are borrowed and copied. Setting the same
+      name again replaces the previous value. Names are case-sensitive and values are kept as given: a file system
+      that reads a value casts it to the type it needs, and fails the open for one that cannot be. The names `type`,
+      `file_size`, `last_modified` and `etag`, in any case, belong to the typed fields and are rejected.
     parameters:
       metadata:
         type: file_metadata
@@ -1145,13 +1187,14 @@ functions:
 
       The type, size, modification time, version tag and every named value are copied, including values the caller
       knows nothing about. This is how a virtual file system that wraps another passes on what that one reported,
-      from its "stat", "list" and "glob" callbacks alike.
+      from its "stat", "list" and "glob" callbacks alike, and how an "open" callback starts from what it was given
+      before completing it.
     parameters:
       target:
         type: file_metadata
         description: The metadata to fill in.
       source:
-        type: file_metadata
+        type: file_metadata_view
         description: The metadata to copy. Borrowed.
       err:
         type: error_info
@@ -1167,8 +1210,8 @@ functions:
 
       From either "stat" callback of a virtual file system, a path or file whose type is never set is a regular
       file. From the file-level "stat" callback, `FILE_TYPE_PIPE` makes the engine treat the open file as a pipe,
-      and anything else as a regular file. On a listing entry it replaces the type the entry was added with.
-      `FILE_TYPE_INVALID` is rejected, as is any value that is not a `[[FILE_TYPE]]`.
+      and anything else as a regular file. A listing entry takes its type from `[[file_listing_add_entry]]`
+      instead. `FILE_TYPE_INVALID` is rejected, as is any value that is not a `[[FILE_TYPE]]`.
     parameters:
       metadata:
         type: file_metadata
@@ -1254,9 +1297,9 @@ functions:
     description: |
       Destroys metadata the caller owns, releasing its resources.
 
-      Only for metadata produced by `[[file_metadata_create]]`, `[[file_system_stat]]` and `[[file_stat]]`; a borrowed one must not be
-      passed here. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
-      return to prevent double-destruction.
+      Metadata handed to the engine from a virtual file system's callback belongs to the engine, and must not be
+      passed here. A view is never destroyed. Null-safe: passing a null pointer or null handle is a no-op. The
+      handle is set to null on return to prevent double-destruction.
     parameters:
       metadata:
         type: file_metadata
@@ -1267,23 +1310,45 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   # File Listing
   #---------------------------------------------------------------------------------------------------------------------
+  file_listing_create:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-12-08" ]
+    description: |
+      Creates an empty listing, owned by the caller.
+
+      This is how a virtual file system's "list" and "glob" callbacks report their entries: create a listing, add
+      the entries with `[[file_listing_add_entry]]`, and hand it to the engine, which then owns it. Otherwise the
+      caller must destroy it with `[[file_listing_destroy]]`.
+    parameters:
+      listing:
+        type: file_listing
+        indirection: 1
+        kind: OUT
+        description: On success, receives the new listing. Owned by the caller; destroy via `[[file_listing_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
   file_listing_add_entry:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
-      Adds one entry to a listing being filled in by a virtual file system.
+      Adds one entry to a listing.
 
-      What the path means depends on which callback is filling the listing, and matches what
+      What the path means depends on which callback the listing is reported from, and matches what
       `[[file_system_list]]` and `[[file_system_path_glob]]` hand to their callers. From the "list" callback it is the
       entry's name relative to the directory listed, which the caller joins onto that directory. From the "glob"
       callback it is the full path of a matching file, which the engine opens as given, since the matches of one
       pattern can lie in different directories. The path is borrowed and copied. Entries are reported in the order
       they are added.
 
-      The returned metadata is for filling in what the listing already knows about the entry, such as its size,
-      modification time and version tag; the engine hands those back when it opens the entry, so the file
-      system need not fetch them again. It is borrowed and valid until the callback returns. Pass null to skip
-      it.
+      The optional metadata is what the listing already knows about the entry, such as its size, modification time
+      and version tag; the engine hands it back to the "open" callback when it opens the entry, so the file system
+      need not fetch it again. It is borrowed and copied, so the same owned metadata can be refilled for the next
+      entry, and a view of another listing's entry can be passed as it is. The entry's type is `type`, whatever
+      type the metadata holds.
     parameters:
       listing:
         type: file_listing
@@ -1301,24 +1366,45 @@ functions:
         type: FILE_TYPE
         description: What the entry is. From the "list" callback, whatever the entry is. From the "glob" callback every entry is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream.
       metadata:
-        type: file_metadata
-        indirection: 1
-        kind: OUT
-        description: Optional. Receives the borrowed metadata of the new entry, to fill in what is known about it. Valid until the callback returns.
+        type: file_metadata_view
+        description: Optional. What is known about the entry. Borrowed and copied.
       err:
         type: error_info
         indirection: 1
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_listing_get_entry_count:
+  file_listing_as_view:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-12-08" ]
+    description: |
+      Views an owned listing read-only, so that the `file_listing_view_get_*` functions read it.
+
+      The view is borrowed: it is valid as long as the listing is, reads the entries the listing holds at the time
+      of each call, and must not be destroyed.
+    parameters:
+      listing:
+        type: file_listing
+        description: The listing to view.
+      view:
+        type: file_listing_view
+        indirection: 1
+        kind: OUT_BORROW
+        description: Receives the borrowed view.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_listing_view_get_entry_count:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
       Returns how many entries the listing has. Valid indices for the entry getters are [0, count).
     parameters:
       listing:
-        type: file_listing
+        type: file_listing_view
         description: The listing to read.
       count:
         type: idx
@@ -1331,7 +1417,7 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_listing_get_entry_path:
+  file_listing_view_get_entry_path:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
@@ -1339,7 +1425,7 @@ functions:
       glob. Fails if the index is out of bounds. Borrowed; valid as long as the listing is.
     parameters:
       listing:
-        type: file_listing
+        type: file_listing_view
         description: The listing to read.
       index:
         type: idx
@@ -1361,14 +1447,14 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_listing_get_entry_type:
+  file_listing_view_get_entry_type:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
       Retrieves what an entry is. Fails if the index is out of bounds.
     parameters:
       listing:
-        type: file_listing
+        type: file_listing_view
         description: The listing to read.
       index:
         type: idx
@@ -1384,26 +1470,26 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  file_listing_get_entry_metadata:
+  file_listing_view_get_entry_metadata:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-16" ]
     description: |
-      Retrieves what the listing knows about an entry. Fails if the index is out of bounds. Borrowed; valid as
-      long as the listing is, and must not be destroyed. It can be passed to `[[file_system_open]]` as it is to open
-      the entry, and the owner of the listing may first set hints of its own on it with
-      `[[file_metadata_set_value]]`.
+      Retrieves what the listing knows about an entry, read-only. Fails if the index is out of bounds. Borrowed;
+      valid as long as the listing is, and must not be destroyed. It can be passed to `[[file_system_open]]` as it
+      is to open the entry. To add hints of one's own first, copy it into an owned metadata with
+      `[[file_metadata_copy]]` and set them there.
     parameters:
       listing:
-        type: file_listing
+        type: file_listing_view
         description: The listing to read.
       index:
         type: idx
         description: The index of the entry.
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         indirection: 1
-        kind: OUT
-        description: Receives the borrowed metadata.
+        kind: OUT_BORROW
+        description: Receives the borrowed view of the entry's metadata.
       err:
         type: error_info
         indirection: 1
@@ -1416,9 +1502,9 @@ functions:
     description: |
       Destroys a listing the caller owns, releasing its resources.
 
-      Only for listings produced by `[[file_system_list]]`; a borrowed one must not
-      be passed here. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
-      return to prevent double-destruction.
+      A listing handed to the engine from a virtual file system's callback belongs to the engine, and must not be
+      passed here. A view is never destroyed. Null-safe: passing a null pointer or null handle is a no-op. The
+      handle is set to null on return to prevent double-destruction.
     parameters:
       listing:
         type: file_listing

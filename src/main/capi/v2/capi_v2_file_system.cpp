@@ -69,7 +69,8 @@ static bool IsFileType(DUCKDB_V2_FILE_TYPE type) {
 	}
 }
 
-static CV2FileListing::Entry &EntryAt(duckdb_v2_file_listing_handle listing, idx_t index, const char *function) {
+static const CV2FileListing::Entry &EntryAt(duckdb_v2_file_listing_view_handle listing, idx_t index,
+                                            const char *function) {
 	auto &entries = Convert(listing)->entries;
 	if (index >= entries.size()) {
 		throw InvalidInputException("Index out of bounds in %s", function);
@@ -114,7 +115,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_get_file_system(duckdb_v2_connection_handle
 
 DUCKDB_V2_ERROR duckdb_v2_file_system_open(duckdb_v2_file_system_handle file_system, const char *file_path,
                                            idx_t file_path_length, const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count,
-                                           duckdb_v2_file_metadata_handle metadata,
+                                           duckdb_v2_file_metadata_view_handle metadata,
                                            duckdb_v2_file_handle *out_file_handle, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(file_system);
 	DUCKDB_CHECK_STR_ARG(file_path, file_path_length);
@@ -431,15 +432,24 @@ DUCKDB_V2_ERROR duckdb_v2_file_close(duckdb_v2_file_handle file, duckdb_v2_error
 // File Metadata
 //----------------------------------------------------------------------------------------------------------------------
 
-DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_type(duckdb_v2_file_metadata_handle metadata, DUCKDB_V2_FILE_TYPE *type,
-                                                 duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_as_view(duckdb_v2_file_metadata_handle metadata,
+                                                duckdb_v2_file_metadata_view_handle *view,
+                                                duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(metadata);
+	DUCKDB_CHECK_ARG(view);
+	*view = nullptr;
+	return WithErrorHandler(err, [&]() { *view = ConvertView(Convert(metadata)); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_type(duckdb_v2_file_metadata_view_handle metadata,
+                                                      DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_ARG(type);
 	return WithErrorHandler(err, [&]() { *type = Convert(metadata)->Type(); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_size(duckdb_v2_file_metadata_handle metadata, idx_t *size, bool *is_known,
-                                                 duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_size(duckdb_v2_file_metadata_view_handle metadata, idx_t *size,
+                                                      bool *is_known, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_ARG(size);
 	DUCKDB_CHECK_ARG(is_known);
@@ -450,9 +460,9 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_size(duckdb_v2_file_metadata_handle 
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_last_modified(duckdb_v2_file_metadata_handle metadata,
-                                                          int64_t *last_modified, bool *is_known,
-                                                          duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_last_modified(duckdb_v2_file_metadata_view_handle metadata,
+                                                               int64_t *last_modified, bool *is_known,
+                                                               duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_ARG(last_modified);
 	DUCKDB_CHECK_ARG(is_known);
@@ -463,9 +473,9 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_last_modified(duckdb_v2_file_metadat
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_version_tag(duckdb_v2_file_metadata_handle metadata,
-                                                        const char **version_tag, idx_t *version_tag_length,
-                                                        bool *is_known, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_version_tag(duckdb_v2_file_metadata_view_handle metadata,
+                                                             const char **version_tag, idx_t *version_tag_length,
+                                                             bool *is_known, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_ARG(version_tag);
 	DUCKDB_CHECK_ARG(version_tag_length);
@@ -481,9 +491,9 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_version_tag(duckdb_v2_file_metadata_
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_value(duckdb_v2_file_metadata_handle metadata, const char *name,
-                                                  idx_t name_length, duckdb_v2_value_handle *value,
-                                                  duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_value(duckdb_v2_file_metadata_view_handle metadata, const char *name,
+                                                       idx_t name_length, duckdb_v2_value_handle *value,
+                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_STR_ARG(name, name_length);
 	DUCKDB_CHECK_ARG(value);
@@ -518,12 +528,15 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_value(duckdb_v2_file_metadata_handle
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_copy(duckdb_v2_file_metadata_handle target,
-                                             duckdb_v2_file_metadata_handle source, duckdb_v2_error_info_handle *err) {
+                                             duckdb_v2_file_metadata_view_handle source,
+                                             duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(target);
 	DUCKDB_CHECK_ARG(source);
 	return WithErrorHandler(err, [&]() {
-		if (target != source) {
-			*Convert(target) = *Convert(source);
+		auto &target_metadata = *Convert(target);
+		auto &source_metadata = *Convert(source);
+		if (&target_metadata != &source_metadata) {
+			target_metadata = source_metadata;
 		}
 	});
 }
@@ -577,15 +590,19 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_destroy(duckdb_v2_file_metadata_handle *
 // File Listing
 //----------------------------------------------------------------------------------------------------------------------
 
+DUCKDB_V2_ERROR duckdb_v2_file_listing_create(duckdb_v2_file_listing_handle *listing,
+                                              duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(listing);
+	*listing = nullptr;
+	return WithErrorHandler(err, [&]() { *listing = Convert(duckdb::make_uniq<CV2FileListing>().release()); });
+}
+
 DUCKDB_V2_ERROR duckdb_v2_file_listing_add_entry(duckdb_v2_file_listing_handle listing, const char *path,
                                                  idx_t path_length, DUCKDB_V2_FILE_TYPE type,
-                                                 duckdb_v2_file_metadata_handle *metadata,
+                                                 duckdb_v2_file_metadata_view_handle metadata,
                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(listing);
 	DUCKDB_CHECK_STR_ARG(path, path_length);
-	if (metadata) {
-		*metadata = nullptr;
-	}
 	return WithErrorHandler(err, [&]() {
 		if (!IsFileType(type)) {
 			throw duckdb::InvalidInputException("'%d' is not a file type.", static_cast<int>(type));
@@ -594,25 +611,34 @@ DUCKDB_V2_ERROR duckdb_v2_file_listing_add_entry(duckdb_v2_file_listing_handle l
 		if (entry_path.empty()) {
 			throw duckdb::InvalidInputException("A listing entry cannot have an empty path.");
 		}
-		auto &entries = Convert(listing)->entries;
-		entries.push_back({std::move(entry_path), {}});
-		entries.back().metadata.data.file_type = CV2FileMetadata::ToEngineType(type);
+		CV2FileMetadata entry_metadata;
 		if (metadata) {
-			*metadata = Convert(&entries.back().metadata);
+			entry_metadata = *Convert(metadata);
 		}
+		entry_metadata.data.file_type = CV2FileMetadata::ToEngineType(type);
+		Convert(listing)->Add(std::move(entry_path), std::move(entry_metadata));
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_count(duckdb_v2_file_listing_handle listing, idx_t *count,
-                                                       duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_listing_as_view(duckdb_v2_file_listing_handle listing,
+                                               duckdb_v2_file_listing_view_handle *view,
+                                               duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(listing);
+	DUCKDB_CHECK_ARG(view);
+	*view = nullptr;
+	return WithErrorHandler(err, [&]() { *view = ConvertView(Convert(listing)); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_count(duckdb_v2_file_listing_view_handle listing, idx_t *count,
+                                                            duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(listing);
 	DUCKDB_CHECK_ARG(count);
 	return WithErrorHandler(err, [&]() { *count = Convert(listing)->entries.size(); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_path(duckdb_v2_file_listing_handle listing, idx_t index,
-                                                      const char **path, idx_t *path_length,
-                                                      duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_path(duckdb_v2_file_listing_view_handle listing, idx_t index,
+                                                           const char **path, idx_t *path_length,
+                                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(listing);
 	DUCKDB_CHECK_ARG(path);
 	DUCKDB_CHECK_ARG(path_length);
@@ -622,26 +648,23 @@ DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_path(duckdb_v2_file_listing_han
 	return WithErrorHandler(err, [&]() { SetStringOut(path, path_length, EntryAt(listing, index, function).path); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_type(duckdb_v2_file_listing_handle listing, idx_t index,
-                                                      DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_type(duckdb_v2_file_listing_view_handle listing, idx_t index,
+                                                           DUCKDB_V2_FILE_TYPE *type,
+                                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(listing);
 	DUCKDB_CHECK_ARG(type);
 	const char *function = __func__;
-	return WithErrorHandler(err, [&]() { *type = EntryAt(listing, index, function).metadata.Type(); });
+	return WithErrorHandler(err, [&]() { *type = EntryAt(listing, index, function).metadata->Type(); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_metadata(duckdb_v2_file_listing_handle listing, idx_t index,
-                                                          duckdb_v2_file_metadata_handle *metadata,
-                                                          duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_metadata(duckdb_v2_file_listing_view_handle listing, idx_t index,
+                                                               duckdb_v2_file_metadata_view_handle *metadata,
+                                                               duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(listing);
 	DUCKDB_CHECK_ARG(metadata);
 	*metadata = nullptr;
 	const char *function = __func__;
-	return WithErrorHandler(err, [&]() {
-		// The entries are only ever appended to, so handing out a pointer into them is safe.
-		auto &entry = EntryAt(listing, index, function);
-		*metadata = Convert(&entry.metadata);
-	});
+	return WithErrorHandler(err, [&]() { *metadata = ConvertView(EntryAt(listing, index, function).metadata.get()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_listing_destroy(duckdb_v2_file_listing_handle *listing) {

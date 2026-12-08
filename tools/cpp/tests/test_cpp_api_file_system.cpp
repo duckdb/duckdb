@@ -177,12 +177,12 @@ TEST_CASE("Stable C++API: opening a file with metadata", "[cpp_api]") {
 
 	const std::vector<FileFlags> flags {FileFlags::WRITE, FileFlags::FILE_CREATE_NEW};
 	{
-		auto file = fs.OpenFile(path, flags, metadata);
+		auto file = fs.OpenFile(path, flags, metadata.AsView());
 		WriteAll(file, "data");
 	}
 	// The same flags and metadata open as many files as you like.
 	{
-		auto file = fs.OpenFile(duckdb::TestCreatePath("cpp_fs_options_second.bin"), flags, metadata);
+		auto file = fs.OpenFile(duckdb::TestCreatePath("cpp_fs_options_second.bin"), flags, metadata.AsView());
 		WriteAll(file, "more");
 	}
 	{
@@ -192,9 +192,48 @@ TEST_CASE("Stable C++API: opening a file with metadata", "[cpp_api]") {
 
 	// A copy carries everything, named values included.
 	auto copy = FileMetadata::Create();
-	copy.CopyFrom(metadata);
+	copy.CopyFrom(metadata.AsView());
 	REQUIRE(copy.GetSize() == metadata.GetSize());
 	REQUIRE(copy.GetValue("made_up_option").has_value());
+}
+
+TEST_CASE("Stable C++API: owned metadata and listings, and their views", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+
+	// A view reads what the owned metadata holds at the time, and copies as a reference.
+	auto metadata = FileMetadata::Create();
+	auto view = metadata.AsView();
+	auto view_copy = view;
+	REQUIRE(!view.GetSize().has_value());
+	metadata.SetSize(7).SetVersionTag("v1");
+	REQUIRE(view.GetSize() == idx_t(7));
+	REQUIRE(view_copy.GetVersionTag() == std::string("v1"));
+
+	// An entry copies its metadata, and its type is the one it is added with.
+	auto listing = FileListing::Create();
+	listing.AddEntry("a.bin", FileType::REGULAR, view);
+	metadata.SetSize(9);
+	listing.AddEntry("sub", FileType::DIRECTORY, view).AddEntry("bare.bin", FileType::REGULAR);
+	auto listing_view = listing.AsView();
+	REQUIRE(listing_view.GetEntryCount() == 3);
+	REQUIRE(listing.GetEntryCount() == 3);
+	auto first = listing_view.GetEntryMetadata(0);
+	REQUIRE(first.GetSize() == idx_t(7));
+	REQUIRE(first.GetVersionTag() == std::string("v1"));
+	REQUIRE(listing_view.GetEntryType(1) == FileType::DIRECTORY);
+	REQUIRE(listing_view.GetEntryMetadata(1).GetType() == FileType::DIRECTORY);
+	REQUIRE(listing_view.GetEntryMetadata(1).GetSize() == idx_t(9));
+	REQUIRE(!listing.GetEntryMetadata(2).GetSize().has_value());
+	REQUIRE(listing.GetEntryPath(2) == "bare.bin");
+	REQUIRE_THROWS_MATCHES(listing_view.GetEntryMetadata(3), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+
+	// An owned copy of an entry's metadata takes hints of its own.
+	auto hinted = FileMetadata::Create();
+	hinted.CopyFrom(first).SetValue("hint", Value::Create(conn.GetFactory(), int64_t {1}));
+	REQUIRE(hinted.GetSize() == idx_t(7));
+	REQUIRE(hinted.GetValue("hint").has_value());
+	REQUIRE(!first.GetValue("hint").has_value());
 }
 
 TEST_CASE("Stable C++API: opening a file specified as a file struct", "[cpp_api]") {
@@ -216,7 +255,7 @@ TEST_CASE("Stable C++API: opening a file specified as a file struct", "[cpp_api]
 	auto open = [&](const Value &file) {
 		auto metadata = FileMetadata::Create();
 		metadata.SetValues(file);
-		return fs.OpenFile(GetFilePath(file), {FileFlags::READ, FileFlags::EXTERNAL_FILE_CACHE}, metadata);
+		return fs.OpenFile(GetFilePath(file), {FileFlags::READ, FileFlags::EXTERNAL_FILE_CACHE}, metadata.AsView());
 	};
 	auto read = [&](const Value &file) {
 		auto handle = open(file);

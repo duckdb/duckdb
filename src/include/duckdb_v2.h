@@ -3561,28 +3561,50 @@ typedef struct _duckdb_v2_file {
 } * duckdb_v2_file_handle;
 
 /*!
- * An opaque handle to everything that travels with one file or directory: its type, and when known its size,
- * modification time and version tag, plus any number of named values. It is the one such handle of the file system API,
- * used wherever something is said about a file: the result of a stat, an entry of a listing, and what accompanies an
- * open, in both directions. Produced owned by `duckdb_v2_file_metadata_create()`, `duckdb_v2_file_system_stat()` and
- * `duckdb_v2_file_stat()`, to be destroyed with `duckdb_v2_file_metadata_destroy()`; handed out borrowed to a virtual
- * file system's callbacks and by `duckdb_v2_file_listing_get_entry_metadata()`, where it must not be destroyed. Read
- * with the `file_metadata_get_*` functions, filled in with the `file_metadata_set_*` functions. Whether a named value
- * is a fact about the file or a hint for opening it is up to the file system that handles the path.
+ * An owned opaque handle to everything that travels with one file or directory: its type, and when known its size,
+ * modification time and version tag, plus any number of named values. Owned and mutable: produced by
+ * `duckdb_v2_file_metadata_create()`, `duckdb_v2_file_system_stat()` and `duckdb_v2_file_stat()`, filled in with the
+ * `file_metadata_set_*` functions, and destroyed with `duckdb_v2_file_metadata_destroy()`. It is read through the view
+ * `duckdb_v2_file_metadata_as_view()` hands out. A virtual file system's callbacks report what they know about a file
+ * by creating one, filling it in and handing it to the engine, which takes ownership. Whether a named value is a fact
+ * about the file or a hint for opening it is up to the file system that handles the path.
  */
 typedef struct _duckdb_v2_file_metadata {
 	void *internal_ptr;
 } * duckdb_v2_file_metadata_handle;
 
 /*!
- * An opaque handle to the entries of one directory listing or glob expansion. Produced owned by
- * `duckdb_v2_file_system_list()`, to be destroyed with `duckdb_v2_file_listing_destroy()`; handed out borrowed to a
- * virtual file system's "list" and "glob" callbacks, which fill it with `duckdb_v2_file_listing_add_entry()`, where it
- * must not be destroyed. Entries are read by index.
+ * A borrowed, read-only opaque handle to the metadata of one file or directory, read with the
+ * `file_metadata_view_get_*` functions. Never destroyed: it is valid only as long as what it views. Obtained from
+ * `duckdb_v2_file_metadata_as_view()`, valid as long as the viewed `duckdb_v2_file_metadata_handle` is, and reading
+ * what it holds at the time of each call; from `duckdb_v2_file_listing_view_get_entry_metadata()`, valid as long as the
+ * listing is; and as the input of a virtual file system's "open" callback, valid for the duration of the callback.
+ * Passed where a function only reads metadata, as `duckdb_v2_file_system_open()`, `duckdb_v2_file_metadata_copy()` and
+ * `duckdb_v2_file_listing_add_entry()` do.
+ */
+typedef struct _duckdb_v2_file_metadata_view {
+	void *internal_ptr;
+} * duckdb_v2_file_metadata_view_handle;
+
+/*!
+ * An owned opaque handle to the entries of one directory listing or glob expansion. Owned and mutable: produced by
+ * `duckdb_v2_file_listing_create()` and `duckdb_v2_file_system_list()`, filled in with
+ * `duckdb_v2_file_listing_add_entry()`, and destroyed with `duckdb_v2_file_listing_destroy()`. It is read through the
+ * view `duckdb_v2_file_listing_as_view()` hands out. A virtual file system's "list" and "glob" callbacks report their
+ * entries by creating one, filling it in and handing it to the engine, which takes ownership.
  */
 typedef struct _duckdb_v2_file_listing {
 	void *internal_ptr;
 } * duckdb_v2_file_listing_handle;
+
+/*!
+ * A borrowed, read-only opaque handle to the entries of one listing, read by index with the `file_listing_view_get_*`
+ * functions. Never destroyed. Obtained from `duckdb_v2_file_listing_as_view()`, valid as long as the viewed
+ * `duckdb_v2_file_listing_handle` is, and reading the entries it holds at the time of each call.
+ */
+typedef struct _duckdb_v2_file_listing_view {
+	void *internal_ptr;
+} * duckdb_v2_file_listing_view_handle;
 
 /* --- Constants for file system --- */
 
@@ -3678,11 +3700,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_file_system(duckdb_v2_conn
  * harmless. `FILE_FLAG_INVALID` names no behaviour and is rejected, as is any value that is not a
  * `DUCKDB_V2_FILE_FLAG`.
  *
- * The optional metadata accompanies the open. It carries what is already known about the file, such as the metadata of
- * the listing entry the path came from, so that the file system need not fetch it again, and any named values set with
- * `duckdb_v2_file_metadata_set_value()` as hints for whichever file system ends up handling the path. What a hint means
- * is that file system's business: one it does not recognise is ignored rather than rejected. The metadata is borrowed
- * for the call only, and can be reused or destroyed right after.
+ * The optional metadata accompanies the open, and is only read. It carries what is already known about the file, such
+ * as the metadata of the listing entry the path came from as `duckdb_v2_file_listing_view_get_entry_metadata()` hands
+ * it out, so that the file system need not fetch it again, and any named values set with
+ * `duckdb_v2_file_metadata_set_value()` as hints for whichever file system ends up handling the path. To add hints to
+ * what a listing knew, copy the entry's metadata into an owned one with `duckdb_v2_file_metadata_copy()`, set the hints
+ * on that and pass its view. What a hint means is that file system's business: one it does not recognise is ignored
+ * rather than rejected. The view is borrowed for the call only.
  *
  * Failure to open -- a missing file without `FILE_FLAG_CREATE`, insufficient permissions, an existing file under
  * `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as `ERROR_IO_FILE_NOT_FOUND`.
@@ -3708,7 +3732,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_file_system(duckdb_v2_conn
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_open(duckdb_v2_file_system_handle file_system, const char *file_path,
                                                         idx_t file_path_length, const DUCKDB_V2_FILE_FLAG *flags,
-                                                        idx_t flag_count, duckdb_v2_file_metadata_handle metadata,
+                                                        idx_t flag_count, duckdb_v2_file_metadata_view_handle metadata,
                                                         duckdb_v2_file_handle *file, duckdb_v2_error_info_handle *err);
 #endif
 
@@ -4212,11 +4236,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_remove_directory(duckdb_v2_fi
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Creates empty metadata, to accompany an open.
+ * Creates empty metadata, owned by the caller.
  *
  * Nothing is known yet: fill in hints with `duckdb_v2_file_metadata_set_value()`, or what is already known about the
- * file with the other setters, and pass it to `duckdb_v2_file_system_open()`. The caller owns the returned handle and
- * must destroy it with `duckdb_v2_file_metadata_destroy()`.
+ * file with the other setters, and pass its view to `duckdb_v2_file_system_open()`. A virtual file system's callback
+ * creates one the same way to report what it knows about a file, and hands it to the engine, which then owns it.
+ * Otherwise the caller must destroy it with `duckdb_v2_file_metadata_destroy()`.
  *
  * history:
  * - unstable: v2.0.0
@@ -4252,6 +4277,28 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_stat(duckdb_v2_file_handle file, duc
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Views owned metadata read-only, so that the `file_metadata_view_get_*` functions read it, and so that it can be
+ * passed where a function takes a view.
+ *
+ * The view is borrowed: it is valid as long as the metadata is, reads what the metadata holds at the time of each call,
+ * and must not be destroyed.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param metadata The metadata to view.
+ * @param view Receives the borrowed view.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_as_view(duckdb_v2_file_metadata_handle metadata,
+                                                             duckdb_v2_file_metadata_view_handle *view,
+                                                             duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Reads what the path refers to. A type that was never set reads as a regular file.
  *
  * history:
@@ -4263,9 +4310,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_stat(duckdb_v2_file_handle file, duc
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_type(duckdb_v2_file_metadata_handle metadata,
-                                                              DUCKDB_V2_FILE_TYPE *type,
-                                                              duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_type(duckdb_v2_file_metadata_view_handle metadata,
+                                                                   DUCKDB_V2_FILE_TYPE *type,
+                                                                   duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4282,8 +4329,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_type(duckdb_v2_file_met
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_size(duckdb_v2_file_metadata_handle metadata, idx_t *size,
-                                                              bool *is_known, duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_size(duckdb_v2_file_metadata_view_handle metadata,
+                                                                   idx_t *size, bool *is_known,
+                                                                   duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4300,15 +4348,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_size(duckdb_v2_file_met
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_last_modified(duckdb_v2_file_metadata_handle metadata,
-                                                                       int64_t *last_modified, bool *is_known,
-                                                                       duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR
+duckdb_v2_file_metadata_view_get_last_modified(duckdb_v2_file_metadata_view_handle metadata, int64_t *last_modified,
+                                               bool *is_known, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Reads the tag that identifies this version of the file's contents, and whether one is known at all. Borrowed; valid
- * as long as the metadata is.
+ * Reads the tag that identifies this version of the file's contents, and whether one is known at all. The tag is
+ * borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
  *
  * history:
  * - unstable: v2.0.0
@@ -4322,10 +4370,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_last_modified(duckdb_v2
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_version_tag(duckdb_v2_file_metadata_handle metadata,
-                                                                     const char **version_tag,
-                                                                     idx_t *version_tag_length, bool *is_known,
-                                                                     duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_version_tag(duckdb_v2_file_metadata_view_handle metadata,
+                                                                          const char **version_tag,
+                                                                          idx_t *version_tag_length, bool *is_known,
+                                                                          duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4351,10 +4399,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_version_tag(duckdb_v2_f
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_value(duckdb_v2_file_metadata_handle metadata,
-                                                               const char *name, idx_t name_length,
-                                                               duckdb_v2_value_handle *value,
-                                                               duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_value(duckdb_v2_file_metadata_view_handle metadata,
+                                                                    const char *name, idx_t name_length,
+                                                                    duckdb_v2_value_handle *value,
+                                                                    duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4362,12 +4410,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_get_value(duckdb_v2_file_me
  * Attaches a named value to the metadata.
  *
  * This is how a caller hands a hint to the file system that opens a file, and how a virtual file system carries
- * something of its own from a listing to the open of a listed file, such as an object's generation: set on the entry's
- * metadata in the "glob" callback, it is there again in the metadata of the "open" callback when the engine opens that
- * entry. The name and the value are borrowed and copied. Setting the same name again replaces the previous value. Names
- * are case-sensitive and values are kept as given: a file system that reads a value casts it to the type it needs, and
- * fails the open for one that cannot be. The names `type`, `file_size`, `last_modified` and `etag`, in any case, belong
- * to the typed fields and are rejected.
+ * something of its own from a listing to the open of a listed file, such as an object's generation: set on the metadata
+ * of an entry the "glob" callback reports, it is there again in the metadata the "open" callback receives when the
+ * engine opens that entry. The name and the value are borrowed and copied. Setting the same name again replaces the
+ * previous value. Names are case-sensitive and values are kept as given: a file system that reads a value casts it to
+ * the type it needs, and fails the open for one that cannot be. The names `type`, `file_size`, `last_modified` and
+ * `etag`, in any case, belong to the typed fields and are rejected.
  *
  * history:
  * - unstable: v2.0.0
@@ -4393,7 +4441,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_value(duckdb_v2_file_me
  *
  * The type, size, modification time, version tag and every named value are copied, including values the caller knows
  * nothing about. This is how a virtual file system that wraps another passes on what that one reported, from its
- * "stat", "list" and "glob" callbacks alike.
+ * "stat", "list" and "glob" callbacks alike, and how an "open" callback starts from what it was given before completing
+ * it.
  *
  * history:
  * - unstable: v2.0.0
@@ -4405,7 +4454,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_value(duckdb_v2_file_me
  * @return DUCKDB_V2_ERROR
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_copy(duckdb_v2_file_metadata_handle target,
-                                                          duckdb_v2_file_metadata_handle source,
+                                                          duckdb_v2_file_metadata_view_handle source,
                                                           duckdb_v2_error_info_handle *err);
 #endif
 
@@ -4415,8 +4464,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_copy(duckdb_v2_file_metadat
  *
  * From either "stat" callback of a virtual file system, a path or file whose type is never set is a regular file. From
  * the file-level "stat" callback, `FILE_TYPE_PIPE` makes the engine treat the open file as a pipe, and anything else as
- * a regular file. On a listing entry it replaces the type the entry was added with. `FILE_TYPE_INVALID` is rejected, as
- * is any value that is not a `DUCKDB_V2_FILE_TYPE`.
+ * a regular file. A listing entry takes its type from `duckdb_v2_file_listing_add_entry()` instead. `FILE_TYPE_INVALID`
+ * is rejected, as is any value that is not a `DUCKDB_V2_FILE_TYPE`.
  *
  * history:
  * - unstable: v2.0.0
@@ -4497,9 +4546,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_version_tag(duckdb_v2_f
 /*!
  * Destroys metadata the caller owns, releasing its resources.
  *
- * Only for metadata produced by `duckdb_v2_file_metadata_create()`, `duckdb_v2_file_system_stat()` and
- * `duckdb_v2_file_stat()`; a borrowed one must not be passed here. Null-safe: passing a null pointer or null handle is
- * a no-op. The handle is set to null on return to prevent double-destruction.
+ * Metadata handed to the engine from a virtual file system's callback belongs to the engine, and must not be passed
+ * here. A view is never destroyed. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to
+ * null on return to prevent double-destruction.
  *
  * history:
  * - unstable: v2.0.0
@@ -4512,17 +4561,40 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_destroy(duckdb_v2_file_meta
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Adds one entry to a listing being filled in by a virtual file system.
+ * Creates an empty listing, owned by the caller.
  *
- * What the path means depends on which callback is filling the listing, and matches what `duckdb_v2_file_system_list()`
- * and `duckdb_v2_file_system_path_glob()` hand to their callers. From the "list" callback it is the entry's name
- * relative to the directory listed, which the caller joins onto that directory. From the "glob" callback it is the full
- * path of a matching file, which the engine opens as given, since the matches of one pattern can lie in different
- * directories. The path is borrowed and copied. Entries are reported in the order they are added.
+ * This is how a virtual file system's "list" and "glob" callbacks report their entries: create a listing, add the
+ * entries with `duckdb_v2_file_listing_add_entry()`, and hand it to the engine, which then owns it. Otherwise the
+ * caller must destroy it with `duckdb_v2_file_listing_destroy()`.
  *
- * The returned metadata is for filling in what the listing already knows about the entry, such as its size,
- * modification time and version tag; the engine hands those back when it opens the entry, so the file system need not
- * fetch them again. It is borrowed and valid until the callback returns. Pass null to skip it.
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param listing On success, receives the new listing. Owned by the caller; destroy via
+ * `duckdb_v2_file_listing_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_create(duckdb_v2_file_listing_handle *listing,
+                                                           duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Adds one entry to a listing.
+ *
+ * What the path means depends on which callback the listing is reported from, and matches what
+ * `duckdb_v2_file_system_list()` and `duckdb_v2_file_system_path_glob()` hand to their callers. From the "list"
+ * callback it is the entry's name relative to the directory listed, which the caller joins onto that directory. From
+ * the "glob" callback it is the full path of a matching file, which the engine opens as given, since the matches of one
+ * pattern can lie in different directories. The path is borrowed and copied. Entries are reported in the order they are
+ * added.
+ *
+ * The optional metadata is what the listing already knows about the entry, such as its size, modification time and
+ * version tag; the engine hands it back to the "open" callback when it opens the entry, so the file system need not
+ * fetch it again. It is borrowed and copied, so the same owned metadata can be refilled for the next entry, and a view
+ * of another listing's entry can be passed as it is. The entry's type is `type`, whatever type the metadata holds.
  *
  * history:
  * - unstable: v2.0.0
@@ -4533,16 +4605,36 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_destroy(duckdb_v2_file_meta
  * is 0.
  * @param type What the entry is. From the "list" callback, whatever the entry is. From the "glob" callback every entry
  * is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream.
- * @param metadata Optional. Receives the borrowed metadata of the new entry, to fill in what is known about it. Valid
- * until the callback returns.
+ * @param metadata Optional. What is known about the entry. Borrowed and copied.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_add_entry(duckdb_v2_file_listing_handle listing, const char *path,
                                                               idx_t path_length, DUCKDB_V2_FILE_TYPE type,
-                                                              duckdb_v2_file_metadata_handle *metadata,
+                                                              duckdb_v2_file_metadata_view_handle metadata,
                                                               duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Views an owned listing read-only, so that the `file_listing_view_get_*` functions read it.
+ *
+ * The view is borrowed: it is valid as long as the listing is, reads the entries the listing holds at the time of each
+ * call, and must not be destroyed.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param listing The listing to view.
+ * @param view Receives the borrowed view.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_as_view(duckdb_v2_file_listing_handle listing,
+                                                            duckdb_v2_file_listing_view_handle *view,
+                                                            duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4558,8 +4650,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_add_entry(duckdb_v2_file_lis
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_count(duckdb_v2_file_listing_handle listing, idx_t *count,
-                                                                    duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_count(duckdb_v2_file_listing_view_handle listing,
+                                                                         idx_t *count,
+                                                                         duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4578,9 +4671,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_count(duckdb_v2_fi
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_path(duckdb_v2_file_listing_handle listing, idx_t index,
-                                                                   const char **path, idx_t *path_length,
-                                                                   duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_path(duckdb_v2_file_listing_view_handle listing,
+                                                                        idx_t index, const char **path,
+                                                                        idx_t *path_length,
+                                                                        duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4597,39 +4691,40 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_path(duckdb_v2_fil
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_type(duckdb_v2_file_listing_handle listing, idx_t index,
-                                                                   DUCKDB_V2_FILE_TYPE *type,
-                                                                   duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_type(duckdb_v2_file_listing_view_handle listing,
+                                                                        idx_t index, DUCKDB_V2_FILE_TYPE *type,
+                                                                        duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Retrieves what the listing knows about an entry. Fails if the index is out of bounds. Borrowed; valid as long as the
- * listing is, and must not be destroyed. It can be passed to `duckdb_v2_file_system_open()` as it is to open the entry,
- * and the owner of the listing may first set hints of its own on it with `duckdb_v2_file_metadata_set_value()`.
+ * Retrieves what the listing knows about an entry, read-only. Fails if the index is out of bounds. Borrowed; valid as
+ * long as the listing is, and must not be destroyed. It can be passed to `duckdb_v2_file_system_open()` as it is to
+ * open the entry. To add hints of one's own first, copy it into an owned metadata with `duckdb_v2_file_metadata_copy()`
+ * and set them there.
  *
  * history:
  * - unstable: v2.0.0
  *
  * @param listing The listing to read.
  * @param index The index of the entry.
- * @param metadata Receives the borrowed metadata.
+ * @param metadata Receives the borrowed view of the entry's metadata.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_get_entry_metadata(duckdb_v2_file_listing_handle listing,
-                                                                       idx_t index,
-                                                                       duckdb_v2_file_metadata_handle *metadata,
-                                                                       duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_metadata(
+    duckdb_v2_file_listing_view_handle listing, idx_t index, duckdb_v2_file_metadata_view_handle *metadata,
+    duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Destroys a listing the caller owns, releasing its resources.
  *
- * Only for listings produced by `duckdb_v2_file_system_list()`; a borrowed one must not be passed here. Null-safe:
- * passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+ * A listing handed to the engine from a virtual file system's callback belongs to the engine, and must not be passed
+ * here. A view is never destroyed. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to
+ * null on return to prevent double-destruction.
  *
  * history:
  * - unstable: v2.0.0
@@ -15957,9 +16052,16 @@ typedef enum DUCKDB_V2_FILE_PROPERTY {
  * data is reachable from the shared info; a file callback finds what it needs in the per-file state the "open" callback
  * attached.
  *
+ * What a callback is given to read comes as a borrowed, read-only view, such as the
+ * `duckdb_v2_file_metadata_view_handle` of an open. What it reports back, the metadata of a "stat" or an "open" and the
+ * entries of a "list" or "glob", it creates as an owned `duckdb_v2_file_metadata_handle` or
+ * `duckdb_v2_file_listing_handle`, fills in, and stores in an out parameter that starts out null. The engine takes
+ * ownership of whatever that parameter holds when the callback returns, also when the callback reports an error, so a
+ * callback never destroys what it reported. Leaving it null reports nothing: no metadata known, or no entries.
+ *
  * A callback reports a missing path the way the `file_system` function of the same name reports it to its caller, so
  * that an overlay can pass the answer on as it received it. The file system `stat` leaves its `exists` output `false`
- * and `glob` adds no entries, since a path that is not there is an ordinary answer to both. `open`, `list`,
+ * and `glob` reports no entries, since a path that is not there is an ordinary answer to both. `open`, `list`,
  * `remove_file`, `remove_directory` and `move` report it as `ERROR_IO_FILE_NOT_FOUND`, and `create_directory` creates
  * the parents that are missing. A backend without directories, such as an object store, cannot tell a missing directory
  * from an empty one, and treats it as empty in `list` and `remove_directory`. Each callback repeats its own rule.
@@ -15973,7 +16075,7 @@ typedef enum DUCKDB_V2_FILE_PROPERTY {
  *
  * A file system can delegate to other file systems. The shared info handle has a `get_file_system` function that
  * returns the engine's file system, which is also reachable through a context, and the "open" callback receives the
- * same flags and metadata that `duckdb_v2_file_system_open()` takes. This is how an overlay (caching, encryption,
+ * same flags and metadata view that `duckdb_v2_file_system_open()` takes. This is how an overlay (caching, encryption,
  * logging, ...) file system can open the underlying file with exactly the flags and values it was given, by passing
  * them on. An overlay should claim paths of its own, typically its own URI scheme, and map them onto the paths of the
  * file system it wraps, since a path the overlay itself claims would be routed back into itself recursively.
@@ -16103,9 +16205,9 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
  * accompanying the open. The context of the query opening the file is read from `info`. On success the callback
  * attaches per-file state via `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and
- * reports any property of the file via `duckdb_v2_vfs_file_open_set_property()`. For a file opened with
- * `FILE_FLAG_APPEND` the engine learns where the end is from the size in the metadata, or from the file "stat"
- * callback.
+ * reports any property of the file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file
+ * it reports through `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from
+ * the size in that metadata, or from the file "stat" callback.
  *
  * A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing file
  * as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked for it
@@ -16114,7 +16216,8 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
 typedef void (*duckdb_v2_vfs_file_open_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                     duckdb_v2_vfs_file_open_info_handle op_info, const char *path,
                                                     idx_t path_length, const DUCKDB_V2_FILE_FLAG *flags,
-                                                    idx_t flag_count, duckdb_v2_file_metadata_handle metadata,
+                                                    idx_t flag_count, duckdb_v2_file_metadata_view_handle metadata,
+                                                    duckdb_v2_file_metadata_handle *out_metadata,
                                                     duckdb_v2_error_info_handle *err);
 
 /*!
@@ -16179,20 +16282,20 @@ typedef void (*duckdb_v2_vfs_file_write_at_callback_fn)(duckdb_v2_vfs_info_handl
 /*!
  * Reports what is known about an open file.
  *
- * Fills in `metadata` with the file's size and, when known, its modification time and version tag. The last two let the
+ * Reports in `metadata` the file's size and, when known, its modification time and version tag. The last two let the
  * engine cache the file's contents across queries and know when to invalidate them. A file whose size is unknown, such
  * as a forward-only stream, leaves the size unset. The engine then finds the end by reading, and readers that need the
  * size up front reject the file. Setting the type to `FILE_TYPE_PIPE` tells the engine to read the file as a pipe, and
  * any other type means a regular file. The engine calls this whenever it needs the size, so it should be cheap.
  *
- * This callback is optional. Without it the engine reports what the "open" callback left in the metadata it was given,
- * which for a file that a listing described takes no code at all. Once such a file is written or truncated, its size,
- * modification time and version tag are no longer known. Set this callback for a file system that writes files whose
- * size the engine asks for, or whose files change while they are open.
+ * This callback is optional. Without it the engine reports what the "open" callback reported, or the metadata it was
+ * given when it reported none, which for a file that a listing described takes no code at all. Once such a file is
+ * written or truncated, its size, modification time and version tag are no longer known. Set this callback for a file
+ * system that writes files whose size the engine asks for, or whose files change while they are open.
  */
 typedef void (*duckdb_v2_vfs_file_stat_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                     duckdb_v2_vfs_file_stat_info_handle op_info, void *file,
-                                                    duckdb_v2_file_metadata_handle metadata,
+                                                    duckdb_v2_file_metadata_handle *metadata,
                                                     duckdb_v2_error_info_handle *err);
 
 /*!
@@ -16219,10 +16322,10 @@ typedef void (*duckdb_v2_vfs_file_truncate_callback_fn)(duckdb_v2_vfs_info_handl
 /*!
  * Reports what is known about a path, without opening it.
  *
- * Sets `exists` when the path is there, and fills in `metadata` with its type and, for a regular file, whatever else is
+ * Sets `exists` when the path is there, and reports in `metadata` its type and, for a regular file, whatever else is
  * known. Type, size, modification time and version tag are all optional, a path without a type is a regular file, and
- * what is filled in is what `duckdb_v2_file_system_stat()` reports for the path. Leaving `exists` as `false` means the
- * path does not exist, which is not an error. Filling in `metadata` for a path reported as absent is an error, since it
+ * what is reported is what `duckdb_v2_file_system_stat()` reports for the path. Leaving `exists` as `false` means the
+ * path does not exist, which is not an error. Reporting metadata for a path reported as absent is an error, since it
  * means `exists` was forgotten. The engine uses this to check whether a file or directory exists before creating or
  * overwriting it, whether it is about to write to a pipe, and to learn a file's size without opening it. If this
  * callback is unset, the engine opens the file for reading to find out instead, and lists a directory to learn whether
@@ -16230,20 +16333,21 @@ typedef void (*duckdb_v2_vfs_file_truncate_callback_fn)(duckdb_v2_vfs_info_handl
  */
 typedef void (*duckdb_v2_vfs_stat_callback_fn)(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle op_info,
                                                const char *path, idx_t path_length,
-                                               duckdb_v2_file_metadata_handle metadata, bool *exists,
+                                               duckdb_v2_file_metadata_handle *metadata, bool *exists,
                                                duckdb_v2_error_info_handle *err);
 
 /*!
  * Lists the entries of a directory.
  *
- * Adds one entry per file and subdirectory directly inside the path with `duckdb_v2_file_listing_add_entry()`, by name
- * relative to the path, along with whatever metadata is already known about each. Report a directory that does not
- * exist as `ERROR_IO_FILE_NOT_FOUND`, which is how the engine tells it from an empty one. A backend without
- * directories, such as an object store, cannot tell the two apart and adds no entries instead.
+ * Reports in `listing` one entry per file and subdirectory directly inside the path, added with
+ * `duckdb_v2_file_listing_add_entry()` by name relative to the path, along with whatever metadata is already known
+ * about each. Report a directory that does not exist as `ERROR_IO_FILE_NOT_FOUND`, which is how the engine tells it
+ * from an empty one. A backend without directories, such as an object store, cannot tell the two apart and reports no
+ * entries instead.
  */
 typedef void (*duckdb_v2_vfs_list_callback_fn)(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle op_info,
                                                const char *path, idx_t path_length,
-                                               duckdb_v2_file_listing_handle list_info,
+                                               duckdb_v2_file_listing_handle *listing,
                                                duckdb_v2_error_info_handle *err);
 
 /*!
@@ -16252,15 +16356,15 @@ typedef void (*duckdb_v2_vfs_list_callback_fn)(duckdb_v2_vfs_info_handle info, d
  * Globbing is opt-in. Without this callback every path names exactly one file, whatever characters it holds, and the
  * engine never interprets it. With it, this file system owns the mapping from what the user wrote to files: every path
  * the engine reads is passed through as written, and the pattern syntax, the path separators and the meaning of a path
- * without any pattern in it are all this file system's own. A path that names one existing file is added as its own
- * single match, and one that names nothing adds nothing. The built-in file systems support `*`, `?` and `[...]` within
- * a path component and `**` for any number of directories, so a backend that does the same behaves consistently with
- * them. Adds the full path of each matching file with `duckdb_v2_file_listing_add_entry()`. A pattern that matches
- * nothing adds nothing, which is not an error.
+ * without any pattern in it are all this file system's own. A path that names one existing file is reported as its own
+ * single match, and one that names nothing reports nothing. The built-in file systems support `*`, `?` and `[...]`
+ * within a path component and `**` for any number of directories, so a backend that does the same behaves consistently
+ * with them. Reports in `listing` the full path of each matching file, added with `duckdb_v2_file_listing_add_entry()`.
+ * A pattern that matches nothing reports no entries, which is not an error.
  */
 typedef void (*duckdb_v2_vfs_glob_callback_fn)(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle op_info,
                                                const char *pattern, idx_t pattern_length,
-                                               duckdb_v2_file_listing_handle list_info,
+                                               duckdb_v2_file_listing_handle *listing,
                                                duckdb_v2_error_info_handle *err);
 
 /*!
@@ -16564,7 +16668,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_write_at_callback(duckdb_v2_
  * Sets the optional file "stat" callback of the virtual file system.
  *
  * The callback reports the size of an open file and, when known, its modification time and version tag. See
- * `duckdb_v2_vfs_file_stat_callback_fn`. Without it, the engine reports what the "open" callback filled in.
+ * `duckdb_v2_vfs_file_stat_callback_fn`. Without it, the engine reports what the "open" callback reported.
  *
  * history:
  * - unstable: v2.0.0
@@ -19055,13 +19159,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_name(duckdb_v2_mu
  * otherwise as a STRUCT holding the path in its `filename` field and the options to open the file with in its other
  * fields - e.g. the size of the file, as a file system reported it while globbing, or the options a caller passed along
  * with the file (`read_x([{'filename': 'f.x', 'file_size': 42}])`). Opening the file with those options, set with
- * `duckdb_v2_file_metadata_set_value()` on the metadata passed to `duckdb_v2_file_system_open()`, lets the file system
- * skip work it would otherwise repeat, such as asking a remote store for the size of the file. A single-file function
- * that takes a VARCHAR parameter instead is still accepted, and only receives the path. Every named parameter the
- * single-file function declares is also a named parameter of the multi-file function, forwarded to it as given.
- * Everything that involves several files - globbing, lists of files, hive partitioning, the `filename` column,
- * `union_by_name` and the like - is provided by the multi-file function on top of it. The name is borrowed and copied.
- * A single-file function must be set before registration.
+ * `duckdb_v2_file_metadata_set_value()` on the metadata whose view is passed to `duckdb_v2_file_system_open()`, lets
+ * the file system skip work it would otherwise repeat, such as asking a remote store for the size of the file. A
+ * single-file function that takes a VARCHAR parameter instead is still accepted, and only receives the path. Every
+ * named parameter the single-file function declares is also a named parameter of the multi-file function, forwarded to
+ * it as given. Everything that involves several files - globbing, lists of files, hive partitioning, the `filename`
+ * column, `union_by_name` and the like - is provided by the multi-file function on top of it. The name is borrowed and
+ * copied. A single-file function must be set before registration.
  *
  * history:
  * - unstable: v2.0.0

@@ -233,8 +233,16 @@ struct HandleTraits<FileHandle> {
 	using handle = duckdb_v2_file_handle;
 };
 template <>
+struct HandleTraits<FileMetadataView> {
+	using handle = duckdb_v2_file_metadata_view_handle;
+};
+template <>
 struct HandleTraits<FileMetadata> {
 	using handle = duckdb_v2_file_metadata_handle;
+};
+template <>
+struct HandleTraits<FileListingView> {
+	using handle = duckdb_v2_file_listing_view_handle;
 };
 template <>
 struct HandleTraits<FileListing> {
@@ -7692,7 +7700,7 @@ auto FileSystem::Remove(const std::string &path) const -> bool {
 }
 
 static auto OpenWith(duckdb_v2_file_system_handle fs, const std::string &path, const std::vector<FileFlags> &flags,
-                     duckdb_v2_file_metadata_handle metadata) -> duckdb_v2_file_handle {
+                     duckdb_v2_file_metadata_view_handle metadata) -> duckdb_v2_file_handle {
 	std::vector<DUCKDB_V2_FILE_FLAG> c_flags;
 	c_flags.reserve(flags.size());
 	for (auto flag : flags) {
@@ -7710,7 +7718,7 @@ auto FileSystem::OpenFile(const std::string &path, const std::vector<FileFlags> 
 }
 
 auto FileSystem::OpenFile(const std::string &path, const std::vector<FileFlags> &flags,
-                          const FileMetadata &metadata) const -> FileHandle {
+                          const FileMetadataView &metadata) const -> FileHandle {
 	return detail::HandleFactory::Make<FileHandle>(OpenWith(handle(), path, flags, metadata.handle()));
 }
 
@@ -7855,7 +7863,7 @@ auto FileHandle::WriteAt(const void *buffer, idx_t size, idx_t location) -> idx_
 auto FileHandle::Stat() const -> FileMetadata {
 	duckdb_v2_file_metadata_handle metadata = nullptr;
 	CheckedAPICall(duckdb_v2_file_stat, handle(), &metadata);
-	return detail::HandleFactory::Make<FileMetadata>(metadata, true);
+	return detail::HandleFactory::Make<FileMetadata>(metadata);
 }
 
 auto FileSystem::Stat(const std::string &path) const -> std::optional<FileMetadata> {
@@ -7866,14 +7874,14 @@ auto FileSystem::Stat(const std::string &path) const -> std::optional<FileMetada
 	if (!exists) {
 		return std::nullopt;
 	}
-	return detail::HandleFactory::Make<FileMetadata>(metadata, true);
+	return detail::HandleFactory::Make<FileMetadata>(metadata);
 }
 
 auto FileSystem::List(const std::string &path) const -> FileListing {
 	duckdb_v2_file_listing_handle listing = nullptr;
 	auto path_str = ToStr(path);
 	CheckedAPICall(duckdb_v2_file_system_list, handle(), path_str.data(), path_str.size(), &listing);
-	return detail::HandleFactory::Make<FileListing>(listing, true);
+	return detail::HandleFactory::Make<FileListing>(listing);
 }
 
 void FileSystem::CreateDirectory(const std::string &path) const {
@@ -7890,63 +7898,29 @@ void FileSystem::RemoveDirectory(const std::string &path) const {
 // File Metadata
 //----------------------------------------------------------------------------------------------------------------------
 
-FileMetadata::FileMetadata(void *impl, bool owned) : detail::Handle<FileMetadata>(impl), owned(owned) {
+FileMetadataView::FileMetadataView(void *impl) : detail::Handle<FileMetadataView>(impl) {
 }
 
-FileMetadata::~FileMetadata() {
-	if (owned && handle()) {
-		auto _h = handle();
-		duckdb_v2_file_metadata_destroy(&_h);
-	}
-}
-
-auto FileMetadata::Create() -> FileMetadata {
-	duckdb_v2_file_metadata_handle metadata = nullptr;
-	CheckedAPICall(duckdb_v2_file_metadata_create, &metadata);
-	return detail::HandleFactory::Make<FileMetadata>(metadata, true);
-}
-
-auto FileMetadata::GetValue(std::string_view name) const -> std::optional<Value> {
-	duckdb_v2_value_handle value = nullptr;
-	auto name_str = ToStr(name);
-	CheckedAPICall(duckdb_v2_file_metadata_get_value, handle(), name_str.data(), name_str.size(), &value);
-	if (!value) {
-		return std::nullopt;
-	}
-	return detail::HandleFactory::Make<Value>(value);
-}
-
-auto FileMetadata::SetValue(std::string_view name, const Value &value) -> FileMetadata & {
-	auto name_str = ToStr(name);
-	CheckedAPICall(duckdb_v2_file_metadata_set_value, handle(), name_str.data(), name_str.size(), value.handle());
-	return *this;
-}
-
-auto FileMetadata::CopyFrom(const FileMetadata &source) -> FileMetadata & {
-	CheckedAPICall(duckdb_v2_file_metadata_copy, handle(), source.handle());
-	return *this;
-}
-
-auto FileMetadata::GetType() const -> FileType {
+auto FileMetadataView::GetType() const -> FileType {
 	auto type = DUCKDB_V2_FILE_TYPE_INVALID;
-	CheckedAPICall(duckdb_v2_file_metadata_get_type, handle(), &type);
+	CheckedAPICall(duckdb_v2_file_metadata_view_get_type, handle(), &type);
 	return static_cast<FileType>(type);
 }
 
-auto FileMetadata::GetSize() const -> std::optional<idx_t> {
+auto FileMetadataView::GetSize() const -> std::optional<idx_t> {
 	idx_t size = 0;
 	bool known = false;
-	CheckedAPICall(duckdb_v2_file_metadata_get_size, handle(), &size, &known);
+	CheckedAPICall(duckdb_v2_file_metadata_view_get_size, handle(), &size, &known);
 	if (!known) {
 		return std::nullopt;
 	}
 	return size;
 }
 
-auto FileMetadata::GetLastModified() const -> std::optional<timestamp_t> {
+auto FileMetadataView::GetLastModified() const -> std::optional<timestamp_t> {
 	int64_t micros = 0;
 	bool known = false;
-	CheckedAPICall(duckdb_v2_file_metadata_get_last_modified, handle(), &micros, &known);
+	CheckedAPICall(duckdb_v2_file_metadata_view_get_last_modified, handle(), &micros, &known);
 	if (!known) {
 		return std::nullopt;
 	}
@@ -7955,15 +7929,78 @@ auto FileMetadata::GetLastModified() const -> std::optional<timestamp_t> {
 	return result;
 }
 
-auto FileMetadata::GetVersionTag() const -> std::optional<std::string> {
+auto FileMetadataView::GetVersionTag() const -> std::optional<std::string> {
 	const char *tag = nullptr;
 	idx_t tag_length = 0;
 	bool known = false;
-	CheckedAPICall(duckdb_v2_file_metadata_get_version_tag, handle(), &tag, &tag_length, &known);
+	CheckedAPICall(duckdb_v2_file_metadata_view_get_version_tag, handle(), &tag, &tag_length, &known);
 	if (!known) {
 		return std::nullopt;
 	}
 	return std::string(tag, tag_length);
+}
+
+auto FileMetadataView::GetValue(std::string_view name) const -> std::optional<Value> {
+	duckdb_v2_value_handle value = nullptr;
+	auto name_str = ToStr(name);
+	CheckedAPICall(duckdb_v2_file_metadata_view_get_value, handle(), name_str.data(), name_str.size(), &value);
+	if (!value) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<Value>(value);
+}
+
+FileMetadata::FileMetadata(void *impl) : detail::Handle<FileMetadata>(impl) {
+}
+
+FileMetadata::~FileMetadata() {
+	if (handle()) {
+		auto _h = handle();
+		duckdb_v2_file_metadata_destroy(&_h);
+	}
+}
+
+auto FileMetadata::Create() -> FileMetadata {
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	CheckedAPICall(duckdb_v2_file_metadata_create, &metadata);
+	return detail::HandleFactory::Make<FileMetadata>(metadata);
+}
+
+auto FileMetadata::AsView() const -> FileMetadataView {
+	duckdb_v2_file_metadata_view_handle view = nullptr;
+	CheckedAPICall(duckdb_v2_file_metadata_as_view, handle(), &view);
+	return detail::HandleFactory::Make<FileMetadataView>(static_cast<void *>(view));
+}
+
+auto FileMetadata::GetType() const -> FileType {
+	return AsView().GetType();
+}
+
+auto FileMetadata::GetSize() const -> std::optional<idx_t> {
+	return AsView().GetSize();
+}
+
+auto FileMetadata::GetLastModified() const -> std::optional<timestamp_t> {
+	return AsView().GetLastModified();
+}
+
+auto FileMetadata::GetVersionTag() const -> std::optional<std::string> {
+	return AsView().GetVersionTag();
+}
+
+auto FileMetadata::GetValue(std::string_view name) const -> std::optional<Value> {
+	return AsView().GetValue(name);
+}
+
+auto FileMetadata::SetValue(std::string_view name, const Value &value) -> FileMetadata & {
+	auto name_str = ToStr(name);
+	CheckedAPICall(duckdb_v2_file_metadata_set_value, handle(), name_str.data(), name_str.size(), value.handle());
+	return *this;
+}
+
+auto FileMetadata::CopyFrom(const FileMetadataView &source) -> FileMetadata & {
+	CheckedAPICall(duckdb_v2_file_metadata_copy, handle(), source.handle());
+	return *this;
 }
 
 auto FileMetadata::SetType(FileType type) -> FileMetadata & {
@@ -7991,47 +8028,84 @@ auto FileMetadata::SetVersionTag(std::string_view tag) -> FileMetadata & {
 // File Listing
 //----------------------------------------------------------------------------------------------------------------------
 
-FileListing::FileListing(void *impl, bool owned) : detail::Handle<FileListing>(impl), owned(owned) {
+FileListingView::FileListingView(void *impl) : detail::Handle<FileListingView>(impl) {
+}
+
+auto FileListingView::GetEntryCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_file_listing_view_get_entry_count, handle(), &count);
+	return count;
+}
+
+auto FileListingView::GetEntryPath(idx_t index) const -> std::string {
+	const char *path = nullptr;
+	idx_t path_length = 0;
+	CheckedAPICall(duckdb_v2_file_listing_view_get_entry_path, handle(), index, &path, &path_length);
+	return std::string(path, path_length);
+}
+
+auto FileListingView::GetEntryType(idx_t index) const -> FileType {
+	auto type = DUCKDB_V2_FILE_TYPE_INVALID;
+	CheckedAPICall(duckdb_v2_file_listing_view_get_entry_type, handle(), index, &type);
+	return static_cast<FileType>(type);
+}
+
+auto FileListingView::GetEntryMetadata(idx_t index) const -> FileMetadataView {
+	duckdb_v2_file_metadata_view_handle metadata = nullptr;
+	CheckedAPICall(duckdb_v2_file_listing_view_get_entry_metadata, handle(), index, &metadata);
+	return detail::HandleFactory::Make<FileMetadataView>(static_cast<void *>(metadata));
+}
+
+FileListing::FileListing(void *impl) : detail::Handle<FileListing>(impl) {
 }
 
 FileListing::~FileListing() {
-	if (owned && handle()) {
+	if (handle()) {
 		auto _h = handle();
 		duckdb_v2_file_listing_destroy(&_h);
 	}
 }
 
-auto FileListing::AddEntry(std::string_view path, FileType type) -> FileMetadata {
-	duckdb_v2_file_metadata_handle metadata = nullptr;
+auto FileListing::Create() -> FileListing {
+	duckdb_v2_file_listing_handle listing = nullptr;
+	CheckedAPICall(duckdb_v2_file_listing_create, &listing);
+	return detail::HandleFactory::Make<FileListing>(listing);
+}
+
+auto FileListing::AddEntry(std::string_view path, FileType type) -> FileListing & {
 	auto path_str = ToStr(path);
 	CheckedAPICall(duckdb_v2_file_listing_add_entry, handle(), path_str.data(), path_str.size(),
-	               static_cast<DUCKDB_V2_FILE_TYPE>(type), &metadata);
-	return detail::HandleFactory::Make<FileMetadata>(metadata, false);
+	               static_cast<DUCKDB_V2_FILE_TYPE>(type), nullptr);
+	return *this;
+}
+
+auto FileListing::AddEntry(std::string_view path, FileType type, const FileMetadataView &metadata) -> FileListing & {
+	auto path_str = ToStr(path);
+	CheckedAPICall(duckdb_v2_file_listing_add_entry, handle(), path_str.data(), path_str.size(),
+	               static_cast<DUCKDB_V2_FILE_TYPE>(type), metadata.handle());
+	return *this;
+}
+
+auto FileListing::AsView() const -> FileListingView {
+	duckdb_v2_file_listing_view_handle view = nullptr;
+	CheckedAPICall(duckdb_v2_file_listing_as_view, handle(), &view);
+	return detail::HandleFactory::Make<FileListingView>(static_cast<void *>(view));
 }
 
 auto FileListing::GetEntryCount() const -> idx_t {
-	idx_t count = 0;
-	CheckedAPICall(duckdb_v2_file_listing_get_entry_count, handle(), &count);
-	return count;
+	return AsView().GetEntryCount();
 }
 
 auto FileListing::GetEntryPath(idx_t index) const -> std::string {
-	const char *path = nullptr;
-	idx_t path_length = 0;
-	CheckedAPICall(duckdb_v2_file_listing_get_entry_path, handle(), index, &path, &path_length);
-	return std::string(path, path_length);
+	return AsView().GetEntryPath(index);
 }
 
 auto FileListing::GetEntryType(idx_t index) const -> FileType {
-	auto type = DUCKDB_V2_FILE_TYPE_INVALID;
-	CheckedAPICall(duckdb_v2_file_listing_get_entry_type, handle(), index, &type);
-	return static_cast<FileType>(type);
+	return AsView().GetEntryType(index);
 }
 
-auto FileListing::GetEntryMetadata(idx_t index) const -> FileMetadata {
-	duckdb_v2_file_metadata_handle metadata = nullptr;
-	CheckedAPICall(duckdb_v2_file_listing_get_entry_metadata, handle(), index, &metadata);
-	return detail::HandleFactory::Make<FileMetadata>(metadata, false);
+auto FileListing::GetEntryMetadata(idx_t index) const -> FileMetadataView {
+	return AsView().GetEntryMetadata(index);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -8076,15 +8150,28 @@ auto InfoOf(duckdb_v2_vfs_info_handle info) -> VirtualFileSystem::Info {
 	return detail::HandleFactory::Make<VirtualFileSystem::Info>(static_cast<void *>(info));
 }
 
-auto BorrowedMetadata(duckdb_v2_file_metadata_handle metadata) -> FileMetadata {
-	return detail::HandleFactory::Make<FileMetadata>(static_cast<void *>(metadata), false);
-}
-
-auto BorrowedListing(duckdb_v2_file_listing_handle listing) -> FileListing {
-	return detail::HandleFactory::Make<FileListing>(static_cast<void *>(listing), false);
-}
-
 } // namespace
+
+namespace detail {
+
+struct VfsReport {
+	//! Hands what a callback returned to the engine, which owns it from here on.
+	static auto Release(FileMetadata &metadata) -> duckdb_v2_file_metadata_handle {
+		return static_cast<duckdb_v2_file_metadata_handle>(metadata.Detach());
+	}
+	static auto Release(FileListing &listing) -> duckdb_v2_file_listing_handle {
+		return static_cast<duckdb_v2_file_listing_handle>(listing.Detach());
+	}
+	//! What the open callback reported about the file, or null when it reported nothing.
+	static auto Release(VirtualFileSystem::OpenInput &input) -> duckdb_v2_file_metadata_handle {
+		if (!input.reported) {
+			return nullptr;
+		}
+		return Release(*input.reported);
+	}
+};
+
+} // namespace detail
 
 namespace {
 
@@ -8101,29 +8188,32 @@ void ClaimTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_claim_info_ha
 }
 
 void StatTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle, const char *path, idx_t path_length,
-                    duckdb_v2_file_metadata_handle metadata, bool *exists, duckdb_v2_error_info_handle *err) {
+                    duckdb_v2_file_metadata_handle *metadata, bool *exists, duckdb_v2_error_info_handle *err) {
 	WithExceptionGuard(err, [&]() {
 		auto wrapped = InfoOf(info);
-		auto wrapped_metadata = BorrowedMetadata(metadata);
-		*exists = TableOf(info).stat(wrapped, FromStr(path, path_length), wrapped_metadata);
+		auto result = TableOf(info).stat(wrapped, FromStr(path, path_length));
+		*exists = result.has_value();
+		if (result) {
+			*metadata = detail::VfsReport::Release(*result);
+		}
 	});
 }
 
 void ListTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, const char *path, idx_t path_length,
-                    duckdb_v2_file_listing_handle listing, duckdb_v2_error_info_handle *err) {
+                    duckdb_v2_file_listing_handle *listing, duckdb_v2_error_info_handle *err) {
 	WithExceptionGuard(err, [&]() {
 		auto wrapped = InfoOf(info);
-		auto wrapped_listing = BorrowedListing(listing);
-		TableOf(info).list(wrapped, FromStr(path, path_length), wrapped_listing);
+		auto result = TableOf(info).list(wrapped, FromStr(path, path_length));
+		*listing = detail::VfsReport::Release(result);
 	});
 }
 
 void GlobTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle, const char *pattern,
-                    idx_t pattern_length, duckdb_v2_file_listing_handle listing, duckdb_v2_error_info_handle *err) {
+                    idx_t pattern_length, duckdb_v2_file_listing_handle *listing, duckdb_v2_error_info_handle *err) {
 	WithExceptionGuard(err, [&]() {
 		auto wrapped = InfoOf(info);
-		auto wrapped_listing = BorrowedListing(listing);
-		TableOf(info).glob(wrapped, FromStr(pattern, pattern_length), wrapped_listing);
+		auto result = TableOf(info).glob(wrapped, FromStr(pattern, pattern_length));
+		*listing = detail::VfsReport::Release(result);
 	});
 }
 
@@ -8161,7 +8251,8 @@ void MoveTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_move_info_hand
 
 void OpenTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle open_info, const char *path,
                     idx_t path_length, const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count,
-                    duckdb_v2_file_metadata_handle metadata, duckdb_v2_error_info_handle *err) {
+                    duckdb_v2_file_metadata_view_handle metadata, duckdb_v2_file_metadata_handle *out_metadata,
+                    duckdb_v2_error_info_handle *err) {
 	WithExceptionGuard(err, [&]() {
 		std::vector<FileFlags> flag_list;
 		flag_list.reserve(flag_count);
@@ -8179,6 +8270,7 @@ void OpenTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info
 		CheckedAPICall(duckdb_v2_vfs_file_open_set_data, open_info, &opaque);
 		// The engine owns the file now.
 		file.release(); // NOLINT(bugprone-unused-return-value)
+		*out_metadata = detail::VfsReport::Release(input);
 	});
 }
 
@@ -8200,11 +8292,11 @@ void WriteAtTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_write_
 }
 
 void FileStatTrampoline(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_stat_info_handle, void *file,
-                        duckdb_v2_file_metadata_handle metadata, duckdb_v2_error_info_handle *err) {
+                        duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err) {
 	WithExceptionGuard(err, [&]() {
 		auto wrapped = InfoOf(info);
-		auto wrapped_metadata = BorrowedMetadata(metadata);
-		TableOf(info).file_stat(wrapped, FileOf(file), wrapped_metadata);
+		auto result = TableOf(info).file_stat(wrapped, FileOf(file));
+		*metadata = detail::VfsReport::Release(result);
 	});
 }
 
@@ -8462,8 +8554,12 @@ auto VirtualFileSystem::OpenInput::HasFlag(FileFlags flag) const -> bool {
 	return false;
 }
 
-auto VirtualFileSystem::OpenInput::GetMetadata() const -> FileMetadata {
-	return BorrowedMetadata(static_cast<duckdb_v2_file_metadata_handle>(metadata));
+auto VirtualFileSystem::OpenInput::GetMetadata() const -> const FileMetadataView & {
+	return metadata;
+}
+
+auto VirtualFileSystem::OpenInput::SetMetadata(FileMetadata metadata_p) -> void {
+	reported = std::move(metadata_p);
 }
 
 auto VirtualFileSystem::OpenInput::SetSeekable(bool seekable) -> void {
