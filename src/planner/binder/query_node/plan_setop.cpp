@@ -39,7 +39,7 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 				auto cur_alias = node->expressions[i]->GetAlias();
 				node->expressions[i] =
 				    BoundCastExpression::AddCastToType(context, std::move(node->expressions[i]), target_types[i]);
-				node->expressions[i]->SetAlias(cur_alias);
+				node->expressions[i]->SetAlias(std::move(cur_alias));
 			}
 		}
 		return op;
