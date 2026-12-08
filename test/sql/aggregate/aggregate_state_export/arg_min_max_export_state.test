@@ -200,3 +200,22 @@ query T
 SELECT finalize(combine_aggr(st)) FROM saved;
 ----
 a
+
+statement ok
+CREATE TABLE saved_nocase AS SELECT arg_max(v, k) EXPORT_STATE st, arg_max(v, {'k': k}) EXPORT_STATE st_struct FROM (VALUES (2, 'A')) t(v, k);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TABLE saved_binary AS SELECT arg_max(v, k) EXPORT_STATE st, arg_max(v, {'k': k}) EXPORT_STATE st_struct FROM (VALUES (1, 'Z')) t(v, k);
+
+statement error
+SELECT finalize(combine(saved_binary.st, saved_nocase.st)) FROM saved_binary, saved_nocase;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different parameters.*
+
+statement error
+SELECT finalize(combine(saved_binary.st_struct, saved_nocase.st_struct)) FROM saved_binary, saved_nocase;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different parameters.*

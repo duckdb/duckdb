@@ -276,7 +276,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		for (idx_t order_idx = 0; order_idx < aggr.OrderByMutable()->orders.size(); order_idx++) {
 			auto &order = aggr.OrderByMutable()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
-			PushCollation(context, order_expr, order_expr->GetReturnType());
+			PushStoredCollation(context, order_expr, CollationType::ALL_COLLATIONS);
 			const auto sense = config.ResolveOrder(context, order.type);
 			const auto null_order = config.ResolveNullOrder(context, sense, order.null_order);
 			order_bys->orders.emplace_back(sense, null_order, std::move(order_expr));

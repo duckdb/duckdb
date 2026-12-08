@@ -335,3 +335,22 @@ statement error
 SELECT finalize(combine(ordered_nocase.s, ordered_binary.s)) FROM ordered_nocase, ordered_binary;
 ----
 <REGEX>:Binder Error: Cannot COMBINE aggregate states of "first" that were created with different collations.*
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TABLE ordered_default AS SELECT first(v ORDER BY k) EXPORT_STATE AS s FROM (VALUES (3, 'C'), (4, 'b')) t(v, k);
+
+statement ok
+RESET default_collation;
+
+statement error
+SELECT finalize(combine(ordered_default.s, ordered_binary.s)) FROM ordered_default, ordered_binary;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "first" that were created with different collations.*
+
+query I
+SELECT finalize(combine(ordered_default.s, ordered_nocase.s)) FROM ordered_default, ordered_nocase;
+----
+2

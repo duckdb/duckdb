@@ -79,6 +79,8 @@ public:
 	DUCKDB_API void RegisterCollation(CollationCallback callback);
 	DUCKDB_API bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                              CollationType type) const;
+	//! Returns the type with the default collation set on the VARCHAR fields that have no collation
+	DUCKDB_API static LogicalType ApplyDefaultCollation(ClientContext &context, const LogicalType &type);
 
 private:
 	vector<CollationCallback> collations;

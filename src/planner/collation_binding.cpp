@@ -65,6 +65,11 @@ vector<string> CollationFunctions::GetCollations(ClientContext &context) {
 	return result;
 }
 
+static bool IsBinaryCollation(const string &collation) {
+	auto name = StringUtil::Lower(collation);
+	return name.empty() || name == "binary" || name == "c" || name == "posix";
+}
+
 static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
                                                                   CollationType type) {
 	if (sql_type.id() != LogicalTypeId::VARCHAR) {
@@ -79,12 +84,12 @@ static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext 
 	} else {
 		collation = str_collation;
 	}
-	collation = StringUtil::Lower(collation);
 	// bind the collation
-	if (collation.empty() || collation == "binary" || collation == "c" || collation == "posix") {
+	if (IsBinaryCollation(collation)) {
 		// no collation or binary collation: skip
 		return vector<CollationFunctionName>();
 	}
+	collation = StringUtil::Lower(collation);
 	vector<CollationFunctionName> functions;
 	string non_combinable_collation;
 	vector<CollationFunctionName> combinable_functions;
@@ -290,6 +295,35 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
 	}
 	source = std::move(function);
 	return true;
+}
+
+LogicalType CollationBinding::ApplyDefaultCollation(ClientContext &context, const LogicalType &type) {
+	// Aliased types keep their own collation handling, as in PushCollation.
+	if (type.HasAlias()) {
+		return type;
+	}
+	if (StructType::IsStruct(type)) {
+		auto children = StructType::GetChildTypes(type);
+		for (auto &child : children) {
+			child.second = ApplyDefaultCollation(context, child.second);
+		}
+		return type.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children))
+		                                         : LogicalType::STRUCT(std::move(children));
+	}
+	if (type.id() == LogicalTypeId::LIST) {
+		return LogicalType::LIST(ApplyDefaultCollation(context, ListType::GetChildType(type)));
+	}
+	if (type.id() == LogicalTypeId::ARRAY) {
+		auto child = ApplyDefaultCollation(context, ArrayType::GetChildType(type));
+		return ArrayType::IsAnySize(type) ? LogicalType::ARRAY(child, optional_idx())
+		                                  : LogicalType::ARRAY(child, ArrayType::GetSize(type));
+	}
+	auto collation = Settings::Get<DefaultCollationSetting>(context);
+	if (type.id() != LogicalTypeId::VARCHAR || !StringType::GetCollation(type).empty() ||
+	    IsBinaryCollation(collation)) {
+		return type;
+	}
+	return LogicalType::VARCHAR_COLLATION(std::move(collation));
 }
 
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,

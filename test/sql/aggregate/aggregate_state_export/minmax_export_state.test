@@ -236,6 +236,25 @@ SELECT finalize(combine_aggr(st)) FROM saved_n;
 ----
 [c, a]
 
+statement ok
+CREATE TEMP TABLE saved_a AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('A')) t(s);
+
+statement ok
+SET default_collation = 'noaccent';
+
+statement ok
+CREATE TEMP TABLE saved_z AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('Z')) t(s);
+
+statement error
+SELECT finalize(combine(saved_a.st, saved_z.st)) FROM saved_a, saved_z;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different parameters.*
+
+statement error
+SELECT finalize(combine(saved_a.st_n, saved_z.st_n)) FROM saved_a, saved_z;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of .* that were created with different parameters.*
+
 require icu
 
 statement ok

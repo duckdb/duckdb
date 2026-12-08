@@ -20,6 +20,13 @@ bool ExpressionBinder::PushCollation(ClientContext &context, unique_ptr<Expressi
 	return collation_binding.PushCollation(context, source, sql_type, type);
 }
 
+bool ExpressionBinder::PushStoredCollation(ClientContext &context, unique_ptr<Expression> &source, CollationType type) {
+	if (type == CollationType::ALL_COLLATIONS) {
+		source->SetReturnType(CollationBinding::ApplyDefaultCollation(context, source->GetReturnType()));
+	}
+	return PushCollation(context, source, source->GetReturnType(), type);
+}
+
 void ExpressionBinder::TestCollation(ClientContext &context, const string &collation) {
 	auto expr = make_uniq_base<Expression, BoundConstantExpression>(Value(""));
 	PushCollation(context, expr, LogicalType::VARCHAR_COLLATION(collation));
