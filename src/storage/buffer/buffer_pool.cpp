@@ -432,10 +432,11 @@ BufferPool::EvictionResult BufferPool::EvictObjectCacheEntries(MemoryTag tag, id
 
 void BufferPool::FlushForAllocation(const idx_t extra_memory, const idx_t memory_limit) {
 	static constexpr idx_t BULK_DEALLOCATION_FLUSH_DIVISOR = 16;
+	const auto budget = CacheTrimBudget::ForPool(*this, memory_limit);
 	if (extra_memory > allocator_bulk_deallocation_flush_threshold) {
-		block_allocator.FlushForAllocation(extra_memory, memory_limit, this);
+		block_allocator.FlushForAllocation(extra_memory, budget);
 	} else {
-		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, memory_limit, this);
+		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, budget);
 	}
 }
 

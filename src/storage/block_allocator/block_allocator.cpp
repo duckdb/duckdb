@@ -1656,16 +1656,15 @@ idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) c
 	return freed;
 }
 
-static idx_t AvailableHeadroom(idx_t memory_limit, optional_ptr<const BufferPool> reservations) {
-	const auto used = reservations ? reservations->GetUsedMemory(false) : 0;
-	return memory_limit - MinValue(memory_limit, used);
+idx_t CacheTrimBudget::Headroom() const {
+	const auto used = pool ? pool->GetUsedMemory(false) : 0;
+	return limit - MinValue(limit, used);
 }
 
-void BlockAllocator::TrimCachedMemory(idx_t memory_limit, optional_ptr<const BufferPool> reservations,
-                                      optional_idx pool_block_limit) const noexcept {
+void BlockAllocator::TrimCachedMemory(const CacheTrimBudget &budget, optional_idx pool_block_limit) const noexcept {
 	const auto allowance = allocation_cache->GetPressureCacheAllowance();
 	const auto get_headroom = [&]() {
-		const auto headroom = AvailableHeadroom(memory_limit, reservations);
+		const auto headroom = budget.Headroom();
 		return headroom + MinValue(allowance, NumericLimits<idx_t>::Maximum() - headroom);
 	};
 	const auto cached = allocation_cache->GetCachedMemory();
@@ -1712,23 +1711,21 @@ void BlockAllocator::FlushOnShutdown() const noexcept {
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const idx_t memory_limit,
-                                        optional_ptr<const BufferPool> reservations) const noexcept {
-	TrimCachedMemory(memory_limit, reservations, pool->DivBlockSize(extra_memory));
+void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const CacheTrimBudget &budget) const noexcept {
+	TrimCachedMemory(budget, pool->DivBlockSize(extra_memory));
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memory_limit,
-                                         optional_ptr<const BufferPool> reservations) const noexcept {
+bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const CacheTrimBudget &budget) const noexcept {
 	// Pool pages are discarded directly; only fallback frees wait for the allocator purge.
-	TrimCachedMemory(memory_limit, reservations);
+	TrimCachedMemory(budget);
 	auto deallocated = estimated_unflushed_memory.load(std::memory_order_relaxed);
 	idx_t memory_headroom;
 	do {
 		if (deallocated == 0 || deallocated < threshold || !Allocator::SupportsFlush()) {
 			return false;
 		}
-		memory_headroom = AvailableHeadroom(memory_limit, reservations);
+		memory_headroom = budget.Headroom();
 		if (deallocated <= memory_headroom && GetCachedMemory() <= memory_headroom - deallocated) {
 			return false;
 		}
