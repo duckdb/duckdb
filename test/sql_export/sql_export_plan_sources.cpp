@@ -1268,6 +1268,187 @@ TEST_CASE("VALUES preserves replacement dummy cardinality", "[sql_export][logica
 	connection.Rollback();
 }
 
+static void CollectTableScans(LogicalOperator &op, vector<reference<LogicalGet>> &scans) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		scans.push_back(op.Cast<LogicalGet>());
+	}
+	for (auto &child : op.children) {
+		CollectTableScans(*child, scans);
+	}
+}
+
+//! Replaces every table scan of the plan by a relation that reads the scan's columns from another table, whose
+//! fields are of the types that table holds
+static vector<LogicalPlanSQLExportReplacement> ReplaceTableScans(Connection &connection, LogicalOperator &plan,
+                                                                 const string &table) {
+	vector<reference<LogicalGet>> scans;
+	CollectTableScans(plan, scans);
+	REQUIRE(!scans.empty());
+	vector<LogicalPlanSQLExportReplacement> replacements;
+	for (auto &scan : scans) {
+		auto &get = scan.get();
+		REQUIRE(get.projection_ids.empty());
+		string sql;
+		for (auto &column : get.GetColumnIds()) {
+			REQUIRE(!column.IsVirtualColumn());
+			sql += (sql.empty() ? "SELECT " : ", ") + get.GetColumnName(column).GetIdentifierName();
+		}
+		sql += " FROM " + table;
+		auto prepared = connection.Prepare(sql);
+		REQUIRE(!prepared->HasError());
+		auto relation = ReplacementRelation(connection, get, sql);
+		for (idx_t i = 0; i < relation.fields.size(); i++) {
+			relation.fields[i].type = prepared->GetTypes()[i];
+		}
+		replacements.push_back({get, std::move(relation)});
+	}
+	return replacements;
+}
+
+// SQL cannot supply a replacement relation, so no statement gives the exporter a relation whose columns state
+// other collations than the subtree it replaces.
+TEST_CASE("Source replacement columns are read under the collations of their subtree",
+          "[sql_export][logical_plan_sql_export][source_collations]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE strings(k INTEGER, s VARCHAR, r VARCHAR)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO strings VALUES (1, 'a', 'x'), (2, 'A', 'X'), (3, 'b', 'x'), "
+	                                 "(4, NULL, NULL), (5, 'B', 'y'), (6, 'a', 'X')"));
+	// v, l, t and the values of m hold a collation with a key function, b a binary one
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE collated AS SELECT k, s COLLATE nocase AS v, [s COLLATE nocase, r COLLATE nocase] AS l, "
+	    "{'a': s COLLATE nocase, 'n': k % 2} AS t, map([k % 2], [s COLLATE \"nocase.noaccent\"]) AS m, "
+	    "[s COLLATE \"C\", r COLLATE \"C\"] AS b FROM strings"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE bare AS SELECT k, s AS v, [s, r] AS l, {'a': s, 'n': k % 2} AS t, "
+	                                 "map([k % 2], [s]) AS m, [s, r] AS b FROM strings"));
+	connection.BeginTransaction();
+
+	SECTION("a relation without collations") {
+		// each statement answers differently over the bare table
+		for (auto query : {"SELECT count(*) FROM (SELECT DISTINCT v FROM collated)",
+		                   "SELECT count(*) FROM (SELECT DISTINCT l FROM collated)",
+		                   "SELECT count(*) FROM (SELECT DISTINCT t FROM collated)",
+		                   "SELECT count(*), sum(x.k) FROM collated x JOIN collated y ON x.l = y.l",
+		                   "SELECT count(*), sum(x.k) FROM collated x JOIN collated y ON x.t.a = y.l[1]",
+		                   "SELECT count(*) FROM (SELECT l FROM collated UNION SELECT l FROM collated WHERE k > 2)",
+		                   "SELECT count(*) FROM collated WHERE l = (SELECT min(l) FROM collated)",
+		                   "SELECT k, list_position(l, 'X'), list_min(l) = 'A' FROM collated ORDER BY k",
+		                   "SELECT k FROM collated ORDER BY l, k"}) {
+			CAPTURE(query);
+			auto plan = BindResolvedReplacementPlan(connection, query);
+			auto replacements = ReplaceTableScans(connection, *plan, "bare");
+			auto over_bare = connection.Query(StringUtil::Replace(query, "collated", "bare"));
+			auto native = connection.Query(query);
+			REQUIRE_NO_FAIL(*over_bare);
+			REQUIRE_NO_FAIL(*native);
+			REQUIRE(over_bare->ToString() != native->ToString());
+			RequireReplacementResult(connection, *plan, replacements, query);
+		}
+	}
+	SECTION("a list under a binary collation beside a list under another") {
+		// The plan compares a list under nocase with a list under C by their bytes. Read without its collation, the
+		// list under C takes the collation of the other when the text is bound.
+		string query = "SELECT count(*), sum(x.k) FROM collated x JOIN collated y ON x.l = y.b";
+		auto bare_binary = connection.Query("SELECT count(*), sum(x.k) FROM collated x JOIN bare y ON x.l = y.b");
+		auto native = connection.Query(query);
+		REQUIRE_NO_FAIL(*bare_binary);
+		REQUIRE_NO_FAIL(*native);
+		REQUIRE(bare_binary->ToString() != native->ToString());
+		auto plan = BindResolvedReplacementPlan(connection, query);
+		auto replacements = ReplaceTableScans(connection, *plan, "bare");
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		REQUIRE(StringUtil::Contains(exported.GetValue().query->ToString(), "COLLATE C"));
+		RequireReplacementResult(connection, *plan, replacements, query);
+	}
+	SECTION("the fields of a replaced root") {
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT v, l, t, m, k FROM collated");
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		auto relation = ReplacementRelation(connection, *plan, "SELECT v, l, t, m, k FROM bare");
+		auto prepared = connection.Prepare("SELECT v, l, t, m, k FROM bare");
+		for (idx_t i = 0; i < relation.fields.size(); i++) {
+			relation.fields[i].type = prepared->GetTypes()[i];
+			REQUIRE(relation.fields[i].type.EqualsIncludingCollation(plan->types[i]) == (i == 4));
+		}
+		replacements.push_back({*plan, std::move(relation)});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		auto result = connection.Query(exported.GetValue().query->ToString());
+		REQUIRE_NO_FAIL(*result);
+		for (idx_t i = 0; i < plan->types.size(); i++) {
+			REQUIRE(exported.GetValue().fields[i].type.EqualsIncludingCollation(plan->types[i]));
+			// a restated column keeps the name of the column it reads
+			REQUIRE(result->ColumnName(i) == "c" + to_string(i));
+		}
+		string distinct = "SELECT count(DISTINCT v), count(DISTINCT l), count(DISTINCT t) FROM ";
+		auto exported_distinct =
+		    connection.Query(distinct + "(" + exported.GetValue().query->ToString() + ") AS x(v, l, t, m, k)");
+		auto native_distinct = connection.Query(distinct + "collated");
+		auto bare_distinct = connection.Query(distinct + "bare");
+		REQUIRE_NO_FAIL(*exported_distinct);
+		REQUIRE(exported_distinct->ToString() == native_distinct->ToString());
+		REQUIRE(exported_distinct->ToString() != bare_distinct->ToString());
+	}
+	SECTION("a relation of the subtree's types is read as it is") {
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT v, l, t, b FROM collated");
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, ReplacementRelation(connection, *plan, "SELECT v, l, t, b FROM collated")});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		auto sql = exported.GetValue().query->ToString();
+		INFO(sql);
+		REQUIRE(!StringUtil::Contains(sql, "COLLATE"));
+		REQUIRE(!StringUtil::Contains(sql, "cast_to_type"));
+	}
+	SECTION("a collation the subtree does not hold") {
+		// a nested column is read without it, a VARCHAR has no spelling without one
+		auto nested = BindResolvedReplacementPlan(connection, "SELECT count(*) FROM (SELECT DISTINCT l FROM bare)");
+		RequireReplacementResult(connection, *nested, ReplaceTableScans(connection, *nested, "collated"),
+		                         "SELECT 6::BIGINT");
+		auto scalar = BindResolvedReplacementPlan(connection, "SELECT k, v FROM bare");
+		REQUIRE(scalar->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *scalar,
+		                                                          ReplaceTableScans(connection, *scalar, "collated"));
+		// the refusal is one of the replaced operator, which holds no expression
+		RequirePlanExportIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE,
+		                       {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
+		                        {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0}}});
+		REQUIRE(exported.GetIssues()[0].message == "Clearing an input collation requires a SQL representation");
+	}
+	SECTION("a field with an optimizer type") {
+		// The plan holds the optimizer's type there and the relation the type of the values. Such a column is read
+		// as it is.
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT k FROM collated");
+		auto relation = ReplacementRelation(connection, *plan, "SELECT k::BIGINT FROM bare");
+		relation.fields[0].optimizer_type = relation.fields[0].type;
+		relation.fields[0].type = LogicalType::BIGINT;
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, std::move(relation)});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		REQUIRE(exported.GetValue().fields[0].type == LogicalType::BIGINT);
+		REQUIRE(exported.GetValue().fields[0].optimizer_type == optional<LogicalType>(LogicalType::INTEGER));
+		// its optimizer type is the type of the subtree, collations included
+		auto collated = BindResolvedReplacementPlan(connection, "SELECT v FROM collated");
+		auto bare = ReplacementRelation(connection, *collated, "SELECT v FROM bare");
+		bare.fields[0].optimizer_type = LogicalType::VARCHAR;
+		replacements.clear();
+		replacements.push_back({*collated, std::move(bare)});
+		RequirePlanExportIssue(LogicalPlanSQLExporter::ExportWithSources(*connection.context, *collated, replacements),
+		                       LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT);
+	}
+	SECTION("another type is still refused") {
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT l FROM collated");
+		auto relation = ReplacementRelation(connection, *plan, "SELECT [k] FROM bare");
+		relation.fields[0].type = LogicalType::LIST(LogicalType::INTEGER);
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, std::move(relation)});
+		RequirePlanExportIssue(LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements),
+		                       LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT);
+	}
+	connection.Rollback();
+}
+
 // A default collation given when a database is opened is not resolved until a statement collates under it, so a
 // session can hold one that does not bind. SET default_collation resolves the name: no SQL statement reaches that
 // state, and a restart in the SQL test runner opens the database without the option.
