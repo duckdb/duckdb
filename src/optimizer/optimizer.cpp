@@ -506,10 +506,15 @@ void Optimizer::RunBuiltInOptimizers() {
 		plan = limit_pushdown.Optimize(std::move(plan));
 	});
 
-	RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
-		RowGroupPruner row_group_pruner(context);
-		plan = row_group_pruner.Optimize(std::move(plan));
-	});
+	// order row groups by their statistics and prune them for ORDER BY + LIMIT/OFFSET
+	// Skip when the plan contains a DML CTE: the row groups to skip for the OFFSET are chosen from the
+	// row group statistics at plan time, which the DML CTE can invalidate before the scan runs.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
+			RowGroupPruner row_group_pruner(context);
+			plan = row_group_pruner.Optimize(std::move(plan));
+		});
+	}
 
 	// perform sampling pushdown
 	RunOptimizer(OptimizerType::SAMPLING_PUSHDOWN, [&]() {
