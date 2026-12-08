@@ -653,7 +653,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 		VerifyNotExcluded(*returning_expr);
 		auto expr = returning_binder.Bind(returning_expr, &result_type);
 		result.names.push_back(expr->GetName());
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 		projection_expressions.push_back(std::move(expr));
 	}
 	if (new_returning_list.empty()) {
