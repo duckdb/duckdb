@@ -2059,7 +2059,7 @@ private:
 				auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
 				result = result || filter.expr->CanThrow() || filter.expr->IsVolatile();
 			}
-			for (auto &filter : op.Cast<LogicalGet>().table_filters.GetMultiColumnFilters()) {
+			for (auto filter : op.Cast<LogicalGet>().table_filters.GetMultiColumnFilters()) {
 				auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "UnionAggregateMerge");
 				result = result || expression_filter.expr->CanThrow() || expression_filter.expr->IsVolatile();
 			}
