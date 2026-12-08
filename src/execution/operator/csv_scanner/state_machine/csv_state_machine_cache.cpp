@@ -174,6 +174,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		case CSVState::MAYBE_QUOTED:
 		case CSVState::QUOTED:
 		case CSVState::QUOTED_NEW_LINE:
+		case CSVState::QUOTED_CARRIAGE_RETURN:
 		case CSVState::ESCAPE:
 			InitializeTransitionArray(transition_array, cur_state, CSVState::QUOTED);
 			break;
@@ -406,10 +407,11 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		transition_array[quote][static_cast<uint8_t>(CSVState::UNQUOTED)] = CSVState::QUOTED;
 	}
 	if (allow_unescaped_quotes || state_machine_options.DoubledQuotes()) {
-		if (escape == '\0') {
+		if (escape == '\0' && !state_machine_options.DoubledQuotes()) {
 			// without an escape the reopened quote might also close an unquoted value
 			transition_array[quote][static_cast<uint8_t>(CSVState::UNQUOTED)] = CSVState::MAYBE_QUOTED;
 		} else {
+			// a doubled quote reopens the quoted section, also without an escape character
 			transition_array[quote][static_cast<uint8_t>(CSVState::UNQUOTED)] = CSVState::QUOTED;
 		}
 	}
@@ -454,6 +456,19 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	if (state_machine_options.quote != state_machine_options.escape &&
 	    state_machine_options.escape.GetValue() != '\0') {
 		transition_array[escape][static_cast<uint8_t>(CSVState::QUOTED_NEW_LINE)] = CSVState::ESCAPE;
+	}
+
+	// 9.1) Quoted Carriage Return, a pending '\r' of a listed '\r\n' pair inside quotes under line records
+	{
+		const auto quoted_cr = static_cast<uint8_t>(CSVState::QUOTED_CARRIAGE_RETURN);
+		transition_array[quote][quoted_cr] = CSVState::UNQUOTED;
+		if (state_machine_options.quote != state_machine_options.escape &&
+		    state_machine_options.escape.GetValue() != '\0') {
+			transition_array[escape][quoted_cr] = CSVState::ESCAPE;
+		}
+		// the line feed completes the pair and ends the record, another carriage return stays pending
+		transition_array[static_cast<uint8_t>('\n')][quoted_cr] = CSVState::RECORD_SEPARATOR;
+		transition_array[static_cast<uint8_t>('\r')][quoted_cr] = CSVState::QUOTED_CARRIAGE_RETURN;
 	}
 
 	// 10) Empty Value State (Not first value)
@@ -513,6 +528,20 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 			transition_array[static_cast<uint8_t>('\r')][from] = CSVState::RECORD_SEPARATOR;
 		}
 	};
+	// A line break listed in new_line ends the record from inside quotes; the pending '\r' of a listed '\r\n' pair
+	// waits for its line feed and an excluded break keeps the state's own reading, so both stay data
+	auto end_record_in_quotes = [&](CSVState state) {
+		const auto from = static_cast<uint8_t>(state);
+		if (accepts_n) {
+			transition_array[static_cast<uint8_t>('\n')][from] = CSVState::RECORD_SEPARATOR;
+		}
+		if (accepts_r) {
+			transition_array[static_cast<uint8_t>('\r')][from] =
+			    pair_cr ? CSVState::CARRIAGE_RETURN : CSVState::RECORD_SEPARATOR;
+		} else if (pair_cr) {
+			transition_array[static_cast<uint8_t>('\r')][from] = CSVState::QUOTED_CARRIAGE_RETURN;
+		}
+	};
 	// A line break outside quotes ends the record from 'state' and an excluded break is invalid, as in a plain field
 	auto end_record_or_invalid = [&](CSVState state) {
 		const auto from = static_cast<uint8_t>(state);
@@ -562,10 +591,12 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		}
 	}
 
-	// 12.2) Line records, where every line break is a record boundary even inside quotes
+	// 12.2) Line records, where every listed line break is a record boundary even inside quotes
 	if (state_machine_options.LineRecords()) {
-		for (const auto state :
-		     {CSVState::QUOTED, CSVState::ESCAPE, CSVState::UNQUOTED_ESCAPE, CSVState::ESCAPED_RETURN}) {
+		for (const auto state : {CSVState::QUOTED, CSVState::QUOTED_NEW_LINE}) {
+			end_record_in_quotes(state);
+		}
+		for (const auto state : {CSVState::ESCAPE, CSVState::UNQUOTED_ESCAPE, CSVState::ESCAPED_RETURN}) {
 			end_record_on_line_break(state);
 		}
 	}
@@ -619,7 +650,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		transition_array[static_cast<uint8_t>('\n')][field_quote] = CSVState::QUOTED_NEW_LINE;
 		transition_array[static_cast<uint8_t>('\r')][field_quote] = CSVState::QUOTED_NEW_LINE;
 		if (state_machine_options.LineRecords()) {
-			end_record_on_line_break(CSVState::FIELD_QUOTE);
+			end_record_in_quotes(CSVState::FIELD_QUOTE);
 		}
 		// after a close with the field flag off an escape is inert and a quote is a pair staying inside quotes
 		InitializeTransitionArray(transition_array, CSVState::UNQUOTED, CSVState::STANDARD);
@@ -659,7 +690,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 			transition_array[escape][escape_no_field] = CSVState::QUOTED_NO_FIELD;
 		}
 		if (state_machine_options.LineRecords()) {
-			end_record_on_line_break(CSVState::QUOTED_NO_FIELD);
+			end_record_in_quotes(CSVState::QUOTED_NO_FIELD);
 			end_record_on_line_break(CSVState::ESCAPE_NO_FIELD);
 		}
 	}

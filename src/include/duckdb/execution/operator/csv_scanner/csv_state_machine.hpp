@@ -108,7 +108,7 @@ struct CSVStates {
 	}
 	inline bool IsQuotedCurrent() const {
 		return states[1] == CSVState::QUOTED || states[1] == CSVState::QUOTED_NO_FIELD ||
-		       states[1] == CSVState::QUOTED_NEW_LINE;
+		       states[1] == CSVState::QUOTED_NEW_LINE || states[1] == CSVState::QUOTED_CARRIAGE_RETURN;
 	}
 	inline bool IsState(const CSVState state) const {
 		return states[1] == state;

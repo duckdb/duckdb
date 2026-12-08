@@ -675,11 +675,14 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
 			if (!result.projected_columns[result.cur_col_id]) {
 				result.cur_col_id++;
 				result.escaped = false;
+				result.was_quoted = false;
 				return;
 			}
 		}
 		if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {
 			result.used_unstrictness = true;
+			result.escaped = false;
+			result.was_quoted = false;
 			return;
 		}
 		if (!result.HandleTooManyColumnsError(value_ptr, length)) {
@@ -780,6 +783,7 @@ void StringValueResult::SkipValueInternal() {
 	cur_col_id++;
 	quoted = false;
 	escaped = false;
+	was_quoted = false;
 }
 
 void StringValueResult::SkipValue(StringValueResult &result, const idx_t buffer_pos) {
@@ -1531,6 +1535,7 @@ void StringValueScanner::ProcessExtraRow() {
 			}
 			break;
 		case CSVState::QUOTED_NEW_LINE:
+		case CSVState::QUOTED_CARRIAGE_RETURN:
 			result.quoted_new_line = true;
 			result.NullPaddingQuotedNewlineCheck();
 			iterator.pos.buffer_pos++;
@@ -1723,7 +1728,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 		if (states.IsEscaped() && (has_escape || states.IsState(CSVState::FIELD_QUOTE))) {
 			result.escaped = true;
 		}
-		if (doubled_quotes && states.states[1] == CSVState::QUOTED && states.states[0] == CSVState::MAYBE_QUOTED) {
+		if (doubled_quotes && states.states[1] == CSVState::QUOTED &&
+		    (states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::UNQUOTED_IN_FIELD ||
+		     states.states[0] == CSVState::MAYBE_QUOTED)) {
 			// a doubled quote reopening the quoted section collapses without an escape character too
 			result.escaped = true;
 		}
@@ -1858,7 +1865,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 		if (states.IsEscaped() && (has_escape || states.IsState(CSVState::FIELD_QUOTE))) {
 			result.escaped = true;
 		}
-		if (doubled_quotes && states.states[1] == CSVState::QUOTED && states.states[0] == CSVState::MAYBE_QUOTED) {
+		if (doubled_quotes && states.states[1] == CSVState::QUOTED &&
+		    (states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::UNQUOTED_IN_FIELD ||
+		     states.states[0] == CSVState::MAYBE_QUOTED)) {
 			// a doubled quote reopening the quoted section collapses without an escape character too
 			result.escaped = true;
 		}

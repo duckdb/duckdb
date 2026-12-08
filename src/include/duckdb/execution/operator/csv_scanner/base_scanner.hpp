@@ -761,8 +761,7 @@ protected:
 				}
 				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::UNQUOTED_IN_FIELD ||
 				     states.states[0] == CSVState::MAYBE_QUOTED) &&
-				    (has_escaped_value || (states.states[0] == CSVState::MAYBE_QUOTED &&
-				                           state_machine->dialect_options.state_machine_options.DoubledQuotes()))) {
+				    (has_escaped_value || state_machine->dialect_options.state_machine_options.DoubledQuotes())) {
 					// a doubled quote reopening the quoted section collapses without an escape character too
 					ever_escaped = true;
 					T::SetEscaped(result);
@@ -813,6 +812,7 @@ protected:
 				skipper.SkipToStop(state_machine->transition_array.skip_standard, to_pos, iterator.pos.buffer_pos);
 				break;
 			case CSVState::QUOTED_NEW_LINE:
+			case CSVState::QUOTED_CARRIAGE_RETURN:
 				T::QuotedNewLine(result);
 				iterator.pos.buffer_pos++;
 				break;

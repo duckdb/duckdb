@@ -328,7 +328,8 @@ public:
 		}
 		const auto toggle = state_machine.state_machine_options.ToggleQuotes();
 		const auto inside = [toggle](CSVState state) {
-			return state == CSVState::QUOTED || state == CSVState::ESCAPE ||
+			return state == CSVState::QUOTED || state == CSVState::ESCAPE || state == CSVState::QUOTED_NEW_LINE ||
+			       state == CSVState::QUOTED_CARRIAGE_RETURN ||
 			       (toggle && (state == CSVState::FIELD_QUOTE || state == CSVState::QUOTED_NO_FIELD ||
 			                   state == CSVState::ESCAPE_NO_FIELD));
 		};

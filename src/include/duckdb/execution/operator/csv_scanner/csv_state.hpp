@@ -41,6 +41,8 @@ enum class CSVState : uint8_t {
 	STANDARD_NO_FIELD = 21, //! Outside quotes with the field flag off, so escapes are inert and a quote opens quotes
 	QUOTED_NO_FIELD = 22,   //! Inside quotes with the field flag off, so the next close leaves the flag on
 	ESCAPE_NO_FIELD = 23,   //! An escape inside quotes while the field flag is off
-	UNQUOTED_IN_FIELD = 24  //! Left a quoted section with the field flag on, so escapes escape and a quote is a pair
+	UNQUOTED_IN_FIELD = 24, //! Left a quoted section with the field flag on, so escapes escape and a quote is a pair
+	QUOTED_CARRIAGE_RETURN = 25 //! A carriage return inside quotes that only ends the record with the line feed of a
+	                            //! listed '\r\n' pair, and is data otherwise
 };
 } // namespace duckdb
