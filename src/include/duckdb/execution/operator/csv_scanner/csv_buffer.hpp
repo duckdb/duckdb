@@ -70,10 +70,6 @@ public:
 
 	//! Gets the buffer actual size
 	idx_t GetBufferSize() const;
-	//! The memory a block of a compressed file is decoded into
-	data_ptr_t GetDataMutable() {
-		return handle.GetDataMutable();
-	}
 	void SetDecodedSize(idx_t size, bool is_last);
 
 	//! If this buffer is the last buffer of the CSV File

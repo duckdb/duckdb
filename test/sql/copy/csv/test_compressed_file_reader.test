@@ -44,6 +44,17 @@ SELECT count(*), sum(a), sum(b) FROM read_csv('{DATA_DIR}/csv/test/bgzf_members.
 
 endloop
 
+# zstd frames that store their content size, one of 225KB with a long line that ends in an RLE block: a 256KB block
+# holds the frame, which is decoded on its own
+foreach buffer_size 262144 33554432
+
+query III
+SELECT count(*), sum(a), sum(length(b)) FROM read_csv('{DATA_DIR}/csv/zstd/zstd_content_size_rle.csv.zst', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, buffer_size={buffer_size})
+----
+4000	7998000	252139
+
+endloop
+
 # zstd frames without a content size, with a skippable frame and a long line held in an RLE block
 query III
 SELECT count(*), sum(a), sum(length(b)) FROM read_csv('{DATA_DIR}/csv/zstd/zstd_frames.csv.zst', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'})
@@ -74,6 +85,19 @@ query I
 SELECT count(*) FROM (SELECT i FROM '{TEST_DIR}/frames.csv.zst' UNION ALL SELECT i FROM '{TEST_DIR}/single.csv.gz')
 ----
 600000
+
+# one file that is read twice in one query
+query II
+SELECT count(*), sum(i) FROM (SELECT i FROM '{TEST_DIR}/frames.csv.zst' UNION ALL SELECT i FROM '{TEST_DIR}/frames.csv.zst')
+----
+600000	89999700000
+
+query II
+SELECT count(*), count(*) FILTER (WHERE x.b <> y.b)
+FROM read_csv('{DATA_DIR}/csv/test/bgzf_members.csv.gz', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=65536) x
+JOIN read_csv('{DATA_DIR}/csv/test/bgzf_members.csv.gz', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=65536) y USING (a)
+----
+150000	0
 
 # without async threads, the scan reads the compressed data itself
 statement ok
