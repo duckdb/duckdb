@@ -15,7 +15,9 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -34,7 +36,7 @@
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
-#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
@@ -929,7 +931,6 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			remove.VisitOperator(op.children[0]);
 		}
 		if (!analyze) {
-			// Re-admitting a scalar filter can replace and destroy this GET.
 			auto &get = op.Cast<LogicalGet>();
 			RemoveColumnsFromLogicalGet(get, op_ref);
 		}
@@ -1405,6 +1406,80 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDat
 	get.SetColumnIds(std::move(column_ids));
 }
 
+struct RemoveUnusedColumns::ScanFilterExpression {
+	ScanFilterExpression(const ExpressionFilter &filter, unique_ptr<Expression> expression)
+	    : filter(filter), expression(std::move(expression)) {
+	}
+
+	reference<const ExpressionFilter> filter;
+	unique_ptr<Expression> expression;
+};
+
+static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<const ProjectionIndex> columns) {
+	// Materializing for extraction must preserve the installed program's declared input order and multiplicity.
+	// The scan's extract capability is checked separately after these references have been registered.
+	vector<bool> seen(columns.size(), false);
+	idx_t next_input = 0;
+	bool canonical_inputs = true;
+	bool nested_input = false;
+	ExpressionIterator::VisitExpression<BoundReferenceExpression>(expression, [&](const BoundReferenceExpression &ref) {
+		if (ref.Index() >= columns.size()) {
+			throw InternalException("Table filter reference does not match its scan inputs");
+		}
+		if (!seen[ref.Index()]) {
+			canonical_inputs &= ref.Index() == next_input++;
+			seen[ref.Index()] = true;
+		}
+		nested_input |=
+		    ref.GetReturnType().id() == LogicalTypeId::STRUCT || ref.GetReturnType().id() == LogicalTypeId::VARIANT;
+	});
+	if (!nested_input || !canonical_inputs || next_input != columns.size()) {
+		return false;
+	}
+	unordered_set<ProjectionIndex> distinct_columns;
+	for (auto column : columns) {
+		if (!distinct_columns.insert(column).second) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
+                                                    vector<unique_ptr<Expression>> &retained_columns) {
+	bool preserve_filter_order = false;
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+		const auto &expression = *ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet").expr;
+		preserve_filter_order |= !ExpressionFilter::IsPruningOnlyExpression(expression) &&
+		                         (!expression.IsConsistent() || expression.CanThrow() || expression.HasParameter() ||
+		                          ExpressionBarrier::Contains(expression) ||
+		                          ExpressionFilter::ContainsInternalTableFilterFunction(expression));
+	});
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
+		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
+		if (!preserve_filter_order && get.function.pushdown_expression &&
+		    !ExpressionFilter::IsPruningOnlyExpression(*expr_filter.expr) &&
+		    CanExtractScanFilterInputs(*expr_filter.expr, columns)) {
+			filter_expressions.emplace_back(expr_filter, expr_filter.ToExpression(get, columns));
+			return;
+		}
+		for (const auto &filter_idx : columns) {
+			auto column_type = get.GetColumnType(get.GetColumnIndex(filter_idx));
+			ColumnBinding filter_binding(get.table_index, filter_idx);
+			auto column_ref = make_uniq<BoundColumnRefExpression>(std::move(column_type), filter_binding);
+			// Retaining the original inputs preserves the installed program and its declared argument layout.
+			retained_columns.push_back(std::move(column_ref));
+		}
+	});
+	for (auto &filter_expression : filter_expressions) {
+		//! Now visit the filter to add to the 'column_references'
+		VisitExpression(&filter_expression.expression);
+	}
+	for (auto &column : retained_columns) {
+		VisitExpression(&column);
+	}
+}
+
 void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_ptr<LogicalOperator> &op_ref) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
 	if (everything_referenced) {
@@ -1420,10 +1495,6 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	vector<ColumnIndex> new_column_ids;
 	//! The old index that the new one is based on (same size as 'new_column_ids')
 	vector<ProjectionIndex> original_ids;
-	//! Map of column index to binding, for pushed down struct extracts
-	column_index_map<ProjectionIndex> child_map;
-	//! Created bindings per original_column (for pushdown extract verification)
-	unordered_map<idx_t, idx_t> created_bindings;
 
 	// Create "selection vector" that contains all indices of the old 'column_ids' of the LogicalGet
 	//! i.e: This contains all the columns of the table
@@ -1440,35 +1511,9 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	ClearUnusedExpressions(proj_sel, get.table_index, false);
 
 	// Keep these expressions alive while column_references refers to them.
-	vector<unique_ptr<Expression>> filter_expressions;
+	vector<ScanFilterExpression> filter_expressions;
 	vector<unique_ptr<Expression>> retained_columns;
-	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
-		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
-		const bool optional = ExpressionFilter::IsPruningOnlyExpression(*expr_filter.expr);
-		for (const auto &filter_idx : columns) {
-			auto column_type = get.GetColumnType(get.GetColumnIndex(filter_idx));
-			ColumnBinding filter_binding(get.table_index, filter_idx);
-			auto column_ref = make_uniq<BoundColumnRefExpression>(std::move(column_type), filter_binding);
-			if (optional) {
-				// Optional predicates retain their declared inputs without introducing a row filter.
-				retained_columns.push_back(std::move(column_ref));
-				continue;
-			}
-			D_ASSERT(columns.size() == 1);
-			auto filter_expr = expr_filter.ToExpression(*column_ref);
-			if (filter_expr->IsScalar()) {
-				retained_columns.push_back(std::move(column_ref));
-			}
-			filter_expressions.push_back(std::move(filter_expr));
-		}
-	});
-	for (auto &filter_expression : filter_expressions) {
-		//! Now visit the filter to add to the 'column_references'
-		VisitExpression(&filter_expression);
-	}
-	for (auto &column : retained_columns) {
-		VisitExpression(&column);
-	}
+	RegisterScanFilterColumns(get, filter_expressions, retained_columns);
 
 	//! Check with the LogicalGet whether pushdown-extract is supported
 	CheckPushdownExtract(get);
@@ -1476,7 +1521,7 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	// Clear unused ids, include filter columns that are projected out immediately
 	ClearUnusedExpressions(col_sel, get.table_index);
 
-	bool has_pushdown_extract = false;
+	unordered_set<ProjectionIndex> extracted_columns;
 	// Now set the column ids in the LogicalGet using the "selection vector"
 	for (auto &col_sel_idx : col_sel) {
 		auto &logical_column_id = old_column_ids[col_sel_idx];
@@ -1501,6 +1546,8 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 			continue;
 		}
 		auto struct_column_index = logical_column_id.GetPrimaryIndex();
+		// Each old logical input retains its own positions, even when physical field paths coincide.
+		column_index_map<ProjectionIndex> child_map;
 
 		//! Pushdown Extract is supported, emit a column for every field
 		WritePushdownExtractColumns(
@@ -1514,12 +1561,10 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 			    if (child_entry == child_map.end()) {
 				    //! Adds the binding for the child only if it doesn't exist yet
 				    child_entry = child_map.emplace(new_index, column_binding_index).first;
-				    created_bindings[new_index.GetPrimaryIndex()]++;
-
 				    new_column_ids.emplace_back(std::move(new_index));
 				    original_ids.emplace_back(col_sel_idx);
 			    }
-			    has_pushdown_extract = true;
+			    extracted_columns.insert(col_sel_idx);
 			    return child_entry->second;
 		    });
 	}
@@ -1534,18 +1579,39 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	ApplySecureViewReplacements();
 	get.SetColumnIds(std::move(new_column_ids));
 
+	vector<unique_ptr<Expression>> changed_filters;
+	if (!extracted_columns.empty()) {
+		get.table_filters.TransformFilters(
+		    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns, unique_ptr<Expression> &) {
+			    for (auto column : columns) {
+				    if (extracted_columns.find(column) == extracted_columns.end()) {
+					    continue;
+				    }
+				    for (auto &candidate : filter_expressions) {
+					    if (candidate.expression && &candidate.filter.get() == &filter) {
+						    changed_filters.push_back(std::move(candidate.expression));
+						    return false;
+					    }
+				    }
+				    throw InternalException("RemoveUnusedColumns: extracted an input of a retained filter");
+			    }
+			    return true;
+		    });
+	}
 	// remap table filters so they point towards the new set of ids
 	if (get.table_filters.HasFilters()) {
 		// Build a mapping from old ProjectionIndex -> new ProjectionIndex using original_ids
 		unordered_map<ProjectionIndex, ProjectionIndex> old_to_new_pos;
 		old_to_new_pos.reserve(original_ids.size());
 		for (idx_t new_pos = 0; new_pos < original_ids.size(); new_pos++) {
-			old_to_new_pos[original_ids[new_pos]] = ProjectionIndex(new_pos);
+			if (extracted_columns.find(original_ids[new_pos]) == extracted_columns.end()) {
+				old_to_new_pos.emplace(original_ids[new_pos], ProjectionIndex(new_pos));
+			}
 		}
 		get.table_filters.RemapColumns([&](ProjectionIndex column) {
 			auto it = old_to_new_pos.find(column);
 			if (it == old_to_new_pos.end()) {
-				throw InternalException("RemoveUnusedColumns: removed a filter column");
+				throw InternalException("RemoveUnusedColumns: retained filter input has no unique projection");
 			}
 			return it->second;
 		});
@@ -1578,42 +1644,27 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 		}
 	}
 
-	if (has_pushdown_extract && !filter_expressions.empty()) {
-		// if we have performed pushdown extract and we have filter expressions we might have adjusted the filter
-		// expressions remove the table filters and push a filter, then try to re-push the filters with the new set of
-		// projections
-		auto filter = make_uniq_base<LogicalOperator, LogicalFilter>();
-		filter->expressions = std::move(filter_expressions);
-		filter->children.push_back(std::move(op_ref));
-		// The optional predicates keep whole inputs, so only their dependency indexes changed. Preserve them while
-		// the existing pushdown path reconstructs row filters over the extracted fields.
-		TableFilterSet optional_filters;
-		get.table_filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
-			auto &expression_filter =
-			    ExpressionFilter::GetExpressionFilter(table_filter, "RemoveUnusedColumns::VisitGet");
-			if (!ExpressionFilter::IsPruningOnlyExpression(*expression_filter.expr)) {
-				return;
+	if (!changed_filters.empty()) {
+		// Extraction can turn one STRUCT input into several scalar inputs. Readmit its safe AND terms
+		// independently so each unary predicate retains the reader support it had before extraction.
+		LogicalFilter::SplitPredicates(changed_filters);
+		FilterCombiner combiner(context);
+		vector<unique_ptr<Expression>> residual;
+		for (auto &expression : changed_filters) {
+			// Reader admission may mutate its candidate even when it declines the predicate.
+			auto candidate = expression->Copy();
+			if (combiner.TryPushdownGenericExpression(get, *candidate) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
+				residual.push_back(std::move(expression));
 			}
-			if (expression_filter.column_indexes.empty()) {
-				optional_filters.PushFilter(columns[0], expression_filter.Copy());
-			} else {
-				optional_filters.PushMultiColumnFilter(expression_filter.Copy());
-			}
-		});
-		get.table_filters = std::move(optional_filters);
-
-		// try to push filters back into the table scan
-		FilterPushdown pushdown(optimizer);
-		op_ref = pushdown.Rewrite(std::move(filter));
-		// if the filters could not be pushed back into the scan, the columns referenced by the
-		// remaining filter have to be included in the output of the scan. Since the projection can
-		// only prune columns when it projects out fewer columns than are scanned (see
-		// TableFunctionInitInput::CanRemoveFilterColumns), we fall back to outputting all columns
-		// in scan order
-		if (op_ref->type == LogicalOperatorType::LOGICAL_FILTER) {
-			get.projection_ids.clear();
 		}
-		return;
+		if (!residual.empty()) {
+			// Rejected predicates still need their filter-only inputs in the scan output.
+			get.projection_ids.clear();
+			auto filter = make_uniq<LogicalFilter>();
+			filter->expressions = std::move(residual);
+			filter->children.push_back(std::move(op_ref));
+			op_ref = std::move(filter);
+		}
 	}
 }
 
