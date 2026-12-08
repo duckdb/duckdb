@@ -1,0 +1,71 @@
+# name: test/sql/storage/wal/wal_replay_unbound_index_macro_attached.test
+# description: Replaying an ALTER TABLE binds the indexes of the table from the schema of the table, so it also works when the database is attached and is not the default database
+# group: [wal]
+
+require noforcestorage
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_unbound_index_macro_attached.db' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE MACRO fm(x) AS x + 1;
+
+statement ok
+CREATE TABLE t(k INTEGER, j INTEGER);
+
+statement ok
+CREATE INDEX idx ON t((fm(k)));
+
+statement ok
+INSERT INTO t VALUES (1, 1);
+
+statement ok
+CHECKPOINT;
+
+# altering the table binds its indexes, also the one dropped in the same transaction
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX idx;
+
+statement ok
+ALTER TABLE t ALTER j SET NOT NULL;
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO t VALUES (2, 2);
+
+statement ok
+USE memory;
+
+statement ok
+DETACH db1;
+
+# the macro of the index is in the attached database, which is not on the search path of this connection
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_unbound_index_macro_attached.db' AS db2;
+
+query II
+SELECT k, j FROM db2.t ORDER BY ALL;
+----
+1	1
+2	2
+
+statement error
+INSERT INTO db2.t VALUES (3, NULL);
+----
+NOT NULL constraint failed
