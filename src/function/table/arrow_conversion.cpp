@@ -14,6 +14,7 @@
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/bit.hpp"
 #include "duckdb/function/table/arrow.hpp"
+#include "duckdb/main/error_manager.hpp"
 
 #include "duckdb/common/bswap.hpp"
 
@@ -420,7 +421,8 @@ static void SetVectorString(Vector &vector, idx_t size, char *cdata, const T *of
 	}
 }
 
-//! BIT arrives from the producer as opaque bytes, and the Bit helpers index past a shorter value
+//! BIT arrives from the producer as opaque bytes, and the Bit helpers index past a shorter value.
+//! A dictionary is checked whole, because it is cached and later chunks select into it.
 static void VerifyArrowBit(Vector &vector, idx_t size) {
 	auto bits = FlatVector::GetData<string_t>(vector);
 	for (idx_t row_idx = 0; row_idx < size; row_idx++) {
@@ -429,8 +431,7 @@ static void VerifyArrowBit(Vector &vector, idx_t size) {
 		}
 		auto &entry = bits[row_idx];
 		if (!Bit::IsValidStorage(const_data_ptr_cast(entry.GetData()), entry.GetSize())) {
-			throw ConversionException(
-			    "Arrow BIT values require a padding-header byte below 8 followed by at least one data byte");
+			throw ErrorManager::InvalidBitError("Arrow conversion");
 		}
 	}
 }

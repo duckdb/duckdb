@@ -20,8 +20,8 @@ using bitstring_t = duckdb::string_t;
 class Bit {
 public:
 	//! Storage of a BIT: a padding-header byte followed by at least one data byte
-	DUCKDB_API static constexpr idx_t MIN_STORAGE_SIZE = 2;
-	//! Whether the bytes are addressable BIT storage: the minimum size, with a padding header below 8
+	static constexpr idx_t MIN_STORAGE_SIZE = 2;
+	//! Whether the bytes are addressable BIT storage: at least MIN_STORAGE_SIZE, with a padding header below 8
 	DUCKDB_API static bool IsValidStorage(const_data_ptr_t data, idx_t size);
 	//! Returns the number of bits in the bit string
 	DUCKDB_API static idx_t BitLength(bitstring_t bits);

@@ -1038,8 +1038,7 @@ Value Value::LEGACY_AGGREGATE_STATE(const LogicalType &type, const_data_ptr_t da
 
 Value Value::BIT(const_data_ptr_t data, idx_t len) {
 	if (!Bit::IsValidStorage(data, len)) {
-		throw InvalidInputException(
-		    "Invalid BIT value: a BIT is a padding-header byte below 8 followed by at least one data byte");
+		throw ErrorManager::InvalidBitError("value construction");
 	}
 	Value result(LogicalType::BIT);
 	result.is_null = false;
@@ -2445,15 +2444,12 @@ static bool ValueIsValidShallow(const Value &value) {
 		}
 	}
 	case LogicalTypeId::BIT: {
-		// a padding byte followed by at least one data byte, with the padding bits set
 		auto &bits = StringValue::Get(value);
-		if (bits.size() < 2) {
+		if (!Bit::IsValidStorage(const_data_ptr_cast(bits.c_str()), bits.size())) {
 			return false;
 		}
+		// a BIT in its canonical form also has the padding bits set
 		const auto padding = static_cast<uint8_t>(bits[0]);
-		if (padding >= 8) {
-			return false;
-		}
 		const auto padding_mask = static_cast<uint8_t>(0xFF << (8 - padding));
 		return padding == 0 || (static_cast<uint8_t>(bits[1]) & padding_mask) == padding_mask;
 	}

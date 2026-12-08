@@ -2,7 +2,6 @@
 
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/types/bignum.hpp"
-#include "duckdb/common/types/bit.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -135,13 +134,9 @@ Value BuildDecimal(CV2Factory &factory, const duckdb_v2_hugeint_t *in_value, uin
 	return Value::DECIMAL(Hugeint::Cast<int64_t>(value), width, scale);
 }
 
-// BIT carries a mandatory padding-header byte plus at least one data byte, BIGNUM
-// a header plus at least one magnitude byte; anything shorter is not addressable storage.
+// Value::BIT checks the BIT wire form itself. BIGNUM storage is a header plus at least
+// one magnitude byte; anything shorter is not addressable storage.
 Value BuildBit(std::string_view bytes) {
-	if (bytes.size() < Bit::MIN_STORAGE_SIZE) {
-		throw InvalidInputException(
-		    "the BIT wire form carries a mandatory padding header byte followed by at least one data byte");
-	}
 	return Value::BIT(const_data_ptr_cast(bytes.data()), bytes.size());
 }
 
