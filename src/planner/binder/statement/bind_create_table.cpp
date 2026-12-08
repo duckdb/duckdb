@@ -95,11 +95,7 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	// Bind the constraints by first looking into the same catalog/schema as the table.
-	// The expressions of a table must not depend on the search path of the statement that modifies it.
-	auto constraint_binder =
-	    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema().GetSchemaPath());
-	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -766,9 +762,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		if (AnyConstraintReferencesGeneratedColumn(base)) {
 			throw BinderException("Constraints on generated columns are not supported yet");
 		}
-		// Bind the constraints by first looking into the same catalog/schema as the table.
-		auto constraint_binder = CreateBinderWithSearchPath(catalog.GetName(), schema.GetSchemaPath());
-		bound_constraints = constraint_binder->BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
+		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}
