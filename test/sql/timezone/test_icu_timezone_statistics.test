@@ -788,3 +788,32 @@ query I
 SELECT count(*) FROM lower_limits WHERE TRY(timezone('GMT-01:00', lo) > TIMESTAMP '1970-01-01') IS NULL;
 ----
 2
+
+# both ends of the finite range above -infinity in Tokyo, whose offsets differ, where only the maximum overflows
+statement ok
+CREATE TABLE upper_crossing AS SELECT make_timestamptz(m) AS ts FROM (VALUES ((-9223372036854775806)::BIGINT), (9223372036854775806::BIGINT)) v(m);
+
+query I
+SELECT count(*) FROM upper_crossing WHERE TRY(timezone('Asia/Tokyo', ts) < TIMESTAMP '1970-01-01') IS NULL;
+----
+1
+
+# without bounds a filter below the shifted minimum is not folded away
+query II
+EXPLAIN SELECT count(*) FROM upper_crossing WHERE timezone('Asia/Tokyo', ts) = TIMESTAMP '290309-12-22 (BC) 00:00:00';
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the epoch beside the timestamp that an hour to the east shifts onto infinity
+statement ok
+CREATE TABLE upper_inf AS SELECT make_timestamptz(m) AS ts FROM (VALUES (0::BIGINT), (9223372033254775807::BIGINT)) v(m);
+
+query I
+SELECT count(*) FROM upper_inf WHERE TRY(timezone('GMT+01:00', ts) > TIMESTAMP '1970-01-01') IS NULL;
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM upper_inf WHERE timezone('GMT+01:00', ts) = TIMESTAMP '1970-01-01';
+----
+physical_plan	<!REGEX>:.*Empty Result.*
