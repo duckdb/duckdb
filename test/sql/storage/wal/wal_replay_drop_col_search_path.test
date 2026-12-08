@@ -2,6 +2,9 @@
 # description: Replaying ALTER TABLE DROP COLUMN binds the CHECK constraints of the table in the database that is replayed
 # group: [wal]
 
+# the test switches back to the default database by its in-memory name
+require noforcestorage
+
 statement ok
 PRAGMA disable_checkpoint_on_shutdown;
 

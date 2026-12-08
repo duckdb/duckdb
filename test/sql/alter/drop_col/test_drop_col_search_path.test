@@ -2,6 +2,9 @@
 # description: ALTER TABLE DROP COLUMN binds the CHECK constraints of the table in the catalog and schema of the table
 # group: [drop_col]
 
+# the test switches back to the default database by its in-memory name
+require noforcestorage
+
 statement ok
 CREATE SCHEMA s;
 
