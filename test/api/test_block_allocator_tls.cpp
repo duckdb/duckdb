@@ -1722,8 +1722,8 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 	AllocationCacheTestAffinity affinity;
 	const auto cpus = affinity.CPUs();
 	REQUIRE_FALSE(cpus.empty());
-	const auto cpu = GENERATE_COPY(cpus.front(), cpus.back());
-	REQUIRE(affinity.Pin(cpu));
+	const auto last_cpu = GENERATE(false, true);
+	REQUIRE(affinity.Pin(last_cpu ? cpus.back() : cpus.front()));
 	atomic<idx_t> fallback_bytes {0};
 	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
 	                   make_uniq<AllocationCacheTestData>(fallback_bytes));
