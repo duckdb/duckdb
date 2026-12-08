@@ -453,6 +453,7 @@ void MemMove(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_move_info_handle, con
 	fs.files.erase(it);
 }
 
+// Runs when the database closes, so a test declares its MemFs before the EnvFixture that owns the database.
 void MemDestroyUserData(void *data) {
 	static_cast<MemFs *>(data)->user_data_destroyed++;
 }
@@ -630,8 +631,8 @@ const char *CSV_C = "i,s\n4,four\n5,five\n6,six\n";
 // ---------------------------------------------------------------------------
 
 TEST_CASE("V2 virtual file system: registration requires a name, routing and the core callbacks", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 
 	duckdb_v2_vfs_handle vfs = nullptr;
 	REQUIRE(duckdb_v2_vfs_create_with_connection(fx.conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -679,8 +680,8 @@ TEST_CASE("V2 virtual file system: registration requires a name, routing and the
 }
 
 TEST_CASE("V2 virtual file system: a claim callback routes paths without a prefix", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	MemFsOptions options;
 	options.route_by_callback = true;
@@ -697,8 +698,8 @@ TEST_CASE("V2 virtual file system: a claim callback routes paths without a prefi
 // ---------------------------------------------------------------------------
 
 TEST_CASE("V2 virtual file system: read_csv reads a seekable file at offsets", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	RegisterMemFs(fx.conn, mem);
 
@@ -714,8 +715,8 @@ TEST_CASE("V2 virtual file system: read_csv reads a seekable file at offsets", "
 }
 
 TEST_CASE("V2 virtual file system: a stream-like file is read from front to back", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	MemFsOptions options;
 	// A file that cannot seek is only ever read from where the previous read ended.
@@ -729,8 +730,8 @@ TEST_CASE("V2 virtual file system: a stream-like file is read from front to back
 }
 
 TEST_CASE("V2 virtual file system: patterns are expanded by the glob callback", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	mem.files["mem://data/b.csv"] = CSV_B;
 	mem.files["mem://data/notes.txt"] = "not a csv";
@@ -777,8 +778,8 @@ TEST_CASE("V2 virtual file system: patterns are expanded by the glob callback", 
 }
 
 TEST_CASE("V2 virtual file system: the glob callback decides what a pattern expands to", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	mem.files["mem://data/b.csv"] = CSV_B;
 
@@ -814,8 +815,8 @@ TEST_CASE("V2 virtual file system: the glob callback decides what a pattern expa
 }
 
 TEST_CASE("V2 virtual file system: without a glob callback every path names one file", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	mem.files["mem://data/[x]*.csv"] = CSV_A;
 	MemFsOptions options;
@@ -840,8 +841,8 @@ TEST_CASE("V2 virtual file system: without a glob callback every path names one 
 // ---------------------------------------------------------------------------
 
 TEST_CASE("V2 virtual file system: COPY TO appends to a file that cannot seek", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	MemFsOptions options;
 	RegisterMemFs(fx.conn, mem, options);
 
@@ -865,8 +866,8 @@ TEST_CASE("V2 virtual file system: COPY TO appends to a file that cannot seek", 
 }
 
 TEST_CASE("V2 virtual file system: COPY TO is served through write_at", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	RegisterMemFs(fx.conn, mem);
 
 	ExecSQL(fx.conn, "COPY (SELECT range AS i FROM range(3)) TO 'mem://out/y.csv' (HEADER)");
@@ -877,8 +878,8 @@ TEST_CASE("V2 virtual file system: COPY TO is served through write_at", "[capi_v
 }
 
 TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callbacks", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	MemFsOptions options;
 	RegisterMemFs(fx.conn, mem, options);
 
@@ -894,8 +895,8 @@ TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callba
 }
 
 TEST_CASE("V2 virtual file system: a file system without write callbacks is read-only", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	MemFsOptions options;
 	options.write_at = false;
@@ -910,8 +911,8 @@ TEST_CASE("V2 virtual file system: a file system without write callbacks is read
 }
 
 TEST_CASE("V2 virtual file system: a failed COPY aborts the file instead of closing it", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	MemFsOptions options;
 	options.abort_callback = true;
 	RegisterMemFs(fx.conn, mem, options);
@@ -927,8 +928,8 @@ TEST_CASE("V2 virtual file system: a failed COPY aborts the file instead of clos
 }
 
 TEST_CASE("V2 virtual file system: file_abort reaches the abort callback", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	MemFsOptions options;
 	options.abort_callback = true;
 	RegisterMemFs(fx.conn, mem, options);
@@ -945,8 +946,8 @@ TEST_CASE("V2 virtual file system: file_abort reaches the abort callback", "[cap
 }
 
 TEST_CASE("V2 virtual file system: without a file stat the open reports the file", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data.csv"] = "1\n2\n3\n";
 	MemFsOptions options;
 	options.file_stat = false;
@@ -981,8 +982,8 @@ TEST_CASE("V2 virtual file system: without a file stat the open reports the file
 }
 
 TEST_CASE("V2 virtual file system: a missing directory is told from an empty one", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	RegisterMemFs(fx.conn, mem);
 	auto fs = VfsEngineFs(fx.conn);
 
@@ -1018,8 +1019,8 @@ TEST_CASE("V2 virtual file system: a missing directory is told from an empty one
 }
 
 TEST_CASE("V2 virtual file system: a path stat reports existence explicitly", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://f.txt"] = "data";
 	RegisterMemFs(fx.conn, mem);
 	auto fs = VfsEngineFs(fx.conn);
@@ -1062,8 +1063,8 @@ TEST_CASE("V2 virtual file system: a path stat reports existence explicitly", "[
 }
 
 TEST_CASE("V2 virtual file system: without a path stat the engine opens the file to find out", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://f.txt"] = "data";
 	MemFsOptions options;
 	options.stat_path = false;
@@ -1093,8 +1094,8 @@ TEST_CASE("V2 virtual file system: without a path stat the engine opens the file
 // ---------------------------------------------------------------------------
 
 TEST_CASE("V2 virtual file system: callback errors surface with their text", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	// Without a metadata path callback a plain path is handed straight to open, whose error is the one reported.
 	MemFsOptions options;
 	options.path_callbacks = false;
@@ -1116,8 +1117,8 @@ TEST_CASE("V2 virtual file system: callback errors surface with their text", "[c
 // ---------------------------------------------------------------------------
 
 TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	MemFsOptions options;
 	RegisterMemFs(fx.conn, mem, options);
 	auto fs = VfsEngineFs(fx.conn);
@@ -1158,8 +1159,8 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 }
 
 TEST_CASE("V2 virtual file system: the engine keeps the position of sequential reads and writes", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://c.txt"] = "0123456789";
 	RegisterMemFs(fx.conn, mem);
 	auto fs = VfsEngineFs(fx.conn);
@@ -1191,8 +1192,8 @@ TEST_CASE("V2 virtual file system: the engine keeps the position of sequential r
 }
 
 TEST_CASE("V2 virtual file system: a file that cannot seek is only accessed in order", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://s.txt"] = "0123456789";
 	mem.seekable = false;
 	RegisterMemFs(fx.conn, mem);
@@ -1226,8 +1227,8 @@ TEST_CASE("V2 virtual file system: a file that cannot seek is only accessed in o
 }
 
 TEST_CASE("V2 virtual file system: the open callback sees flags and attached values", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://v.txt"] = "x";
 	RegisterMemFs(fx.conn, mem);
 	auto fs = VfsEngineFs(fx.conn);
@@ -1288,8 +1289,8 @@ TEST_CASE("V2 virtual file system: user data outlives the builder and dies with 
 }
 
 TEST_CASE("V2 virtual file system: no close callback still destroys the file data", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	MemFsOptions options;
 	options.close_callback = false;
@@ -1506,12 +1507,12 @@ void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
 } // namespace
 
 TEST_CASE("V2 virtual file system: an overlay delegates to the file system underneath", "[capi_v2][vfs]") {
-	EnvFixture fx;
 	MemFs mem;
+	Overlay overlay;
+	EnvFixture fx;
 	mem.files["mem://data/a.csv"] = CSV_A;
 	mem.files["mem://data/b.csv"] = CSV_B;
 	RegisterMemFs(fx.conn, mem);
-	Overlay overlay;
 	RegisterOverlay(fx.conn, overlay);
 
 	// A single file: opened through the overlay, served by the in-memory file system underneath.
