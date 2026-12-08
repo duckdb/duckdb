@@ -405,7 +405,8 @@ static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
 
 //! Resolve an existing COUNT argument, or identify the join input that needs a row-presence column.
 static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &star, BindContext &bind_context,
-                                                         optional_ptr<LogicalOperator> &presence_input) {
+                                                         optional_ptr<LogicalOperator> &presence_input,
+                                                         bool grouped_window) {
 	if (bind_context.GetBindingsList().empty()) {
 		// nothing to resolve the relation against (e.g. when verifying a macro definition)
 		return nullptr;
@@ -432,7 +433,17 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 	if (!struct_binding->GetNullExtendedInput()) {
 		return nullptr;
 	}
-	return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
+	if (grouped_window) {
+		// a window over a grouped node reads the grouping output: the struct column is what it can count
+		return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
+	}
+	// a NULL struct is still a row of the relation that holds the column: count by that relation's marker
+	auto row_id = GetRowIdColumn(*struct_binding);
+	if (row_id) {
+		return row_id;
+	}
+	presence_input = struct_binding->GetNullExtendedInput();
+	return nullptr;
 }
 
 static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &context, const StarExpression &star) {
@@ -459,9 +470,10 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	}
 	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
 	optional_ptr<LogicalOperator> input;
-	auto count_argument = GetCountStarArgument(star, binder.bind_context, input);
-	if (input && expr.GetExpressionClass() == ExpressionClass::WINDOW &&
-	    (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty())) {
+	const bool grouped_window = expr.GetExpressionClass() == ExpressionClass::WINDOW &&
+	                            (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty());
+	auto count_argument = GetCountStarArgument(star, binder.bind_context, input, grouped_window);
+	if (input && grouped_window) {
 		// Use the grouping-set output as the window's argument.
 		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
 		input = nullptr;
