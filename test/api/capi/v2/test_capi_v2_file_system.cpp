@@ -400,13 +400,15 @@ TEST_CASE("V2 file system: metadata accompanies an open", "[capi_v2][file_system
 	// Copied at the call, so the value can go immediately.
 	duckdb_v2_value_destroy(&unknown);
 	duckdb_v2_value_handle read_back = nullptr;
-	REQUIRE(duckdb_v2_file_metadata_get_value(metadata, made_up_option_str.data(), made_up_option_str.size(),
-	                                          &read_back, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(metadata), made_up_option_str.data(),
+	                                               made_up_option_str.size(), &read_back,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(read_back != nullptr);
 	duckdb_v2_value_destroy(&read_back);
 	auto another_option_str = std::string_view("another_option");
-	REQUIRE(duckdb_v2_file_metadata_get_value(metadata, another_option_str.data(), another_option_str.size(),
-	                                          &read_back, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(metadata), another_option_str.data(),
+	                                               another_option_str.size(), &read_back,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(read_back == nullptr);
 
 	// Passing the same flag twice is harmless.
@@ -414,27 +416,27 @@ TEST_CASE("V2 file system: metadata accompanies an open", "[capi_v2][file_system
 	                                              DUCKDB_V2_FILE_FLAG_WRITE};
 	duckdb_v2_file_handle handle = nullptr;
 	auto path_str = std::string_view(path);
-	REQUIRE(duckdb_v2_file_system_open(fs, path_str.data(), path_str.size(), flags.data(), flags.size(), metadata,
-	                                   &handle, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_system_open(fs, path_str.data(), path_str.size(), flags.data(), flags.size(),
+	                                   ViewOf(metadata), &handle, nullptr) == DUCKDB_V2_ERROR_NONE);
 	FsWrite(handle, "data");
 	duckdb_v2_file_destroy(&handle);
 
 	// The same metadata accompanies as many opens as you like, and is copied by another.
 	auto second = duckdb::TestCreatePath("v2_fs_options_second.bin");
 	auto second_str = std::string_view(second);
-	REQUIRE(duckdb_v2_file_system_open(fs, second_str.data(), second_str.size(), flags.data(), flags.size(), metadata,
-	                                   &handle, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_system_open(fs, second_str.data(), second_str.size(), flags.data(), flags.size(),
+	                                   ViewOf(metadata), &handle, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_file_destroy(&handle);
 	duckdb_v2_file_metadata_handle copy = nullptr;
 	REQUIRE(duckdb_v2_file_metadata_create(&copy, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_file_metadata_copy(copy, metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_copy(copy, ViewOf(metadata), nullptr) == DUCKDB_V2_ERROR_NONE);
 	idx_t size = 0;
 	bool known = false;
-	REQUIRE(duckdb_v2_file_metadata_get_size(copy, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(copy), &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(known);
 	REQUIRE(size == 4);
-	REQUIRE(duckdb_v2_file_metadata_get_value(copy, made_up_option_str.data(), made_up_option_str.size(), &read_back,
-	                                          nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(copy), made_up_option_str.data(), made_up_option_str.size(),
+	                                               &read_back, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(read_back != nullptr);
 	duckdb_v2_value_destroy(&read_back);
 	duckdb_v2_file_metadata_destroy(&copy);
@@ -460,11 +462,11 @@ TEST_CASE("V2 file system: metadata value null arguments and reserved names", "[
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_file_metadata_set_value(metadata, k_str.data(), k_str.size(), nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_file_metadata_get_value(nullptr, k_str.data(), k_str.size(), &out, nullptr) ==
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(nullptr, k_str.data(), k_str.size(), &out, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_file_metadata_get_value(metadata, k_str.data(), k_str.size(), nullptr, nullptr) ==
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(metadata), k_str.data(), k_str.size(), nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_file_metadata_copy(nullptr, metadata, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_metadata_copy(nullptr, ViewOf(metadata), nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_file_metadata_copy(metadata, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	// An empty name is not a usable key, and the typed fields have setters of their own.
 	auto empty_str = std::string_view("");
@@ -483,17 +485,121 @@ TEST_CASE("V2 file system: metadata value null arguments and reserved names", "[
 	REQUIRE(duckdb_v2_file_metadata_set_value(metadata, force_full_download_str.data(), force_full_download_str.size(),
 	                                          flag, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_value_destroy(&flag);
-	REQUIRE(duckdb_v2_file_metadata_get_value(metadata, force_full_download_str.data(), force_full_download_str.size(),
-	                                          &out, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(metadata), force_full_download_str.data(),
+	                                               force_full_download_str.size(), &out,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(out != nullptr);
 	duckdb_v2_value_destroy(&out);
 	auto force_full_download_str2 = std::string_view("force_full_download");
-	REQUIRE(duckdb_v2_file_metadata_get_value(metadata, force_full_download_str2.data(),
-	                                          force_full_download_str2.size(), &out, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_value(ViewOf(metadata), force_full_download_str2.data(),
+	                                               force_full_download_str2.size(), &out,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(out == nullptr);
 
 	duckdb_v2_value_destroy(&value);
 	duckdb_v2_file_metadata_destroy(&metadata);
+}
+
+TEST_CASE("V2 file system: owned metadata and listings are read through views", "[capi_v2][file_system]") {
+	EnvFixture fx;
+
+	// A view reads what the owned metadata holds at the time of each call.
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_metadata_create(&metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_view_handle view = nullptr;
+	REQUIRE(duckdb_v2_file_metadata_as_view(metadata, &view, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(view != nullptr);
+	idx_t size = 0;
+	bool known = true;
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(view, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!known);
+	REQUIRE(duckdb_v2_file_metadata_set_size(metadata, 7, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(view, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(known);
+	REQUIRE(size == 7);
+	auto tag_str = std::string_view("v1");
+	REQUIRE(duckdb_v2_file_metadata_set_version_tag(metadata, tag_str.data(), tag_str.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+
+	// A listing copies the metadata of an entry, so the same owned metadata can be refilled for the next one.
+	duckdb_v2_file_listing_handle listing = nullptr;
+	REQUIRE(duckdb_v2_file_listing_create(&listing, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto a_str = std::string_view("a.bin");
+	REQUIRE(duckdb_v2_file_listing_add_entry(listing, a_str.data(), a_str.size(), DUCKDB_V2_FILE_TYPE_REGULAR, view,
+	                                         nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_set_size(metadata, 9, nullptr) == DUCKDB_V2_ERROR_NONE);
+	// The entry's type is the one it is added with, whatever the metadata says.
+	REQUIRE(duckdb_v2_file_metadata_set_type(metadata, DUCKDB_V2_FILE_TYPE_REGULAR, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto sub_str = std::string_view("sub");
+	REQUIRE(duckdb_v2_file_listing_add_entry(listing, sub_str.data(), sub_str.size(), DUCKDB_V2_FILE_TYPE_DIRECTORY,
+	                                         view, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto bare_str = std::string_view("bare.bin");
+	REQUIRE(duckdb_v2_file_listing_add_entry(listing, bare_str.data(), bare_str.size(), DUCKDB_V2_FILE_TYPE_REGULAR,
+	                                         nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_destroy(&metadata) == DUCKDB_V2_ERROR_NONE);
+
+	duckdb_v2_file_listing_view_handle listing_view = nullptr;
+	REQUIRE(duckdb_v2_file_listing_as_view(listing, &listing_view, nullptr) == DUCKDB_V2_ERROR_NONE);
+	idx_t count = 0;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(listing_view, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(count == 3);
+	DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_type(listing_view, 1, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(type == DUCKDB_V2_FILE_TYPE_DIRECTORY);
+	duckdb_v2_file_metadata_view_handle entry = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 0, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(known);
+	REQUIRE(size == 7);
+	const char *tag = nullptr;
+	idx_t tag_length = 0;
+	REQUIRE(duckdb_v2_file_metadata_view_get_version_tag(entry, &tag, &tag_length, &known, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(known);
+	REQUIRE(std::string(tag, tag_length) == "v1");
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 1, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(size == 9);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(entry, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(type == DUCKDB_V2_FILE_TYPE_DIRECTORY);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 2, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!known);
+
+	// An entry's view stays valid while more entries are added.
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 0, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	for (idx_t i = 0; i < 100; i++) {
+		auto name = "more_" + std::to_string(i);
+		REQUIRE(duckdb_v2_file_listing_add_entry(listing, name.data(), name.size(), DUCKDB_V2_FILE_TYPE_REGULAR,
+		                                         nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(size == 7);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(listing_view, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(count == 103);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 103, &entry, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(entry == nullptr);
+
+	// Null arguments are reported, not dereferenced.
+	REQUIRE(duckdb_v2_file_metadata_as_view(nullptr, &view, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_as_view(nullptr, &listing_view, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_as_view(listing, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_create(nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_add_entry(nullptr, a_str.data(), a_str.size(), DUCKDB_V2_FILE_TYPE_REGULAR, nullptr,
+	                                         nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(nullptr, &count, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(nullptr, &type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	// Neither a type that is not one nor an empty path makes an entry.
+	REQUIRE(duckdb_v2_file_listing_add_entry(listing, a_str.data(), a_str.size(), DUCKDB_V2_FILE_TYPE_INVALID, nullptr,
+	                                         nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_listing_add_entry(listing, nullptr, 0, DUCKDB_V2_FILE_TYPE_REGULAR, nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	REQUIRE(duckdb_v2_file_listing_destroy(&listing) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(listing == nullptr);
+	REQUIRE(duckdb_v2_file_listing_destroy(&listing) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
 }
 
 TEST_CASE("V2 file system: path queries", "[capi_v2][file_system]") {

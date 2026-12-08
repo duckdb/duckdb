@@ -57,6 +57,8 @@ struct MemFs {
 	bool stat_forgets_exists = false;
 	// Whether the path stat leaves out the type of a file.
 	bool stat_omits_type = false;
+	// Whether the open reports what it learned, rather than leave the engine with what it was given.
+	bool open_reports_metadata = true;
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -124,7 +126,8 @@ void MemDestroyHandle(void *data) {
 
 void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle open_info, const char *path_view,
              idx_t path_view_length, const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count,
-             duckdb_v2_file_metadata_handle listed, duckdb_v2_error_info_handle *err) {
+             duckdb_v2_file_metadata_view_handle listed, duckdb_v2_file_metadata_handle *out_metadata,
+             duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto path = std::string(path_view, path_view_length);
 	// Opens run on several threads at once, and every one latches what it saw.
@@ -151,13 +154,13 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 
 	duckdb_v2_value_handle value = nullptr;
 	auto mem_hint_str = std::string_view("mem_hint");
-	if (duckdb_v2_file_metadata_get_value(listed, mem_hint_str.data(), mem_hint_str.size(), &value, err) !=
+	if (duckdb_v2_file_metadata_view_get_value(listed, mem_hint_str.data(), mem_hint_str.size(), &value, err) !=
 	    DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	idx_t listed_size = 0;
 	bool listed_size_known = false;
-	duckdb_v2_file_metadata_get_size(listed, &listed_size, &listed_size_known, err);
+	duckdb_v2_file_metadata_view_get_size(listed, &listed_size, &listed_size_known, err);
 	duckdb_v2_context_handle context = nullptr;
 	duckdb_v2_vfs_info_try_get_context(info, &context, err);
 
@@ -199,8 +202,12 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 		fs.files[path].clear();
 	}
 	handle->write_end = append ? fs.files[path].size() : 0;
-	// What the engine reports about the file when there is no file stat callback.
-	duckdb_v2_file_metadata_set_size(listed, fs.files[path].size(), err);
+	if (fs.open_reports_metadata) {
+		// What the engine reports about the file when there is no file stat callback: what it was given, completed.
+		duckdb_v2_file_metadata_create(out_metadata, err);
+		duckdb_v2_file_metadata_copy(*out_metadata, listed, err);
+		duckdb_v2_file_metadata_set_size(*out_metadata, fs.files[path].size(), err);
+	}
 	fs.opens++;
 }
 
@@ -268,11 +275,12 @@ void MemWriteAt(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_write_at_info_hand
 }
 
 void MemStat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, void *file,
-             duckdb_v2_file_metadata_handle metadata, duckdb_v2_error_info_handle *err) {
+             duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(file);
 	auto &handle = VfsFile(file);
 	std::lock_guard<std::mutex> guard(fs.lock);
-	duckdb_v2_file_metadata_set_size(metadata, fs.files[handle.path].size(), err);
+	duckdb_v2_file_metadata_create(metadata, err);
+	duckdb_v2_file_metadata_set_size(*metadata, fs.files[handle.path].size(), err);
 }
 
 void MemSync(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_sync_info_handle, void *file,
@@ -289,28 +297,30 @@ void MemTruncate(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_truncate_info_han
 }
 
 void MemStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle, const char *path_view,
-                 idx_t path_view_length, duckdb_v2_file_metadata_handle metadata, bool *exists,
+                 idx_t path_view_length, duckdb_v2_file_metadata_handle *metadata, bool *exists,
                  duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto path = std::string(path_view, path_view_length);
 	std::lock_guard<std::mutex> guard(fs.lock);
 	auto file = fs.files.find(path);
 	if (file != fs.files.end()) {
+		duckdb_v2_file_metadata_create(metadata, err);
 		if (!fs.stat_omits_type) {
-			duckdb_v2_file_metadata_set_type(metadata, DUCKDB_V2_FILE_TYPE_REGULAR, err);
+			duckdb_v2_file_metadata_set_type(*metadata, DUCKDB_V2_FILE_TYPE_REGULAR, err);
 		}
-		duckdb_v2_file_metadata_set_size(metadata, file->second.size(), err);
+		duckdb_v2_file_metadata_set_size(*metadata, file->second.size(), err);
 		*exists = !fs.stat_forgets_exists;
 		return;
 	}
 	if (fs.IsDirectory(path)) {
-		duckdb_v2_file_metadata_set_type(metadata, DUCKDB_V2_FILE_TYPE_DIRECTORY, err);
+		duckdb_v2_file_metadata_create(metadata, err);
+		duckdb_v2_file_metadata_set_type(*metadata, DUCKDB_V2_FILE_TYPE_DIRECTORY, err);
 		*exists = true;
 	}
 }
 
 void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, const char *path_view,
-             idx_t path_view_length, duckdb_v2_file_listing_handle list, duckdb_v2_error_info_handle *err) {
+             idx_t path_view_length, duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto prefix = std::string(path_view, path_view_length);
 	if (prefix.back() != '/') {
@@ -319,6 +329,14 @@ void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, con
 	std::lock_guard<std::mutex> guard(fs.lock);
 	if (fs.strict_dirs && !fs.IsDirectory(prefix.substr(0, prefix.size() - 1))) {
 		VfsFail(err, DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND, "mem: no such directory: " + prefix);
+		return;
+	}
+	if (duckdb_v2_file_listing_create(list, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	// One owned metadata, refilled for every entry: adding an entry copies it.
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	if (duckdb_v2_file_metadata_create(&metadata, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	std::set<std::string> seen;
@@ -334,12 +352,13 @@ void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, con
 		}
 		auto type =
 		    (slash != std::string::npos || is_dir) ? DUCKDB_V2_FILE_TYPE_DIRECTORY : DUCKDB_V2_FILE_TYPE_REGULAR;
-		duckdb_v2_file_metadata_handle metadata = nullptr;
 		auto name_str = std::string_view(name);
-		duckdb_v2_file_listing_add_entry(list, name_str.data(), name_str.size(), type, &metadata, err);
-		if (type == DUCKDB_V2_FILE_TYPE_REGULAR && metadata) {
+		if (type == DUCKDB_V2_FILE_TYPE_REGULAR) {
 			// The listing knows the size; hand it along so the open sees it.
 			duckdb_v2_file_metadata_set_size(metadata, fs.files[full].size(), err);
+			duckdb_v2_file_listing_add_entry(*list, name_str.data(), name_str.size(), type, ViewOf(metadata), err);
+		} else {
+			duckdb_v2_file_listing_add_entry(*list, name_str.data(), name_str.size(), type, nullptr, err);
 		}
 	};
 	for (auto &entry : fs.files) {
@@ -348,6 +367,7 @@ void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, con
 	for (auto &dir : fs.dirs) {
 		add(dir, true);
 	}
+	duckdb_v2_file_metadata_destroy(&metadata);
 }
 
 // `*` and `?` match within one path component, `**` across components.
@@ -375,22 +395,25 @@ bool VfsMatch(const char *pattern, const char *text) {
 }
 
 void MemGlob(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle, const char *pattern_view,
-             idx_t pattern_view_length, duckdb_v2_file_listing_handle list, duckdb_v2_error_info_handle *err) {
+             idx_t pattern_view_length, duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto pattern = std::string(pattern_view, pattern_view_length);
 	std::lock_guard<std::mutex> guard(fs.lock);
+	if (duckdb_v2_file_listing_create(list, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
 	for (auto &entry : fs.files) {
 		if (!VfsMatch(pattern.c_str(), entry.first.c_str())) {
 			continue;
 		}
+		// The glob knows the size; hand it along so the open sees it.
 		duckdb_v2_file_metadata_handle metadata = nullptr;
+		duckdb_v2_file_metadata_create(&metadata, err);
+		duckdb_v2_file_metadata_set_size(metadata, entry.second.size(), err);
 		auto entry_first_str = std::string_view(entry.first);
-		duckdb_v2_file_listing_add_entry(list, entry_first_str.data(), entry_first_str.size(),
-		                                 DUCKDB_V2_FILE_TYPE_REGULAR, &metadata, err);
-		if (metadata) {
-			// The glob knows the size; hand it along so the open sees it.
-			duckdb_v2_file_metadata_set_size(metadata, entry.second.size(), err);
-		}
+		duckdb_v2_file_listing_add_entry(*list, entry_first_str.data(), entry_first_str.size(),
+		                                 DUCKDB_V2_FILE_TYPE_REGULAR, ViewOf(metadata), err);
+		duckdb_v2_file_metadata_destroy(&metadata);
 	}
 }
 
@@ -607,8 +630,8 @@ DUCKDB_V2_ERROR VfsTryOpen(duckdb_v2_file_system_handle fs, const std::string &p
 		        DUCKDB_V2_ERROR_NONE);
 	}
 	auto path_str = std::string_view(path);
-	auto rc = duckdb_v2_file_system_open(fs, path_str.data(), path_str.size(), flags.data(), flags.size(), metadata,
-	                                     out, err);
+	auto rc = duckdb_v2_file_system_open(fs, path_str.data(), path_str.size(), flags.data(), flags.size(),
+	                                     ViewOf(metadata), out, err);
 	duckdb_v2_file_metadata_destroy(&metadata);
 	return rc;
 }
@@ -766,8 +789,9 @@ TEST_CASE("V2 virtual file system: patterns are expanded by the glob callback", 
 	duckdb_v2_file_listing_handle listing = nullptr;
 	auto sub_str = std::string_view("mem://data/sub");
 	REQUIRE(duckdb_v2_file_system_list(fs, sub_str.data(), sub_str.size(), &listing, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_file_metadata_handle entry = nullptr;
-	REQUIRE(duckdb_v2_file_listing_get_entry_metadata(listing, 0, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_view_handle entry = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(ViewOf(listing), 0, &entry, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
 	const DUCKDB_V2_FILE_FLAG read_flag = DUCKDB_V2_FILE_FLAG_READ;
 	duckdb_v2_file_handle handle = nullptr;
 	auto c_csv_str = std::string_view("mem://data/sub/c.csv");
@@ -799,10 +823,11 @@ TEST_CASE("V2 virtual file system: the glob callback decides what a pattern expa
 	REQUIRE(duckdb_v2_vfs_set_glob_callback(
 	            vfs,
 	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_glob_info_handle, const char *, idx_t,
-	               duckdb_v2_file_listing_handle list, duckdb_v2_error_info_handle *err) {
-		            // The metadata out-parameter is optional.
+	               duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
+		            // The metadata of an entry is optional.
 		            auto mem_data_b_csv_str = std::string_view("mem://data/b.csv");
-		            duckdb_v2_file_listing_add_entry(list, mem_data_b_csv_str.data(), mem_data_b_csv_str.size(),
+		            duckdb_v2_file_listing_create(list, err);
+		            duckdb_v2_file_listing_add_entry(*list, mem_data_b_csv_str.data(), mem_data_b_csv_str.size(),
 		                                             DUCKDB_V2_FILE_TYPE_REGULAR, nullptr, err);
 	            },
 	            nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -962,7 +987,8 @@ TEST_CASE("V2 virtual file system: without a file stat the open reports the file
 		duckdb_v2_file_metadata_handle metadata = nullptr;
 		REQUIRE(duckdb_v2_file_stat(handle, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
 		bool known = false;
-		REQUIRE(duckdb_v2_file_metadata_get_size(metadata, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &size, &known, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
 		duckdb_v2_file_metadata_destroy(&metadata);
 		return known;
 	};
@@ -994,7 +1020,7 @@ TEST_CASE("V2 virtual file system: a missing directory is told from an empty one
 	REQUIRE(duckdb_v2_file_system_list(fs, mem_nowhere_str.data(), mem_nowhere_str.size(), &listing, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	idx_t count = 1;
-	REQUIRE(duckdb_v2_file_listing_get_entry_count(listing, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(ViewOf(listing), &count, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(count == 0);
 	duckdb_v2_file_listing_destroy(&listing);
 	REQUIRE(duckdb_v2_file_system_remove_directory(fs, mem_nowhere_str.data(), mem_nowhere_str.size(), nullptr) ==
@@ -1019,6 +1045,50 @@ TEST_CASE("V2 virtual file system: a missing directory is told from an empty one
 	        DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND);
 }
 
+TEST_CASE("V2 virtual file system: an open that reports nothing leaves what it was given", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://data/a.csv"] = CSV_A;
+	mem.open_reports_metadata = false;
+	MemFsOptions options;
+	options.file_stat = false;
+	RegisterMemFs(fx.conn, mem, options);
+	auto fs = VfsEngineFs(fx.conn);
+	const DUCKDB_V2_FILE_FLAG read_flag = DUCKDB_V2_FILE_FLAG_READ;
+	auto a_csv_str = std::string_view("mem://data/a.csv");
+
+	// Opened with the metadata of its listing entry, the file is known by what the listing knew.
+	duckdb_v2_file_listing_handle listing = nullptr;
+	auto data_str = std::string_view("mem://data");
+	REQUIRE(duckdb_v2_file_system_list(fs, data_str.data(), data_str.size(), &listing, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_view_handle entry = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(ViewOf(listing), 0, &entry, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_handle handle = nullptr;
+	REQUIRE(duckdb_v2_file_system_open(fs, a_csv_str.data(), a_csv_str.size(), &read_flag, 1, entry, &handle,
+	                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_listing_destroy(&listing);
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_stat(handle, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	idx_t size = 0;
+	bool known = false;
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(known);
+	REQUIRE(size == std::strlen(CSV_A));
+	duckdb_v2_file_metadata_destroy(&metadata);
+	duckdb_v2_file_destroy(&handle);
+
+	// Opened with nothing, nothing is known.
+	REQUIRE(duckdb_v2_file_system_open(fs, a_csv_str.data(), a_csv_str.size(), &read_flag, 1, nullptr, &handle,
+	                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_stat(handle, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!known);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	duckdb_v2_file_destroy(&handle);
+}
+
 TEST_CASE("V2 virtual file system: a path stat reports existence explicitly", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
@@ -1035,7 +1105,7 @@ TEST_CASE("V2 virtual file system: a path stat reports existence explicitly", "[
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(exists);
 	DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
-	REQUIRE(duckdb_v2_file_metadata_get_type(metadata, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(ViewOf(metadata), &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_REGULAR);
 	duckdb_v2_file_metadata_destroy(&metadata);
 
@@ -1079,7 +1149,7 @@ TEST_CASE("V2 virtual file system: without a path stat the engine opens the file
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(exists);
 	DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
-	REQUIRE(duckdb_v2_file_metadata_get_type(metadata, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(ViewOf(metadata), &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_REGULAR);
 	duckdb_v2_file_metadata_destroy(&metadata);
 
@@ -1313,12 +1383,12 @@ TEST_CASE("V2 virtual file system: an open that attaches no file data fails", "[
 	auto bare_str2 = std::string_view("bare://");
 	REQUIRE(duckdb_v2_vfs_add_prefix(vfs, bare_str2.data(), bare_str2.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	// Reports success without attaching any state.
-	REQUIRE(
-	    duckdb_v2_vfs_set_file_open_callback(
-	        vfs,
-	        [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_open_info_handle, const char *, idx_t,
-	           const DUCKDB_V2_FILE_FLAG *, idx_t, duckdb_v2_file_metadata_handle, duckdb_v2_error_info_handle *) {},
-	        nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_open_callback(
+	            vfs,
+	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_open_info_handle, const char *, idx_t,
+	               const DUCKDB_V2_FILE_FLAG *, idx_t, duckdb_v2_file_metadata_view_handle,
+	               duckdb_v2_file_metadata_handle *, duckdb_v2_error_info_handle *) {},
+	            nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, MemReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_stat_callback(vfs, MemStat, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1385,7 +1455,8 @@ void OverlayDestroyFile(void *data) {
 
 void OverlayOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle open_info, const char *path,
                  idx_t path_length, const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count,
-                 duckdb_v2_file_metadata_handle metadata, duckdb_v2_error_info_handle *err) {
+                 duckdb_v2_file_metadata_view_handle metadata, duckdb_v2_file_metadata_handle *,
+                 duckdb_v2_error_info_handle *err) {
 	auto &overlay = OverlayOf(info, err);
 	// Forward the request as received: same flags, same metadata, path with the overlay's prefix stripped.
 	duckdb_v2_file_handle file = nullptr;
@@ -1411,39 +1482,35 @@ void OverlayReadAt(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_read_at_info_ha
 }
 
 void OverlayStat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, void *file,
-                 duckdb_v2_file_metadata_handle metadata, duckdb_v2_error_info_handle *err) {
+                 duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err) {
 	duckdb_v2_file_metadata_handle underneath = nullptr;
 	if (duckdb_v2_file_stat(OverlayFile(file), &underneath, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	idx_t size = 0;
 	bool known = false;
-	duckdb_v2_file_metadata_get_size(underneath, &size, &known, err);
-	if (known) {
-		duckdb_v2_file_metadata_set_size(metadata, size, err);
-	}
+	duckdb_v2_file_metadata_view_get_size(ViewOf(underneath), &size, &known, err);
 	duckdb_v2_file_metadata_destroy(&underneath);
+	duckdb_v2_file_metadata_create(metadata, err);
+	if (known) {
+		duckdb_v2_file_metadata_set_size(*metadata, size, err);
+	}
 }
 
 void OverlayStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle, const char *path,
-                     idx_t path_length, duckdb_v2_file_metadata_handle metadata, bool *exists,
+                     idx_t path_length, duckdb_v2_file_metadata_handle *metadata, bool *exists,
                      duckdb_v2_error_info_handle *err) {
 	OverlayOf(info, err).stats++;
-	duckdb_v2_file_metadata_handle underneath = nullptr;
 	auto underneath_path = Underneath(path, path_length);
 	auto underneath_path_str = std::string_view(underneath_path);
-	if (duckdb_v2_file_system_stat(DelegateFs(info, err), underneath_path_str.data(), underneath_path_str.size(),
-	                               &underneath, exists, err) != DUCKDB_V2_ERROR_NONE ||
-	    !*exists) {
-		return;
-	}
-	// Everything the file system underneath knew by path comes through, whatever it is.
-	duckdb_v2_file_metadata_copy(metadata, underneath, err);
-	duckdb_v2_file_metadata_destroy(&underneath);
+	// Everything the file system underneath knew by path comes through, whatever it is: its owned metadata is
+	// handed on to the engine as it is.
+	duckdb_v2_file_system_stat(DelegateFs(info, err), underneath_path_str.data(), underneath_path_str.size(), metadata,
+	                           exists, err);
 }
 
 void OverlayList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, const char *path, idx_t path_length,
-                 duckdb_v2_file_listing_handle list, duckdb_v2_error_info_handle *err) {
+                 duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 	OverlayOf(info, err).lists++;
 	duckdb_v2_file_listing_handle underneath = nullptr;
 	auto underneath_path = Underneath(path, path_length);
@@ -1452,18 +1519,20 @@ void OverlayList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle,
 	                               &underneath, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
+	// The names are relative to the directory, so the entries pass on as they are, with what was known about each.
+	duckdb_v2_file_listing_create(list, err);
+	auto view = ViewOf(underneath);
 	idx_t count = 0;
-	duckdb_v2_file_listing_get_entry_count(underneath, &count, err);
+	duckdb_v2_file_listing_view_get_entry_count(view, &count, err);
 	for (idx_t i = 0; i < count; i++) {
 		const char *name = nullptr;
 		idx_t name_length = 0;
 		DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
-		duckdb_v2_file_listing_get_entry_path(underneath, i, &name, &name_length, err);
-		duckdb_v2_file_listing_get_entry_type(underneath, i, &type, err);
-		duckdb_v2_file_metadata_handle known = nullptr, entry = nullptr;
-		duckdb_v2_file_listing_get_entry_metadata(underneath, i, &known, err);
-		duckdb_v2_file_listing_add_entry(list, name, name_length, type, &entry, err);
-		duckdb_v2_file_metadata_copy(entry, known, err);
+		duckdb_v2_file_metadata_view_handle known = nullptr;
+		duckdb_v2_file_listing_view_get_entry_path(view, i, &name, &name_length, err);
+		duckdb_v2_file_listing_view_get_entry_type(view, i, &type, err);
+		duckdb_v2_file_listing_view_get_entry_metadata(view, i, &known, err);
+		duckdb_v2_file_listing_add_entry(*list, name, name_length, type, known, err);
 	}
 	duckdb_v2_file_listing_destroy(&underneath);
 }
@@ -1477,12 +1546,15 @@ void OverlayGlobMatch(const char *path, idx_t path_length, void *user_data, duck
 }
 
 void OverlayGlob(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle, const char *pattern,
-                 idx_t pattern_length, duckdb_v2_file_listing_handle list, duckdb_v2_error_info_handle *err) {
+                 idx_t pattern_length, duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 	OverlayOf(info, err).globs++;
 	auto underneath_pattern = Underneath(pattern, pattern_length);
 	auto underneath_pattern_str = std::string_view(underneath_pattern);
+	if (duckdb_v2_file_listing_create(list, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
 	duckdb_v2_file_system_path_glob(DelegateFs(info, err), underneath_pattern_str.data(), underneath_pattern_str.size(),
-	                                OverlayGlobMatch, list, err);
+	                                OverlayGlobMatch, *list, err);
 }
 
 void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
@@ -1540,7 +1612,7 @@ TEST_CASE("V2 virtual file system: an overlay delegates to the file system under
 	REQUIRE(duckdb_v2_file_system_list(fs, cached_mem_data_str.data(), cached_mem_data_str.size(), &listing, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	idx_t listed = 0;
-	REQUIRE(duckdb_v2_file_listing_get_entry_count(listing, &listed, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(ViewOf(listing), &listed, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(listed == 2);
 	duckdb_v2_file_listing_destroy(&listing);
 	REQUIRE(overlay.lists > 0);
@@ -1553,11 +1625,11 @@ TEST_CASE("V2 virtual file system: an overlay delegates to the file system under
 	                                   &metadata, &exists, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(exists);
 	DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_INVALID;
-	REQUIRE(duckdb_v2_file_metadata_get_type(metadata, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(ViewOf(metadata), &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_REGULAR);
 	idx_t size = 0;
 	bool known = false;
-	REQUIRE(duckdb_v2_file_metadata_get_size(metadata, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(known);
 	REQUIRE(size == std::strlen(CSV_B));
 	duckdb_v2_file_metadata_destroy(&metadata);
@@ -1606,7 +1678,7 @@ TEST_CASE("V2 file system: path operations on the local file system", "[capi_v2]
 	REQUIRE(duckdb_v2_file_system_stat(fs, root_sub_str.data(), root_sub_str.size(), &metadata, &exists, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(exists);
-	REQUIRE(duckdb_v2_file_metadata_get_type(metadata, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(ViewOf(metadata), &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_DIRECTORY);
 	duckdb_v2_file_metadata_destroy(&metadata);
 	idx_t count = 0;
@@ -1620,17 +1692,18 @@ TEST_CASE("V2 file system: path operations on the local file system", "[capi_v2]
 		REQUIRE(duckdb_v2_file_stat(handle, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
 		idx_t size = 0;
 		bool known = false;
-		REQUIRE(duckdb_v2_file_metadata_get_size(metadata, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &size, &known, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
 		REQUIRE(known);
 		REQUIRE(size == 5);
 		int64_t modified = 0;
-		REQUIRE(duckdb_v2_file_metadata_get_last_modified(metadata, &modified, &known, nullptr) ==
+		REQUIRE(duckdb_v2_file_metadata_view_get_last_modified(ViewOf(metadata), &modified, &known, nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
 		REQUIRE(known);
 		// Whether a version tag is reported is the file system's business; the call itself must work.
 		const char *tag = nullptr;
 		idx_t tag_length = 0;
-		REQUIRE(duckdb_v2_file_metadata_get_version_tag(metadata, &tag, &tag_length, &known, nullptr) ==
+		REQUIRE(duckdb_v2_file_metadata_view_get_version_tag(ViewOf(metadata), &tag, &tag_length, &known, nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
 		duckdb_v2_file_metadata_destroy(&metadata);
 		duckdb_v2_file_destroy(&handle);
@@ -1641,11 +1714,11 @@ TEST_CASE("V2 file system: path operations on the local file system", "[capi_v2]
 	REQUIRE(duckdb_v2_file_system_stat(fs, file_path_str.data(), file_path_str.size(), &metadata, &exists, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(exists);
-	REQUIRE(duckdb_v2_file_metadata_get_type(metadata, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(ViewOf(metadata), &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_REGULAR);
 	idx_t metadata_size = 0;
 	bool metadata_size_known = false;
-	REQUIRE(duckdb_v2_file_metadata_get_size(metadata, &metadata_size, &metadata_size_known, nullptr) ==
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(ViewOf(metadata), &metadata_size, &metadata_size_known, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(metadata_size_known);
 	REQUIRE(metadata_size == 5);
@@ -1654,23 +1727,25 @@ TEST_CASE("V2 file system: path operations on the local file system", "[capi_v2]
 	// Listing the directory yields the file by name, with its size.
 	REQUIRE(duckdb_v2_file_system_list(fs, root_sub_str.data(), root_sub_str.size(), &listing, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_file_listing_get_entry_count(listing, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(ViewOf(listing), &count, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(count == 1);
 	const char *name = nullptr;
 	idx_t name_length = 0;
-	REQUIRE(duckdb_v2_file_listing_get_entry_path(listing, 0, &name, &name_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(ViewOf(listing), 0, &name, &name_length, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(std::string(name, name_length) == "data.txt");
-	REQUIRE(duckdb_v2_file_listing_get_entry_type(listing, 0, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_type(ViewOf(listing), 0, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_REGULAR);
-	duckdb_v2_file_metadata_handle entry_metadata = nullptr;
-	REQUIRE(duckdb_v2_file_listing_get_entry_metadata(listing, 0, &entry_metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_view_handle entry_metadata = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(ViewOf(listing), 0, &entry_metadata, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
 	idx_t entry_size = 0;
 	bool entry_size_known = false;
-	REQUIRE(duckdb_v2_file_metadata_get_size(entry_metadata, &entry_size, &entry_size_known, nullptr) ==
+	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry_metadata, &entry_size, &entry_size_known, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(entry_size_known);
 	REQUIRE(entry_size == 5);
-	REQUIRE(duckdb_v2_file_listing_get_entry_path(listing, 1, &name, &name_length, nullptr) ==
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(ViewOf(listing), 1, &name, &name_length, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_file_listing_destroy(&listing);
 	REQUIRE(listing == nullptr);

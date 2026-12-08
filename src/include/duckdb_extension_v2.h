@@ -752,7 +752,7 @@ typedef struct {
 	DUCKDB_V2_ERROR (*duckdb_v2_file_sync)(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_system_open)
 	(duckdb_v2_file_system_handle file_system, const char *file_path, idx_t file_path_length,
-	 const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count, duckdb_v2_file_metadata_handle metadata,
+	 const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count, duckdb_v2_file_metadata_view_handle metadata,
 	 duckdb_v2_file_handle *file, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_tell)
 	(duckdb_v2_file_handle file, idx_t *position, duckdb_v2_error_info_handle *err);
@@ -1109,35 +1109,25 @@ typedef struct {
 	DUCKDB_V2_ERROR (*duckdb_v2_file_abort)(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_add_entry)
 	(duckdb_v2_file_listing_handle listing, const char *path, idx_t path_length, DUCKDB_V2_FILE_TYPE type,
-	 duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err);
+	 duckdb_v2_file_metadata_view_handle metadata, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_destroy)(duckdb_v2_file_listing_handle *listing);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_get_entry_count)
-	(duckdb_v2_file_listing_handle listing, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_get_entry_metadata)
-	(duckdb_v2_file_listing_handle listing, idx_t index, duckdb_v2_file_metadata_handle *metadata,
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_count)
+	(duckdb_v2_file_listing_view_handle listing, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_metadata)
+	(duckdb_v2_file_listing_view_handle listing, idx_t index, duckdb_v2_file_metadata_view_handle *metadata,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_get_entry_path)
-	(duckdb_v2_file_listing_handle listing, idx_t index, const char **path, idx_t *path_length,
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_path)
+	(duckdb_v2_file_listing_view_handle listing, idx_t index, const char **path, idx_t *path_length,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_get_entry_type)
-	(duckdb_v2_file_listing_handle listing, idx_t index, DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_type)
+	(duckdb_v2_file_listing_view_handle listing, idx_t index, DUCKDB_V2_FILE_TYPE *type,
+	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_copy)
-	(duckdb_v2_file_metadata_handle target, duckdb_v2_file_metadata_handle source, duckdb_v2_error_info_handle *err);
+	(duckdb_v2_file_metadata_handle target, duckdb_v2_file_metadata_view_handle source,
+	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_create)
 	(duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_destroy)(duckdb_v2_file_metadata_handle *metadata);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_get_last_modified)
-	(duckdb_v2_file_metadata_handle metadata, int64_t *last_modified, bool *is_known, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_get_size)
-	(duckdb_v2_file_metadata_handle metadata, idx_t *size, bool *is_known, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_get_type)
-	(duckdb_v2_file_metadata_handle metadata, DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_get_value)
-	(duckdb_v2_file_metadata_handle metadata, const char *name, idx_t name_length, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_get_version_tag)
-	(duckdb_v2_file_metadata_handle metadata, const char **version_tag, idx_t *version_tag_length, bool *is_known,
-	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_last_modified)
 	(duckdb_v2_file_metadata_handle metadata, int64_t last_modified, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_size)
@@ -1149,6 +1139,19 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_version_tag)
 	(duckdb_v2_file_metadata_handle metadata, const char *version_tag, idx_t version_tag_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_last_modified)
+	(duckdb_v2_file_metadata_view_handle metadata, int64_t *last_modified, bool *is_known,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_size)
+	(duckdb_v2_file_metadata_view_handle metadata, idx_t *size, bool *is_known, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_type)
+	(duckdb_v2_file_metadata_view_handle metadata, DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_value)
+	(duckdb_v2_file_metadata_view_handle metadata, const char *name, idx_t name_length, duckdb_v2_value_handle *value,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_version_tag)
+	(duckdb_v2_file_metadata_view_handle metadata, const char **version_tag, idx_t *version_tag_length, bool *is_known,
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_file_stat)
 	(duckdb_v2_file_handle file, duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err);
@@ -2001,6 +2004,13 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_footer_size)
 	(duckdb_v2_copy_to_statistics_info_handle info, idx_t footer_size_bytes, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_as_view)
+	(duckdb_v2_file_listing_handle listing, duckdb_v2_file_listing_view_handle *view, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_create)
+	(duckdb_v2_file_listing_handle *listing, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_as_view)
+	(duckdb_v2_file_metadata_handle metadata, duckdb_v2_file_metadata_view_handle *view,
+	 duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -3409,16 +3419,16 @@ typedef struct {
 #define duckdb_v2_file_listing_destroy duckdb_ext_api.duckdb_v2_file_listing_destroy
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_listing_get_entry_count duckdb_ext_api.duckdb_v2_file_listing_get_entry_count
+#define duckdb_v2_file_listing_view_get_entry_count duckdb_ext_api.duckdb_v2_file_listing_view_get_entry_count
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_listing_get_entry_metadata duckdb_ext_api.duckdb_v2_file_listing_get_entry_metadata
+#define duckdb_v2_file_listing_view_get_entry_metadata duckdb_ext_api.duckdb_v2_file_listing_view_get_entry_metadata
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_listing_get_entry_path duckdb_ext_api.duckdb_v2_file_listing_get_entry_path
+#define duckdb_v2_file_listing_view_get_entry_path duckdb_ext_api.duckdb_v2_file_listing_view_get_entry_path
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_listing_get_entry_type duckdb_ext_api.duckdb_v2_file_listing_get_entry_type
+#define duckdb_v2_file_listing_view_get_entry_type duckdb_ext_api.duckdb_v2_file_listing_view_get_entry_type
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_file_metadata_copy duckdb_ext_api.duckdb_v2_file_metadata_copy
@@ -3428,21 +3438,6 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_file_metadata_destroy duckdb_ext_api.duckdb_v2_file_metadata_destroy
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_metadata_get_last_modified duckdb_ext_api.duckdb_v2_file_metadata_get_last_modified
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_metadata_get_size duckdb_ext_api.duckdb_v2_file_metadata_get_size
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_metadata_get_type duckdb_ext_api.duckdb_v2_file_metadata_get_type
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_metadata_get_value duckdb_ext_api.duckdb_v2_file_metadata_get_value
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_file_metadata_get_version_tag duckdb_ext_api.duckdb_v2_file_metadata_get_version_tag
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_file_metadata_set_last_modified duckdb_ext_api.duckdb_v2_file_metadata_set_last_modified
@@ -3458,6 +3453,21 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_file_metadata_set_version_tag duckdb_ext_api.duckdb_v2_file_metadata_set_version_tag
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_view_get_last_modified duckdb_ext_api.duckdb_v2_file_metadata_view_get_last_modified
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_view_get_size duckdb_ext_api.duckdb_v2_file_metadata_view_get_size
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_view_get_type duckdb_ext_api.duckdb_v2_file_metadata_view_get_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_view_get_value duckdb_ext_api.duckdb_v2_file_metadata_view_get_value
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_view_get_version_tag duckdb_ext_api.duckdb_v2_file_metadata_view_get_version_tag
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_file_stat duckdb_ext_api.duckdb_v2_file_stat
@@ -4547,6 +4557,15 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_copy_to_statistics_set_footer_size duckdb_ext_api.duckdb_v2_copy_to_statistics_set_footer_size
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_listing_as_view duckdb_ext_api.duckdb_v2_file_listing_as_view
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_listing_create duckdb_ext_api.duckdb_v2_file_listing_create
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_file_metadata_as_view duckdb_ext_api.duckdb_v2_file_metadata_as_view
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION

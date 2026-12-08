@@ -75,9 +75,16 @@ handles:
       the per-file state. The file system's user data is reachable from the shared info; a file callback finds what
       it needs in the per-file state the "open" callback attached.
 
+      What a callback is given to read comes as a borrowed, read-only view, such as the `[[file_metadata_view]]` of
+      an open. What it reports back, the metadata of a "stat" or an "open" and the entries of a "list" or "glob", it
+      creates as an owned `[[file_metadata]]` or `[[file_listing]]`, fills in, and stores in an out parameter that
+      starts out null. The engine takes ownership of whatever that parameter holds when the callback returns, also
+      when the callback reports an error, so a callback never destroys what it reported. Leaving it null reports
+      nothing: no metadata known, or no entries.
+
       A callback reports a missing path the way the `file_system` function of the same name reports it to its
       caller, so that an overlay can pass the answer on as it received it. The file system `stat` leaves its `exists`
-      output `false` and `glob` adds no entries, since a path that is not there is an ordinary answer to both. `open`,
+      output `false` and `glob` reports no entries, since a path that is not there is an ordinary answer to both. `open`,
       `list`, `remove_file`, `remove_directory` and `move` report it as `ERROR_IO_FILE_NOT_FOUND`, and
       `create_directory` creates the parents that are missing. A backend without directories, such as an object
       store, cannot tell a missing directory from an empty one, and treats it as empty in `list` and
@@ -92,7 +99,7 @@ handles:
       
       A file system can delegate to other file systems. The shared info handle has a
       `get_file_system` function that returns the engine's file system, which is also reachable through a
-      context, and the "open" callback receives the same flags and metadata that `[[file_system_open]]` takes.
+      context, and the "open" callback receives the same flags and metadata view that `[[file_system_open]]` takes.
       This is how an overlay (caching, encryption, logging, ...) file system can open the underlying file with
       exactly the flags and values it was given, by passing them on. An overlay should claim paths of its own, 
       typically its own URI scheme, and map them onto the paths of the file system it wraps, since a path the overlay 
@@ -226,8 +233,9 @@ callbacks:
       accompanying the open. The context of the query opening the file is read from `info`. On success
       the callback attaches per-file state via
       `[[vfs_file_open_set_data]]`, which every other file callback then receives, and reports any property of
-      the file via `[[vfs_file_open_set_property]]`. For a file opened with `FILE_FLAG_APPEND` the engine learns
-      where the end is from the size in the metadata, or from the file "stat" callback.
+      the file via `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through
+      `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in
+      that metadata, or from the file "stat" callback.
 
       A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a
       missing file as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets
@@ -265,15 +273,23 @@ callbacks:
         type: idx
         description: The number of flags.
       metadata:
-        type: file_metadata
+        type: file_metadata_view
         description: |
-          What accompanies the open, to read and to fill in. Never null. It starts out holding what is already known
-          about the file: when the file was found through the "glob" callback, whatever that callback filled in about
-          the entry (size, modification time, version tag, named values of its own), so the backend does not need to
-          fetch it again, along with the hints the caller set as named values. Complete or correct it with the
-          `file_metadata_set_*` functions. What it holds when the callback returns is what the engine reports about
-          the open file if the file system has no file "stat" callback. Borrowed and valid only for the duration of
-          the callback, so a file callback that needs one of its values later keeps it in the per-file state.
+          What accompanies the open, read-only. Never null. It holds what is already known about the file: when the
+          file was found through the "glob" callback, whatever that callback reported about the entry (size,
+          modification time, version tag, named values of its own), so the backend does not need to fetch it again,
+          along with the hints the caller set as named values. An overlay passes it on to `[[file_system_open]]` as
+          it is. Borrowed and valid only for the duration of the callback, so a file callback that needs one of its
+          values later keeps it in the per-file state.
+      out_metadata:
+        type: file_metadata
+        indirection: 1
+        kind: OUT
+        description: |
+          Receives what the engine reports about the open file if the file system has no file "stat" callback: an
+          owned metadata the callback creates with `[[file_metadata_create]]` and fills in, typically by copying
+          `metadata` with `[[file_metadata_copy]]` and completing it. Starts out null, and left null the engine
+          reports what `metadata` holds. Owned by the engine from here on, also when the open fails.
       err:
         type: error_info
         indirection: 1
@@ -425,15 +441,15 @@ callbacks:
     description: |
       Reports what is known about an open file.
 
-      Fills in `metadata` with the file's size and, when known, its modification time and version tag. The last two
+      Reports in `metadata` the file's size and, when known, its modification time and version tag. The last two
       let the engine cache the file's contents across queries and know when to invalidate them. A file whose size is
       unknown, such as a forward-only stream, leaves the size unset. The engine then finds the end by reading, and
       readers that need the size up front reject the file. Setting the type to `FILE_TYPE_PIPE` tells the engine to
       read the file as a pipe, and any other type means a regular file. The engine calls this whenever it needs the
       size, so it should be cheap.
 
-      This callback is optional. Without it the engine reports what the "open" callback left in the metadata it
-      was given, which for a file that a listing described takes no code at all. Once such a
+      This callback is optional. Without it the engine reports what the "open" callback reported, or the metadata
+      it was given when it reported none, which for a file that a listing described takes no code at all. Once such a
       file is written or truncated, its size, modification time and version tag are no longer known. Set this
       callback for a file system that writes files whose size the engine asks for, or whose files change while
       they are open.
@@ -450,7 +466,12 @@ callbacks:
         description: The per-file state the "open" callback attached with `[[vfs_file_open_set_data]]`. Never null.
       metadata:
         type: file_metadata
-        description: Borrowed opaque handle to fill in. Valid only for the duration of the callback.
+        indirection: 1
+        kind: OUT
+        description: |
+          Receives what is known about the file: an owned metadata the callback creates with
+          `[[file_metadata_create]]` and fills in. Starts out null, and left null nothing is known, not even the
+          size. Owned by the engine from here on, also when the callback fails.
       err:
         type: error_info
         indirection: 1
@@ -511,10 +532,10 @@ callbacks:
     description: |
       Reports what is known about a path, without opening it.
 
-      Sets `exists` when the path is there, and fills in `metadata` with its type and, for a regular file, whatever
+      Sets `exists` when the path is there, and reports in `metadata` its type and, for a regular file, whatever
       else is known. Type, size, modification time and version tag are all optional, a path without a type is a
-      regular file, and what is filled in is what `[[file_system_stat]]` reports for the path. Leaving `exists` as
-      `false` means the path does not exist, which is not an error. Filling in `metadata` for a path reported as
+      regular file, and what is reported is what `[[file_system_stat]]` reports for the path. Leaving `exists` as
+      `false` means the path does not exist, which is not an error. Reporting metadata for a path reported as
       absent is an error, since it means `exists` was forgotten. The engine uses this to
       check whether a file or directory exists before creating or overwriting it, whether it is about to write to a
       pipe, and to learn a file's size without opening it. If this callback is unset, the engine opens the file for
@@ -538,7 +559,13 @@ callbacks:
         description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
       metadata:
         type: file_metadata
-        description: Borrowed opaque handle to fill in. Valid only for the duration of the callback.
+        indirection: 1
+        kind: OUT
+        description: |
+          Receives what is known about the path: an owned metadata the callback creates with
+          `[[file_metadata_create]]` and fills in. Starts out null, and left null for a path that exists, it is a
+          regular file of which nothing else is known. Owned by the engine from here on, also when the callback
+          fails.
       exists:
         type: bool
         indirection: 1
@@ -554,10 +581,11 @@ callbacks:
     description: |
       Lists the entries of a directory.
 
-      Adds one entry per file and subdirectory directly inside the path with `[[file_listing_add_entry]]`, by name
-      relative to the path, along with whatever metadata is already known about each. Report a directory that does
-      not exist as `ERROR_IO_FILE_NOT_FOUND`, which is how the engine tells it from an empty one. A backend without
-      directories, such as an object store, cannot tell the two apart and adds no entries instead.
+      Reports in `listing` one entry per file and subdirectory directly inside the path, added with
+      `[[file_listing_add_entry]]` by name relative to the path, along with whatever metadata is already known about
+      each. Report a directory that does not exist as `ERROR_IO_FILE_NOT_FOUND`, which is how the engine tells it
+      from an empty one. A backend without directories, such as an object store, cannot tell the two apart and
+      reports no entries instead.
     parameters:
       info:
         type: vfs_info
@@ -574,9 +602,14 @@ callbacks:
       path_length:
         type: idx
         description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
-      list_info:
+      listing:
         type: file_listing
-        description: Borrowed opaque handle to add entries to. Valid only for the duration of the callback.
+        indirection: 1
+        kind: OUT
+        description: |
+          Receives the entries: an owned listing the callback creates with `[[file_listing_create]]` and fills in.
+          Starts out null, and left null the directory has no entries. Owned by the engine from here on, also when
+          the callback fails.
       err:
         type: error_info
         indirection: 1
@@ -591,10 +624,10 @@ callbacks:
       the engine never interprets it. With it, this file system owns the mapping from what the user wrote to files:
       every path the engine reads is passed through as written, and the pattern syntax, the path separators and the
       meaning of a path without any pattern in it are all this file system's own. A path that names one existing
-      file is added as its own single match, and one that names nothing adds nothing. The built-in file systems
+      file is reported as its own single match, and one that names nothing reports nothing. The built-in file systems
       support `*`, `?` and `[...]` within a path component and `**` for any number of directories, so a backend that
-      does the same behaves consistently with them. Adds the full path of each matching file with
-      `[[file_listing_add_entry]]`. A pattern that matches nothing adds nothing, which is not an error.
+      does the same behaves consistently with them. Reports in `listing` the full path of each matching file, added
+      with `[[file_listing_add_entry]]`. A pattern that matches nothing reports no entries, which is not an error.
     parameters:
       info:
         type: vfs_info
@@ -611,9 +644,14 @@ callbacks:
       pattern_length:
         type: idx
         description: The length of `pattern` in bytes. `pattern` need not be null-terminated and may be NULL only when this is 0.
-      list_info:
+      listing:
         type: file_listing
-        description: Borrowed opaque handle to add the matching files to. Valid only for the duration of the callback.
+        indirection: 1
+        kind: OUT
+        description: |
+          Receives the matching files: an owned listing the callback creates with `[[file_listing_create]]` and
+          fills in. Starts out null, and left null nothing matched. Owned by the engine from here on, also when the
+          callback fails.
       err:
         type: error_info
         indirection: 1
@@ -1033,7 +1071,7 @@ functions:
 
       The callback reports the size of an open file and, when known, its
       modification time and version tag. See `[[vfs_file_stat_callback]]`. Without it, the engine reports what the
-      "open" callback filled in.
+      "open" callback reported.
     parameters:
       file_system:
         type: vfs

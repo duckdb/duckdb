@@ -140,6 +140,14 @@ static auto Convert(CV2VirtualFileOpenInfo *info) -> duckdb_v2_vfs_file_open_inf
 
 static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags);
 
+// Takes ownership of what a callback reported through an out parameter, which it may have left null.
+static unique_ptr<CV2FileMetadata> AdoptReported(duckdb_v2_file_metadata_handle metadata) {
+	return unique_ptr<CV2FileMetadata>(Convert(metadata));
+}
+static unique_ptr<CV2FileListing> AdoptReported(duckdb_v2_file_listing_handle listing) {
+	return unique_ptr<CV2FileListing>(Convert(listing));
+}
+
 // Runs a callback against a fresh error slot, handing back what it reported for the caller to decide on.
 template <class FN>
 static CV2ErrorInfo VfsTryInvokeCallback(FN &&fn) {
@@ -229,12 +237,15 @@ protected:
 		CV2VirtualFileOpenInfo info;
 		auto system_info = SystemInfo(&context);
 		auto flag_list = FlagList(flags);
-		// What a listing knew about the file and the caller's hints, for the callback to read and fill in.
+		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);
+		unique_ptr<CV2FileMetadata> reported;
 
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
+			duckdb_v2_file_metadata_handle out_metadata = nullptr;
 			cb.open(Convert(&system_info), Convert(&info), file.path.data(), file.path.size(), flag_list.data(),
-			        flag_list.size(), Convert(&metadata), &err);
+			        flag_list.size(), ConvertView(&metadata), &out_metadata, &err);
+			reported = AdoptReported(out_metadata);
 		});
 		if (err.HasError()) {
 			// Whatever the callback attached is destroyed with `info`.
@@ -255,7 +266,7 @@ protected:
 		handle->is_seekable = info.is_seekable;
 		handle->is_on_disk = info.is_on_disk;
 		if (!cb.stat) {
-			handle->metadata = std::move(metadata.data);
+			handle->metadata = reported ? std::move(reported->data) : std::move(metadata.data);
 		}
 		if (flags.OpenForAppending()) {
 			handle->end = NumericCast<idx_t>(GetFileSize(*handle));
@@ -586,14 +597,18 @@ protected:
 		auto &cb = config.callbacks;
 		vector<OpenFileInfo> result;
 		if (cb.glob) {
-			CV2FileListing listing;
+			unique_ptr<CV2FileListing> listing;
 			auto pattern = SystemInfo(&context);
 			VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
+				duckdb_v2_file_listing_handle out_listing = nullptr;
 				cb.glob(Convert(&pattern), EmptyOperationInfo<duckdb_v2_vfs_glob_info_handle>(), path.data(),
-				        path.size(), Convert(&listing), &err);
+				        path.size(), &out_listing, &err);
+				listing = AdoptReported(out_listing);
 			});
-			for (auto &entry : listing.entries) {
-				result.push_back(ToOpenFileInfo(entry));
+			if (listing) {
+				for (auto &entry : listing->entries) {
+					result.push_back(ToOpenFileInfo(entry));
+				}
 			}
 		} else if (!cb.stat_path || FileExists(context, path)) {
 			// Globbing is opt-in: without the callback every path names one file, whatever characters it holds.
@@ -628,7 +643,7 @@ private:
 	static OpenFileInfo ToOpenFileInfo(const CV2FileListing::Entry &entry) {
 		OpenFileInfo info(entry.path);
 		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-		entry.metadata.FillOptions(*info.extended_info);
+		entry.metadata->FillOptions(*info.extended_info);
 		return info;
 	}
 
@@ -691,10 +706,16 @@ private:
 		auto &cb = config.callbacks;
 		CV2FileMetadata info;
 		if (cb.stat) {
+			unique_ptr<CV2FileMetadata> reported;
 			VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
+				duckdb_v2_file_metadata_handle out_metadata = nullptr;
 				cb.stat(Convert(&handle.op_info), EmptyOperationInfo<duckdb_v2_vfs_file_stat_info_handle>(),
-				        handle.Data(), Convert(&info), &err);
+				        handle.Data(), &out_metadata, &err);
+				reported = AdoptReported(out_metadata);
 			});
+			if (reported) {
+				info = std::move(*reported);
+			}
 		} else {
 			info.data = handle.metadata;
 			if (handle.written) {
@@ -719,19 +740,25 @@ private:
 		auto &cb = config.callbacks;
 		RequireCallback(cb.stat_path, "stat");
 		auto path = SystemInfo(&context);
-		CV2FileMetadata info;
+		unique_ptr<CV2FileMetadata> reported;
 		bool exists = false;
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
+			duckdb_v2_file_metadata_handle out_metadata = nullptr;
 			cb.stat_path(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_stat_info_handle>(), path_p.data(),
-			             path_p.size(), Convert(&info), &exists, &err);
+			             path_p.size(), &out_metadata, &exists, &err);
+			reported = AdoptReported(out_metadata);
 		});
 		if (!exists) {
-			if (!info.IsEmpty()) {
+			if (reported) {
 				throw InvalidInputException("The stat callback of file system \"%s\" described \"%s\" without "
 				                            "reporting that it exists",
 				                            config.name, path_p);
 			}
 			return nullopt;
+		}
+		CV2FileMetadata info;
+		if (reported) {
+			info = std::move(*reported);
 		}
 		if (!info.HasType()) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
@@ -744,11 +771,17 @@ private:
 		auto &cb = config.callbacks;
 		RequireCallback(cb.list, "list");
 		auto path = SystemInfo(&context);
+		unique_ptr<CV2FileListing> reported;
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
+			duckdb_v2_file_listing_handle out_listing = nullptr;
 			cb.list(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_list_info_handle>(), directory.data(),
-			        directory.size(), Convert(&listing), &err);
+			        directory.size(), &out_listing, &err);
+			reported = AdoptReported(out_listing);
 		});
 		if (!err.HasError()) {
+			if (reported) {
+				listing = std::move(*reported);
+			}
 			return true;
 		}
 		if (err.code == DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND) {

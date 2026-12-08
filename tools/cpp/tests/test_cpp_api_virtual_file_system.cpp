@@ -168,10 +168,12 @@ auto MemWriteAt(Info &, VirtualFile &file, const void *buffer, idx_t size, idx_t
 	return size;
 }
 
-void MemStat(Info &, VirtualFile &file, FileMetadata &metadata) {
+auto MemStat(Info &, VirtualFile &file) -> FileMetadata {
 	auto &mem = FileOf(file);
 	std::lock_guard<std::mutex> guard(mem.store.lock);
+	auto metadata = FileMetadata::Create();
 	metadata.SetSize(mem.store.files[mem.path].size());
+	return metadata;
 }
 
 void MemTruncate(Info &, VirtualFile &file, idx_t size) {
@@ -201,29 +203,33 @@ bool IsDirectory(MemStore &store, const std::string &path) {
 	return false;
 }
 
-auto MemStatPath(Info &info, std::string_view path_view, FileMetadata &metadata) -> bool {
+auto MemStatPath(Info &info, std::string_view path_view) -> std::optional<FileMetadata> {
 	auto &store = StoreOf(info);
 	auto path = std::string(path_view);
 	std::lock_guard<std::mutex> guard(store.lock);
 	auto file = store.files.find(path);
 	if (file != store.files.end()) {
+		auto metadata = FileMetadata::Create();
 		metadata.SetType(FileType::REGULAR).SetSize(file->second.size());
-		return true;
+		return metadata;
 	}
 	if (IsDirectory(store, path)) {
+		auto metadata = FileMetadata::Create();
 		metadata.SetType(FileType::DIRECTORY);
-		return true;
+		return metadata;
 	}
-	return false;
+	return std::nullopt;
 }
 
-void MemList(Info &info, std::string_view path_view, FileListing &listing) {
+auto MemList(Info &info, std::string_view path_view) -> FileListing {
 	auto &store = StoreOf(info);
 	auto prefix = std::string(path_view);
 	if (prefix.back() != '/') {
 		prefix += '/';
 	}
 	std::lock_guard<std::mutex> guard(store.lock);
+	auto listing = FileListing::Create();
+	auto metadata = FileMetadata::Create();
 	std::set<std::string> seen;
 	for (auto &entry : store.files) {
 		if (entry.first.compare(0, prefix.size(), prefix) != 0) {
@@ -236,22 +242,26 @@ void MemList(Info &info, std::string_view path_view, FileListing &listing) {
 			continue;
 		}
 		if (slash == std::string::npos) {
-			listing.AddEntry(name, FileType::REGULAR).SetSize(entry.second.size());
+			listing.AddEntry(name, FileType::REGULAR, metadata.SetSize(entry.second.size()).AsView());
 		} else {
 			listing.AddEntry(name, FileType::DIRECTORY);
 		}
 	}
+	return listing;
 }
 
-void MemGlob(Info &info, std::string_view pattern_view, FileListing &listing) {
+auto MemGlob(Info &info, std::string_view pattern_view) -> FileListing {
 	auto &store = StoreOf(info);
 	auto pattern = std::string(pattern_view);
 	std::lock_guard<std::mutex> guard(store.lock);
+	auto listing = FileListing::Create();
+	auto metadata = FileMetadata::Create();
 	for (auto &entry : store.files) {
 		if (Match(pattern.c_str(), entry.first.c_str())) {
-			listing.AddEntry(entry.first, FileType::REGULAR).SetSize(entry.second.size());
+			listing.AddEntry(entry.first, FileType::REGULAR, metadata.SetSize(entry.second.size()).AsView());
 		}
 	}
+	return listing;
 }
 
 void MemRemoveFile(Info &info, std::string_view path_view) {
@@ -411,7 +421,7 @@ TEST_CASE("Stable C++ API: virtual file system callback errors and open values",
 	auto metadata = FileMetadata::Create();
 	metadata.SetValue("mem_hint", Value::Create(conn.GetFactory(), static_cast<int32_t>(42)));
 	{
-		auto file = fs.OpenFile("mem://v.txt", {FileFlags::READ}, metadata);
+		auto file = fs.OpenFile("mem://v.txt", {FileFlags::READ}, metadata.AsView());
 		REQUIRE(store.last_open_value == "42");
 	}
 	{
