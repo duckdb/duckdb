@@ -1,0 +1,552 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index 612ae50..ec705c6 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -291,6 +291,8 @@ const char *HTTPFSUtil::GetRequestMethod(RequestType request_type) {
+ 		return "POST";
+ 	case RequestType::OPTIONS_REQUEST:
+ 		return "OPTIONS";
++	case RequestType::PATCH_REQUEST:
++		return "PATCH";
+ 	}
+ 	throw InternalException("Unsupported HTTP request type");
+ }
+diff --git a/src/http/http_state.cpp b/src/http/http_state.cpp
+index 2659396..ccb13ed 100644
+--- a/src/http/http_state.cpp
++++ b/src/http/http_state.cpp
+@@ -5,8 +5,8 @@
+ namespace duckdb {
+ 
+ bool HTTPStateCounters::IsEmpty() const {
+-	return head_count == 0 && get_count == 0 && put_count == 0 && post_count == 0 && delete_count == 0 &&
+-	       options_count == 0 && total_bytes_received == 0 && total_bytes_sent == 0;
++	return head_count == 0 && get_count == 0 && put_count == 0 && post_count == 0 && patch_count == 0 &&
++	       delete_count == 0 && options_count == 0 && total_bytes_received == 0 && total_bytes_sent == 0;
+ }
+ 
+ unique_ptr<CachedFileHandle> CachedFile::TryGetHandle() {
+@@ -133,6 +133,7 @@ void HTTPState::Reset() {
+ 	get_count = 0;
+ 	put_count = 0;
+ 	post_count = 0;
++	patch_count = 0;
+ 	delete_count = 0;
+ 	options_count = 0;
+ 	total_bytes_received = 0;
+@@ -157,6 +158,9 @@ void HTTPState::RecordRequest(RequestType request_type) {
+ 	case RequestType::POST_REQUEST:
+ 		post_count++;
+ 		break;
++	case RequestType::PATCH_REQUEST:
++		patch_count++;
++		break;
+ 	case RequestType::DELETE_REQUEST:
+ 		delete_count++;
+ 		break;
+@@ -182,6 +186,7 @@ HTTPStateCounters HTTPState::GetCounters() const {
+ 	result.get_count = get_count.load();
+ 	result.put_count = put_count.load();
+ 	result.post_count = post_count.load();
++	result.patch_count = patch_count.load();
+ 	result.delete_count = delete_count.load();
+ 	result.options_count = options_count.load();
+ 	result.total_bytes_received = total_bytes_received.load();
+@@ -212,6 +217,7 @@ void HTTPState::WriteProfilingInformation(std::ostream &ss) {
+ 	string get = "#GET: " + to_string(counters.get_count);
+ 	string put = "#PUT: " + to_string(counters.put_count);
+ 	string post = "#POST: " + to_string(counters.post_count);
++	string patch = "#PATCH: " + to_string(counters.patch_count);
+ 	string del = "#DELETE: " + to_string(counters.delete_count);
+ 	string options = "#OPTIONS: " + to_string(counters.options_count);
+ 
+@@ -226,6 +232,7 @@ void HTTPState::WriteProfilingInformation(std::ostream &ss) {
+ 	ss << "││" + QueryProfiler::DrawPadded(get, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(put, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(post, TOTAL_BOX_WIDTH - 4) + "││\n";
++	ss << "││" + QueryProfiler::DrawPadded(patch, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(del, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(options, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "│└───────────────────────────────────┘│\n";
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index f035378..dc48ca8 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -176,6 +176,60 @@ struct RequestInfo {
+ 	vector<HTTPHeaders> header_collection;
+ };
+ 
++static bool curl_force_explicit_body_redirects = false;
++
++void SetCurlForceExplicitBodyRedirectsForTesting(bool force) {
++	curl_force_explicit_body_redirects = force;
++}
++
++// Whether libcurl itself can implement the PUT/PATCH redirect policy: CURLFOLLOW_OBEYCODE (8.13)
++// makes a 303 drop a custom verb and become a true GET instead of replaying the verb without a body.
++static bool CurlObeysRedirectCodes() {
++#ifdef CURLFOLLOW_OBEYCODE
++	static const bool obeys_redirect_codes = [] {
++		auto version = curl_version_info(CURLVERSION_NOW);
++		return version && version->version_num >= CURL_VERSION_BITS(8, 13, 0);
++	}();
++	return obeys_redirect_codes && !curl_force_explicit_body_redirects;
++#else
++	return false;
++#endif
++}
++
++// Headers that describe the request body; a 303 turns the request into a bodyless GET, which must
++// not carry them. This set defines the 303 policy, but only the explicit loop below can enforce it:
++// native curl following replays the caller's header list verbatim (no per-hop editing), and the
++// vendored cpp-httplib clears ALL request headers on a 303. The per-mode behaviour is pinned by
++// http_redirect_policy_test.cpp.
++static bool IsBodyHeader(const string &name) {
++	return StringUtil::CIEquals(name, "Content-Length") || StringUtil::CIEquals(name, "Content-Type") ||
++	       StringUtil::CIEquals(name, "Content-MD5") || StringUtil::CIEquals(name, "x-amz-content-sha256") ||
++	       StringUtil::CIStartsWith(name, "x-amz-checksum-");
++}
++
++// Headers that carry credentials; a redirect to another origin must not receive them.
++static bool IsCredentialHeader(const string &name) {
++	return StringUtil::CIEquals(name, "Authorization") || StringUtil::CIEquals(name, "Proxy-Authorization") ||
++	       StringUtil::CIEquals(name, "Cookie");
++}
++
++static string GetURLPart(CURLURLHandle &url, CURLUPart part, unsigned int flags = 0) {
++	char *value = nullptr;
++	if (curl_url_get(url.Get(), part, &value, flags) != CURLUE_OK || !value) {
++		return string();
++	}
++	string result(value);
++	curl_free(value);
++	return result;
++}
++
++// The scheme, host and port name the origin a credential may be sent to.
++static bool SameOrigin(CURLURLHandle &lhs, CURLURLHandle &rhs) {
++	return StringUtil::CIEquals(GetURLPart(lhs, CURLUPART_SCHEME), GetURLPart(rhs, CURLUPART_SCHEME)) &&
++	       StringUtil::CIEquals(GetURLPart(lhs, CURLUPART_HOST), GetURLPart(rhs, CURLUPART_HOST)) &&
++	       GetURLPart(lhs, CURLUPART_PORT, CURLU_DEFAULT_PORT) == GetURLPart(rhs, CURLUPART_PORT, CURLU_DEFAULT_PORT);
++}
++
+ struct CURLGlobalState {
+ 	annotated_mutex lock;
+ 	idx_t client_count DUCKDB_GUARDED_BY(lock) = 0;
+@@ -510,46 +564,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
+-		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+-		ResetRequestInfo();
+-		if (state) {
+-			state->RecordRequest(RequestType::PUT_REQUEST);
+-			state->RecordBytesSent(info.buffer_in_len);
+-		}
+-
+-		auto curl_headers = TransformHeadersCurl(info.headers);
+-		if (!info.headers.HasHeader("Content-Type")) {
+-			curl_headers.Add("Content-Type: " + info.content_type);
+-		}
+-		// transform parameters
+-		request_info->url = info.url;
+-
+-		CURLcode res;
+-		{
+-			CURLURLHandle url(curl_base_url);
+-			SetRequestURL(url, info.url, info.path);
+-
+-			curl->SetOption(CURLOPT_URL, nullptr);
+-			curl->SetOption(CURLOPT_CURLU, url.Get());
+-
+-			// Perform PUT
+-			curl->SetOption(CURLOPT_CUSTOMREQUEST, "PUT");
+-			// Include PUT body
+-			curl->SetOption(CURLOPT_POSTFIELDS, const_char_ptr_cast(info.buffer_in));
+-			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, NumericCast<curl_off_t>(info.buffer_in_len));
+-
+-			// Apply headers
+-			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
+-
+-			res = curl->Execute();
+-			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+-			curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
+-			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+-		}
+-
+-		request_info->response_code = curl->GetResponseCode();
+-
+-		return TransformBufferedResponseCurl(res);
++		return SendBodyRequest("PUT", info, info.buffer_in, info.buffer_in_len, info.content_type);
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
+@@ -650,6 +665,11 @@ public:
+ 		return TransformBufferedResponseCurl(res);
+ 	}
+ 
++	unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info) override {
++		// PatchRequestInfo borrows its body: buffer_in must stay alive until this synchronous request returns.
++		return SendBodyRequest("PATCH", info, info.buffer_in, info.buffer_in_len, info.content_type);
++	}
++
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		ResetRequestInfo();
+@@ -673,6 +693,7 @@ public:
+ 
+ 			curl->SetOption(CURLOPT_URL, nullptr);
+ 			curl->SetOption(CURLOPT_CURLU, url.Get());
++			RequestOptionsGuard request_options(*this);
+ 			if (info.send_post_as_get_request) {
+ 				curl->SetOption(CURLOPT_CUSTOMREQUEST, "GET");
+ 			} else {
+@@ -687,10 +708,6 @@ public:
+ 
+ 			// Execute POST request
+ 			res = curl->Execute();
+-			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
+-			curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
+-			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+-			curl->SetOption(CURLOPT_POST, 0L);
+ 		}
+ 
+ 		request_info->response_code = curl->GetResponseCode();
+@@ -709,6 +726,7 @@ public:
+ 				curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
+ 				curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+ 				curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
++				curl->SetOption(CURLOPT_POSTREDIR, 0L);
+ 				// Clearing POSTFIELDS selects POST, so restore a bodyless default before reuse.
+ 				curl->SetOption(CURLOPT_HTTPGET, 1L);
+ 				curl->SetOption(CURLOPT_HEADERFUNCTION, nullptr);
+@@ -732,6 +750,219 @@ public:
+ 	}
+ 
+ private:
++	// Applies the PUT/PATCH redirect policy for the duration of one request: 301/302/307/308
++	// preserve the verb and the body, a 303 is followed with a bodyless GET. Restores the handle's
++	// pooled defaults on destruction so the policy never leaks into other requests.
++	class BodyRedirectGuard {
++	public:
++		BodyRedirectGuard(HTTPFSCurlClient &client_p, bool follow_p) : client(client_p), follow(follow_p) {
++			native = follow && CurlObeysRedirectCodes();
++			try {
++#ifdef CURLFOLLOW_OBEYCODE
++				if (native) {
++					// Without these bits a 301/302 drops the body (307/308 always keep it); 303 stays
++					// excluded so OBEYCODE replaces the custom verb with a true bodyless GET.
++					client.curl->SetOption(CURLOPT_POSTREDIR, CURL_REDIR_POST_301 | CURL_REDIR_POST_302);
++					client.curl->SetOption(CURLOPT_FOLLOWLOCATION, CURLFOLLOW_OBEYCODE);
++				}
++#endif
++				if (!native && follow) {
++					// ExecuteBodyRequest follows redirects explicitly instead.
++					client.curl->SetOption(CURLOPT_FOLLOWLOCATION, 0L);
++				}
++			} catch (...) {
++				client.curl.reset();
++				throw;
++			}
++		}
++		~BodyRedirectGuard() {
++			if (!client.curl) {
++				return;
++			}
++			try {
++				client.curl->SetOption(CURLOPT_POSTREDIR, 0L);
++				client.curl->SetOption(CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
++			} catch (...) {
++				// Cleanup must not throw; a handle with lingering options cannot be pooled.
++				client.curl.reset();
++			}
++		}
++
++		bool IsNative() const {
++			return native;
++		}
++
++	private:
++		HTTPFSCurlClient &client;
++		bool follow;
++		bool native = false;
++	};
++
++	// Clears the verb, body and header options a body-sending request pins on the pooled handle.
++	// Runs on the unwind path too: a request that throws (e.g. on a malformed redirect Location)
++	// must not hand back a handle that still points at the caller's buffer or replays its verb.
++	class RequestOptionsGuard {
++	public:
++		explicit RequestOptionsGuard(HTTPFSCurlClient &client_p) : client(client_p) {
++		}
++		~RequestOptionsGuard() {
++			if (!client.curl) {
++				return;
++			}
++			try {
++				client.curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
++				client.curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
++				client.curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
++				client.curl->SetOption(CURLOPT_HTTPHEADER, nullptr);
++				client.curl->SetOption(CURLOPT_POST, 0L);
++				// Clearing POSTFIELDS selects POST, so restore a bodyless default before reuse.
++				client.curl->SetOption(CURLOPT_HTTPGET, 1L);
++			} catch (...) {
++				// Cleanup must not throw; a handle with lingering options cannot be pooled.
++				client.curl.reset();
++			}
++		}
++
++	private:
++		HTTPFSCurlClient &client;
++	};
++
++	// Shared PUT/PATCH mechanics; the verb-specific entry points stay explicit.
++	unique_ptr<HTTPResponse> SendBodyRequest(const char *verb, BaseRequest &info, const_data_ptr_t buffer_in,
++	                                         idx_t buffer_in_len, const string &content_type) {
++		auto &params = info.params.Cast<HTTPFSParams>();
++		AddUserAgentIfAvailable(params, info.headers);
++		ResetRequestInfo();
++		if (state) {
++			state->RecordRequest(info.type);
++			state->RecordBytesSent(buffer_in_len);
++		}
++
++		auto curl_headers = TransformHeadersCurl(info.headers);
++		if (!info.headers.HasHeader("Content-Type")) {
++			curl_headers.Add("Content-Type: " + content_type);
++		}
++		request_info->url = info.url;
++
++		CURLcode res;
++		{
++			CURLURLHandle url(curl_base_url);
++			SetRequestURL(url, info.url, info.path);
++
++			curl->SetOption(CURLOPT_URL, nullptr);
++			curl->SetOption(CURLOPT_CURLU, url.Get());
++			RequestOptionsGuard request_options(*this);
++			curl->SetOption(CURLOPT_CUSTOMREQUEST, verb);
++			// The body is borrowed from the caller until the request returns.
++			curl->SetOption(CURLOPT_POSTFIELDS, const_char_ptr_cast(buffer_in));
++			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, NumericCast<curl_off_t>(buffer_in_len));
++			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
++
++			BodyRedirectGuard redirect_policy(*this, params.follow_location);
++			if (redirect_policy.IsNative()) {
++				res = curl->Execute();
++			} else {
++				res = ExecuteBodyRequest(info, params.follow_location, url, content_type);
++			}
++		}
++
++		request_info->response_code = curl->GetResponseCode();
++		return TransformBufferedResponseCurl(res);
++	}
++
++	// Explicit redirect loop for PUT/PATCH when libcurl cannot enforce the policy itself (pre-8.13):
++	// 301/302/307/308 replay the verb and body at the redirect target, a 303 becomes a GET without
++	// the body or the headers describing it. A hop to another origin loses the credentials — the
++	// Authorization, Proxy-Authorization and Cookie headers and the handle's bearer configuration —
++	// for all remaining hops, matching libcurl's native following and cpp-httplib.
++	CURLcode ExecuteBodyRequest(const BaseRequest &info, bool follow, CURLURLHandle &origin_url,
++	                            const string &content_type) {
++		// Matches cpp-httplib's redirect limit so both backends give up at the same depth.
++		static constexpr idx_t MAX_BODY_REQUEST_REDIRECTS = 20;
++		unique_ptr<CURLURLHandle> hop_url;
++		unique_ptr<CURLRequestHeaders> hop_headers;
++		bool as_get = false;
++		bool cross_origin = false;
++		CURLcode res;
++		for (idx_t hop = 0;; hop++) {
++			res = curl->Execute();
++			if (res != CURLE_OK || !follow || hop >= MAX_BODY_REQUEST_REDIRECTS) {
++				break;
++			}
++			const auto response_code = curl->GetResponseCode();
++			const bool switch_to_get = response_code == 303;
++			if (!switch_to_get && response_code != 301 && response_code != 302 && response_code != 307 &&
++			    response_code != 308) {
++				break;
++			}
++			char *redirect_url = nullptr;
++			if (curl_easy_getinfo(*curl, CURLINFO_REDIRECT_URL, &redirect_url) != CURLE_OK || !redirect_url) {
++				break;
++			}
++			auto next_url = make_uniq<CURLURLHandle>();
++			auto result =
++			    curl_url_set(next_url->Get(), CURLUPART_URL, redirect_url, CURLU_PATH_AS_IS | CURLU_ALLOW_SPACE);
++			if (result != CURLUE_OK) {
++				throw IOException("Failed to construct curl redirect URL: %s", curl_url_strerror(result));
++			}
++			// once dropped, a later hop (even back to the origin) cannot bring the credentials back
++			const bool next_cross_origin = cross_origin || !SameOrigin(origin_url, *next_url);
++			const bool next_as_get = as_get || switch_to_get;
++			if (next_cross_origin && !cross_origin) {
++				// bearer auth is handle state, not a replayed header: silence it for the remaining hops
++				curl->SetOption(CURLOPT_XOAUTH2_BEARER, nullptr);
++				curl->SetOption(CURLOPT_HTTPAUTH, CURLAUTH_NONE);
++			}
++			if (next_as_get && !as_get) {
++				curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
++				curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
++				curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
++				// Clearing POSTFIELDS selects POST, so pick GET explicitly.
++				curl->SetOption(CURLOPT_HTTPGET, 1L);
++			}
++			if (next_as_get != as_get || next_cross_origin != cross_origin) {
++				auto next_headers = make_uniq<CURLRequestHeaders>();
++				for (auto &entry : info.headers) {
++					if (next_as_get && IsBodyHeader(entry.first)) {
++						continue;
++					}
++					if (next_cross_origin && IsCredentialHeader(entry.first)) {
++						continue;
++					}
++					next_headers->Add(entry.first, entry.second);
++				}
++				if (!next_as_get && !info.headers.HasHeader("Content-Type")) {
++					next_headers->Add("Content-Type: " + content_type);
++				}
++				curl->SetOption(CURLOPT_HTTPHEADER, next_headers->Get());
++				hop_headers = std::move(next_headers);
++			}
++			as_get = next_as_get;
++			cross_origin = next_cross_origin;
++			// install the next hop before the move below frees the previous hop's handle, which the
++			// option still references until then
++			curl->SetOption(CURLOPT_CURLU, next_url->Get());
++			hop_url = std::move(next_url);
++			// a redirect hop's body must not leak into the final response
++			request_info->body.clear();
++		}
++		if (cross_origin) {
++			RestoreCredentialOptions(info);
++		}
++		return res;
++	}
++
++	// A cross-origin hop cleared the handle's bearer configuration; restore the pooled default so
++	// later requests on this client are authenticated again.
++	void RestoreCredentialOptions(const BaseRequest &info) {
++		auto &params = info.params.Cast<HTTPFSParams>();
++		if (params.bearer_token.empty()) {
++			return;
++		}
++		curl->SetOption(CURLOPT_XOAUTH2_BEARER, params.bearer_token.c_str());
++		curl->SetOption(CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
++	}
++
+ 	static void SetRequestURL(CURLURLHandle &url, const string &request_url, const string &request_path) {
+ 		// A leading '//' is a network-path reference to the URL API, so set the complete URL in that case.
+ 		const auto &url_part = StringUtil::StartsWith(request_path, "//") ? request_url : request_path;
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index 58a5d57..0ae4e26 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -179,25 +179,7 @@ public:
+ 		return transfer.Finish(std::move(result));
+ 	}
+ 	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
+-		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+-		if (state) {
+-			state->RecordRequest(RequestType::PUT_REQUEST);
+-			state->RecordBytesSent(info.buffer_in_len);
+-		}
+-		auto headers = TransformHeaders(info.headers);
+-		auto body_size = NumericCast<size_t>(info.buffer_in_len);
+-		auto body = info.buffer_in;
+-		auto content_provider = [body, body_size](size_t offset, size_t length,
+-		                                          duckdb_httplib_openssl::DataSink &sink) {
+-			if (offset > body_size || length > body_size - offset) {
+-				return false;
+-			}
+-			return sink.write(const_char_ptr_cast(body + NumericCast<idx_t>(offset)), length);
+-		};
+-		// The provider overload appends Content-Type even when it is already in headers.
+-		auto content_type = info.headers.HasHeader("Content-Type") ? string() : info.content_type;
+-		return TransformBufferedResult(
+-		    client->Put(info.path, headers, body_size, std::move(content_provider), content_type));
++		return SendBodyRequest(info, info.buffer_in, info.buffer_in_len, info.content_type, false);
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
+@@ -226,6 +208,11 @@ public:
+ 		return TransformBufferedResult(client->Options(info.path, headers));
+ 	}
+ 
++	unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info) override {
++		// PatchRequestInfo borrows its body: buffer_in must stay alive until this synchronous request returns.
++		return SendBodyRequest(info, info.buffer_in, info.buffer_in_len, info.content_type, true);
++	}
++
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+@@ -260,6 +247,31 @@ public:
+ 	}
+ 
+ private:
++	// Shared PUT/PATCH mechanics. The body travels in the request instead of through a content
++	// provider: httplib's redirect handling copies the request on 301/302/307/308 (replaying the
++	// method and body) and clears only the body and headers on a 303 — a content provider would
++	// still stream the body into the 303's follow-up GET. Two httplib deviations from the curl
++	// clients, pinned by http_redirect_policy_test.cpp: the 303 header clear drops ALL request
++	// headers, not just the body-describing set the explicit curl loop strips; and a redirect to
++	// another origin goes through create_redirect_client, which erases the Authorization,
++	// Proxy-Authorization and Cookie headers and does not carry auth settings over.
++	unique_ptr<HTTPResponse> SendBodyRequest(BaseRequest &info, const_data_ptr_t buffer_in, idx_t buffer_in_len,
++	                                         const string &request_content_type, bool is_patch) {
++		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
++		if (state) {
++			state->RecordRequest(info.type);
++			state->RecordBytesSent(buffer_in_len);
++		}
++		auto headers = TransformHeaders(info.headers);
++		auto body = const_char_ptr_cast(buffer_in);
++		auto body_size = NumericCast<size_t>(buffer_in_len);
++		// These overloads append Content-Type even when it is already in headers.
++		auto content_type = info.headers.HasHeader("Content-Type") ? string() : request_content_type;
++		auto result = is_patch ? client->Patch(info.path, headers, body, body_size, content_type)
++		                       : client->Put(info.path, headers, body, body_size, content_type);
++		return TransformBufferedResult(result);
++	}
++
+ 	static duckdb_httplib_openssl::Headers TransformHeaders(const HTTPHeaders &header_map) {
+ 		duckdb_httplib_openssl::Headers headers;
+ 		for (auto &entry : header_map) {
+diff --git a/src/include/http/http_state.hpp b/src/include/http/http_state.hpp
+index 26e563b..1e73ab7 100644
+--- a/src/include/http/http_state.hpp
++++ b/src/include/http/http_state.hpp
+@@ -228,6 +228,7 @@ struct HTTPStateCounters {
+ 	idx_t get_count = 0;
+ 	idx_t put_count = 0;
+ 	idx_t post_count = 0;
++	idx_t patch_count = 0;
+ 	idx_t delete_count = 0;
+ 	idx_t options_count = 0;
+ 
+@@ -270,6 +271,7 @@ private:
+ 	atomic<idx_t> get_count {0};
+ 	atomic<idx_t> put_count {0};
+ 	atomic<idx_t> post_count {0};
++	atomic<idx_t> patch_count {0};
+ 	atomic<idx_t> delete_count {0};
+ 	atomic<idx_t> options_count {0};
+ 	atomic<idx_t> total_bytes_received {0};
+diff --git a/src/include/http/httpfs_curl_client.hpp b/src/include/http/httpfs_curl_client.hpp
+index 9387565..d3ee156 100644
+--- a/src/include/http/httpfs_curl_client.hpp
++++ b/src/include/http/httpfs_curl_client.hpp
+@@ -17,6 +17,10 @@ class HTTPFSCurlClient;
+ //! leaving the maximum at curl's default. Exposed for unit testing.
+ long GetCurlMinTLSVersion(); // NOLINT(google-runtime-int): curl option values are long
+ 
++//! Testing hook: forces the explicit PUT/PATCH redirect loop that is otherwise only used when
++//! libcurl lacks CURLFOLLOW_OBEYCODE (pre 8.13).
++void SetCurlForceExplicitBodyRedirectsForTesting(bool force);
++
+ class CURLURLHandle {
+ private:
+ 	explicit CURLURLHandle(CURLU *handle_p);

@@ -57,11 +57,16 @@ shared_ptr<BlockHandle> BlockManager::RegisterBlock(block_id_t block_id, MemoryT
 	return result;
 }
 
-shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(QueryContext context, block_id_t block_id,
+shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(Context &context, block_id_t block_id,
                                                           shared_ptr<BlockHandle> old_block, BufferHandle old_handle,
                                                           ConvertToPersistentMode mode, optional<MemoryTag> tag) {
+	auto default_tag = old_block->GetMemory().GetMemoryTag();
+	// Persistent table and index payloads can share a block, so they use the same memory tag.
+	if (default_tag == MemoryTag::IN_MEMORY_TABLE || default_tag == MemoryTag::ART_INDEX) {
+		default_tag = MemoryTag::BASE_TABLE;
+	}
 	// register a block with the new block id
-	auto new_block = RegisterBlock(block_id, tag.value_or(old_block->GetMemory().GetMemoryTag()));
+	auto new_block = RegisterBlock(block_id, tag.value_or(default_tag));
 	D_ASSERT(new_block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
 	D_ASSERT(new_block->GetMemory().GetReaders() == 0);
 
@@ -118,7 +123,7 @@ shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(QueryContext context, 
 	return new_block;
 }
 
-shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(QueryContext context, block_id_t block_id,
+shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(Context &context, block_id_t block_id,
                                                           shared_ptr<BlockHandle> old_block,
                                                           ConvertToPersistentMode mode, optional<MemoryTag> tag) {
 	// pin the old block to ensure we have it loaded in memory
@@ -162,7 +167,7 @@ MetadataManager &BlockManager::GetMetadataManager() {
 	return *metadata_manager;
 }
 
-void BlockManager::Write(QueryContext context, FileBuffer &block, block_id_t block_id) {
+void BlockManager::Write(Context &context, FileBuffer &block, block_id_t block_id) {
 	// Fallback to the old Write.
 	Write(block, block_id);
 }

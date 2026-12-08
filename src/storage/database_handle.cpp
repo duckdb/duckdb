@@ -1,6 +1,6 @@
 #include "duckdb/storage/database_handle.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 
 #include <cstring>
 
@@ -12,18 +12,14 @@ DatabaseHandle::DatabaseHandle(unique_ptr<MemoryMappedFile> mmap_handle_p) : mma
 }
 
 //! The file system to open the database file with. The handle outlives the statement that opens it, but file systems
-//! take what they need from the opener when the file is opened: through the client's file system, a remote database
+//! take what they need from the context when the file is opened: through the client's file system, a remote database
 //! file uses the settings of the session that attached it (http_proxy, ca_cert_file, ...) and reports its requests to
 //! that session's logger. Without a client, the database-wide file system only sees global settings.
-static FileSystem &GetDatabaseFileSystem(QueryContext context, AttachedDatabase &db) {
-	auto client_context = context.GetClientContext();
-	if (client_context) {
-		return FileSystem::GetFileSystem(*client_context);
-	}
-	return FileSystem::Get(db);
+static FileSystem &GetDatabaseFileSystem(Context &context, AttachedDatabase &db) {
+	return context.GetFileSystem();
 }
 
-unique_ptr<DatabaseHandle> DatabaseHandle::Open(QueryContext context, AttachedDatabase &db, const string &path,
+unique_ptr<DatabaseHandle> DatabaseHandle::Open(Context &context, AttachedDatabase &db, const string &path,
                                                 const StorageManagerOptions &options, DatabaseOpenMode open_mode) {
 	if (options.io_mode == FileIOMode::MMAP) {
 		// mmap reads are zero-copy from the mapping, so the prefetched header is not needed here.
@@ -33,7 +29,7 @@ unique_ptr<DatabaseHandle> DatabaseHandle::Open(QueryContext context, AttachedDa
 	}
 }
 
-unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(QueryContext context, AttachedDatabase &db, const string &path,
+unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(Context &context, AttachedDatabase &db, const string &path,
                                                     const StorageManagerOptions &options, DatabaseOpenMode open_mode) {
 	FileOpenFlags file_flags;
 	if (options.read_only) {
@@ -58,7 +54,6 @@ unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(QueryContext context, Attach
 		// this can only happen in read-only mode - as that is when we set FILE_FLAGS_NULL_IF_NOT_EXISTS
 		throw IOException("Cannot open database \"%s\" in read-only mode: database does not exist", path);
 	}
-
 	auto result = make_uniq<DatabaseHandle>(std::move(file_handle));
 	// Adopt the prefetched header bytes (if any) to serve the initial header reads from memory.
 	if (options.prefetched.HasHeader()) {
@@ -67,7 +62,7 @@ unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(QueryContext context, Attach
 	return result;
 }
 
-unique_ptr<DatabaseHandle> DatabaseHandle::OpenMemoryMap(QueryContext context, AttachedDatabase &db, const string &path,
+unique_ptr<DatabaseHandle> DatabaseHandle::OpenMemoryMap(Context &context, AttachedDatabase &db, const string &path,
                                                          const StorageManagerOptions &options,
                                                          DatabaseOpenMode open_mode) {
 	if (options.encryption_options.encryption_enabled) {
@@ -105,7 +100,7 @@ bool DatabaseHandle::OnDiskFile() const {
 	return handle->OnDiskFile();
 }
 
-void DatabaseHandle::CheckMagicBytes(QueryContext context) {
+void DatabaseHandle::CheckMagicBytes(Context &context) {
 	if (mmap_handle) {
 		MainHeader::CheckMagicBytes(*mmap_handle);
 		return;
@@ -122,20 +117,22 @@ void DatabaseHandle::CheckMagicBytes(QueryContext context) {
 	MainHeader::CheckMagicBytes(context, *handle);
 }
 
-void DatabaseHandle::Read(QueryContext context, FileBuffer &block, uint64_t location) const {
+void DatabaseHandle::Read(Context &context, FileBuffer &block, uint64_t location) const {
 	if (mmap_handle) {
 		block.Read(context, *mmap_handle, location);
 		return;
 	}
 	// Serve fully-covered reads from the prefetched header (only the first few header reads qualify).
-	if (prefetched_header && location + block.AllocSize() <= prefetched_header->size()) {
+	// (the location is derived from a block id, so compare without adding to it: the sum can wrap)
+	if (prefetched_header && location <= prefetched_header->size() &&
+	    block.AllocSize() <= prefetched_header->size() - location) {
 		block.ReadFromMemory(const_data_ptr_cast(prefetched_header->data()), location);
 		return;
 	}
 	block.Read(context, *handle, location);
 }
 
-void DatabaseHandle::Write(QueryContext context, FileBuffer &buffer, uint64_t location) {
+void DatabaseHandle::Write(Context &context, FileBuffer &buffer, uint64_t location) {
 	if (mmap_handle) {
 		EnsureMappedSize(location + buffer.AllocSize());
 		buffer.Write(context, *mmap_handle, location);
@@ -172,6 +169,13 @@ void DatabaseHandle::Trim(idx_t offset, idx_t length) {
 idx_t DatabaseHandle::GetFileSize() {
 	if (mmap_handle) {
 		return 0;
+	}
+	return handle->GetFileSize();
+}
+
+idx_t DatabaseHandle::GetBlockStorageSize() {
+	if (mmap_handle) {
+		return mmap_handle->Size();
 	}
 	return handle->GetFileSize();
 }

@@ -3,6 +3,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 #include "duckdb/optimizer/aggregate_rewrite.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -43,12 +45,15 @@ struct DistinctAggregateSet {
 };
 
 struct AggregateRewriteSet {
-	AggregateRewriteSet(idx_t source_index, unique_ptr<AggregateRewritePlan> plan_p) : plan(std::move(plan_p)) {
+	AggregateRewriteSet(idx_t source_index, unique_ptr<AggregateRewritePlan> plan_p,
+	                    unique_ptr<Expression> input_filter_p)
+	    : plan(std::move(plan_p)), input_filter(std::move(input_filter_p)) {
 		aggregate_indices.push_back(source_index);
 		results.push_back(std::move(plan->result));
 	}
 
 	unique_ptr<AggregateRewritePlan> plan;
+	unique_ptr<Expression> input_filter;
 	vector<idx_t> aggregate_indices;
 	vector<unique_ptr<Expression>> results;
 };
@@ -86,25 +91,41 @@ static bool ArgumentsEqualIncludingCollation(const BoundAggregateExpression &lhs
 	return true;
 }
 
-static void AddOrderExpressions(DistinctAggregateSet &set, const BoundAggregateExpression &aggregate) {
+//! ORDER BY expressions that are not arguments become extra deduplication keys of the distinct branch.
+static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateExpression &aggregate) {
+	vector<unique_ptr<Expression>> result;
 	if (!aggregate.GetOrderBys()) {
-		return;
+		return result;
 	}
 	for (auto &order : aggregate.GetOrderBys()->orders) {
 		if (FindExpression(aggregate.GetChildren(), *order.expression).IsValid()) {
 			continue;
 		}
-		if (!FindExpression(set.order_expressions, *order.expression).IsValid()) {
-			set.order_expressions.push_back(order.expression->Copy());
+		if (!FindExpression(result, *order.expression).IsValid()) {
+			result.push_back(order.expression->Copy());
 		}
 	}
+	return result;
 }
 
-static unique_ptr<BoundAggregateExpression> CreateFinalAggregate(const BoundAggregateExpression &source,
-                                                                 const DistinctAggregateSet &set,
-                                                                 TableIndex input_table, idx_t order_column_offset,
-                                                                 const vector<ColumnBinding> &value_columns,
-                                                                 optional_idx filter_column_offset = optional_idx()) {
+//! Extra deduplication keys change which rows are duplicates, so aggregates sharing a branch must agree on them.
+static bool OrderExpressionsEqual(const vector<unique_ptr<Expression>> &lhs,
+                                  const vector<unique_ptr<Expression>> &rhs) {
+	if (lhs.size() != rhs.size()) {
+		return false;
+	}
+	for (auto &expr : lhs) {
+		if (!FindExpression(rhs, *expr).IsValid()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static unique_ptr<BoundAggregateExpression>
+CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpression &source,
+                     const DistinctAggregateSet &set, TableIndex input_table, idx_t order_column_offset,
+                     const vector<ColumnBinding> &value_columns, optional_idx filter_column_offset = optional_idx()) {
 	auto result = unique_ptr_cast<Expression, BoundAggregateExpression>(source.Copy());
 	result->GetAggregateTypeMutable() = AggregateType::NON_DISTINCT;
 	result->GetChildrenMutable().clear();
@@ -135,8 +156,9 @@ static unique_ptr<BoundAggregateExpression> CreateFinalAggregate(const BoundAggr
 		result->GetOrderBysMutable().reset();
 	}
 	if (filter_column_offset.IsValid()) {
-		result->GetFilterMutable() = make_uniq<BoundColumnRefExpression>(
+		unique_ptr<Expression> filter = make_uniq<BoundColumnRefExpression>(
 		    LogicalType::BOOLEAN, ColumnBinding(input_table, ProjectionIndex(filter_column_offset.GetIndex())));
+		result->GetFilterMutable() = AggregateFilterExtractor::GuardDeferredFilter(aggr, source, std::move(filter));
 	} else {
 		result->GetFilterMutable().reset();
 	}
@@ -231,7 +253,7 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 	const auto order_column_offset = group_count + source_aggregate.GetChildren().size();
 	for (auto aggregate_idx : set.aggregate_indices) {
 		auto &aggregate = aggr.expressions[aggregate_idx]->Cast<BoundAggregateExpression>();
-		final_aggregates.push_back(CreateFinalAggregate(aggregate, set, distinct_group_index, order_column_offset,
+		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_column_offset,
 		                                                value_columns, filter_column_offset));
 	}
 
@@ -256,12 +278,13 @@ static void RebindRewriteExpression(unique_ptr<Expression> &expr,
 	if (!expr || replacement_map.empty()) {
 		return;
 	}
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &) {
+	expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
 		    auto entry = replacement_map.find(colref.Binding());
-		    if (entry != replacement_map.end()) {
-			    colref.BindingMutable() = entry->second;
+		    if (entry == replacement_map.end()) {
+			    return nullptr;
 		    }
+		    return colref.WithBinding(entry->second);
 	    });
 }
 
@@ -279,8 +302,10 @@ static optional_idx FindExpression(const vector<unique_ptr<Expression>> &express
 	return optional_idx();
 }
 
-static bool TryMergeRewrite(AggregateRewriteSet &target, idx_t source_index, AggregateRewritePlan &candidate) {
-	if (target.plan->stages.size() != candidate.stages.size() || target.plan->result_stage != candidate.result_stage) {
+static bool TryMergeRewrite(AggregateRewriteSet &target, idx_t source_index, AggregateRewritePlan &candidate,
+                            const unique_ptr<Expression> &input_filter) {
+	if (target.plan->stages.size() != candidate.stages.size() || target.plan->result_stage != candidate.result_stage ||
+	    !Expression::Equals(target.input_filter, input_filter)) {
 		return false;
 	}
 
@@ -683,6 +708,8 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 	}
 
 	bool has_rewrite = false;
+	bool can_keep_native_mixed = rewrite_distinct && aggr.groups.empty();
+	bool has_order_sensitive_regular = false;
 	vector<bool> rewrite_candidates(aggr.expressions.size(), false);
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
 		auto &expr = aggr.expressions[aggregate_idx];
@@ -690,20 +717,34 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			return false;
 		}
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
+		if (aggregate.GetOrderBys() || aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT) {
+			can_keep_native_mixed = false;
+		}
 		if (rewrite_distinct && aggregate.IsDistinct()) {
+			// The native path needs comparison keys already bound to every DISTINCT aggregate.
+			// Other aggregates may need the rewrite to deduplicate keys and retain representative values.
+			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+				can_keep_native_mixed = false;
+			}
 			has_rewrite = true;
 			continue;
 		}
 		if (ShouldRewrite(aggregate, aggr)) {
 			rewrite_candidates[aggregate_idx] = true;
 			has_rewrite = true;
+			can_keep_native_mixed = false;
+		} else if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+			has_order_sensitive_regular = true;
 		}
 	}
-	if (!has_rewrite) {
+	// An order-sensitive regular sink cannot consume a shared input directly.
+	// The native ungrouped sink can update regular and DISTINCT state together.
+	if (!has_rewrite || (can_keep_native_mixed && has_order_sensitive_regular)) {
 		return false;
 	}
 
 	AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
+	AggregateFilterExtractor filter_extractor(optimizer, aggr);
 
 	vector<DistinctAggregateSet> distinct_sets;
 	vector<AggregateRewriteSet> rewrite_sets;
@@ -712,6 +753,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		auto &expr = aggr.expressions[aggregate_idx];
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
 		if (rewrite_candidates[aggregate_idx]) {
+			auto input_filter = filter_extractor.Extract({aggregate_idx});
 			AggregateRewriteInput rewrite_input(optimizer, aggr, aggregate);
 			auto rewrite = aggregate.Function().GetRewriteCallback()(rewrite_input);
 			if (!rewrite) {
@@ -719,13 +761,13 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			}
 			bool merged = false;
 			for (auto &set : rewrite_sets) {
-				if (TryMergeRewrite(set, aggregate_idx, *rewrite)) {
+				if (TryMergeRewrite(set, aggregate_idx, *rewrite, input_filter)) {
 					merged = true;
 					break;
 				}
 			}
 			if (!merged) {
-				rewrite_sets.emplace_back(aggregate_idx, std::move(rewrite));
+				rewrite_sets.emplace_back(aggregate_idx, std::move(rewrite), std::move(input_filter));
 			}
 			continue;
 		}
@@ -743,20 +785,21 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			}
 			keys.push_back(std::move(key));
 		}
+		auto order_expressions = GetOrderExpressions(aggregate);
 		bool found_match = false;
 		for (auto &set : distinct_sets) {
 			auto &other = aggr.expressions[set.source_index]->Cast<BoundAggregateExpression>();
 			if (ArgumentsEqualIncludingCollation(aggregate, other) && Expression::ListEquals(keys, set.keys) &&
-			    Expression::Equals(aggregate.GetFilter(), other.GetFilter())) {
+			    Expression::Equals(aggregate.GetFilter(), other.GetFilter()) &&
+			    OrderExpressionsEqual(order_expressions, set.order_expressions)) {
 				set.aggregate_indices.push_back(aggregate_idx);
-				AddOrderExpressions(set, aggregate);
 				found_match = true;
 				break;
 			}
 		}
 		if (!found_match) {
 			distinct_sets.emplace_back(aggregate_idx, std::move(keys));
-			AddOrderExpressions(distinct_sets.back(), aggregate);
+			distinct_sets.back().order_expressions = std::move(order_expressions);
 		}
 	}
 	if (distinct_sets.empty() && rewrite_sets.empty()) {
@@ -780,32 +823,45 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 
 	vector<BranchResult> branches;
 	vector<unique_ptr<LogicalOperator>> branch_plans;
-	auto CreateBranchInput = [&](column_binding_map_t<ColumnBinding> &input_replacements) {
+	auto CreateBranchInput = [&](column_binding_map_t<ColumnBinding> &input_replacements,
+	                             unique_ptr<Expression> input_filter) {
+		unique_ptr<LogicalOperator> input;
 		if (!needs_cte) {
-			return std::move(op->children[0]);
+			input = std::move(op->children[0]);
+		} else {
+			input = AggregateRewriteHelper::CreateCTERef(optimizer, cte_index, input_types, input_names, input_bindings,
+			                                             input_replacements);
 		}
-		return AggregateRewriteHelper::CreateCTERef(optimizer, cte_index, input_types, input_names, input_bindings,
-		                                            input_replacements);
+		if (input_filter) {
+			RebindRewriteExpression(input_filter, input_replacements);
+			auto filter = make_uniq<LogicalFilter>(std::move(input_filter));
+			filter->AddChild(std::move(input));
+			input = std::move(filter);
+			has_new_filters = true;
+		}
+		return input;
 	};
 
 	for (auto &set : distinct_sets) {
 		column_binding_map_t<ColumnBinding> input_replacements;
-		auto branch =
-		    CreateDistinctBranch(optimizer, aggr, set, CreateBranchInput(input_replacements), input_replacements);
+		auto input_filter = filter_extractor.Extract(set.aggregate_indices);
+		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
+		auto branch = CreateDistinctBranch(optimizer, aggr, set, std::move(input), input_replacements);
 		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
 	for (auto &set : rewrite_sets) {
 		column_binding_map_t<ColumnBinding> input_replacements;
-		auto branch =
-		    CreateRewriteBranch(optimizer, aggr, set, CreateBranchInput(input_replacements), input_replacements);
+		auto input = CreateBranchInput(input_replacements, std::move(set.input_filter));
+		auto branch = CreateRewriteBranch(optimizer, aggr, set, std::move(input), input_replacements);
 		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
 	if (!regular_aggregates.empty()) {
 		column_binding_map_t<ColumnBinding> input_replacements;
-		auto branch = CreateRegularBranch(optimizer, aggr, regular_aggregates, CreateBranchInput(input_replacements),
-		                                  input_replacements);
+		auto input_filter = filter_extractor.Extract(regular_aggregates);
+		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
+		auto branch = CreateRegularBranch(optimizer, aggr, regular_aggregates, std::move(input), input_replacements);
 		branch_plans.push_back(std::move(branch.plan));
 		branches.push_back(std::move(branch));
 	}
@@ -875,11 +931,15 @@ bool MultiStageAggregateRewriter::WasChanged() const {
 	return changed;
 }
 
+bool MultiStageAggregateRewriter::HasNewFilters() const {
+	return has_new_filters;
+}
+
 unique_ptr<Expression> MultiStageAggregateRewriter::VisitReplace(BoundColumnRefExpression &expr,
                                                                  unique_ptr<Expression> *expr_ptr) {
 	auto entry = replacement_map.find(expr.Binding());
 	if (entry != replacement_map.end()) {
-		expr.BindingMutable() = entry->second;
+		return expr.WithBinding(entry->second);
 	}
 	return nullptr;
 }

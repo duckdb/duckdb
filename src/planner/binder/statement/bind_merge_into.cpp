@@ -25,7 +25,7 @@ namespace duckdb {
 
 vector<unique_ptr<ParsedExpression>> GenerateColumnReferences(Binder &binder, const vector<BindingAlias> &aliases,
                                                               const vector<Identifier> &names) {
-	vector<unique_ptr<ParsedExpression>> result;
+	auto result = vector<unique_ptr<ParsedExpression>>::WithCapacity(aliases.size());
 	D_ASSERT(aliases.size() == names.size());
 
 	for (idx_t c = 0; c < aliases.size(); c++) {
@@ -117,8 +117,6 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		BindInsertColumnList(table, action.insert_columns, action.default_values, named_column_map, expected_types,
 		                     column_index_map);
 
-		vector<ColumnBinding> insert_bindings;
-		vector<LogicalType> insert_types;
 		if (!action.default_values && action.expressions.empty()) {
 			// no expressions: *
 			// expand source bindings
@@ -126,6 +124,8 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		}
 		CheckInsertColumnCountMismatch(expected_types.size(), action.expressions.size(), !action.insert_columns.empty(),
 		                               table.name);
+		auto insert_bindings = vector<ColumnBinding>::WithCapacity(action.expressions.size());
+		auto insert_types = vector<LogicalType>::WithCapacity(action.expressions.size());
 		// explicit expressions - plan them
 		for (idx_t i = 0; i < action.expressions.size(); i++) {
 			auto &column = table.GetColumns().GetColumn(named_column_map[i]);
@@ -141,6 +141,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 			insert_types.push_back(std::move(insert_type));
 		}
 
+		result->expressions.reserve(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			auto storage_idx = col.StorageOid();
 			auto mapped_index = column_index_map.empty() ? storage_idx : column_index_map[col.Physical()];
@@ -293,9 +294,8 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 
 	// bind table constraints/default values in case these are referenced
 	auto &catalog_name = table.ParentCatalog().GetName();
-	auto &schema_name = table.ParentSchema().name;
 	BindDefaultValues(table.GetColumns(), merge_into->bound_defaults, catalog_name.GetIdentifierName(),
-	                  schema_name.GetIdentifierName());
+	                  table.ParentSchema().GetSchemaPath());
 
 	merge_into->bound_constraints = BindConstraints(table);
 
@@ -305,7 +305,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 		}
 		auto &action_binder =
 		    entry.first == MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET ? *source_binder : *target_binder;
-		vector<unique_ptr<BoundMergeIntoAction>> bound_actions;
+		auto bound_actions = vector<unique_ptr<BoundMergeIntoAction>>::WithCapacity(entry.second.size());
 		for (auto &action : entry.second) {
 			CheckMergeAction(entry.first, action->action_type);
 			bound_actions.push_back(action_binder.BindMergeAction(
@@ -358,7 +358,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 		if (entry.first != MergeActionCondition::WHEN_MATCHED) {
 			continue;
 		}
-		vector<unique_ptr<BoundMergeIntoAction>> bound_actions;
+		auto bound_actions = vector<unique_ptr<BoundMergeIntoAction>>::WithCapacity(entry.second.size());
 		for (auto &action : entry.second) {
 			CheckMergeAction(entry.first, action->action_type);
 			bound_actions.push_back(BindMergeAction(*merge_into, table, get, proj_index, projection_expressions,
@@ -380,8 +380,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 		auto proj = LogicalProjection::CreateIdentity(new_proj_index, std::move(source));
 
 		// insert the source marker
-		auto marker = make_uniq<BoundConstantExpression>(Value::INTEGER(42));
-		marker->SetAlias("source_marker");
+		auto marker = make_uniq<BoundConstantExpression>(Value::INTEGER(42), "source_marker");
 		ColumnBinding source_marker;
 		auto source_marker_idx = ColumnBinding::PushExpression(proj->expressions, std::move(marker));
 		source_marker = ColumnBinding(new_proj_index, source_marker_idx);
@@ -400,8 +399,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 
 		// push a reference
 		merge_into->source_marker = projection_expressions.size();
-		auto marker_ref = make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, source_marker);
-		marker_ref->SetAlias("source_marker");
+		auto marker_ref = make_uniq<BoundColumnRefExpression>("source_marker", LogicalType::INTEGER, source_marker);
 		projection_expressions.push_back(std::move(marker_ref));
 	}
 

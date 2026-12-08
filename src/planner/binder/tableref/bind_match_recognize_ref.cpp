@@ -4,6 +4,7 @@
 #include "duckdb/function/window/match_recognize_functions.hpp"
 #include "duckdb/function/window/window_match_recognize.hpp"
 
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 
 #include "duckdb/parser/expression/case_expression.hpp"
@@ -203,7 +204,8 @@ static bool HasExclusion(const ParsedExpression &expr) {
 
 //! PREV and NEXT walk the ordered partition rather than the match, so a measure's are computed per
 //! input row below the pattern window and read back from above it
-static void HoistMeasureNavigation(unique_ptr<ParsedExpression> &expr, const WindowExpression &pattern_window,
+static void HoistMeasureNavigation(Context &context, unique_ptr<ParsedExpression> &expr,
+                                   const WindowExpression &pattern_window,
                                    const case_insensitive_map_t<vector<string>> &symbols,
                                    const case_insensitive_map_t<string> &universal,
                                    vector<unique_ptr<ParsedExpression>> &hoisted, GeneratedNames &names) {
@@ -236,13 +238,13 @@ static void HoistMeasureNavigation(unique_ptr<ParsedExpression> &expr, const Win
 				return;
 			}
 			for (auto &argument : arguments) {
-				HoistMeasureNavigation(argument.GetExpressionMutable(), pattern_window, symbols, universal, hoisted,
-				                       names);
+				HoistMeasureNavigation(context, argument.GetExpressionMutable(), pattern_window, symbols, universal,
+				                       hoisted, names);
 			}
 			// a step is a fixed distance through the partition, so the offset is a non-negative
 			// constant - a negative one would step the other way and a column a different way per row
 			if (arguments.size() == 2) {
-				MatchRecognizeNavigationOffset(function_name, arguments[1].GetExpression());
+				MatchRecognizeNavigationOffset(context, function_name, arguments[1].GetExpression());
 			}
 			auto inner = std::move(arguments[0].GetExpressionMutable());
 			auto variable = MatchRecognizeNavigationVariable(
@@ -253,7 +255,7 @@ static void HoistMeasureNavigation(unique_ptr<ParsedExpression> &expr, const Win
 			// which of that variable's rows (5.6.4). Stepping and then reading the row reached is the
 			// same as reading the already-stepped column off the row it started from, so the step
 			// becomes a column of the projection below and a navigation reads it from there.
-			auto stepped = MatchRecognizePeelStep(inner);
+			auto stepped = MatchRecognizePeelStep(context, inner);
 			auto navigation = pattern_window.Copy();
 			auto &window = navigation->Cast<WindowExpression>();
 			window.SetFunctionName(function_name == "PREV" ? "lag" : "lead");
@@ -277,7 +279,7 @@ static void HoistMeasureNavigation(unique_ptr<ParsedExpression> &expr, const Win
 		}
 	}
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
-		HoistMeasureNavigation(child, pattern_window, symbols, universal, hoisted, names);
+		HoistMeasureNavigation(context, child, pattern_window, symbols, universal, hoisted, names);
 	});
 }
 
@@ -472,7 +474,7 @@ static case_insensitive_map_t<vector<string>> BuildMeasureSymbols(const case_ins
 		if (measure_symbols.find(subset.name) != measure_symbols.end()) {
 			throw BinderException("SUBSET name \"%s\" is already a pattern variable", subset.name);
 		}
-		vector<string> members;
+		auto members = vector<string>::WithCapacity(subset.members.size());
 		for (auto &member : subset.members) {
 			if (union_names.count(member)) {
 				throw BinderException("SUBSET \"%s\" is built out of \"%s\", which is itself a SUBSET - a union "
@@ -522,7 +524,7 @@ BuildMatcherInputs(BoundSelectNode &define_node, const vector<MatchRecognizeNavi
 
 	// an aggregate reads its operand off the rows the matcher has mapped, so the operand is one of the
 	// columns it is handed, the same as a navigation's is
-	vector<optional_idx> aggregate_operands;
+	auto aggregate_operands = vector<optional_idx>::WithCapacity(aggregates.size());
 	for (auto &aggregate : aggregates) {
 		if (!aggregate.column.IsValid()) {
 			// COUNT(*) reads no column: what it counts is the rows themselves
@@ -659,9 +661,11 @@ static void FinishMatchData(const MatchRecognizeConfig &config, vector<string> d
 	if (!config.after_match_variable.empty()) {
 		match_data.after_match_variable = MatchRecognizeDefineColumn(config.after_match_variable);
 	}
+	match_data.subsets.reserve(config.subsets.size());
 	for (auto &subset : config.subsets) {
 		MatchRecognizeFunctionData::Subset union_variable;
 		union_variable.name = MatchRecognizeDefineColumn(subset.name);
+		union_variable.members.reserve(subset.members.size());
 		for (auto &member : subset.members) {
 			union_variable.members.push_back(MatchRecognizeDefineColumn(member));
 		}
@@ -685,7 +689,7 @@ static unique_ptr<SelectNode> PlanPatternWindow(Binder &binder, ClientContext &c
 	bound_window->OrderByMutable() = std::move(inputs.orders);
 
 	const auto window_index = binder.GenerateTableIndex();
-	auto logical_window = make_uniq<LogicalWindow>(window_index);
+	auto logical_window = make_uniq<LogicalWindow>(window_index, optional_idx());
 	logical_window->expressions.push_back(std::move(bound_window));
 	logical_window->AddChild(std::move(bound_define.plan));
 
@@ -769,7 +773,7 @@ static unique_ptr<SelectNode> BuildOutputNode(const MatchRecognizeConfig &config
 	// a row in no match has no measures to report, only itself
 	const auto unmatched = config.rows_per_match == MatchRecognizeRows::MATCH_RECOGNIZE_ROWS_ALL_UNMATCHED;
 	// both shapes report the measures after the columns that identify the match
-	vector<unique_ptr<ParsedExpression>> measure_list;
+	auto measure_list = vector<unique_ptr<ParsedExpression>>::WithCapacity(measures.columns.size());
 	for (idx_t i = 0; i < measures.columns.size(); i++) {
 		unique_ptr<ParsedExpression> measure = make_uniq<ColumnRefExpression>(Identifier(measures.columns[i]));
 		if (unmatched) {
@@ -927,6 +931,8 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// the input is bound once, here, while its tables and qualified columns are still what the query
 	// wrote, and before this clause generates any name of its own
 	auto input_binder = Binder::CreateBinder(context, this);
+	// the input is part of the FROM clause that contains the MATCH_RECOGNIZE
+	input_binder->from_clause_lateral_scopes = from_clause_lateral_scopes;
 	auto bound_input = input_binder->Bind(*ref.input);
 	// what the columns are called is what the bind context says, not what the table ref bind reports
 	case_insensitive_set_t input_names;
@@ -1021,8 +1027,8 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// PREV() and NEXT() in MEASURES walk the matcher's input, so they are computed down here too
 	vector<unique_ptr<ParsedExpression>> measure_navigation;
 	for (auto &expr : ref.config->measures_expression_list) {
-		HoistMeasureNavigation(expr, *window_template, measure_symbols, input_refs.universal, measure_navigation,
-		                       names);
+		HoistMeasureNavigation(context.GetContext(), expr, *window_template, measure_symbols, input_refs.universal,
+		                       measure_navigation, names);
 	}
 	if (!measure_navigation.empty()) {
 		SelectBinder navigation_binder(*define_binder, context, define_node);
@@ -1035,7 +1041,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	auto match_data = make_uniq<MatchRecognizeFunctionData>();
 
 	// the frame the matcher walks is evaluated over the same projection the conditions are
-	vector<unique_ptr<Expression>> bound_partitions;
+	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(ref.config->partition_expressions.size());
 	for (auto &expr : ref.config->partition_expressions) {
 		auto partition = expr->Copy();
 		condition_binder.BeginFrame(MatchRecognizeScope::PARTITION_BY);
@@ -1043,7 +1049,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 		RejectMatcherFields(*bound_partitions.back(), match_number_index, "PARTITION BY");
 	}
 	auto &order_config = DBConfig::GetConfig(context);
-	vector<BoundOrderByNode> bound_orders;
+	auto bound_orders = vector<BoundOrderByNode>::WithCapacity(ref.config->order_by_expressions.size());
 	for (auto &order : ref.config->order_by_expressions) {
 		auto expr = order.expression->Copy();
 		// an ordering the query left unsaid is resolved here rather than reaching the sorter unresolved

@@ -10,6 +10,8 @@
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
+#include <iterator>
+
 namespace duckdb {
 
 static idx_t FileBufferTypeToEvictionQueueTypeIdx(const FileBufferType &type) {
@@ -270,8 +272,7 @@ void EvictionQueue::PurgeIteration(const idx_t purge_size) {
 
 	total_dead_nodes -= dead_count;
 
-	// Re-enqueue alive nodes via producer token — goes into a dedicated sub-queue
-	// that the consumer token has already passed
+	// Re-enqueue alive nodes into the purge producer's dedicated sub-queue.
 	if (alive_count > 0) {
 #ifdef DUCKDB_NO_THREADS
 		// The fallback queue can throw after publishing a prefix of a bulk insertion.
@@ -286,7 +287,9 @@ void EvictionQueue::PurgeIteration(const idx_t purge_size) {
 			}
 		}
 #else
-		if (!purge_producer_token.valid() || !q.enqueue_bulk(purge_producer_token, purge_nodes.begin(), alive_count)) {
+		// A failed bulk enqueue leaves the input nodes untouched.
+		if (!purge_producer_token.valid() ||
+		    !q.enqueue_bulk(purge_producer_token, std::make_move_iterator(purge_nodes.begin()), alive_count)) {
 			for (idx_t i = 0; i < alive_count; i++) {
 				DiscardNode(purge_nodes[i]);
 			}
@@ -320,9 +323,10 @@ bool BufferPool::AddToEvictionQueue(BlockLock &lock, shared_ptr<BlockHandle> &ha
 	// (uncontended) lock of the freshly created block before calling.
 	memory.VerifyMutex(lock);
 	D_ASSERT(memory.GetReaders() == 0);
-	// Repeated hash-table appends can reuse an entry while leaving the block evictable.
+	// Reusing the entry keeps a stale queue position, so a block in active use can be evicted earlier under pressure.
+	const auto tag = memory.GetMemoryTag();
 	if (!track_eviction_timestamps && memory.GetBufferType() == FileBufferType::MANAGED_BUFFER &&
-	    memory.GetMemoryTag() == MemoryTag::HASH_TABLE && memory.HasLiveQueueEntry(lock)) {
+	    (tag == MemoryTag::HASH_TABLE || tag == MemoryTag::PARQUET_READER) && memory.HasLiveQueueEntry(lock)) {
 		return false;
 	}
 	auto &queue = GetEvictionQueueForBlockMemory(memory);
@@ -374,6 +378,31 @@ void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
 }
 
+bool BufferPool::TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom) {
+	const auto limit = GetMaxMemory();
+	if (headroom > limit || size > limit - headroom) {
+		return false;
+	}
+	const auto admission_limit = limit - headroom;
+	auto used = GetUsedMemory(false);
+	if (used > admission_limit - size && GetUsedMemory() > admission_limit - size) {
+		return false;
+	}
+	TempBufferPoolReservation reservation(tag, *this, size);
+	used = GetUsedMemory(false);
+	constexpr auto cache_bound = MemoryUsage::MEMORY_USAGE_CACHE_COUNT * MemoryUsage::MEMORY_USAGE_CACHE_THRESHOLD;
+	if (used >= admission_limit || admission_limit - used <= cache_bound) {
+		// Include small charges that are still in per-CPU counter caches near the admission threshold.
+		used = GetUsedMemory();
+	}
+	if (used > admission_limit) {
+		return false;
+	}
+	FlushForAllocation(size, limit);
+	reservation.size = 0;
+	return true;
+}
+
 idx_t BufferPool::GetUsedMemory(bool flush) const {
 	return memory_usage.GetUsedMemory(flush ? MemoryUsageCaches::FLUSH : MemoryUsageCaches::NO_FLUSH);
 }
@@ -412,7 +441,7 @@ void BufferPool::FlushForAllocation(const idx_t extra_memory, const idx_t memory
 	}
 }
 
-BufferPool::EvictionResult BufferPool::EvictBlocks(QueryContext context, MemoryTag tag, idx_t extra_memory,
+BufferPool::EvictionResult BufferPool::EvictBlocks(Context &context, MemoryTag tag, idx_t extra_memory,
                                                    idx_t memory_limit, unique_ptr<FileBuffer> *buffer) {
 	for (auto &queue : queues) {
 		auto block_result = EvictBlocksInternal(context, *queue, tag, extra_memory, memory_limit, buffer);
@@ -426,13 +455,16 @@ BufferPool::EvictionResult BufferPool::EvictBlocks(QueryContext context, MemoryT
 	return EvictObjectCacheEntries(tag, extra_memory, memory_limit);
 }
 
-BufferPool::EvictionResult BufferPool::EvictBlocksInternal(QueryContext context, EvictionQueue &queue, MemoryTag tag,
+BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, EvictionQueue &queue, MemoryTag tag,
                                                            idx_t extra_memory, idx_t memory_limit,
                                                            unique_ptr<FileBuffer> *buffer) {
 	TempBufferPoolReservation r(tag, *this, extra_memory);
 	bool found = false;
+	// Leave room for reusable large allocations before reclaiming their backing.
+	const auto cached = extra_memory ? block_allocator.GetLargeCachedMemory() : 0;
+	const auto admission_limit = memory_limit - MinValue(memory_limit, cached);
 
-	if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+	if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= admission_limit) {
 		FlushForAllocation(extra_memory, memory_limit);
 		return {true, std::move(r)};
 	}
@@ -449,7 +481,7 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(QueryContext context,
 		// release the memory and mark the block as unloaded
 		handle->Unload(lock, context);
 
-		if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+		if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= admission_limit) {
 			found = true;
 			return false;
 		}
@@ -458,6 +490,10 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(QueryContext context,
 		return true;
 	});
 
+	// Optional headroom must not fail an allocation that the original limit admits.
+	if (!found && memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+		found = true;
+	}
 	if (!found) {
 		r.Resize(0);
 	} else {
@@ -576,10 +612,10 @@ void BufferPool::PurgeQueue(const BlockHandle &block) {
 	eviction_queue.Purge();
 }
 
-void BufferPool::SetLimit(idx_t limit, const char *exception_postscript) {
+void BufferPool::SetLimit(Context &context, idx_t limit, const char *exception_postscript) {
 	lock_guard<mutex> l_lock(limit_lock);
 	// try to evict until the limit is reached
-	if (!EvictBlocks(QueryContext(), MemoryTag::EXTENSION, 0, limit).success) {
+	if (!EvictBlocks(context, MemoryTag::EXTENSION, 0, limit).success) {
 		throw OutOfMemoryException(
 		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit%s", limit,
 		    exception_postscript);
@@ -588,7 +624,7 @@ void BufferPool::SetLimit(idx_t limit, const char *exception_postscript) {
 	// set the global maximum memory to the new limit if successful
 	maximum_memory = limit;
 	// evict again
-	if (!EvictBlocks(QueryContext(), MemoryTag::EXTENSION, 0, limit).success) {
+	if (!EvictBlocks(context, MemoryTag::EXTENSION, 0, limit).success) {
 		// failed: go back to old limit
 		maximum_memory = old_limit;
 		throw OutOfMemoryException(

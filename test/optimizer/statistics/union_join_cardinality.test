@@ -1,0 +1,116 @@
+# name: test/optimizer/statistics/union_join_cardinality.test
+# description: Preserve complete native UNION populations in equality join estimates
+# group: [statistics]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE low_keys AS SELECT i k FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE high_keys AS SELECT i k FROM range(1000,2000) t(i);
+
+statement ok
+CREATE TABLE facts AS SELECT i id, i % 100 k FROM range(10000) t(i);
+
+statement ok
+ANALYZE low_keys;
+
+statement ok
+ANALYZE high_keys;
+
+statement ok
+ANALYZE facts;
+
+# Preserve the larger UNION domain instead of the small fact domain.
+# The containment estimate does not know that these two inputs are disjoint.
+query I
+SELECT count(*) FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
+----
+10000
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+# The overlap estimate does not establish uniqueness or remove grouping.
+query I
+SELECT count(*) FROM (SELECT k FROM (FROM low_keys UNION ALL FROM high_keys) u GROUP BY k);
+----
+2000
+
+query I
+SELECT count(*) FROM (SELECT k FROM (FROM low_keys UNION ALL FROM low_keys) u GROUP BY k);
+----
+1000
+
+# Repeating a complete population adds rows, but does not add distinct values.
+query I
+SELECT count(*) FROM (FROM low_keys UNION ALL FROM low_keys) u JOIN facts USING (k);
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM low_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+# Column origins must follow reordered projections and scan projection maps.
+statement ok
+CREATE TABLE remapped AS SELECT i % 100 other, i k FROM range(1000) t(i);
+
+statement ok
+ANALYZE remapped;
+
+query I
+SELECT count(*) FROM (SELECT k x FROM remapped UNION ALL SELECT k x FROM remapped) u
+JOIN facts ON u.x=facts.k;
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM (SELECT k x FROM remapped UNION ALL SELECT k x FROM remapped) u
+JOIN facts ON u.x=facts.k;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+# Resolving a computed column must not discard the origins of neighboring references.
+# Keep reordered and duplicated columns in the plan while estimating the join on x.
+query I
+SELECT count(*) FROM (
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+    UNION ALL
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+) u JOIN facts ON u.x=facts.k;
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM (
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+    UNION ALL
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+) u JOIN facts ON u.x=facts.k;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u
+JOIN facts ON u.k IS NOT DISTINCT FROM facts.k;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+# A filtered arm no longer describes the complete population. Retain fallback estimation.
+query I
+SELECT count(*) FROM (FROM low_keys WHERE k<100 UNION ALL FROM low_keys WHERE k<100) u
+JOIN facts USING (k);
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys WHERE k<100 UNION ALL FROM low_keys WHERE k<100) u
+JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~4[0-9],[0-9]{3} rows.*
