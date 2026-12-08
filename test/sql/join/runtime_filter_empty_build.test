@@ -1,0 +1,283 @@
+# name: test/sql/join/runtime_filter_empty_build.test
+# description: Empty and all-NULL join builds publish false runtime filters and simplify in DynamicTableFilterSet
+# group: [join]
+
+statement ok
+SET threads=2;
+
+statement ok
+CREATE TABLE rf_empty_fact AS SELECT (i % 5000)::VARCHAR AS item_id FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE rf_empty_item AS
+SELECT i::VARCHAR AS item_id,
+       (i % 2500)::VARCHAR AS parent_id,
+       CASE WHEN i % 10 = 0 THEN 'W' ELSE 'N' END AS cls
+FROM range(5000) t(i);
+
+# All-empty CTE consumers simplify to a single false filter and prune the shared scan.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# One non-empty and one empty CTE consumer drop the false arm instead of keeping `... OR false`.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"O]|O[^R])*"[^}]*},\s*"intermediate_rows": 40,.*
+
+query II
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+ORDER BY arm;
+----
+1	40
+2	0
+
+# Two non-empty and one empty CTE consumer retain an OR of only the two non-empty arms.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '43' AND p.cls = 'N'
+UNION ALL
+SELECT 3 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"f]|f[^a])* OR (?:[^"f]|f[^a])*"[^}]*},\s*"intermediate_rows": 80,.*
+
+# A CTE consumer combining a non-empty join and an empty join on the same column collapses to false.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f
+JOIN rf_empty_item p1 ON p1.item_id = f.item_id
+JOIN rf_empty_item p2 ON p2.item_id = f.item_id
+WHERE p1.parent_id = '43' AND p1.cls = 'N'
+  AND p2.parent_id = '42' AND p2.cls = 'W'
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"O]|O[^R])*"[^}]*},\s*"intermediate_rows": 40,.*
+
+# All-NULL equality builds publish false for RIGHT joins while preserving unmatched RIGHT build rows.
+statement ok
+CREATE TABLE rf_all_null_build(item_id VARCHAR, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_all_null_build VALUES ('42', 'N'), (NULL, 'W'), (NULL, 'W');
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f RIGHT JOIN (SELECT item_id FROM rf_all_null_build WHERE cls = 'W') p ON p.item_id = f.item_id
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"O]|O[^R])*"[^}]*},\s*"intermediate_rows": 40,.*
+
+query II
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f RIGHT JOIN (SELECT item_id FROM rf_all_null_build WHERE cls = 'W') p ON p.item_id = f.item_id
+ORDER BY arm;
+----
+1	40
+2	2
+
+# A single join pushing both a non-NULL filter and an all-NULL false filter on the same column collapses to false.
+statement ok
+CREATE TABLE rf_multi_key_null_build(k1 VARCHAR, k2 VARCHAR, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_multi_key_null_build VALUES ('42', NULL, 'W'), ('43', NULL, 'W'), ('42', '42', 'N');
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f
+RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_build WHERE cls = 'W') p
+  ON f.item_id = p.k1 AND f.item_id = p.k2
+ORDER BY arm;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"O]|O[^R])*"[^}]*},\s*"intermediate_rows": 40,.*
+
+# Non-CTE comparison joins (PiecewiseMergeJoin, IEJoin, NestedLoopJoin) publish false for empty builds.
+statement ok
+CREATE TABLE rf_int_fact AS SELECT (i % 5000)::INTEGER AS k FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE rf_int_dim AS
+SELECT i::INTEGER AS k, (i + 1)::INTEGER AS hi, CASE WHEN i % 2 = 0 THEN 'W' ELSE 'N' END AS cls
+FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE rf_small_dim(k INTEGER, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_small_dim VALUES (1, 'N'), (2, 'N'), (3, 'N');
+
+# Non-CTE multi-key RIGHT JOIN pushing both a non-NULL filter and an all-NULL false filter directly onto a scan with static filters collapses to false.
+statement ok
+CREATE TABLE rf_multi_key_null_int(k1 INTEGER, k2 INTEGER, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_multi_key_null_int VALUES (42, NULL, 'W'), (43, NULL, 'W'), (42, 42, 'N');
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*), count(g.c)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact WHERE k >= 10 GROUP BY k) g
+RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_int WHERE cls = 'W') p
+  ON g.k = p.k1 AND g.k = p.k2;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# PiecewiseMergeJoin with an empty build publishes false.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON g.k < p.k;
+----
+analyzed_plan	<REGEX>:(?s).*"name": "PIECEWISE_MERGE_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# IEJoin with two conditions on the same probe column deduplicates and publishes a single false filter.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*)
+FROM rf_int_fact f
+JOIN (SELECT k, hi FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON f.k >= p.k AND f.k <= p.hi;
+----
+analyzed_plan	<REGEX>:(?s).*"name": "IE_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# NestedLoopJoin with an empty build publishes false.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_small_dim WHERE cls = 'W') p
+  ON g.k < p.k;
+----
+analyzed_plan	<REGEX>:(?s).*"name": "NESTED_LOOP_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# IS NOT DISTINCT FROM against a truly empty build still publishes false.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON g.k IS NOT DISTINCT FROM p.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+# RIGHT_ANTI all-NULL build publishes false while preserving unmatched rows.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*)
+FROM (SELECT k2 AS k FROM rf_multi_key_null_int WHERE cls = 'W') b
+ANTI JOIN (SELECT k, count(*) FROM rf_int_fact GROUP BY k) g
+  ON g.k = b.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_ANTI".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+query I
+SELECT count(*)
+FROM (SELECT k2 AS k FROM rf_multi_key_null_int WHERE cls = 'W') b
+ANTI JOIN (SELECT k, count(*) FROM rf_int_fact GROUP BY k) g
+  ON g.k = b.k;
+----
+2
+
+# Re-executing a prepared statement clears empty-build filters across data changes.
+statement ok
+CREATE TABLE rf_dyn_a AS SELECT '42' AS item_id;
+
+statement ok
+CREATE TABLE rf_dyn_b(item_id VARCHAR);
+
+statement ok
+PREPARE dyn_consumers AS
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*) FROM shared f JOIN rf_dyn_a a ON f.item_id = a.item_id
+UNION ALL
+SELECT 2 arm, count(*) FROM shared f JOIN rf_dyn_b b ON f.item_id = b.item_id
+ORDER BY arm;
+
+query II
+EXECUTE dyn_consumers;
+----
+1	20
+2	0
+
+statement ok
+DELETE FROM rf_dyn_a;
+
+query II
+EXECUTE dyn_consumers;
+----
+1	0
+2	0
+
+statement ok
+INSERT INTO rf_dyn_b VALUES ('43');
+
+query II
+EXECUTE dyn_consumers;
+----
+1	0
+2	20
+
+statement ok
+RESET threads;

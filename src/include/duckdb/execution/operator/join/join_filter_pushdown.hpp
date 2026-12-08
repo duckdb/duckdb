@@ -156,6 +156,7 @@ public:
 	void Combine(JoinFilterGlobalState &gstate, JoinFilterLocalState &lstate) const;
 	unique_ptr<DataChunk> Finalize(ClientContext &context, JoinFilterGlobalState &gstate,
 	                               const PhysicalComparisonJoin &op, optional_ptr<JoinHashTable> ht = nullptr) const;
+	void FinalizeEmpty(const PhysicalComparisonJoin &op) const;
 
 	unique_ptr<DataChunk> FinalizeMinMax(JoinFilterGlobalState &gstate) const;
 	unique_ptr<DataChunk> FinalizeFilters(ClientContext &context, const PhysicalComparisonJoin &op,

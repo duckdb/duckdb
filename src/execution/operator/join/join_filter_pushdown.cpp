@@ -661,10 +661,19 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 
 			auto min_val_before_cast = final_min_max.data[min_idx].GetValue(0);
 			auto max_val_before_cast = final_min_max.data[max_idx].GetValue(0);
+			const bool retain_nulls = cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+			if (min_val_before_cast.IsNull() || max_val_before_cast.IsNull()) {
+				// All build values for this key are NULL (e.g. RIGHT joins).
+				if (!retain_nulls && cmp != ExpressionType::COMPARE_DISTINCT_FROM && op.EmptyResultIfRHSIsEmpty()) {
+					info.dynamic_filters->PushFilter(
+					    op, pushdown_column.probe_column_index.column_index,
+					    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+				}
+				continue;
+			}
 
 			auto min_val = min_val_before_cast;
 			auto max_val = max_val_before_cast;
-			const bool retain_nulls = cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 			const bool reconstruct_filter_expression =
 			    retain_nulls || RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(
 			                        pushdown_column, min_val_before_cast.type());
@@ -681,9 +690,6 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 			}
 
 			if (min_val.IsNull() || max_val.IsNull()) {
-				// min/max is NULL
-				// this can happen in case all values in the RHS column are NULL, but they are still pushed into the
-				// hash table e.g. because they are part of a RIGHT join
 				continue;
 			}
 
@@ -813,6 +819,26 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 			ht->SetBuildBloomFilter(key_idx);
 			pushdown.DeferRuntimeFilter(DeferredRuntimeFilterType::BLOOM_FILTER, op, info, pushdown_column,
 			                            filter_col_idx, key_idx, *gstate);
+		}
+	}
+}
+
+void JoinFilterPushdownInfo::FinalizeEmpty(const PhysicalComparisonJoin &op) const {
+	for (auto &info : probe_info) {
+		for (idx_t i = 0; i < info.columns.size(); i++) {
+			const auto col_idx = info.columns[i].probe_column_index.column_index;
+			bool duplicate = false;
+			for (idx_t prev = 0; prev < i; prev++) {
+				if (info.columns[prev].probe_column_index.column_index == col_idx) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate) {
+				info.dynamic_filters->PushFilter(
+				    op, col_idx,
+				    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+			}
 		}
 	}
 }

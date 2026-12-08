@@ -1279,6 +1279,9 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto &ht = *sink.hash_table;
 	if (ht.GetSinkCollection().Count() == 0) {
+		if (op.EmptyResultIfRHSIsEmpty()) {
+			op.filter_pushdown->FinalizeEmpty(op);
+		}
 		return;
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
@@ -1484,12 +1487,16 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 
 	Value min;
 	Value max;
-	if (sink.global_filter_state && ht.Count() > 0) {
-		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		min = filter_min_max->data[0].GetValue(0);
-		max = filter_min_max->data[1].GetValue(0);
-		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
-		                                 sink.global_filter_state.get());
+	if (sink.global_filter_state) {
+		if (ht.Count() > 0) {
+			auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
+			min = filter_min_max->data[0].GetValue(0);
+			max = filter_min_max->data[1].GetValue(0);
+			filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
+			                                 sink.global_filter_state.get());
+		} else if (EmptyResultIfRHSIsEmpty()) {
+			filter_pushdown->FinalizeEmpty(*this);
+		}
 	}
 	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
 		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);

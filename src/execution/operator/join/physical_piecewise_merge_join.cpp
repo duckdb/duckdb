@@ -203,7 +203,11 @@ SinkFinalizeType PhysicalPiecewiseMergeJoin::Finalize(Pipeline &pipeline, Event 
                                                       OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<MergeJoinGlobalState>();
 	if (filter_pushdown && !gstate.skip_filter_pushdown) {
-		(void)filter_pushdown->Finalize(client, *gstate.global_filter_state, *this);
+		if (gstate.table->Count() > 0) {
+			(void)filter_pushdown->Finalize(client, *gstate.global_filter_state, *this);
+		} else if (EmptyResultIfRHSIsEmpty()) {
+			filter_pushdown->FinalizeEmpty(*this);
+		}
 	}
 
 	gstate.table->Finalize(client, input.interrupt_state);

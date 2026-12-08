@@ -199,10 +199,14 @@ SinkCombineResultType PhysicalIEJoin::Combine(ExecutionContext &context, Operato
 SinkFinalizeType PhysicalIEJoin::Finalize(Pipeline &pipeline, Event &event, ClientContext &client,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<IEJoinGlobalState>();
-	if (filter_pushdown && !gstate.skip_filter_pushdown && gstate.child == 1) {
-		(void)filter_pushdown->Finalize(client, *gstate.global_filter_state, *this);
-	}
 	auto &table = *gstate.tables[gstate.child];
+	if (filter_pushdown && !gstate.skip_filter_pushdown && gstate.child == 1) {
+		if (table.Count() > 0) {
+			(void)filter_pushdown->Finalize(client, *gstate.global_filter_state, *this);
+		} else if (EmptyResultIfRHSIsEmpty()) {
+			filter_pushdown->FinalizeEmpty(*this);
+		}
+	}
 
 	if ((gstate.child == 1 && PropagatesBuildSide(join_type)) || (gstate.child == 0 && IsLeftOuterJoin(join_type))) {
 		// for FULL/LEFT/RIGHT OUTER JOIN, initialize found_match to false for every tuple
