@@ -87,7 +87,10 @@ static unique_ptr<Expression> CopyColumnWithType(ExpressionRewriter &rewriter,
                                                  const LogicalType &return_type) {
 	auto column = column_part.Copy();
 	if (column->GetReturnType().id() != return_type.id()) {
-		column = BoundCastExpression::AddCastToType(rewriter.context, std::move(column), return_type, true);
+		// the comparison simplification compares a DATE column as a DATE and keeps a TRY_CAST that can fail
+		bool try_cast =
+		    column->GetReturnType().id() != LogicalTypeId::DATE || return_type.id() != LogicalTypeId::TIMESTAMP;
+		column = BoundCastExpression::AddCastToType(rewriter.context, std::move(column), return_type, try_cast);
 	}
 	return column;
 }
