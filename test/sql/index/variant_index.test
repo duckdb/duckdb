@@ -2,7 +2,7 @@
 # description: VARIANT columns can be primary keys, unique keys and index keys
 # group: [index]
 
-load {TEST_DIR}/variant_index.db
+load {TEST_DIR}/variant_index.db readwrite v2.1.0
 
 statement ok
 CREATE TABLE pk(v VARIANT PRIMARY KEY, i INTEGER);

@@ -356,6 +356,13 @@ void ThrowMismatchedStoredKeyType(const UnboundIndex &unbound_index, const strin
 //! The keys of a new index are stored at the storage version of its database: a key the engines of that version
 //! compute otherwise is refused, like a column type they cannot read, so that they compute the stored keys
 void CheckNewKeys(AttachedDatabase &db, const vector<unique_ptr<Expression>> &keys, const IndexKeyBinding &binding) {
+	if (db.HasStorageManager()) {
+		vector<LogicalType> key_types;
+		for (auto &key : keys) {
+			key_types.push_back(key->GetReturnType());
+		}
+		IndexBinder::CheckKeyTypesAreSupported(db, key_types);
+	}
 	if (!KeysPredateWideDecimals(binding.version)) {
 		return;
 	}
@@ -487,6 +494,20 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 	                       create_info.options);
 
 	return index_type->create_instance(input);
+}
+
+void IndexBinder::CheckKeyTypesAreSupported(AttachedDatabase &db, const vector<LogicalType> &key_types) {
+	auto &storage = db.GetStorageManager();
+	if (!StorageManager::IsPriorToVersion(VARIANT_KEYS_VERSION_ADDED, storage.GetStorageVersion())) {
+		return;
+	}
+	for (auto &type : key_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// the engines of those versions cannot load an index over VARIANT keys
+			throw InvalidInputException(
+			    storage.GetUnsupportedPriorToVersionReason("VARIANT index keys", VARIANT_KEYS_VERSION_ADDED));
+		}
+	}
 }
 
 void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, const Identifier &schema) {
