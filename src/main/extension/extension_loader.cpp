@@ -137,6 +137,27 @@ void ExtensionLoader::RegisterFunction(ScalarFunctionSet function) {
 	RegisterFunction(std::move(info));
 }
 
+//! The schema a registration names under the loader's default-schema convention: the default schema for none, the
+//! schema itself for a single top-level one, and none for a nested path, which the loader never relocates
+static Identifier RegistrationSchema(const QualifiedName &name) {
+	auto schema_path = name.SchemaPath();
+	if (schema_path.empty()) {
+		return DEFAULT_SCHEMA;
+	}
+	if (schema_path.size() == 1) {
+		return schema_path[0];
+	}
+	return Identifier();
+}
+
+//! Place a registration in the extension's schema when it names the default schema, keep any other qualification
+static void PlaceInExtensionSchema(CreateInfo &info, const Identifier &extension_schema) {
+	if (RegistrationSchema(info.GetQualifiedName()) == DEFAULT_SCHEMA) {
+		info.SetQualifiedName(
+		    QualifiedName(info.GetQualifiedName().Catalog(), extension_schema, info.GetQualifiedName().Name()));
+	}
+}
+
 //! The scalar function entry of that name in a schema of the system catalog, if there is one
 static optional_ptr<ScalarFunctionCatalogEntry>
 TryGetScalarFunction(DatabaseInstance &db, const Identifier &schema_name, const Identifier &name) {
@@ -176,13 +197,7 @@ void ExtensionLoader::RegisterFunction(CreateScalarFunctionInfo function) {
 	auto name = function.GetQualifiedName().Name();
 	// only a registration in the extension's default schema is placed by the loader: an explicit other schema, nested
 	// ones included, is the caller's choice, which the catalog accepts or rejects
-	auto schema_path = function.GetQualifiedName().SchemaPath();
-	Identifier schema;
-	if (schema_path.empty()) {
-		schema = DEFAULT_SCHEMA;
-	} else if (schema_path.size() == 1) {
-		schema = schema_path[0];
-	}
+	auto schema = RegistrationSchema(function.GetQualifiedName());
 	const bool default_schema = schema == DEFAULT_SCHEMA || schema == loader_info.extension_schema;
 	bool to_main = false;
 	if (default_schema && function.functions.IsLanguage()) {
@@ -198,9 +213,8 @@ void ExtensionLoader::RegisterFunction(CreateScalarFunctionInfo function) {
 		// calls of a language's members look it up in the main schema, whatever the extension's own schema is
 		function.SetQualifiedName(
 		    QualifiedName(function.GetQualifiedName().Catalog(), Identifier::DefaultSchema(), name));
-	} else if (schema == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(
-		    QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema, name));
+	} else {
+		PlaceInExtensionSchema(function, loader_info.extension_schema);
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -223,10 +237,7 @@ void ExtensionLoader::RegisterFunction(AggregateFunctionSet function) {
 
 void ExtensionLoader::RegisterFunction(CreateAggregateFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
-	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                        function.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(function, loader_info.extension_schema);
 	function.extension_name = GetRegisteredExtensionName();
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -249,10 +260,7 @@ void ExtensionLoader::RegisterFunction(WindowFunctionSet function) {
 
 void ExtensionLoader::RegisterFunction(CreateWindowFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
-	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                        function.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(function, loader_info.extension_schema);
 	function.extension_name = GetRegisteredExtensionName();
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -283,10 +291,7 @@ void ExtensionLoader::RegisterFunction(TableFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreateTableFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateFunction(data, info);
@@ -307,10 +312,7 @@ void ExtensionLoader::RegisterFunction(PragmaFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreatePragmaFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreatePragmaFunction(data, info);
@@ -328,10 +330,7 @@ void ExtensionLoader::RegisterFunction(CopyFunction function) {
 
 void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateFunction(data, info);
