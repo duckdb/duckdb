@@ -718,7 +718,7 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRe
 				supported.implied.push_back(term);
 			}
 		}
-		// A mixed factor can establish a key using both observed and fallback coordinates.
+		// A mixed factor can establish a key using both supported and fallback coordinates.
 		if (GetUniqueKeyDomain(join_pair, factor.terms) > 0) {
 			return result;
 		}

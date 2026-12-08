@@ -114,7 +114,7 @@ void EqualitySelectivity::BuildFallbackSupports(const vector<EqualitySelectivity
 	unordered_map<idx_t, idx_t> support_indexes;
 	unordered_set<RelationIndex> seen_relations;
 	for (auto &entry : classes) {
-		// Observed evidence protects its entire coordinate, including inferred connections.
+		// Distinct-count evidence protects its entire coordinate, including inferred connections.
 		if (supported.count(entry.first)) {
 			continue;
 		}

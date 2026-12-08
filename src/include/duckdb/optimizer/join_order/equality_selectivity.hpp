@@ -26,7 +26,7 @@ struct EqualitySelectivityFactor {
 	vector<EqualitySelectivityTerm> implied;
 	//! Keep local joint-domain evidence independent of previously connected fallback values.
 	CardinalityValue scalar_adjustment = 1;
-	//! The portion contributed by coordinates with observed domains.
+	//! The portion contributed by coordinates with domain evidence beyond row-count fallbacks.
 	CardinalityValue supported_adjustment = 1;
 };
 
@@ -89,7 +89,7 @@ private:
 	vector<EqualityValue> values;
 	vector<CardinalityValue> component_domains;
 
-	//! Fallback coordinates may share inputs with coordinates having observed domains.
+	//! Fallback coordinates may share inputs with coordinates having other domain evidence.
 	vector<EqualityFallbackSupport> fallback_supports;
 	unordered_map<idx_t, idx_t> fallback_support_by_class;
 
