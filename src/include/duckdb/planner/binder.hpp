@@ -459,10 +459,8 @@ public:
 	unique_ptr<LogicalOperator> UnionOperators(vector<unique_ptr<LogicalOperator>> nodes, idx_t column_count = 1,
 	                                           TableIndex table_index = TableIndex());
 
-	//! Look into the given catalog/schema first. If "include_temp" is false, unqualified names do not resolve to
-	//! entries of the temporary catalog: used to bind the expressions stored in a non-temporary table.
-	void SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path, bool include_temp = true);
-	void SetSearchPath(Catalog &catalog, const Identifier &schema, bool include_temp = true);
+	void SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path);
+	void SetSearchPath(Catalog &catalog, const Identifier &schema);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
 	                      const string &catalog = "", const vector<Identifier> &schema_path = {});
@@ -774,8 +772,8 @@ private:
 	BoundCTEData PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement);
 	BoundStatement FinishCTE(BoundCTEData &bound_cte, BoundStatement child_data);
 
-	shared_ptr<Binder> CreateBinderWithSearchPath(const Identifier &catalog_name, const vector<Identifier> &schema_path,
-	                                              bool include_temp = true);
+	shared_ptr<Binder> CreateBinderWithSearchPath(const Identifier &catalog_name,
+	                                              const vector<Identifier> &schema_path);
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
 

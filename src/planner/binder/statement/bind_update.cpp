@@ -30,10 +30,8 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 	shared_ptr<Binder> binder_with_search_path;
 
 	if (prioritize_table_when_binding) {
-		// the expressions are the DEFAULT expression of a column that is added to the table: bind them the way the
-		// stored DEFAULT expression is bound (see BindDefaultValues), without the temporary catalog
 		binder_with_search_path =
-		    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema().GetSchemaPath(), false);
+		    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema().GetSchemaPath());
 		expr_binder_ptr = binder_with_search_path.get();
 	}
 

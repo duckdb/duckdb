@@ -605,9 +605,6 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 	auto binder = Binder::CreateBinder(context);
 	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	binder->BindLogicalType(info.new_column.TypeMutable());
-	// the stored expressions of the table are bound again below: in a non-temporary table they never resolve to an
-	// entry of the temporary catalog of the altering connection
-	binder->SetSearchPath(catalog, schema.GetSchemaPath(), false);
 
 	// Check if type is supported in this database version
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());

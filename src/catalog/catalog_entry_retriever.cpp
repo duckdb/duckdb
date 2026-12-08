@@ -98,7 +98,7 @@ const CatalogSearchPath &CatalogEntryRetriever::GetSearchPath() const {
 	return *ClientData::Get(context).catalog_search_path;
 }
 
-void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, bool include_temp) {
+void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 	vector<CatalogSearchEntry> new_path;
 	for (auto &entry : entries) {
 		if (IsInvalidCatalog(entry.GetCatalog()) || entry.GetCatalog() == SYSTEM_CATALOG ||
@@ -121,13 +121,10 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, bo
 				continue;
 			}
 		}
-		if (!include_temp && path.GetCatalog() == TEMP_CATALOG) {
-			continue;
-		}
 		new_path.push_back(std::move(path));
 	}
 
-	this->search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(new_path), include_temp);
+	this->search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(new_path));
 }
 
 optional_ptr<BoundAtClause> CatalogEntryRetriever::GetAtClause() const {
