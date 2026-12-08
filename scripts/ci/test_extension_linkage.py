@@ -161,8 +161,9 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
 
             tpcds_libraries = libraries("tpcds_loadable_extension")
-            self.assertIn("tpcds_extension", tpcds_libraries)
-            self.assertEqual("duckdb_static" in tpcds_libraries, static_build, tpcds_libraries)
+            self.assertIn("duckdb_cpp_api_loadable", tpcds_libraries)
+            self.assertNotIn("tpcds_extension", tpcds_libraries)
+            self.assertNotIn("duckdb_static", tpcds_libraries)
             test_libraries = libraries("test_loadable_extension")
             self.assertEqual("duckdb_static" in test_libraries, static_build, test_libraries)
             for extension in ("core_functions_extension", "tpcds_extension"):
