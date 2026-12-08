@@ -1,0 +1,63 @@
+# name: test/sql/storage/corrupt/wal_unreadable_entry.test
+# description: A WAL entry that was read in full but cannot be deserialized is not the torn end of the WAL
+# group: [corrupt]
+
+require vector_size 2048
+
+# the default: a torn WAL is ignored
+statement ok
+SET debug_abort_on_wal_failure=false;
+
+# The database holds the empty table keep(i INTEGER). The WAL holds three transactions:
+# INSERT INTO keep VALUES (1), (2), (3) / CREATE TABLE t(a INTEGER, b VARCHAR) / INSERT INTO keep VALUES (4).
+# In each of the WAL files below one entry has a field id that no entry has. The checksum of that entry was computed
+# again, so the entry is read in full and its checksum matches.
+
+# the CREATE TABLE entry (its catalog information is deserialized when the entry is replayed)
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_replay.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_replay.db.wal.gz {TEST_DIR}/wal_unreadable_entry_replay.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry_replay.db' AS unreadable_replay
+----
+<REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
+
+# the INSERT entry of the last transaction (deserialized when the WAL is scanned for its end)
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_scan.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_scan.db.wal.gz {TEST_DIR}/wal_unreadable_entry_scan.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry_scan.db' AS unreadable_scan
+----
+<REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
+
+# the same entry, with the WAL cut off behind it: its transaction was not committed, so this is a torn WAL
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_uncommitted.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_uncommitted.db.wal.gz {TEST_DIR}/wal_unreadable_entry_uncommitted.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/wal_unreadable_entry_uncommitted.db' AS unreadable_uncommitted
+
+query I
+SELECT i FROM unreadable_uncommitted.keep ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM unreadable_uncommitted.t
+----
+0
+
+statement ok
+DETACH unreadable_uncommitted
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42
