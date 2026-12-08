@@ -499,7 +499,7 @@ private:
 		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { convert(*expr); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			for (auto &entry : get.table_filters.GetFilters()) {
+			for (auto entry : get.table_filters.GetFilters()) {
 				convert(ExpressionFilter::GetExpressionFilter(*entry, "CommonSubplanOptimizer").expr);
 			}
 		}

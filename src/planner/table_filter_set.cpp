@@ -23,6 +23,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
@@ -479,13 +480,13 @@ static void VerifyFilterInputs(const Expression &expression, idx_t column_count)
 }
 
 static void VerifyMultiColumnFilterShape(const ExpressionFilter &expression_filter) {
-	if (!expression_filter.expr || expression_filter.column_indexes.size() < 2) {
+	if (!expression_filter.expr || expression_filter.GetColumnIndexes().size() < 2) {
 		throw InternalException("Multi-column filter must reference at least two columns");
 	}
 	if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
 		throw InternalException("Multi-column pruning filters must be optional filters");
 	}
-	for (const auto &column_index : expression_filter.column_indexes) {
+	for (const auto &column_index : expression_filter.GetColumnIndexes()) {
 		if (!column_index.IsValid()) {
 			throw InternalException("Cannot push a multi-column filter over an invalid ProjectionIndex");
 		}
@@ -494,7 +495,7 @@ static void VerifyMultiColumnFilterShape(const ExpressionFilter &expression_filt
 
 static void VerifyMultiColumnFilter(const ExpressionFilter &filter) {
 	VerifyMultiColumnFilterShape(filter);
-	VerifyFilterInputs(*filter.expr, filter.column_indexes.size());
+	VerifyFilterInputs(*filter.expr, filter.GetColumnIndexes().size());
 }
 
 void TableFilterSet::Verify(const LogicalGet &get) const {
@@ -544,7 +545,7 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::PushFilter");
 	if (filter->column_indexes.size() != 1) {
 		VerifyMultiColumnFilter(expression_filter);
-		for (auto &existing : GetMultiColumnFilters()) {
+		for (auto existing : GetMultiColumnFilters()) {
 			if (existing->Cast<ExpressionFilter>().Equals(expression_filter)) {
 				return;
 			}
@@ -571,10 +572,6 @@ void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
 		throw InternalException("Multi-column filter must reference at least two columns");
 	}
 	PushFilter(std::move(filter));
-}
-
-TableFilterSet::FilterRange TableFilterSet::GetMultiColumnFilters() const {
-	return FilterRange(filters, column_filter_count);
 }
 
 void TableFilterSet::VisitFilters(
@@ -630,13 +627,13 @@ void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &ca
 	});
 }
 
-void TableFilterSet::LoadSerializedFilters(map<ProjectionIndex, unique_ptr<TableFilter>> column_filters,
-                                           vector<unique_ptr<TableFilter>> mapped_filters) {
+TableFilterSet SerializedTableFilters::TakeFilters() {
+	TableFilterSet result;
 	for (auto &entry : column_filters) {
-		if (entry.second && !entry.second->column_indexes.empty()) {
+		if (entry.second && !entry.second->GetColumnIndexes().empty()) {
 			throw SerializationException("Serialized single-column filter has an embedded input binding");
 		}
-		SetFilterByColumnIndex(entry.first, std::move(entry.second));
+		result.SetFilterByColumnIndex(ProjectionIndex(entry.first), std::move(entry.second));
 	}
 	for (auto &filter : mapped_filters) {
 		if (!filter || filter->filter_type != TableFilterType::EXPRESSION_FILTER) {
@@ -649,10 +646,13 @@ void TableFilterSet::LoadSerializedFilters(map<ProjectionIndex, unique_ptr<Table
 		// Older plans store raw pruning predicates; current plans retain the optional expression and its inputs.
 		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
 			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
-			                                                std::move(expression_filter.column_indexes));
+			                                                expression_filter.GetColumnIndexes());
 		}
-		PushMultiColumnFilter(std::move(filter));
+		result.PushMultiColumnFilter(std::move(filter));
 	}
+	column_filters.clear();
+	mapped_filters.clear();
+	return result;
 }
 
 void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap) {
@@ -775,8 +775,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 	return result;
 }
 
-map<ProjectionIndex, unique_ptr<TableFilter>>
-TableFilterSet::GetTableFiltersForSerialization(Serializer &serializer) const {
+map<ProjectionIndex, unique_ptr<TableFilter>> TableFilterSet::GetTableFiltersForSerialization() const {
 	map<ProjectionIndex, unique_ptr<TableFilter>> result;
 	for (auto &entry : ColumnFilters()) {
 		auto &expr_filter =
@@ -802,17 +801,18 @@ vector<optional_ptr<const TableFilter>> TableFilterSet::GetMappedFiltersForSeria
 }
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault(100, "filters", GetTableFiltersForSerialization(serializer));
+	serializer.WritePropertyWithDefault(100, "filters", GetTableFiltersForSerialization());
 	serializer.WritePropertyWithDefault(101, "multi_column_filters", GetMappedFiltersForSerialization());
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
-	auto column_filters =
-	    deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters");
-	auto mapped_filters =
-	    deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters");
-	TableFilterSet result;
-	result.LoadSerializedFilters(std::move(column_filters), std::move(mapped_filters));
+	return SerializedTableFilters::Deserialize(deserializer).TakeFilters();
+}
+
+SerializedTableFilters SerializedTableFilters::Deserialize(Deserializer &deserializer) {
+	SerializedTableFilters result;
+	deserializer.ReadPropertyWithDefault(100, "filters", result.column_filters);
+	deserializer.ReadPropertyWithDefault(101, "multi_column_filters", result.mapped_filters);
 	return result;
 }
 
