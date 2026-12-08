@@ -767,8 +767,14 @@ TEST_CASE("Retaining mapped filters preserves untouched ownership", "[optimizer]
 }
 
 TEST_CASE("Mapped replacements preserve accepted occurrences and their metadata", "[optimizer][filter_pushdown]") {
+	const bool optional = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(MakeMappedComparison(false));
+	filters.PushMultiColumnFilter(MakeMappedComparison(optional));
+	filters.PushMultiColumnFilter(MakeMappedComparison(optional));
+	REQUIRE(filters.GetMultiColumnFilters().size() == 1);
 	auto different = MakeMappedComparison(false);
 	different->expr = BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
@@ -779,7 +785,7 @@ TEST_CASE("Mapped replacements preserve accepted occurrences and their metadata"
 	vector<const ExpressionFilter *> accepted;
 	vector<const BaseStatistics *> annotations;
 	for (idx_t i = 0; i < 2; i++) {
-		auto replacement = MakeMappedComparison(false);
+		auto replacement = MakeMappedComparison(optional);
 		replacement->expr->SetAlias(i == 0 ? "first" : "second");
 		replacement->expr->SetQueryLocation(QueryLocation(i + 1, 3));
 		replacement->expr->SetVerificationStats(BaseStatistics::FromConstant(Value::BOOLEAN(true)).ToUnique());
@@ -791,13 +797,38 @@ TEST_CASE("Mapped replacements preserve accepted occurrences and their metadata"
 	REQUIRE(replacements.empty());
 	REQUIRE(filters.GetMultiColumnFilters().size() == 2);
 	REQUIRE(accepted[0]->Equals(*accepted[1]));
+	for (bool remap : {false, true}) {
+		if (remap) {
+			filters.RemapColumns([](ProjectionIndex column) { return column; });
+		}
+		CAPTURE(remap);
+		REQUIRE(filters.GetMultiColumnFilters().size() == 2);
+		for (idx_t i = 0; i < 2; i++) {
+			const auto &filter = filters.GetMultiColumnFilters()[i]->Cast<ExpressionFilter>();
+			REQUIRE(&filter == accepted[i]);
+			REQUIRE(filter.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
+			REQUIRE(filter.expr->GetAlias() == (i == 0 ? "first" : "second"));
+			REQUIRE(filter.expr->GetQueryLocation() == QueryLocation(i + 1, 3));
+			REQUIRE(filter.expr->GetVerificationStats().get() == annotations[i]);
+		}
+	}
+	auto restored = RoundTripMappedFilters(*con.context, filters, StorageCompatibility::Latest());
+	REQUIRE(restored.GetMultiColumnFilters().size() == 2);
 	for (idx_t i = 0; i < 2; i++) {
-		const auto &filter = filters.GetMultiColumnFilters()[i]->Cast<ExpressionFilter>();
-		REQUIRE(&filter == accepted[i]);
+		const auto &filter = restored.GetMultiColumnFilters()[i]->Cast<ExpressionFilter>();
+		REQUIRE(filter.Equals(*accepted[i]));
+		REQUIRE(filter.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 		REQUIRE(filter.expr->GetAlias() == (i == 0 ? "first" : "second"));
 		REQUIRE(filter.expr->GetQueryLocation() == QueryLocation(i + 1, 3));
-		REQUIRE(filter.expr->GetVerificationStats().get() == annotations[i]);
+		// Verification snapshots belong to this execution and are not serialized.
+		REQUIRE_FALSE(filter.expr->GetVerificationStats());
 	}
+	if (optional) {
+		auto legacy = RoundTripMappedFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1"));
+		REQUIRE(legacy.GetMultiColumnFilters().size() == 1);
+		REQUIRE(ExpressionFilter::IsOptionalFilter(*legacy.GetMultiColumnFilters()[0]));
+	}
+	con.Rollback();
 }
 
 TEST_CASE("Mapped filter deduplication preserves errors in differently ordered predicates",

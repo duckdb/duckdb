@@ -237,9 +237,13 @@ public:
 	}
 
 private:
+	friend struct SerializedTableFilters;
+
 	unique_ptr<TableFilterSet> CopyInternal(bool preserve_verification_stats) const;
 	idx_t FindColumnFilter(ProjectionIndex column) const;
 	void SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter);
+	//! Keep equal filters separate when restoring or remapping them.
+	void AppendMultiColumnFilter(unique_ptr<TableFilter> filter);
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization() const;
 	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization(bool legacy) const;
 

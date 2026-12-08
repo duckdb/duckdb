@@ -379,7 +379,7 @@ void DuckDBReader::InitializeConvertedColumns(ClientContext &context, DuckDBRead
 		converted.expression = entry.second.expression->Copy();
 		converted.executor = make_uniq<ExpressionExecutor>(context, *converted.expression);
 		// the expression refers to the scan columns starting at its position, which the table scan produces as stored
-		vector<LogicalType> input_types(entry.second.GetColumnIndexes().size());
+		vector<LogicalType> input_types(entry.second.column_indexes.size());
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    *converted.expression,
 		    [&](const BoundReferenceExpression &ref) { input_types[ref.Index()] = ref.GetReturnType(); });

@@ -591,6 +591,14 @@ void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
 	PushFilter(std::move(filter));
 }
 
+void TableFilterSet::AppendMultiColumnFilter(unique_ptr<TableFilter> filter) {
+	if (!filter) {
+		throw InternalException("Cannot append a null multi-column filter");
+	}
+	VerifyMultiColumnFilter(ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::AppendMultiColumnFilter"));
+	filters.push_back(std::move(filter));
+}
+
 void TableFilterSet::VisitFilters(
     const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const {
 	for (const auto &filter : filters) {
@@ -701,7 +709,11 @@ TableFilterSet SerializedTableFilters::TakeFilters() {
 			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
 			                                                expression_filter.GetColumnIndexes());
 		}
-		result.PushMultiColumnFilter(std::move(filter));
+		if (legacy) {
+			result.PushMultiColumnFilter(std::move(filter));
+		} else {
+			result.AppendMultiColumnFilter(std::move(filter));
+		}
 	}
 	column_filters.clear();
 	legacy_mapped_filters.clear();
@@ -715,7 +727,11 @@ void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(Projection
 		for (auto &column : filter->column_indexes) {
 			column = remap(column);
 		}
-		result.PushFilter(std::move(filter));
+		if (filter->column_indexes.size() == 1) {
+			result.PushFilter(std::move(filter));
+		} else {
+			result.AppendMultiColumnFilter(std::move(filter));
+		}
 	}
 	*this = std::move(result);
 }
