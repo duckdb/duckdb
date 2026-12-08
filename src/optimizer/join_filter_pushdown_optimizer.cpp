@@ -1018,7 +1018,7 @@ static bool IsScanKeyConstraint(const LogicalGet &get, ProjectionIndex column_in
 		return false;
 	}
 	auto &expression = filter.Cast<ExpressionFilter>();
-	if (!expression.column_indexes.empty()) {
+	if (expression.column_indexes.size() > 1) {
 		return false;
 	}
 	auto &column = get.GetColumnIds()[column_index];

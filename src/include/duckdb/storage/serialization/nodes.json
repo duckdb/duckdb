@@ -783,6 +783,7 @@
   },
   {
     "class": "TableFilterSet",
+    "custom_implementation": true,
     "includes": [
       "duckdb/planner/table_filter.hpp",
       "duckdb/planner/expression.hpp"
@@ -791,9 +792,7 @@
       {
         "id": 100,
         "name": "filters",
-        "type": "map<ProjectionIndex, TableFilter*>",
-        "serialize_property": "GetTableFiltersForSerialization(serializer)",
-        "deserialize_property": "GetTableFiltersForDeserialization(deserializer)"
+        "type": "map<ProjectionIndex, TableFilter*>"
       },
       {
         "id": 101,
@@ -802,10 +801,7 @@
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],
-    "pointer_type": "none",
-    "methods": {
-      "LoadSerializedPruningFilters": ["multi_column_filters"]
-    }
+    "pointer_type": "none"
   },
   {
     "class": "MultiFileOptions",

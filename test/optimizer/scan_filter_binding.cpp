@@ -436,6 +436,7 @@ TEST_CASE("Scan filter transformations preserve supported entry ownership", "[op
 		return true;
 	});
 	auto expected = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(7));
+	expected->column_indexes = {ProjectionIndex(0)};
 	REQUIRE(filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>().Equals(*expected));
 	REQUIRE(&hint == filters.GetMultiColumnFilters()[0].get());
 	filters.TransformFilters([](const ExpressionFilter &, array_ptr<const ProjectionIndex> columns,
@@ -458,6 +459,142 @@ TEST_CASE("Scan filter transformations preserve supported entry ownership", "[op
 	filters.TransformFilters(
 	    [](const ExpressionFilter &, array_ptr<const ProjectionIndex>, unique_ptr<Expression> &) { return false; });
 	REQUIRE_FALSE(filters.HasFilters());
+}
+
+TEST_CASE("Scan filters retain their input bindings through ownership transfers", "[optimizer][filter_pushdown]") {
+	TableFilterSet filters;
+	REQUIRE_FALSE(filters.HasFilter(ProjectionIndex()));
+	auto hint = MakeBindingHint();
+	hint->column_indexes = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
+	filters.PushFilter(std::move(hint));
+	for (idx_t column : {1, 0}) {
+		auto predicate =
+		    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(42));
+		predicate->column_indexes = {ProjectionIndex(column)};
+		filters.PushFilter(std::move(predicate));
+	}
+	// Unary and wider predicates may overlap. Traversal retains each predicate's ordered input domain.
+	vector<vector<ProjectionIndex>> bindings;
+	filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
+		bindings.push_back(filter.column_indexes);
+		REQUIRE(columns.size() == filter.column_indexes.size());
+		for (idx_t i = 0; i < columns.size(); i++) {
+			REQUIRE(columns[i] == filter.column_indexes[i]);
+		}
+	});
+	REQUIRE(bindings == vector<vector<ProjectionIndex>> {
+	                        {ProjectionIndex(0)},
+	                        {ProjectionIndex(1)},
+	                        {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)}});
+	auto copy = filters.Copy();
+	REQUIRE(copy->Equals(filters));
+	REQUIRE_FALSE(filters.HasFilter(ProjectionIndex()));
+	auto require_empty = [](TableFilterSet &set) {
+		REQUIRE_FALSE(set.HasFilters());
+		REQUIRE(set.ColumnFilterCount() == 0);
+		REQUIRE(set.GetMultiColumnFilters().empty());
+		idx_t count = 0;
+		for (auto &entry : set.ColumnFilters()) {
+			(void)entry;
+			count++;
+		}
+		set.VisitFilters([&](const TableFilter &, array_ptr<const ProjectionIndex>) { count++; });
+		REQUIRE(count == 0);
+	};
+	TableFilterSet moved(std::move(filters));
+	require_empty(filters);
+	filters.PushFilter(ProjectionIndex(5),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(7)));
+	filters = std::move(moved);
+	require_empty(moved);
+	REQUIRE(filters.Equals(*copy));
+
+	// Existing consuming iterators permit fetching the subject after moving the predicate out.
+	TableFilterSet transferred;
+	idx_t position = 0;
+	for (auto &entry : filters.ColumnFilters()) {
+		auto predicate = entry.TakeFilter();
+		REQUIRE(entry.GetIndex() == ProjectionIndex(position++));
+		REQUIRE(predicate->column_indexes == vector<ProjectionIndex> {entry.GetIndex()});
+		transferred.PushFilter(entry.GetIndex(), std::move(predicate));
+	}
+	REQUIRE(position == 2);
+	filters.ClearFilters();
+	require_empty(filters);
+	REQUIRE(transferred.ColumnFilterCount() == 2);
+
+	// Reader remapping can merge unary subjects while retaining wider predicates and repeated inputs.
+	copy->RemapColumns([](ProjectionIndex column) { return ProjectionIndex(column.GetIndex() < 2 ? 2 : 3); });
+	REQUIRE(copy->ColumnFilterCount() == 1);
+	REQUIRE(copy->GetFilterByColumnIndex(ProjectionIndex(2)).column_indexes ==
+	        vector<ProjectionIndex> {ProjectionIndex(2)});
+	REQUIRE(copy->GetMultiColumnFilters()[0]->column_indexes ==
+	        vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(2), ProjectionIndex(2), ProjectionIndex(3)});
+	copy->RemoveFilterByColumnIndex(ProjectionIndex(2));
+	REQUIRE(copy->ColumnFilterCount() == 0);
+	REQUIRE(copy->HasFilters());
+	REQUIRE(copy->GetMultiColumnFilters().size() == 1);
+}
+
+TEST_CASE("Unified scan filters preserve the legacy serialized representation", "[optimizer][filter_pushdown]") {
+	const bool include_defaults = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(2),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
+	filters.PushMultiColumnFilter(MakeBindingHint());
+	struct LegacyFilterSet {
+		map<ProjectionIndex, unique_ptr<TableFilter>> filters;
+		vector<unique_ptr<TableFilter>> multi_column_filters;
+		void Serialize(Serializer &serializer) const {
+			serializer.WritePropertyWithDefault(100, "filters", filters);
+			serializer.WritePropertyWithDefault(101, "multi_column_filters", multi_column_filters);
+		}
+	};
+	LegacyFilterSet legacy;
+	legacy.filters.emplace(ProjectionIndex(2),
+	                       make_uniq<LegacyConstantFilter>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
+	legacy.multi_column_filters.push_back(MakeBindingHint());
+	SerializationOptions options;
+	options.serialize_default_values = include_defaults;
+	MemoryStream current_stream;
+	MemoryStream legacy_stream;
+	BinarySerializer::Serialize(filters, current_stream, options);
+	BinarySerializer::Serialize(legacy, legacy_stream, options);
+	REQUIRE(current_stream.GetPosition() == legacy_stream.GetPosition());
+	for (idx_t i = 0; i < legacy_stream.GetPosition(); i++) {
+		REQUIRE(current_stream.GetData()[i] == legacy_stream.GetData()[i]);
+	}
+	bound_parameter_map_t parameters;
+	auto read = [&](MemoryStream &stream) {
+		stream.Rewind();
+		BinaryDeserializer deserializer(stream);
+		deserializer.Set<ClientContext &>(*con.context);
+		deserializer.Set<bound_parameter_map_t &>(parameters);
+		deserializer.Begin();
+		auto result = TableFilterSet::Deserialize(deserializer);
+		deserializer.End();
+		return result;
+	};
+	auto decoded = read(legacy_stream);
+	REQUIRE(decoded.GetFilterByColumnIndex(ProjectionIndex(2)).column_indexes ==
+	        vector<ProjectionIndex> {ProjectionIndex(2)});
+	auto unary =
+	    ExpressionFilter::FromTableFilter(decoded.GetFilterByColumnIndex(ProjectionIndex(2)), LogicalType::INTEGER);
+	decoded.SetFilterByColumnIndex(ProjectionIndex(2), std::move(unary));
+	REQUIRE(decoded.Equals(filters));
+
+	// The legacy map key is authoritative; an embedded binding is malformed, not a reader remapping request.
+	auto malformed = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42));
+	malformed->column_indexes = {ProjectionIndex(0)};
+	legacy.filters[ProjectionIndex(2)] = std::move(malformed);
+	MemoryStream invalid_stream;
+	BinarySerializer::Serialize(legacy, invalid_stream);
+	REQUIRE_THROWS_MATCHES(read(invalid_stream), std::exception,
+	                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("embedded input binding")));
+	con.Rollback();
 }
 
 #ifndef DUCKDB_CRASH_ON_ASSERT

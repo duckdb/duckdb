@@ -24,6 +24,40 @@ class LogicalGet;
 
 class TableFilterSet {
 public:
+	TableFilterSet() = default;
+	TableFilterSet(TableFilterSet &&other) noexcept;
+	TableFilterSet &operator=(TableFilterSet &&other) noexcept;
+
+	//! Iteration views are invalidated by changes to the owning set.
+	class FilterRange {
+	public:
+		FilterRange(const vector<unique_ptr<TableFilter>> &filters, idx_t offset) : filters(filters), offset(offset) {
+		}
+		auto begin() const { // NOLINT: match stl API
+			return filters.begin() + offset;
+		}
+		auto end() const { // NOLINT: match stl API
+			return filters.end();
+		}
+		idx_t size() const { // NOLINT: match stl API
+			return filters.size() - offset;
+		}
+		bool empty() const { // NOLINT: match stl API
+			return size() == 0;
+		}
+		const unique_ptr<TableFilter> &operator[](idx_t index) const {
+			D_ASSERT(index < size());
+			return filters[offset + index];
+		}
+
+	private:
+		const vector<unique_ptr<TableFilter>> &filters;
+		idx_t offset;
+	};
+
+public:
+	//! Install a predicate with its ordered scan inputs.
+	void PushFilter(unique_ptr<TableFilter> filter);
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
 	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
 	//! Normalize a completed batch of already-admitted scan filters, preserving their expression forms.
@@ -42,7 +76,10 @@ public:
 	void SetFilterByColumnIndex(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
 	void RemoveFilterByColumnIndex(ProjectionIndex col_idx);
 	void ClearFilters();
-	const vector<unique_ptr<TableFilter>> &GetMultiColumnFilters() const;
+	FilterRange GetFilters() const {
+		return FilterRange(filters, 0);
+	}
+	FilterRange GetMultiColumnFilters() const;
 	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
 	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const;
 	//! Visits each dependency, including repeated columns shared by different filters.
@@ -68,31 +105,40 @@ public:
 	static TableFilterSet Deserialize(Deserializer &deserializer);
 
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization(Serializer &serializer) const;
-	map<ProjectionIndex, unique_ptr<TableFilter>> &GetTableFiltersForDeserialization(Deserializer &deserializer);
 
 public:
 	class TableFilterIteratorEntry {
 	public:
-		explicit TableFilterIteratorEntry(map<ProjectionIndex, unique_ptr<TableFilter>>::iterator);
+		explicit TableFilterIteratorEntry(vector<unique_ptr<TableFilter>>::iterator);
 
 		ProjectionIndex GetIndex() const;
 		TableFilter &Filter();
 		const TableFilter &Filter() const;
 		unique_ptr<TableFilter> TakeFilter();
+		void Next() {
+			++iterator;
+			taken_index = ProjectionIndex();
+		}
 
 	public:
-		map<ProjectionIndex, unique_ptr<TableFilter>>::iterator iterator;
+		vector<unique_ptr<TableFilter>>::iterator iterator;
+
+	private:
+		ProjectionIndex taken_index;
 	};
 
 	class ConstTableFilterIteratorEntry {
 	public:
-		explicit ConstTableFilterIteratorEntry(map<ProjectionIndex, unique_ptr<TableFilter>>::const_iterator);
+		explicit ConstTableFilterIteratorEntry(vector<unique_ptr<TableFilter>>::const_iterator);
 
 		ProjectionIndex GetIndex() const;
 		const TableFilter &Filter() const;
+		void Next() {
+			++iterator;
+		}
 
 	public:
-		map<ProjectionIndex, unique_ptr<TableFilter>>::const_iterator iterator;
+		vector<unique_ptr<TableFilter>>::const_iterator iterator;
 	};
 
 	template <class T>
@@ -103,7 +149,7 @@ public:
 
 	public:
 		TableFilterIterator &operator++() {
-			++entry.iterator;
+			entry.Next();
 			return *this;
 		}
 		bool operator!=(const TableFilterIterator &other) const {
@@ -139,18 +185,25 @@ public:
 	};
 
 	ColumnFilterRange<TableFilterIteratorEntry> ColumnFilters() {
-		return {TableFilterIteratorEntry(filters.begin()), TableFilterIteratorEntry(filters.end())};
+		return {TableFilterIteratorEntry(filters.begin()),
+		        TableFilterIteratorEntry(filters.begin() + column_filter_count)};
 	}
 	ColumnFilterRange<ConstTableFilterIteratorEntry> ColumnFilters() const {
-		return {ConstTableFilterIteratorEntry(filters.begin()), ConstTableFilterIteratorEntry(filters.end())};
+		return {ConstTableFilterIteratorEntry(filters.begin()),
+		        ConstTableFilterIteratorEntry(filters.begin() + column_filter_count)};
 	}
 
 private:
 	unique_ptr<TableFilterSet> CopyInternal(bool preserve_verification_stats) const;
-	void LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters);
+	void LoadSerializedFilters(map<ProjectionIndex, unique_ptr<TableFilter>> column_filters,
+	                           vector<unique_ptr<TableFilter>> mapped_filters);
+	idx_t FindColumnFilter(ProjectionIndex column) const;
+	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization() const;
 
-	map<ProjectionIndex, unique_ptr<TableFilter>> filters;
-	vector<unique_ptr<TableFilter>> multi_column_filters;
+	//! One owner for all predicates. Bindings stay with their predicate through rewrites and moves.
+	vector<unique_ptr<TableFilter>> filters;
+	//! Preserve column order for unary consumers, followed by wider predicates in insertion order.
+	idx_t column_filter_count = 0;
 };
 
 class DynamicTableFilterSet {

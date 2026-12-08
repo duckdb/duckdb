@@ -43,6 +43,9 @@ public:
 	}
 
 	TableFilterType filter_type;
+	//! Ordered scan inputs for the predicate's dense references; empty for an unbound predicate.
+	//! Once installed, change bindings through TableFilterSet::RemapColumns.
+	vector<ProjectionIndex> column_indexes;
 
 public:
 	virtual unique_ptr<Expression> ToExpression(const Expression &column) const = 0;

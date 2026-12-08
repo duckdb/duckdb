@@ -1115,7 +1115,7 @@ TEST_CASE("Repeated multi-column pushdown retains projection mappings and its re
 		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
 		REQUIRE(plan->expressions.size() == 1);
 		REQUIRE(plan->expressions[0]->Equals(*expected_residual));
-		auto &multi = scan.table_filters.GetMultiColumnFilters();
+		auto multi = scan.table_filters.GetMultiColumnFilters();
 		REQUIRE(multi.size() == 1);
 		auto &filter = multi[0]->Cast<ExpressionFilter>();
 		REQUIRE(filter.column_indexes == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
