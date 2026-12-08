@@ -1568,26 +1568,6 @@ static bool CreateMockChunk(TableCatalogEntry &table, const vector<PhysicalIndex
 void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
                                         const vector<PhysicalIndex> &column_ids) {
 	auto &table = state.table;
-	if (table.HasGeneratedColumns()) {
-		// Verify the generated columns that read an updated column against the new values.
-		auto binder = Binder::CreateBinder(context);
-		for (auto &col : table.GetColumns().Logical()) {
-			if (!col.Generated()) {
-				continue;
-			}
-			physical_index_set_t bound_columns;
-			CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
-			generated_check_binder.target_type = col.Type();
-			auto to_be_bound_expression = col.GeneratedExpression().Copy();
-			auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
-
-			DataChunk mock_chunk;
-			if (CreateMockChunk(table, column_ids, bound_columns, chunk, mock_chunk)) {
-				VerifyGeneratedExpressionSuccess(context, table, mock_chunk, *bound_expression, col.Oid());
-			}
-		}
-	}
-
 	auto &constraints = table.GetConstraints();
 	auto &bound_constraints = state.bound_constraints;
 	for (idx_t constr_idx = 0; constr_idx < bound_constraints.size(); constr_idx++) {
