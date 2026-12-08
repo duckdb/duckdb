@@ -32,10 +32,19 @@ unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(ParsedExpression &
 	return BindGroup(predicate, depth, index).expression;
 }
 
+unique_ptr<Expression> BaseSelectBinder::BindGroupReference(unique_ptr<ParsedExpression> &expr,
+                                                            ProjectionIndex group_index,
+                                                            optional_ptr<LogicalType> result_type) {
+	root_group = group_index;
+	auto result = Bind(expr, result_type, true);
+	root_group = ProjectionIndex();
+	return result;
+}
+
 BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	auto &expr = *expr_ptr;
 	// check if the expression binds to one of the groups
-	auto group_index = TryBindGroup(expr);
+	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
 	if (group_index.IsValid()) {
 		return BindGroup(expr, depth, group_index);
 	}

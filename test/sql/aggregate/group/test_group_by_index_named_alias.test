@@ -1,0 +1,405 @@
+# name: test/sql/aggregate/group/test_group_by_index_named_alias.test
+# description: Select list aliases that are named like a select list index ("0", "1") next to GROUP BY by position or alias
+# group: [group]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (7), (9), (8), (11), (6);
+
+# the aggregate in a subquery: what every form below must answer
+query IIII
+SELECT x, "0", x + 100 AS y, count(*) AS c FROM (SELECT a % 2 AS x, a % 3 AS "0" FROM t) GROUP BY x, "0" ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+# forms that were already correct: the alias named like an index is the first key, or every key is an ordinal
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY "0", 1 ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY 1, 2 ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY "0", x ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+# the second entry is named "0", the name under which the binder kept the group of the first entry
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY 1, "0" ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY x, "0" ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY x, 1, "0" ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", x + 100 AS y, count(*) AS c FROM t GROUP BY 2, x ORDER BY ALL
+----
+0	0	100	1
+0	2	100	1
+1	0	101	1
+1	1	101	1
+1	2	101	1
+
+# readers of both aliases
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", "0" + 1000 AS w, count(*) AS c FROM t GROUP BY "0", x ORDER BY ALL
+----
+0	0	1000	1
+0	2	1002	1
+1	0	1000	1
+1	1	1001	1
+1	2	1002	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", "0" + 1000 AS w, count(*) AS c FROM t GROUP BY 1, "0" ORDER BY ALL
+----
+0	0	1000	1
+0	2	1002	1
+1	0	1000	1
+1	1	1001	1
+1	2	1002	1
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY 1, "0" HAVING x = 1 ORDER BY ALL
+----
+1	0	1
+1	1	1
+1	2	1
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY 1, "0" HAVING "0" = 2 ORDER BY ALL
+----
+0	2	1
+1	2	1
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY x, 2 HAVING "0" = 2 ORDER BY ALL
+----
+0	2	1
+1	2	1
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY 1, "0" ORDER BY "0" DESC, x DESC
+----
+1	2	1
+0	2	1
+1	1	1
+1	0	1
+0	0	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "0", sum(count(*)) OVER (PARTITION BY "0") AS w, count(*) AS c FROM t GROUP BY 1, "0" ORDER BY ALL
+----
+0	0	2	1
+0	2	2	1
+1	0	2	1
+1	1	1	1
+1	2	2	1
+
+query IIIII
+SELECT a % 2 AS x, a % 3 AS "0", GROUPING(x) AS gx, GROUPING("0") AS g0, count(*) AS c FROM t GROUP BY ROLLUP (x, "0") ORDER BY ALL
+----
+0	0	0	0	1
+0	2	0	0	1
+0	NULL	0	1	2
+1	0	0	0	1
+1	1	0	0	1
+1	2	0	0	1
+1	NULL	0	1	3
+NULL	NULL	1	1	5
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY ROLLUP (1, "0") ORDER BY ALL
+----
+0	0	1
+0	2	1
+0	NULL	2
+1	0	1
+1	1	1
+1	2	1
+1	NULL	3
+NULL	NULL	5
+
+query III
+SELECT a % 2 AS x, a % 3 AS "0", count(*) AS c FROM t GROUP BY GROUPING SETS ((1), ("0")) ORDER BY ALL
+----
+0	NULL	2
+1	NULL	3
+NULL	0	2
+NULL	1	1
+NULL	2	2
+
+# both entries named like an index, each like the other's
+query III
+SELECT a % 2 AS "1", a % 3 AS "0", count(*) AS c FROM t GROUP BY 1, 2 ORDER BY ALL
+----
+0	0	1
+0	2	1
+1	0	1
+1	1	1
+1	2	1
+
+query III
+SELECT a % 2 AS "1", a % 3 AS "0", count(*) AS c FROM t GROUP BY "1", "0" ORDER BY ALL
+----
+0	0	1
+0	2	1
+1	0	1
+1	1	1
+1	2	1
+
+query IIII
+SELECT a % 2 AS "1", a % 3 AS "0", "1" * 10 + "0" AS y, count(*) AS c FROM t GROUP BY 1, "0" ORDER BY ALL
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query IIII
+SELECT a % 2 AS "1", a % 3 AS "0", "1" * 10 + "0" AS y, count(*) AS c FROM t GROUP BY "0", 1 ORDER BY ALL
+----
+0	0	0	1
+0	2	2	1
+1	0	10	1
+1	1	11	1
+1	2	12	1
+
+query III
+SELECT a % 2 AS "1", a % 3 AS "0", count(*) AS c FROM t GROUP BY 2, "1" HAVING "1" = 1 AND "0" = 2 ORDER BY ALL
+----
+1	2	1
+
+# three entries
+query IIIII
+SELECT a % 2 AS x, a % 3 AS z, a % 5 AS "0", x * 100 + "0" AS y, count(*) AS c FROM t GROUP BY 1, 2, "0" HAVING "0" >= 2 ORDER BY ALL
+----
+0	2	3	3	1
+1	0	4	104	1
+1	1	2	102	1
+
+query IIIII
+SELECT a % 2 AS x, a % 3 AS z, a % 5 AS "1", x * 100 + "1" AS y, count(*) AS c FROM t GROUP BY "1", 2, 1 HAVING "1" >= 2 ORDER BY ALL
+----
+0	2	3	3	1
+1	0	4	104	1
+1	1	2	102	1
+
+# names that are no index text are no concern
+query IIII
+SELECT a % 2 AS x, a % 3 AS "01", "01" + 1000 AS w, count(*) AS c FROM t GROUP BY 1, "01" ORDER BY ALL
+----
+0	0	1000	1
+0	2	1002	1
+1	0	1000	1
+1	1	1001	1
+1	2	1002	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS "-1", "-1" + 1000 AS w, count(*) AS c FROM t GROUP BY 1, "-1" ORDER BY ALL
+----
+0	0	1000	1
+0	2	1002	1
+1	0	1000	1
+1	1	1001	1
+1	2	1002	1
+
+# a name that the statement does not define: "0" is not an alias and not a column here, with or without
+# a GROUP BY term that refers to the first select list entry
+statement error
+SELECT a % 2 AS x, "0" + 1 AS z, count(*) AS c FROM t GROUP BY 1 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, "0" + 1 AS z, count(*) AS c FROM t GROUP BY a % 2 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, "0" AS z, count(*) AS c FROM t GROUP BY x ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1 HAVING "0" = 1 ORDER BY ALL
+----
+Binder Error: column "0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY a % 2 HAVING "0" = 1 ORDER BY ALL
+----
+Binder Error: column "0" must appear in the GROUP BY clause or be used in an aggregate function
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY 1 ORDER BY "0" DESC
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, count(*) AS c FROM t GROUP BY a % 2 ORDER BY "0" DESC
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, GROUPING("0") AS g, count(*) AS c FROM t GROUP BY ROLLUP (1) ORDER BY ALL
+----
+Binder Error: GROUPING child "0" must be a grouping column
+
+statement error
+SELECT a % 2 AS x, GROUPING("0") AS g, count(*) AS c FROM t GROUP BY ROLLUP (a % 2) ORDER BY ALL
+----
+Binder Error: GROUPING child "0" must be a grouping column
+
+statement error
+SELECT a % 2 AS x, count(*) AS c, sum(count(*)) OVER (PARTITION BY "0") AS w FROM t GROUP BY 1 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, count(*) AS c, sum(count(*)) OVER (PARTITION BY "0") AS w FROM t GROUP BY a % 2 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, a % 3 AS z, "1" + 1 AS w, count(*) AS c FROM t GROUP BY 1, z ORDER BY ALL
+----
+Binder Error: Referenced column "1" not found in FROM clause!
+
+statement error
+SELECT DISTINCT ON ("0") a % 2 AS x, count(*) AS c FROM t GROUP BY 1 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT DISTINCT ON ("0") a % 2 AS x, count(*) AS c FROM t GROUP BY a % 2 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, (SELECT "0" + 5) AS s, count(*) AS c FROM t GROUP BY 1 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+statement error
+SELECT a % 2 AS x, (SELECT "0" + 5) AS s, count(*) AS c FROM t GROUP BY a % 2 ORDER BY ALL
+----
+Binder Error: Referenced column "0" not found in FROM clause!
+
+# a lambda parameter named "0" is the parameter, with or without a GROUP BY term that refers to the first select list entry
+query III
+SELECT a % 2 AS x, list_transform([1, 2], lambda "0": "0" + 10) AS l, count(*) AS c FROM t GROUP BY 1 ORDER BY ALL
+----
+0	[11, 12]	2
+1	[11, 12]	3
+
+query III
+SELECT a % 2 AS x, list_transform([1, 2], lambda "0": "0" + 10) AS l, count(*) AS c FROM t GROUP BY a % 2 ORDER BY ALL
+----
+0	[11, 12]	2
+1	[11, 12]	3
+
+# GROUPING over an alias whose entry is grouped by its ordinal raises for every alias name
+statement error
+SELECT a % 2 AS x, a % 3 AS z, GROUPING(z) AS g, count(*) AS c FROM t GROUP BY x, 2 ORDER BY ALL
+----
+Binder Error: GROUPING child "z" must be a grouping column
+
+statement error
+SELECT a % 2 AS x, a % 3 AS "0", GROUPING("0") AS g, count(*) AS c FROM t GROUP BY x, 2 ORDER BY ALL
+----
+Binder Error: GROUPING child "0" must be a grouping column
+
+# two entries of one alias name: the last one is the alias, as before
+query III
+SELECT a % 2 AS x, a % 3 AS x, count(*) AS c FROM t GROUP BY 1, 2 HAVING x = 1 ORDER BY ALL
+----
+1	1	1
+
+query IIII
+SELECT a % 2 AS x, a % 3 AS x, x + 100 AS y, count(*) AS c FROM t GROUP BY x, 2, 1 ORDER BY ALL
+----
+0	0	100	1
+0	2	102	1
+1	0	100	1
+1	1	101	1
+1	2	102	1
+
+# columns named like an index are columns
+statement ok
+CREATE TABLE d("0" INTEGER, "1" INTEGER);
+
+statement ok
+INSERT INTO d VALUES (7, 1), (9, 2), (8, 1);
+
+query III
+SELECT "1" AS x, "0" % 2 AS y, count(*) AS c FROM d GROUP BY 1, 2 ORDER BY ALL
+----
+1	0	1
+1	1	1
+2	1	1
+
+query III
+SELECT "1" AS "0", "0" % 2 AS "1", count(*) AS c FROM d GROUP BY 1, 2 ORDER BY ALL
+----
+1	0	1
+1	1	1
+2	1	1
+
+query III
+SELECT "1" AS "0", "0" % 2 AS "1", count(*) AS c FROM d GROUP BY "0", "1" ORDER BY ALL
+----
+1	0	1
+1	1	1
+2	1	1
+
+query II
+SELECT "1" + 0 AS "0", count(*) AS c FROM d GROUP BY 1 HAVING "0" = 7 ORDER BY ALL
+----

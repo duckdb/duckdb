@@ -109,10 +109,11 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 	// move the expression that this refers to into the group expression
 	expr_ptr = std::move(node.select_list[select_list_idx]);
 	// now replace the original expression in the select list with a reference to this group
-	bind_state.group_alias_map[Identifier(to_string(select_list_idx))] = group_index;
+	// the reference is resolved by the position of the select list entry (BaseSelectBinder::BindGroupReference),
+	// never by the name of this placeholder: a name could collide with an alias or a column of the query
 	node.select_list[select_list_idx] = make_uniq<ColumnRefExpression>(Identifier(to_string(select_list_idx)));
-	// insert into the set of used aliases
-	used_aliases.insert(select_list_idx);
+	// remember which group took over the select list entry
+	used_aliases[select_list_idx] = group_index;
 }
 
 bool GroupBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,
