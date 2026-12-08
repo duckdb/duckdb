@@ -16203,11 +16203,14 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  * Opens a file.
  *
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
- * accompanying the open. The context of the query opening the file is read from `info`. On success the callback
- * attaches per-file state via `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and
- * reports any property of the file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file
- * it reports through `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from
- * the size in that metadata, or from the file "stat" callback.
+ * accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
+ * between clients, such as an attached database or its WAL, outlives the query that opens it, so its open has no
+ * context: `duckdb_v2_vfs_info_try_get_context()` returns null, and a callback that delegates uses
+ * `duckdb_v2_vfs_info_get_file_system()`. On success the callback attaches per-file state via
+ * `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and reports any property of the
+ * file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through
+ * `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that
+ * metadata, or from the file "stat" callback.
  *
  * A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing file
  * as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked for it
@@ -16964,7 +16967,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * Retrieves the context of the query performing the operation, if there is one.
  *
  * The context is how a backend reaches a query's settings and secrets. Operations that happen outside a query return
- * null.
+ * null, and so does the open of a file the engine shares between clients, such as an attached database or its WAL,
+ * since that file outlives the query that opens it.
  *
  * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
  *
@@ -16972,7 +16976,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * - unstable: v2.0.0
  *
  * @param info The shared info handle.
- * @param context Receives the borrowed context, or null if the operation happens outside a query or is a file callback.
+ * @param context Receives the borrowed context, or null if the operation happens outside a query, opens a file shared
+ * between clients, or is a file callback.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR

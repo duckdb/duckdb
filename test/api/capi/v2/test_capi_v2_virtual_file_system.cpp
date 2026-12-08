@@ -7,6 +7,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -67,6 +68,8 @@ struct MemFs {
 	int last_open_lock = 0; // 0 none, 1 shared, 2 exclusive
 	std::vector<DUCKDB_V2_FILE_FLAG> last_open_flags;
 	bool last_open_had_context = false;
+	// Every path an open for writing was given a context for.
+	std::set<std::string> written_with_context;
 	std::string last_open_value;
 	std::map<std::string, idx_t> listed_sizes; // path -> size a listing reported at open
 
@@ -178,6 +181,9 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	fs.last_open_parallel = parallel;
 	fs.last_open_lock = exclusive_lock ? 2 : shared_lock ? 1 : 0;
 	fs.last_open_had_context = context != nullptr;
+	if (context && (write || append)) {
+		fs.written_with_context.insert(path);
+	}
 	fs.last_open_value = value ? Render(value) : "";
 	if (listed_size_known) {
 		fs.listed_sizes[path] = listed_size;
@@ -996,6 +1002,33 @@ TEST_CASE("V2 virtual file system: a database file is closed, not aborted, on DE
 	REQUIRE(mem.opens == mem.closes);
 }
 
+TEST_CASE("V2 virtual file system: a file shared between clients is opened without a context", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	RegisterMemFs(fx.conn, mem);
+
+	// The database is attached through one connection, which is gone before another one writes to it.
+	duckdb_v2_connection_handle first = nullptr;
+	REQUIRE(duckdb_v2_connection_create(fx.instance, &first, nullptr) == DUCKDB_V2_ERROR_NONE);
+	ExecSQL(first, "ATTACH 'mem://shared.duckdb' AS d");
+	ExecSQL(first, "CREATE TABLE d.t AS SELECT range AS i FROM range(1000)");
+	duckdb_v2_connection_destroy(&first);
+
+	ExecSQL(fx.conn, "INSERT INTO d.t SELECT range FROM range(10)");
+	ExecSQL(fx.conn, "CHECKPOINT d");
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM d.t");
+	REQUIRE(rows == std::vector<std::string> {"1010"});
+	ExecSQL(fx.conn, "DETACH d");
+
+	// The database and its WAL outlive the client that opened them, so their opens for writing saw no context.
+	REQUIRE(mem.files.count("mem://shared.duckdb") == 1);
+	REQUIRE(mem.written_with_context.count("mem://shared.duckdb") == 0);
+	REQUIRE(mem.written_with_context.count("mem://shared.duckdb.wal") == 0);
+	// A file a query writes is opened with the query's context.
+	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO 'mem://out/c.csv'");
+	REQUIRE(mem.written_with_context.count("mem://out/c.csv") == 1);
+}
+
 TEST_CASE("V2 virtual file system: without a file stat the open reports the file", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
@@ -1602,7 +1635,163 @@ void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
 	duckdb_v2_vfs_destroy(&vfs);
 }
 
+// An overlay that delegates every read: each "read at" opens the file underneath through the file system of its
+// shared info, reads, and closes it again. It keeps the file system handles the callbacks were given.
+struct ReopenOverlay {
+	std::mutex lock;
+	std::set<duckdb_v2_file_system_handle> handles;
+	duckdb_v2_file_system_handle kept = nullptr;
+	std::atomic<int> reads {0};
+
+	duckdb_v2_file_system_handle Get(duckdb_v2_vfs_info_handle info, duckdb_v2_error_info_handle *err) {
+		duckdb_v2_file_system_handle fs = nullptr;
+		duckdb_v2_vfs_info_get_file_system(info, &fs, err);
+		std::lock_guard<std::mutex> guard(lock);
+		handles.insert(fs);
+		return fs;
+	}
+};
+
+constexpr const char *REOPEN_SCHEME = "reopen+";
+
+ReopenOverlay &ReopenOf(duckdb_v2_vfs_info_handle info, duckdb_v2_error_info_handle *err) {
+	void *data = nullptr;
+	duckdb_v2_vfs_info_get_user_data(info, &data, err);
+	return *static_cast<ReopenOverlay *>(data);
+}
+
+std::string ReopenUnderneath(const char *path, idx_t path_length) {
+	return std::string(path, path_length).substr(std::strlen(REOPEN_SCHEME));
+}
+
+void ReopenDestroyFile(void *data) {
+	delete static_cast<std::string *>(data);
+}
+
+void ReopenOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle open_info, const char *path,
+                idx_t path_length, const DUCKDB_V2_FILE_FLAG *, idx_t, duckdb_v2_file_metadata_view_handle,
+                duckdb_v2_file_metadata_handle *out_metadata, duckdb_v2_error_info_handle *err) {
+	auto &overlay = ReopenOf(info, err);
+	auto underneath = ReopenUnderneath(path, path_length);
+	bool exists = false;
+	if (duckdb_v2_file_system_stat(overlay.Get(info, err), underneath.data(), underneath.size(), out_metadata, &exists,
+	                               err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	if (!exists) {
+		VfsFail(err, DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND, "reopen: no such file: " + underneath);
+		return;
+	}
+	duckdb_v2_opaque data {new std::string(underneath), ReopenDestroyFile, nullptr};
+	duckdb_v2_vfs_file_open_set_data(open_info, &data, err);
+}
+
+void ReopenReadAt(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_read_at_info_handle, void *file, void *buffer,
+                  idx_t buffer_size, idx_t location, idx_t *bytes_read, duckdb_v2_error_info_handle *err) {
+	auto &overlay = ReopenOf(info, err);
+	auto &underneath = *static_cast<std::string *>(file);
+	overlay.reads++;
+	const DUCKDB_V2_FILE_FLAG read_flag = DUCKDB_V2_FILE_FLAG_READ;
+	duckdb_v2_file_handle handle = nullptr;
+	if (duckdb_v2_file_system_open(overlay.Get(info, err), underneath.data(), underneath.size(), &read_flag, 1, nullptr,
+	                               &handle, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_file_read_at(handle, buffer, buffer_size, location, bytes_read, err);
+	duckdb_v2_file_destroy(&handle);
+}
+
+void ReopenStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle, const char *path, idx_t path_length,
+                    duckdb_v2_file_metadata_handle *metadata, bool *exists, duckdb_v2_error_info_handle *err) {
+	auto &overlay = ReopenOf(info, err);
+	auto fs = overlay.Get(info, err);
+	{
+		// Documented to stay valid for as long as the registered file system does.
+		std::lock_guard<std::mutex> guard(overlay.lock);
+		overlay.kept = fs;
+	}
+	auto underneath = ReopenUnderneath(path, path_length);
+	duckdb_v2_file_system_stat(fs, underneath.data(), underneath.size(), metadata, exists, err);
+}
+
+void RegisterReopenOverlay(duckdb_v2_connection_handle conn, ReopenOverlay &overlay) {
+	duckdb_v2_vfs_handle vfs = nullptr;
+	REQUIRE(duckdb_v2_vfs_create_with_connection(conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto name = std::string_view("reopen");
+	REQUIRE(duckdb_v2_vfs_set_name(vfs, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_opaque user_data {&overlay, nullptr, nullptr};
+	REQUIRE(duckdb_v2_vfs_set_user_data(vfs, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto scheme = std::string_view(REOPEN_SCHEME);
+	REQUIRE(duckdb_v2_vfs_add_prefix(vfs, scheme.data(), scheme.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, ReopenOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, ReopenReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_stat_callback(vfs, ReopenStatPath, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vfs_destroy(&vfs);
+}
+
 } // namespace
+
+TEST_CASE("V2 virtual file system: one delegate file system serves every callback", "[capi_v2][vfs]") {
+	MemFs mem;
+	ReopenOverlay overlay;
+	EnvFixture fx;
+	std::string data;
+	for (int i = 0; i < 4096; i++) {
+		data += static_cast<char>('a' + i % 26);
+	}
+	mem.files["mem://big.bin"] = data;
+	RegisterMemFs(fx.conn, mem);
+	RegisterReopenOverlay(fx.conn, overlay);
+	auto fs = VfsEngineFs(fx.conn);
+
+	// The handle a stat callback was given is still usable after the stat returned.
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	bool exists = false;
+	auto path = std::string_view("reopen+mem://big.bin");
+	REQUIRE(duckdb_v2_file_system_stat(fs, path.data(), path.size(), &metadata, &exists, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(exists);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	REQUIRE(overlay.kept != nullptr);
+	bool kept_exists = false;
+	auto underneath = std::string_view("mem://big.bin");
+	REQUIRE(duckdb_v2_file_system_path_exists(overlay.kept, underneath.data(), underneath.size(), &kept_exists,
+	                                          nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(kept_exists);
+
+	// Concurrent reads through one file each delegate from their own thread.
+	duckdb_v2_file_handle handle = nullptr;
+	REQUIRE(VfsTryOpen(fs, std::string(path), {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS},
+	                   &handle) == DUCKDB_V2_ERROR_NONE);
+	constexpr int THREADS = 8;
+	constexpr int READS = 50;
+	std::atomic<int> failures {0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < THREADS; t++) {
+		threads.emplace_back([&, t]() {
+			char buffer[64];
+			for (int i = 0; i < READS; i++) {
+				idx_t location = static_cast<idx_t>((t * READS + i) * 13 % (4096 - 64));
+				idx_t read = 0;
+				if (duckdb_v2_file_read_at(handle, buffer, sizeof(buffer), location, &read, nullptr) !=
+				        DUCKDB_V2_ERROR_NONE ||
+				    read != sizeof(buffer) || std::string(buffer, read) != data.substr(location, read)) {
+					failures++;
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	duckdb_v2_file_destroy(&handle);
+	REQUIRE(failures == 0);
+	REQUIRE(overlay.reads == THREADS * READS);
+	// Path and file callbacks were all handed the same file system.
+	REQUIRE(overlay.handles.size() == 1);
+	REQUIRE(*overlay.handles.begin() == overlay.kept);
+}
 
 TEST_CASE("V2 virtual file system: an overlay delegates to the file system underneath", "[capi_v2][vfs]") {
 	MemFs mem;

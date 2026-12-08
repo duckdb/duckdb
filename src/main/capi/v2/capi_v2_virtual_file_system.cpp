@@ -57,8 +57,6 @@ public:
 	optional_ptr<CV2VirtualFileSystem> owner;
 	//! The client context as a handle, built the first time a callback asks for it.
 	unique_ptr<CV2CallbackContext> context_handle;
-	//! The file system as a handle, built the first time a callback asks for it.
-	unique_ptr<CV2FileSystem> file_system_handle;
 
 	auto ContextHandle() -> duckdb_v2_context_handle {
 		auto client = context ? context->TryGetClientContext() : nullptr;
@@ -200,15 +198,15 @@ public:
 		return config.user_data ? config.user_data->GetData() : nullptr;
 	}
 
-	//! The file system as a borrowed consumer handle, for callbacks that delegate. It runs on the context of the
-	//! operation, so requests through it see the settings and secrets of the query; operations on an open file
-	//! have no context, and delegate through the database's.
-	CV2FileSystem &DelegateSlot(CV2VirtualFileSystemInfo &info) {
-		if (!info.file_system_handle) {
-			auto &services = info.context ? *info.context : db.GetContext();
-			info.file_system_handle = make_uniq<CV2FileSystem>(services.GetFileSystem(), services);
+	//! The file system as a borrowed consumer handle, for callbacks that delegate: one for the life of this file
+	//! system, on the database's context, built the first time a callback asks for it.
+	CV2FileSystem &Delegate() {
+		lock_guard<mutex> guard(delegate_lock);
+		if (!delegate) {
+			auto &services = db.GetContext();
+			delegate = make_uniq<CV2FileSystem>(services.GetFileSystem(), services);
 		}
-		return *info.file_system_handle;
+		return *delegate;
 	}
 
 	//===--------------------------------------------------------------------===//
@@ -235,7 +233,8 @@ protected:
 		}
 
 		CV2VirtualFileOpenInfo info;
-		auto system_info = SystemInfo(&context);
+		// A handle shared between clients outlives the client opening it, so its open must not see that client.
+		auto system_info = SystemInfo(flags.MultiClientAccess() ? nullptr : &context);
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);
@@ -1124,8 +1123,7 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_info_handle inf
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
-	return WithErrorHandler(err,
-	                        [&]() { *file_system = Convert(&Convert(info)->owner->DelegateSlot(*Convert(info))); });
+	return WithErrorHandler(err, [&]() { *file_system = Convert(&Convert(info)->owner->Delegate()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vfs_info_try_get_context(duckdb_v2_vfs_info_handle info, duckdb_v2_context_handle *context,

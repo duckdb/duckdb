@@ -230,7 +230,10 @@ callbacks:
       Opens a file.
 
       It receives what `[[file_system_open]]` takes: the path, the flags as a complete list, and the metadata
-      accompanying the open. The context of the query opening the file is read from `info`. On success
+      accompanying the open. The context of the query opening the file is read from `info`. A file the engine
+      shares between clients, such as an attached database or its WAL, outlives the query that opens it, so its
+      open has no context: `[[vfs_info_try_get_context]]` returns null, and a callback that delegates uses
+      `[[vfs_info_get_file_system]]`. On success
       the callback attaches per-file state via
       `[[vfs_file_open_set_data]]`, which every other file callback then receives, and reports any property of
       the file via `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through
@@ -1385,7 +1388,8 @@ functions:
       Retrieves the context of the query performing the operation, if there is one.
 
       The context is how a backend reaches a query's settings and secrets. Operations that happen outside a query
-      return null.
+      return null, and so does the open of a file the engine shares between clients, such as an attached database
+      or its WAL, since that file outlives the query that opens it.
 
       Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
     parameters:
@@ -1396,7 +1400,7 @@ functions:
         type: context
         indirection: 1
         kind: OUT
-        description: Receives the borrowed context, or null if the operation happens outside a query or is a file callback.
+        description: Receives the borrowed context, or null if the operation happens outside a query, opens a file shared between clients, or is a file callback.
       err:
         type: error_info
         indirection: 1
