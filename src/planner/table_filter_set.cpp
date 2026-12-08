@@ -1,4 +1,5 @@
 #include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include <algorithm>
 #include "duckdb/planner/filter/constant_filter_combiner.hpp"
@@ -294,7 +295,8 @@ bool TableFilterSet::HasMultiColumnFilters() const {
 }
 
 idx_t TableFilterSet::FindColumnFilter(ProjectionIndex column) const {
-	auto end = filters.begin() + column_filter_count;
+	auto end =
+	    filters.begin() + UnsafeNumericCast<vector<unique_ptr<TableFilter>>::difference_type>(column_filter_count);
 	auto entry =
 	    std::lower_bound(filters.begin(), end, column, [](const unique_ptr<TableFilter> &filter, ProjectionIndex col) {
 		    return filter->column_indexes[0] < col;
@@ -367,7 +369,8 @@ void TableFilterSet::SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter
 	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
 		filters[index] = std::move(filter);
 	} else {
-		filters.insert(filters.begin() + index, std::move(filter));
+		filters.insert(filters.begin() + UnsafeNumericCast<vector<unique_ptr<TableFilter>>::difference_type>(index),
+		               std::move(filter));
 		column_filter_count++;
 	}
 }

@@ -11,6 +11,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/common/enums/filter_result.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/map.hpp"
@@ -52,7 +53,8 @@ public:
 		};
 
 		Iterator begin() const { // NOLINT: match stl API
-			return Iterator(filters.begin() + offset);
+			return Iterator(filters.begin() +
+			                UnsafeNumericCast<vector<unique_ptr<TableFilter>>::difference_type>(offset));
 		}
 		Iterator end() const { // NOLINT: match stl API
 			return Iterator(filters.end());
@@ -218,11 +220,15 @@ public:
 
 	ColumnFilterRange<TableFilterIteratorEntry> ColumnFilters() {
 		return {TableFilterIteratorEntry(filters.begin()),
-		        TableFilterIteratorEntry(filters.begin() + column_filter_count)};
+		        TableFilterIteratorEntry(
+		            filters.begin() +
+		            UnsafeNumericCast<vector<unique_ptr<TableFilter>>::difference_type>(column_filter_count))};
 	}
 	ColumnFilterRange<ConstTableFilterIteratorEntry> ColumnFilters() const {
 		return {ConstTableFilterIteratorEntry(filters.begin()),
-		        ConstTableFilterIteratorEntry(filters.begin() + column_filter_count)};
+		        ConstTableFilterIteratorEntry(
+		            filters.begin() +
+		            UnsafeNumericCast<vector<unique_ptr<TableFilter>>::difference_type>(column_filter_count))};
 	}
 
 private:
