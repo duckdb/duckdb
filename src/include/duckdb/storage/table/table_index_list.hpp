@@ -74,6 +74,8 @@ public:
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	//! Removes all index entries and releases any storage the indexes own.
+	void Clear();
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	//! Returns the entry matching the index OID.

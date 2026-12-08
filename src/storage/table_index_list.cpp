@@ -97,10 +97,14 @@ shared_ptr<IndexEntry> TableIndexIterationHelper<shared_ptr<IndexEntry>>::TableI
 template class TableIndexIterationHelper<shared_ptr<IndexEntry>>;
 
 TableIndexList::~TableIndexList() {
+	Clear();
+}
+
+void TableIndexList::Clear() {
 	vector<shared_ptr<IndexEntry>> entries;
 	{
 		annotated_lock_guard lock(index_entries_lock);
-		entries = std::move(index_entries);
+		entries.swap(index_entries);
 		unbound_count = 0;
 	}
 	for (auto &entry : entries) {
