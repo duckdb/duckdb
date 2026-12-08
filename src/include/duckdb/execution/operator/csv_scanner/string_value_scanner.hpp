@@ -320,7 +320,7 @@ public:
 	bool CarriageReturnPair() const;
 	inline bool AddRowInternal();
 	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
-	bool AddRowInternal(LinePosition line_end);
+	bool AddRowInternal(LinePosition line_end, bool check_line_size = true);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Whether the record ended while a quote was still open, under line records

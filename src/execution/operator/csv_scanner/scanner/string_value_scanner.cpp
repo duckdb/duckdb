@@ -964,11 +964,11 @@ bool StringValueResult::AddRowInternal() {
 	return AddRowInternal(current_line_start);
 }
 
-bool StringValueResult::AddRowInternal(LinePosition line_end) {
+bool StringValueResult::AddRowInternal(LinePosition line_end, bool check_line_size) {
 	idx_t current_line_size = line_end - current_line_position.end;
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = line_end;
-	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
+	if (check_line_size && current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
 	if (!state_machine.options.null_padding.GetValue()) {
@@ -2090,7 +2090,8 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			// does not start a row and must not be finished
 			const LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
 			                               result.buffer_size};
-			result.AddRowInternal(line_end);
+			// the row's bytes already fit the buffers, and it has no terminator the line size would count
+			result.AddRowInternal(line_end, false);
 			lines_read++;
 		}
 		result.cur_col_id = 0;
