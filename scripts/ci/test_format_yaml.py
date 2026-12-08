@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.format_yaml import format_yaml, restore_api_references
+from scripts.format_yaml import format_yaml
 
 
 class TestFormatYaml(unittest.TestCase):
@@ -135,87 +135,48 @@ class TestFormatApiDescriptions(unittest.TestCase):
         source += '  ```\n'
         self.assertEqual(self.format_spec(source)['description'], 'Example:\n\n```c\n' + code + '```\n')
 
-    def test_api_references_are_not_escaped(self):
-        source = '''description: |
-  Required for every index in `[0,
-  `[[partition_column_count]]`)` before returning.
-
-  See [[other_function]] and `[[another_function]]`.
+    def test_escaped_literals_with_same_name_reference(self):
+        source = r'''description: |
+  See `[[foo]]`. The prose literal is \[\[foo\]\] and the code literal is `\[\[foo\]\]`.
 '''
-        result = self.format_spec(source)['description']
-        self.assertEqual(
-            result,
-            'Required for every index in `[0, `[[partition_column_count]]`)` before returning.\n\n'
-            'See [[other_function]] and `[[another_function]]`.\n',
-        )
+        expected = r'''See `[[foo]]`. The prose literal is \[[foo]\] and the code literal is `\[\[foo\]\]`.
+'''
+        self.assertEqual(self.format_spec(source)['description'], expected)
 
-    def test_escaped_api_references_in_inline_code(self):
-        for code in (
-            r'`\[\[foo\]\]`',
-            r'`` `\[\[foo\]\]` and [[foo]] ``',
-            r'``` a ``\[\[foo\]\]`` and `[[foo]]` ```',
-            r'`\[\[foo\]\]\`',
-        ):
-            for prefix in ('', '- ', '- Parent\n  - ', '> '):
-                with self.subTest(code=code, prefix=prefix):
-                    description = prefix + 'See [[foo]]. The literal is ' + code + '.\n'
-                    source = 'description: |\n' + ''.join('  ' + line for line in description.splitlines(True))
-                    result = self.format_spec(source)['description']
-                    self.assertIn('See [[foo]].', result)
-                    self.assertIn(code, result)
+    def test_api_references_in_code_spans(self):
+        source = '''description: |
+  Required for every index from zero to
+  `[[partition_column_count]]` (exclusive) before returning.
 
-    def test_api_references_after_unicode_separators(self):
-        for separator in ('\u2028', '\u2029'):
-            with self.subTest(separator=repr(separator)):
-                source = f'description: |\n  See [[foo]] and a&#{ord(separator)};b.\n\n  `\\[\\[foo\\]\\]`\n'
-                formatted = format_yaml(source, api_spec=True)
-                self.assertIn('See [[foo]]', formatted)
-                self.assertIn(r'`\[\[foo\]\]`', formatted)
-                self.assertIn(separator, formatted)
+  See `[[other_function]]` and `[[another_function]]`.
+'''
+        expected = '''Required for every index from zero to `[[partition_column_count]]` (exclusive) before returning.
 
-    def test_api_reference_line_offsets_use_lf(self):
-        for separator in ('\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
-            for suffix in ('', '\n'):
-                for code in (
-                    r'`\[\[foo\]\]`',
-                    '```\n' + r'\[\[foo\]\]' + '\n```',
-                    '`a' + separator + r'\[\[foo\]\]' + '\nb`',
-                ):
-                    with self.subTest(separator=repr(separator), suffix=suffix, code=code):
-                        formatted = 'a' + separator + 'b\n\n' + code + '\n\n' + r'\[\[foo\]\]' + suffix
-                        expected = 'a' + separator + 'b\n\n' + code + '\n\n[[foo]]' + suffix
-                        self.assertEqual(restore_api_references('[[foo]]', formatted), expected)
+See `[[other_function]]` and `[[another_function]]`.
+'''
+        self.assertEqual(self.format_spec(source)['description'], expected)
 
-    def test_api_references_across_inline_code_boundaries(self):
-        for formatted, expected in (
-            (r'\`\[\[foo\]\]\`', r'\`[[foo]]\`'),
-            (r'` unmatched \[\[foo\]\]', '` unmatched [[foo]]'),
-            (r'`` unmatched `\[\[foo\]\]` \[\[foo\]\]', r'`` unmatched `\[\[foo\]\]` [[foo]]'),
-            (r'\\`\[\[foo\]\]` \[\[foo\]\]', r'\\`\[\[foo\]\]` [[foo]]'),
-            (r'[`\[\[foo\]\]`](url) \[\[foo\]\]', r'[`\[\[foo\]\]`](url) [[foo]]'),
-            (r'![`\[\[foo\]\]`](url) \[\[foo\]\]', r'![`\[\[foo\]\]`](url) [[foo]]'),
-            (r'<span title="`">\[\[foo\]\]</span>`', '<span title="`">[[foo]]</span>`'),
-            ('`first\n' + r'\[\[foo\]\]` \[\[foo\]\]', '`first\n' + r'\[\[foo\]\]` [[foo]]'),
-            ('`first\n\n' + r'\[\[foo\]\]`', '`first\n\n[[foo]]`'),
-            ('- `first\n  ' + r'\[\[foo\]\]` \[\[foo\]\]', '- `first\n  ' + r'\[\[foo\]\]` [[foo]]'),
-            ('> `first\n> ' + r'\[\[foo\]\]` \[\[foo\]\]', '> `first\n> ' + r'\[\[foo\]\]` [[foo]]'),
-            ('    ' + r'\[\[foo\]\]' + '\n\n' + r'\[\[foo\]\]', '    ' + r'\[\[foo\]\]' + '\n\n[[foo]]'),
-        ):
-            with self.subTest(formatted=formatted):
-                self.assertEqual(restore_api_references('[[foo]]', formatted), expected)
+    def test_bare_brackets_use_markdown_escaping(self):
+        source = 'description: |\n  See [[foo]] and `[[foo]]`.\n'
+        expected = 'See \\[[foo]\\] and `[[foo]]`.\n'
+        self.assertEqual(self.format_spec(source)['description'], expected)
 
-    def test_api_references_in_fenced_code(self):
-        for fence in ('```', '~~~', '````'):
-            for prefix in ('', '- '):
-                with self.subTest(fence=fence, prefix=prefix):
-                    indent = ' ' * len(prefix)
-                    code = r'\[\[foo\]\] and [[foo]]' + '\n'
-                    description = prefix + 'See [[foo]].\n\n'
-                    description += indent + fence + 'text\n' + indent + code + indent + fence + '\n'
-                    source = 'description: |\n' + ''.join('  ' + line for line in description.splitlines(True))
-                    result = self.format_spec(source)['description']
-                    self.assertIn('See [[foo]].', result)
-                    self.assertIn(indent + code, result)
+    def test_multibacktick_code_spans(self):
+        for code in (r'`` `\[\[foo\]\]` and [[foo]] ``', r'``` a ``\[\[foo\]\]`` and `[[foo]]` ```'):
+            with self.subTest(code=code):
+                description = 'See `[[foo]]`. The literal is ' + code + '.\n'
+                source = 'description: |\n  ' + description
+                self.assertEqual(self.format_spec(source)['description'], description)
+
+    def test_reference_literals_in_code_blocks(self):
+        code = r'\[\[foo\]\] and [[foo]]' + '\n'
+        for block in ('```text\n' + code + '```\n', '    ' + code):
+            with self.subTest(block=block):
+                description = 'See `[[foo]]`.\n\n' + block
+                source = 'description: |\n' + ''.join('  ' + line for line in description.splitlines(True))
+                result = self.format_spec(source)['description']
+                self.assertIn('See `[[foo]]`.', result)
+                self.assertIn(code, result)
 
     def test_prose_between_lists(self):
         source = '''description: |
@@ -247,22 +208,27 @@ These options apply to every attachment.
 '''
         self.assertEqual(self.format_spec(source)['description'], expected)
 
-    def test_formulas(self):
+    def test_formulas_and_comparisons_in_code_spans(self):
         source = '''description: |
-  The sequence is start, start+increment,
-  start+2*increment, ... over count elements.
+  The sequence is `start`, `start+increment`,
+  `start+2*increment`, ... over count elements.
 
   Bit N of word W is
-  row W*64+N.
+  row `W*64+N`.
 
-  Reconstruct the integer as (-1)**out_is_negative *
-  unsigned_big_endian(out_data[0..out_length]).
+  Reconstruct the integer as
+  `(-1)**out_is_negative * unsigned_big_endian(out_data[0..out_length])`.
+
+  A width of `<= 4` stores int16,
+  `<= 9` int32, `<= 18` int64, and `<= 38` int128.
 '''
-        expected = r'''The sequence is start, start+increment, start+2\*increment, ... over count elements.
+        expected = '''The sequence is `start`, `start+increment`, `start+2*increment`, ... over count elements.
 
-Bit N of word W is row W\*64+N.
+Bit N of word W is row `W*64+N`.
 
-Reconstruct the integer as (-1)\*\*out_is_negative * unsigned_big_endian(out_data[0..out_length]).
+Reconstruct the integer as `(-1)**out_is_negative * unsigned_big_endian(out_data[0..out_length])`.
+
+A width of `<= 4` stores int16, `<= 9` int32, `<= 18` int64, and `<= 38` int128.
 '''
         self.assertEqual(self.format_spec(source)['description'], expected)
 

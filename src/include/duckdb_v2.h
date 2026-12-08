@@ -7975,10 +7975,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_logical_type(duckdb_v2_vector_
  * MAP, and nothing at all for ARRAY / STRUCT / UNION, whose data lives in their children.
  *
  * DECIMAL and ENUM are typed leaf arrays too, over a storage tier that follows from the type; both mappings are
- * contract. A DECIMAL of width \<= 4 stores int16, \<= 9 int32, \<= 18 int64, and \<= 38 int128, boundaries inclusive,
- * with the width and scale available from logical_type_get_param. An ENUM stores its dictionary indices as uint8 for a
- * dictionary of at most 255 entries, uint16 for at most 65535, and uint32 beyond that, boundaries inclusive and an
- * empty dictionary uint8; logical_type_get_param resolves an index to its entry.
+ * contract. A DECIMAL of width `<= 4` stores int16, `<= 9` int32, `<= 18` int64, and `<= 38` int128, boundaries
+ * inclusive, with the width and scale available from logical_type_get_param. An ENUM stores its dictionary indices as
+ * uint8 for a dictionary of at most 255 entries, uint16 for at most 65535, and uint32 beyond that, boundaries inclusive
+ * and an empty dictionary uint8; logical_type_get_param resolves an index to its entry.
  *
  * Rejects VECTOR_TYPE_OTHER; call vector_flatten first.
  *
