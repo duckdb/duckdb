@@ -47,3 +47,48 @@ LEFT JOIN LATERAL unnest(xs) u(x) ON true
 1	3
 2	NULL
 3	NULL
+
+# Rebinding the same statement must refresh the scan estimate. A short list
+# can make the LIMIT redundant, but the next execution can need it again.
+statement ok
+PREPARE capped AS SELECT count(*) FROM (SELECT * FROM unnest($1::INTEGER[]) LIMIT 3) t
+
+query I
+EXECUTE capped([])
+----
+0
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([])
+----
+physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"0".*
+
+query I
+EXECUTE capped([1, 2, 3, 4, 5])
+----
+3
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
+----
+physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"5".*
+
+query I
+EXECUTE capped(NULL)
+----
+0
+
+query I
+EXECUTE capped([NULL])
+----
+1
+
+query I
+EXECUTE capped([9, 8, 7, 6])
+----
+3
+
+query I
+EXECUTE capped([])
+----
+0
