@@ -40,6 +40,13 @@
       "paths": [
         "test/sql/copy/csv/csv_memory_management.test_slow"
       ]
+    },
+    {
+      "reason": "Round-tripping a file scan re-binds it, which opens the file again; these tests pin the exact FileSystem log rows.",
+      "paths": [
+        "test/sql/logging/logging_types.test",
+        "test/sql/logging/logging_csv.test"
+      ]
     }
   ]
 }
