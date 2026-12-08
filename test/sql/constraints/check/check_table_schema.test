@@ -1,0 +1,94 @@
+# name: test/sql/constraints/check/check_table_schema.test
+# description: CHECK constraints of a table in another schema are bound in the schema of the table
+# group: [check]
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE MACRO s1.is_valid(x) AS x >= 0;
+
+# the default schema has no macro is_valid: the macro of the schema of the table is used
+statement ok
+CREATE TABLE s1.tbl (i INTEGER CHECK (is_valid(i)), j INTEGER);
+
+statement ok
+INSERT INTO s1.tbl VALUES (1, 1);
+
+statement ok
+UPDATE s1.tbl SET j = 2;
+
+statement ok
+DELETE FROM s1.tbl WHERE i = 3;
+
+statement error
+INSERT INTO s1.tbl VALUES (-1, 1);
+----
+CHECK constraint failed
+
+# a macro with the same name in the default schema does not replace the macro of the table
+statement ok
+CREATE MACRO is_valid(x) AS true;
+
+statement error
+INSERT INTO s1.tbl VALUES (-1, 1);
+----
+CHECK constraint failed
+
+statement error
+UPDATE s1.tbl SET i = -1;
+----
+CHECK constraint failed
+
+statement ok
+CREATE TABLE s1.tbl2 (i INTEGER CHECK (is_valid(i)));
+
+statement error
+INSERT INTO s1.tbl2 VALUES (-1);
+----
+CHECK constraint failed
+
+# the other way around: the table is created with its schema as the current schema, the statement runs in another one
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE SCHEMA s3;
+
+statement ok
+CREATE MACRO s3.is_valid(x) AS true;
+
+statement ok
+SET schema = 's2';
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE tbl (i INTEGER CHECK (is_positive(i)));
+
+statement ok
+SET schema = 's3';
+
+statement ok
+INSERT INTO s2.tbl VALUES (1);
+
+statement error
+INSERT INTO s2.tbl VALUES (0);
+----
+CHECK constraint failed
+
+# a function that only exists in the current schema is still found
+statement ok
+CREATE MACRO is_small(x) AS x < 100;
+
+statement ok
+CREATE TABLE s2.tbl2 (i INTEGER CHECK (is_small(i)));
+
+statement ok
+INSERT INTO s2.tbl2 VALUES (1);
+
+statement error
+INSERT INTO s2.tbl2 VALUES (100);
+----
+CHECK constraint failed
