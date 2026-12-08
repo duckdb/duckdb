@@ -1,0 +1,136 @@
+# name: test/sql/transactions/test_alter_sequence_ownership_commit_rules.test
+# description: The rules of ALTER SEQUENCE .. OWNED BY also hold when the links are created by overlapping transactions
+# group: [transactions]
+
+require skip_reload
+
+# a sequence cannot get two owners
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE tbl1 (a INTEGER);
+
+statement ok
+CREATE TABLE tbl2 (a INTEGER);
+
+statement ok
+INSERT INTO tbl2 VALUES (1);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq OWNED BY tbl1;
+
+statement ok con2
+ALTER SEQUENCE seq OWNED BY tbl2;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*"seq" is already owned by "tbl2".*
+
+query I
+SELECT count(*) FROM duckdb_dependencies();
+----
+1
+
+statement ok
+DROP TABLE tbl1;
+
+query I
+SELECT count(*) FROM tbl2;
+----
+1
+
+statement ok
+DROP TABLE tbl2;
+
+statement error
+SELECT nextval('seq');
+----
+<REGEX>:.*Catalog Error.*Sequence with name seq does not exist.*
+
+# two sequences cannot own each other
+
+statement ok
+CREATE SEQUENCE seq1;
+
+statement ok
+CREATE SEQUENCE seq2;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq1 OWNED BY seq2;
+
+statement ok con2
+ALTER SEQUENCE seq2 OWNED BY seq1;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*"seq2" can not become the owner, it is already owned by "seq1".*
+
+query I
+SELECT count(*) FROM duckdb_dependencies();
+----
+1
+
+statement ok
+DROP SEQUENCE seq1 CASCADE;
+
+# an ownership link cannot be committed after its sequence was dropped
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE tbl (a INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq OWNED BY tbl;
+
+statement ok con2
+DROP SEQUENCE seq;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "seq" has been deleted.*
+
+# a new sequence of that name is not owned by the table
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+DROP SEQUENCE seq;
+
+# without an overlapping transaction the link commits
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq OWNED BY tbl;
+
+statement ok con1
+COMMIT;
+
+statement ok
+DROP TABLE tbl;
+
+statement error
+SELECT nextval('seq');
+----
+<REGEX>:.*Catalog Error.*Sequence with name seq does not exist.*
