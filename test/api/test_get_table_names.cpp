@@ -784,3 +784,30 @@ TEST_CASE("GetTableNames preserves positional widths in recursive CTEs", "[api]"
 	REQUIRE_NO_FAIL(con.Query(wider_recursive));
 	REQUIRE_FAIL(con.Query(incompatible));
 }
+
+TEST_CASE("GetTableNames checks known subquery comparison arity", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_source(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE input_table(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO make_pair(x, y) AS row(x, y)"));
+	const unordered_set<string> known_names {"width_source"};
+	const unordered_set<string> missing_names {"missing_width_source"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT (1, 2) IN (SELECT a, b FROM width_source)", qualified) == known_names);
+		CHECK(con.GetTableNames("SELECT make_pair(1, 2) IN (SELECT row(a, b) FROM width_source)", qualified) ==
+		      known_names);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT (1, 2, 3) IN (SELECT a, b FROM width_source)", qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 3"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT a IN (SELECT a, b FROM width_source) FROM input_table", qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 1"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT (1, 2, 3) >= ALL (SELECT a, b FROM width_source)", qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 3"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT (1, 2, 3) IN (SELECT row(a, b) FROM width_source)", qualified),
+		                  Catch::Contains("Cannot compare"));
+		CHECK(con.GetTableNames("SELECT (1, 2) IN (SELECT * FROM missing_width_source)", qualified) == missing_names);
+		CHECK(con.GetTableNames("SELECT (1, 2) IN (SELECT a FROM missing_width_source)", qualified) == missing_names);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT (1, 2, 3) IN (SELECT a, b FROM missing_width_source)", qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 3"));
+	}
+}

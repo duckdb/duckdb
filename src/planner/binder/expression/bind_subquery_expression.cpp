@@ -117,13 +117,23 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 			return child_result;
 		}
 		bound_child = std::move(child_result.expression);
-		// Name extraction can erase a row operand's width while binding its dependencies.
-		const auto mode = binder.GetBindingMode();
-		if ((mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) &&
-		    expr.GetSubqueryType() == SubqueryType::ANY && bound_node.types.size() > 1 &&
-		    bound_child->GetReturnType().id() == LogicalTypeId::SQLNULL &&
-		    expr.GetChild()->GetExpressionClass() != ExpressionClass::CONSTANT) {
-			return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
+	}
+	const auto mode = binder.GetBindingMode();
+	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		if (expr.GetSubqueryType() == SubqueryType::SCALAR && bound_node.has_unknown_column_count) {
+			return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
+		}
+		if (expr.GetSubqueryType() == SubqueryType::ANY) {
+			auto &left_type = bound_child->GetReturnType();
+			const bool unknown_left_type = left_type.id() == LogicalTypeId::SQLNULL &&
+			                               expr.GetChild()->GetExpressionClass() != ExpressionClass::CONSTANT;
+			const bool unknown_right_type =
+			    bound_node.types.size() == 1 && bound_node.types[0].id() == LogicalTypeId::SQLNULL;
+			// A single untyped column could still produce a tuple.
+			if (bound_node.has_unknown_column_count || (unknown_left_type && bound_node.types.size() > 1) ||
+			    (unknown_right_type && TypeIsTuple(left_type))) {
+				return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
+			}
 		}
 	}
 	vector<unique_ptr<Expression>> child_expressions;
