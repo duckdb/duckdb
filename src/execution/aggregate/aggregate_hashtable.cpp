@@ -152,8 +152,7 @@ void GroupedAggregateHashTable::InitializePartitionedData() {
 	D_ASSERT(GetLayout().GetDataWidth() == layout_ptr->GetDataWidth());
 	D_ASSERT(GetLayout().GetRowWidth() == layout_ptr->GetRowWidth());
 
-	partitioned_data->InitializeAppendState(*state.partitioned_append_state,
-	                                        TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+	partitioned_data->ResetAppendState(*state.partitioned_append_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 }
 
 void GroupedAggregateHashTable::InitializeUnpartitionedData() {
@@ -165,8 +164,8 @@ void GroupedAggregateHashTable::InitializeUnpartitionedData() {
 	} else {
 		unpartitioned_data->Reset();
 	}
-	unpartitioned_data->InitializeAppendState(*state.unpartitioned_append_state,
-	                                          TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+	unpartitioned_data->ResetAppendState(*state.unpartitioned_append_state,
+	                                     TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 }
 
 const PartitionedTupleData &GroupedAggregateHashTable::GetPartitionedData() const {
@@ -904,8 +903,10 @@ void GroupedAggregateHashTable::FetchAggregates(DataChunk &groups, DataChunk &re
 #ifdef DEBUG
 	groups.Verify(context.db);
 	D_ASSERT(groups.ColumnCount() + 1 == layout_ptr->ColumnCount());
+	const auto &aggregates = layout_ptr->GetAggregates();
+	D_ASSERT(result.ColumnCount() == aggregates.size());
 	for (idx_t i = 0; i < result.ColumnCount(); i++) {
-		D_ASSERT(result.data[i].GetType() == payload_types[i]);
+		D_ASSERT(result.data[i].GetType().InternalType() == aggregates[i].return_type);
 	}
 #endif
 
@@ -1553,6 +1554,7 @@ void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p) {
 			InitializeUnpartitionedData();
 		}
 	} else {
+		state.unpartitioned_append_state->partition_pin_states.clear();
 		unpartitioned_data.reset();
 	}
 

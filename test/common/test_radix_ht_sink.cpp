@@ -634,7 +634,7 @@ TEST_CASE("Populated aggregate tables reset across physical widths", "[radix_ht_
 			fixture.Keys(0, STANDARD_VECTOR_SIZE);
 			fixture.Sink();
 			auto &ht = *fixture.Local().ht;
-			for (const idx_t width : {idx_t(3), idx_t(0)}) {
+			for (const idx_t width : {idx_t(3), idx_t(0), idx_t(3)}) {
 				ht.ResetForNewIteration(width);
 				REQUIRE(ht.GetMaterializedCount() == 0);
 				REQUIRE(ht.Count() == 0);
