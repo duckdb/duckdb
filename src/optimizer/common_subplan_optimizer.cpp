@@ -1992,50 +1992,20 @@ public:
 	explicit UnionAggregateMerge(Optimizer &optimizer_p) : optimizer(optimizer_p) {
 	}
 
-	//! order_discarded: whether no operator above op reads the order of its rows (see RemoveRedundantOrder)
+	//! order_discarded tells whether no operator above op reads the order of its rows (see RemoveRedundantOrder)
 	void Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded) {
-		switch (op->type) {
-		case LogicalOperatorType::LOGICAL_ORDER_BY:
-		case LogicalOperatorType::LOGICAL_TOP_N:
-			Optimize(op->children[0], true);
-			return;
-		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-			Optimize(op->children[0], RemoveRedundantOrder::AggregateDiscardsOrder(op->Cast<LogicalAggregate>()));
-			return;
-		case LogicalOperatorType::LOGICAL_UNION:
-		case LogicalOperatorType::LOGICAL_EXCEPT:
-		case LogicalOperatorType::LOGICAL_INTERSECT: {
-			auto &setop = op->Cast<LogicalSetOperation>();
-			const auto is_union_all = op->type == LogicalOperatorType::LOGICAL_UNION && setop.setop_all;
-			for (auto &child : op->children) {
-				Optimize(child, order_discarded || !is_union_all);
-			}
-			if (is_union_all && HasAggregateBranches(*op, order_discarded)) {
-				// the signatures of the operators below this UNION ALL: an operator has one signature per state
-				UnionAggregateMerge merge(optimizer);
-				merge.state = make_uniq<PlanSignatureCreateState>(optimizer.context);
-				merge.MergeBranches(op, order_discarded);
-			}
+		const auto children_discarded = RemoveRedundantOrder::ChildOrderDiscarded(*op, order_discarded);
+		for (auto &child : op->children) {
+			Optimize(child, children_discarded);
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_UNION || !op->Cast<LogicalSetOperation>().setop_all) {
 			return;
 		}
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-		case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-			for (auto &child : op->children) {
-				Optimize(child, true);
-			}
-			return;
-		case LogicalOperatorType::LOGICAL_PROJECTION:
-		case LogicalOperatorType::LOGICAL_FILTER:
-		case LogicalOperatorType::LOGICAL_UNNEST:
-			Optimize(op->children[0], order_discarded);
-			return;
-		default:
-			for (auto &child : op->children) {
-				Optimize(child, false);
-			}
-			return;
+		if (HasAggregateBranches(*op, order_discarded)) {
+			// the signatures of the operators below this UNION ALL, one per state
+			UnionAggregateMerge merge(optimizer);
+			merge.state = make_uniq<PlanSignatureCreateState>(optimizer.context);
+			merge.MergeBranches(op, order_discarded);
 		}
 	}
 
