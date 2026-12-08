@@ -69,6 +69,12 @@ WHERE function_name LIKE 'cpp_demo%' ORDER BY function_name;
 table_macro	NULL	[count, step]	[BIGINT, BIGINT]
 macro	Shifts x by shift, then scales it by factor	[x, shift, factor]	[INTEGER, NULL, INTEGER]
 
+# A file system registered by the extension carries the name the extension was loaded under, here its path
+query I
+SELECT extension_name LIKE '%cpp_api_demo.duckdb_extension' FROM duckdb_file_systems() WHERE name = 'cpp_demo_fs';
+----
+true
+
 # An entrypoint that throws fails the load, and the exception type survives the round trip through the error slot
 statement error
 LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo_fail.duckdb_extension';

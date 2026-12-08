@@ -5,6 +5,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
@@ -839,11 +840,13 @@ public:
 			    "callback.");
 		}
 		auto fs = make_uniq<CV2VirtualFileSystem>(config, db);
-		FileSystem::GetFileSystem(db).RegisterSubSystem(std::move(fs));
+		VirtualFileSystem::Get(db).RegisterSubSystem(std::move(fs), extension_name);
 	}
 
 public:
 	CV2VirtualFileSystemConfig config;
+	//! The extension registering the file system, empty for a connection's.
+	string extension_name;
 
 private:
 	DatabaseInstance &db;
@@ -950,8 +953,9 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_create_with_extension(duckdb_v2_extension_handle e
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &db = GetExtensionLoader(extension).GetDatabaseInstance();
-		auto builder = duckdb::make_uniq<CV2VirtualFileSystemBuilder>(db);
+		auto &loader = GetExtensionLoader(extension);
+		auto builder = duckdb::make_uniq<CV2VirtualFileSystemBuilder>(loader.GetDatabaseInstance());
+		builder->extension_name = loader.GetRegisteredExtensionName().GetIdentifierName();
 		*file_system = Convert(builder.release());
 	});
 }
