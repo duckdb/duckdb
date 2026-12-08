@@ -7,7 +7,7 @@ import unittest
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from format_yaml import format_yaml
+from format_yaml import format_yaml, restore_api_references
 
 
 class TestFormatYaml(unittest.TestCase):
@@ -144,6 +144,61 @@ class TestFormatApiDescriptions(unittest.TestCase):
             'Required for every index in `[0, `[[partition_column_count]]`)` before returning.\n\n'
             'See [[other_function]] and `[[another_function]]`.\n',
         )
+
+    def test_escaped_api_references_in_inline_code(self):
+        for code in (
+            r'`\[\[foo\]\]`',
+            r'`` `\[\[foo\]\]` and [[foo]] ``',
+            r'``` a ``\[\[foo\]\]`` and `[[foo]]` ```',
+            r'`\[\[foo\]\]\`',
+        ):
+            for prefix in ('', '- ', '- Parent\n  - ', '> '):
+                with self.subTest(code=code, prefix=prefix):
+                    description = prefix + 'See [[foo]]. The literal is ' + code + '.\n'
+                    source = 'description: |\n' + ''.join('  ' + line for line in description.splitlines(True))
+                    result = self.format_spec(source)['description']
+                    self.assertIn('See [[foo]].', result)
+                    self.assertIn(code, result)
+
+    def test_api_references_after_unicode_separators(self):
+        for separator in ('\u2028', '\u2029'):
+            with self.subTest(separator=repr(separator)):
+                source = f'description: |\n  See [[foo]] and a&#{ord(separator)};b.\n\n  `\\[\\[foo\\]\\]`\n'
+                formatted = format_yaml(source, api_spec=True)
+                self.assertIn('See [[foo]]', formatted)
+                self.assertIn(r'`\[\[foo\]\]`', formatted)
+                self.assertIn(separator, formatted)
+
+    def test_api_reference_line_offsets_use_lf(self):
+        for separator in ('\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'):
+            for suffix in ('', '\n'):
+                for code in (
+                    r'`\[\[foo\]\]`',
+                    '```\n' + r'\[\[foo\]\]' + '\n```',
+                    '`a' + separator + r'\[\[foo\]\]' + '\nb`',
+                ):
+                    with self.subTest(separator=repr(separator), suffix=suffix, code=code):
+                        formatted = 'a' + separator + 'b\n\n' + code + '\n\n' + r'\[\[foo\]\]' + suffix
+                        expected = 'a' + separator + 'b\n\n' + code + '\n\n[[foo]]' + suffix
+                        self.assertEqual(restore_api_references('[[foo]]', formatted), expected)
+
+    def test_api_references_across_inline_code_boundaries(self):
+        for formatted, expected in (
+            (r'\`\[\[foo\]\]\`', r'\`[[foo]]\`'),
+            (r'` unmatched \[\[foo\]\]', '` unmatched [[foo]]'),
+            (r'`` unmatched `\[\[foo\]\]` \[\[foo\]\]', r'`` unmatched `\[\[foo\]\]` [[foo]]'),
+            (r'\\`\[\[foo\]\]` \[\[foo\]\]', r'\\`\[\[foo\]\]` [[foo]]'),
+            (r'[`\[\[foo\]\]`](url) \[\[foo\]\]', r'[`\[\[foo\]\]`](url) [[foo]]'),
+            (r'![`\[\[foo\]\]`](url) \[\[foo\]\]', r'![`\[\[foo\]\]`](url) [[foo]]'),
+            (r'<span title="`">\[\[foo\]\]</span>`', '<span title="`">[[foo]]</span>`'),
+            ('`first\n' + r'\[\[foo\]\]` \[\[foo\]\]', '`first\n' + r'\[\[foo\]\]` [[foo]]'),
+            ('`first\n\n' + r'\[\[foo\]\]`', '`first\n\n[[foo]]`'),
+            ('- `first\n  ' + r'\[\[foo\]\]` \[\[foo\]\]', '- `first\n  ' + r'\[\[foo\]\]` [[foo]]'),
+            ('> `first\n> ' + r'\[\[foo\]\]` \[\[foo\]\]', '> `first\n> ' + r'\[\[foo\]\]` [[foo]]'),
+            ('    ' + r'\[\[foo\]\]' + '\n\n' + r'\[\[foo\]\]', '    ' + r'\[\[foo\]\]' + '\n\n[[foo]]'),
+        ):
+            with self.subTest(formatted=formatted):
+                self.assertEqual(restore_api_references('[[foo]]', formatted), expected)
 
     def test_api_references_in_fenced_code(self):
         for fence in ('```', '~~~', '````'):

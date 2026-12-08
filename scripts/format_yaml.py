@@ -8,24 +8,61 @@ from ruamel.yaml.tokens import ScalarToken
 
 def restore_api_references(source, formatted):
     from markdown_it import MarkdownIt
+    from markdown_it.rules_inline import backtick
 
     names = set(re.findall(r'\[\[([A-Za-z_][A-Za-z0-9_]*)\]\]', source))
     if not names:
         return formatted
 
-    # Reference-like text in code blocks must remain literal, including any backslashes.
-    code_lines = set()
-    for token in MarkdownIt('commonmark').parse(formatted):
-        if token.type in ('fence', 'code_block'):
-            code_lines.update(range(*token.map))
+    code_spans = []
+    inline_source = None
 
-    lines = formatted.splitlines(keepends=True)
-    for name in names:
-        pattern = re.compile(r'\\?\[\\?\[' + name + r'\\?\]\\?\]')
-        for index, line in enumerate(lines):
-            if index not in code_lines:
-                lines[index] = pattern.sub('[[' + name + ']]', line)
-    return ''.join(lines)
+    def track_code_span(state, silent):
+        start = state.pos
+        matched = backtick(state, silent)
+        # An unmatched delimiter consumes only backticks.
+        # Lookahead covers image labels without using offsets from their separately parsed content.
+        if matched and state.src is inline_source and state.src[start : state.pos].strip('`'):
+            code_spans.append((start, state.pos))
+        return matched
+
+    markdown = MarkdownIt('commonmark')
+    markdown.inline.ruler.at('backticks', track_code_span)
+    # Markdown line maps count LF, not Unicode line separators.
+    lines = formatted.split('\n')
+    protected = set()
+    offset = 0
+    line_offsets = []
+    for line in lines:
+        line_offsets.append(offset)
+        offset += len(line) + 1
+    line_offsets.append(len(formatted))
+
+    # Code must remain literal, including any backslashes.
+    env = {}
+    for token in markdown.parse(formatted, env):
+        if token.type in ('fence', 'code_block'):
+            protected.update(range(line_offsets[token.map[0]], line_offsets[token.map[1]]))
+        elif token.type == 'inline':
+            inline_source = token.content
+            code_spans.clear()
+            markdown.inline.parse(inline_source, markdown, env, [])
+            if not code_spans:
+                continue
+            # Inline content omits list and blockquote prefixes. Map its spans back to the formatted lines.
+            content_offset = 0
+            for index, content_line in enumerate(inline_source.split('\n'), token.map[0]):
+                offset = line_offsets[index] + lines[index].index(content_line)
+                for begin, end in code_spans:
+                    begin = max(begin, content_offset) - content_offset
+                    end = min(end - content_offset, len(content_line))
+                    protected.update(range(offset + begin, offset + end))
+                content_offset += len(content_line) + 1
+
+    pattern = re.compile(r'\\?\[\\?\[(' + '|'.join(names) + r')\\?\]\\?\]')
+    return pattern.sub(
+        lambda match: match.group() if match.start() in protected else '[[' + match.group(1) + ']]', formatted
+    )
 
 
 def format_api_descriptions(node, indent=0):
