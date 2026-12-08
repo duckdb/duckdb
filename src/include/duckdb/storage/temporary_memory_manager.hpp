@@ -98,6 +98,10 @@ public:
 	static TemporaryMemoryManager &Get(Context &context);
 	//! Register a TemporaryMemoryState
 	unique_ptr<TemporaryMemoryState> Register(Context &context);
+	//! Get the number of registered states
+	idx_t GetActiveStateCount();
+	//! Get the sum of the reservations of all registered states
+	idx_t GetTotalReservation();
 
 private:
 	//! Get the default minimum reservation
