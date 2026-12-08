@@ -524,6 +524,10 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		if (&catalog != &entry.ParentCatalog()) {
 			return;
 		}
+		if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
+			// Don't register dependencies on internal types
+			return;
+		}
 		if (&entry == &table_entry) {
 			// indexes do not require CASCADE to be dropped, they are simply always dropped along with the table
 			dependencies.AddDependency(entry, DependencyDependentFlags());
