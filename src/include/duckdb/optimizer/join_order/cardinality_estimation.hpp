@@ -59,7 +59,6 @@ private:
 	const JoinEqualityClosure &GetEqualities() const;
 	void InitEquivalentRelations();
 	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
-	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
 	void AddRelationStats(const FilterInfo &filter_info);
 	bool SingleColumnFilter(const FilterInfo &filter_info);
 	bool EmptyFilter(const FilterInfo &filter_info);

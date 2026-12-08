@@ -2,6 +2,10 @@
 # description: Exclude impossible literals from finite-filter cardinalities
 # group: [statistics]
 
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 CREATE TABLE finite_bounds AS
 SELECT i % 7 AS b, 'v' || (i % 7) AS s FROM range(5000) t(i);

@@ -51,6 +51,15 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+struct FilterSampleCounts {
+	//! Rows entering and passing the final filter stage.
+	idx_t evaluated_count = 0;
+	idx_t passing_count = 0;
+	//! Rows matching the condition before and after all filter stages.
+	idx_t condition_count = 0;
+	idx_t filtered_condition_count = 0;
+};
+
 class RelationStatisticsHelper {
 public:
 	static constexpr double DEFAULT_SELECTIVITY = 0.2;
@@ -94,6 +103,9 @@ public:
 	static RelationStats ConditionFilterStats(const RelationStats &input,
 	                                          const vector<reference<const Expression>> &expressions,
 	                                          const vector<ColumnBinding> &bindings);
+	//! Replace the estimate of a filter chain on top of a scan by its selectivity on a row sample of the scan.
+	static void ApplySampledFilterSelectivity(ClientContext &context, LogicalFilter &filter,
+	                                          const RelationStats &child_stats, RelationStats &result);
 	static optional<RelationStats> ExtractLimitStats(LogicalLimit &limit, const RelationStats &child_stats);
 	static RelationStats ExtractEmptyResultStats(LogicalEmptyResult &empty);
 	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats, LogicalOperator &op);
@@ -159,11 +171,27 @@ public:
 	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
 	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
 
+	//! Copy a filter, treating optional terms in conjunctions as TRUE.
+	static unique_ptr<Expression> CopyMandatoryFilter(const Expression &filter);
+	//! Evaluate the scan filters and residual stages on one sample.
+	static FilterSampleCounts SampleFilterPassCounts(ClientContext &context, LogicalGet &get,
+	                                                 const vector<vector<reference<const Expression>>> &filter_stages,
+	                                                 optional_ptr<const Expression> conditioning = nullptr);
+	//! Correct for filters correlated with a joining population's key range.
+	static optional<double> ConditionalFilterFactor(ClientContext &context, LogicalGet &filtered,
+	                                                ProjectionIndex filtered_key, LogicalGet &population,
+	                                                ProjectionIndex population_key);
+
 private:
 	template <class GET_BINDINGS>
 	static optional<RelationStats>
 	ExtractValidatedOperatorStats(LogicalOperator &op, ClientContext &context,
 	                              const vector<reference<const RelationStats>> &child_stats, GET_BINDINGS get_bindings);
+	//! The selectivity of a filter chain on top of a scan, estimated on a row sample of the scan
+	static optional<double> SampleFilterSelectivity(ClientContext &context, LogicalFilter &filter,
+	                                                double prior_selectivity);
+	static double SampledSelectivity(idx_t passing_count, idx_t evaluated_count, double prior_selectivity);
+
 	static unique_ptr<BaseStatistics> GetColumnStatistics(LogicalGet &get, ClientContext &context,
 	                                                      const ColumnIndex &column_id);
 };

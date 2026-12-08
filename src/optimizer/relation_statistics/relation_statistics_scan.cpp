@@ -445,6 +445,24 @@ static void ApplyFilterEstimate(RelationStats &stats, FilterEstimate estimate) {
 	RelationStatisticsHelper::ApplyCardinality(stats, estimate.cardinality);
 }
 
+//! Whether a non-optional table filter can remove rows that the scan statistics do not already exclude.
+static bool HasRowFilteringTableFilters(LogicalGet &get, ClientContext &context,
+                                        const vector<BaseStatistics> &scan_statistics) {
+	bool result = false;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+		if (result || ExpressionFilter::IsOptionalFilter(entry)) {
+			return;
+		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry, "HasRowFilteringTableFilters");
+		if (columns.size() == 1 && filter.CheckStatistics(context, scan_statistics[columns[0].GetIndex()]) ==
+		                               FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			return;
+		}
+		result = true;
+	});
+	return result;
+}
+
 static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) {
 	if (!cap.IsValid()) {
 		return;
@@ -662,11 +680,22 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		}
 	}
 	if (get.table_filters.HasFilters()) {
-		// the scan skips the row groups whose zonemaps cannot satisfy the filters: their rows bound the estimate
 		auto current_estimate = estimate.cardinality;
 		if (!estimate.supported) {
 			current_estimate = MinValue(current_estimate, FilterFraction(base_table_cardinality, DEFAULT_SELECTIVITY));
 		}
+		// a sampled selectivity replaces the estimate of the table filters, unless no filter can remove rows
+		if (!current_estimate.IsZero() && HasRowFilteringTableFilters(get, context, scan_statistics)) {
+			auto sample_counts = SampleFilterPassCounts(context, get, {});
+			if (sample_counts.evaluated_count > 0) {
+				auto prior = (current_estimate / CardinalityValue(base_table_cardinality)).GetDouble();
+				auto selectivity =
+				    SampledSelectivity(sample_counts.passing_count, sample_counts.evaluated_count, prior);
+				current_estimate = FilterFraction(base_table_cardinality, selectivity);
+				estimate = {current_estimate, true};
+			}
+		}
+		// the scan skips the row groups whose zonemaps cannot satisfy the filters: their rows bound the estimate
 		// an estimate of at most one row cannot be improved
 		if (can_skip_evaluation && current_estimate > 1) {
 			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
@@ -745,6 +774,18 @@ static RelationStats ConditionFilterStatsInternal(const RelationStats &child_sta
 		ApplyDirectFilterDomains(result, GetFilterExpression(expression));
 	}
 	return result;
+}
+
+void RelationStatisticsHelper::ApplySampledFilterSelectivity(ClientContext &context, LogicalFilter &filter,
+                                                             const RelationStats &child_stats, RelationStats &result) {
+	if (child_stats.cardinality.IsZero() || result.cardinality.IsZero()) {
+		return;
+	}
+	auto prior = (result.cardinality / child_stats.cardinality).GetDouble();
+	auto selectivity = SampleFilterSelectivity(context, filter, prior);
+	if (selectivity) {
+		ApplyCardinality(result, FilterFraction(child_stats.cardinality, *selectivity));
+	}
 }
 
 RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
