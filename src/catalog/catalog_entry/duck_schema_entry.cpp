@@ -171,17 +171,36 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	}
 
-	OnDropEntry(transaction, entry);
-	auto &set = GetCatalogSet(entry.type);
-	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal)) {
-		return false;
+	// Dropping a table with foreign keys takes several steps: the foreign key constraint is removed from every main
+	// key table and the entry itself is dropped. Any of these steps can fail with an error that does not invalidate
+	// the transaction, so a failure has to leave none of the other steps behind. The main key tables are altered
+	// first: if a later step fails, the constraints that were removed are added back
+	idx_t altered_count = 0;
+	auto restore_foreign_keys = [&]() {
+		for (idx_t i = altered_count; i > 0; i--) {
+			auto &fk_info = *fk_arrays[i - 1];
+			fk_info.type = AlterForeignKeyType::AFT_ADD;
+			Alter(transaction, fk_info);
+		}
+	};
+	bool dropped;
+	try {
+		// remove the foreign key constraint in main key table if main key table's name is valid
+		for (auto &fk_info : fk_arrays) {
+			Alter(transaction, *fk_info);
+			altered_count++;
+		}
+		OnDropEntry(transaction, entry);
+		auto &set = GetCatalogSet(entry.type);
+		dropped = set.DropEntry(transaction, name, cascade, allow_drop_internal);
+	} catch (...) {
+		restore_foreign_keys();
+		throw;
 	}
-
-	// remove the foreign key constraint in main key table if main key table's name is valid
-	for (auto &fk_info : fk_arrays) {
-		Alter(transaction, *fk_info);
+	if (!dropped) {
+		restore_foreign_keys();
 	}
-	return true;
+	return dropped;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
