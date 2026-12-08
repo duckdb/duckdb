@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <thread>
@@ -36,6 +37,7 @@ public:
 	}
 	void Read(FileHandle &, void *buffer, int64_t nr_bytes, idx_t location) override {
 		++reads;
+		bytes_read += NumericCast<idx_t>(nr_bytes);
 		if (location >= fail_from) {
 			throw IOException("injected read failure at offset %llu", location);
 		}
@@ -49,6 +51,7 @@ public:
 	}
 
 	atomic<idx_t> reads {0};
+	atomic<idx_t> bytes_read {0};
 
 private:
 	string data;
@@ -320,5 +323,82 @@ TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read
 		REQUIRE(decoded == data);
 		// each chunk was read once, and again for the blocks decoded after it was destroyed
 		REQUIRE(fs.reads > data.size() / CHUNK_SIZE);
+	}
+}
+
+TEST_CASE("CompressedFileReader: a block of a single zstd frame is decoded without reading the whole frame", "[api]") {
+	static constexpr idx_t BLOCK_SIZE = 1ULL << 20;
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto plain_result = con.Query("SELECT string_agg(i::VARCHAR || ',' || md5(i::VARCHAR), chr(10) ORDER BY i) "
+	                              "FROM range(500000) t(i)");
+	REQUIRE_NO_FAIL(*plain_result);
+	const auto plain = plain_result->Collection().GetValue(0, 0).GetValue<string>();
+	auto compressed_result = con.Query("SELECT system.compression.zstd_compress($1::BLOB)",
+	                                   Value::BLOB(const_data_ptr_cast(plain.data()), plain.size()));
+	REQUIRE_NO_FAIL(*compressed_result);
+	const auto compressed = StringValue::Get(compressed_result->Collection().GetValue(0, 0));
+	REQUIRE(compressed.size() > 8 * BLOCK_SIZE);
+	con.BeginTransaction();
+	FailingReadFileSystem fs(compressed, NumericLimits<idx_t>::Maximum());
+	auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "zstd", BLOCK_SIZE);
+	auto buffer = make_shared_ptr<string>(BLOCK_SIZE, '\0');
+	auto size = make_shared_ptr<idx_t>(0);
+	auto result = RunBounded(
+	    [reader, buffer, size]() { return reader->TryDecode(0, data_ptr_cast(&(*buffer)[0]), nullptr, *size); });
+	INFO("outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+	REQUIRE(result.outcome == CallOutcome::RETURNED);
+	REQUIRE(*size == BLOCK_SIZE);
+	REQUIRE(*buffer == plain.substr(0, BLOCK_SIZE));
+	// the frame holds the whole file: the first block needs about a block of it
+	INFO("read " << fs.bytes_read.load() << " of " << compressed.size() << " bytes");
+	REQUIRE(fs.bytes_read <= 2 * BLOCK_SIZE);
+}
+
+TEST_CASE("CompressedFileReader: a BGZF member that states a wrong size fails the read", "[api]") {
+	std::ifstream input("data/csv/test/bgzf_members.csv.gz", std::ios::binary);
+	REQUIRE(input.good());
+	const string original((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+	auto read_u16 = [&](idx_t offset) {
+		return idx_t(uint8_t(original[offset])) | idx_t(uint8_t(original[offset + 1])) << 8;
+	};
+	// the second member ends with its ISIZE, the size it states
+	const idx_t first_member_size = read_u16(16) + 1;
+	const idx_t second_member_end = first_member_size + read_u16(first_member_size + 16) + 1;
+	const idx_t isize_offset = second_member_end - 4;
+	uint32_t isize = 0;
+	for (idx_t i = 0; i < 4; i++) {
+		isize |= uint32_t(uint8_t(original[isize_offset + i])) << (8 * i);
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (int32_t delta : {-7, 7}) {
+		auto corrupted = original;
+		const auto stated = uint32_t(int64_t(isize) + delta);
+		for (idx_t i = 0; i < 4; i++) {
+			corrupted[isize_offset + i] = char((stated >> (8 * i)) & 0xFF);
+		}
+		const auto path = TestCreatePath("bgzf_wrong_isize.csv.gz");
+		{
+			std::ofstream output(path, std::ios::binary | std::ios::trunc);
+			output.write(corrupted.data(), std::streamsize(corrupted.size()));
+		}
+		for (const string buffer_size : {"65536", "33554432"}) {
+			INFO("size off by " << delta << ", buffer size " << buffer_size);
+			auto result =
+			    con.Query("SELECT count(*), sum(a), sum(b) FROM read_csv('" + path +
+			              "', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=" + buffer_size + ")");
+			// a block that holds the member checks its size - a member decoded in order is decoded without it
+			if (result->HasError()) {
+				REQUIRE(StringUtil::Contains(result->GetError(), "decompress to a different size than they state"));
+			} else {
+				REQUIRE(CHECK_COLUMN(*result, 0, {150000}));
+				REQUIRE(CHECK_COLUMN(*result, 1, {Value::HUGEINT(11249925000)}));
+				REQUIRE(CHECK_COLUMN(*result, 2, {Value::HUGEINT(74925000)}));
+			}
+			if (buffer_size == "65536") {
+				REQUIRE(result->HasError());
+			}
+		}
 	}
 }

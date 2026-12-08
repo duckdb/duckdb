@@ -161,6 +161,8 @@ private:
 	//! The compressed range a block that is decoded on its own is decoded from
 	void IndependentInput(idx_t block_idx, idx_t &compressed_start, idx_t &compressed_end,
 	                      idx_t &decompressed_start) const;
+	//! The decompressed offset at which a frame ends
+	idx_t FrameEnd(vector<FrameEntry>::const_iterator frame, idx_t known_end) const;
 	//! The compressed offset from which the compressed data is still needed
 	idx_t NeededOffset() const;
 	void ReleaseChunks();
@@ -178,6 +180,10 @@ private:
 	//! Decode the pieces of the block no thread took yet, with the lock held - it is released while decoding
 	void DecodePieces(ReaderGuard &guard, IndependentDecode &decode);
 	void DecodePiece(const IndependentDecode &decode, const FramePiece &piece, FileDecompressionExecutor &decoder);
+	//! Decode the part of a frame the block holds, returns false if the block ends inside the frame. A frame that ends
+	//! in the block must decompress to the size it states, which places the frames after it
+	bool DecodeFrame(const IndependentDecode &decode, const FramePiece &piece, const FrameEntry &frame, idx_t frame_end,
+	                 FileDecompressionExecutor &decoder);
 	//! A decoder for a piece, reusing one whose stream was completed (with the lock held)
 	unique_ptr<FileDecompressionExecutor> GetPieceDecoder();
 	DecodeStep DecodeInOrder(ReaderGuard &guard, idx_t block_idx, data_ptr_t buffer);
