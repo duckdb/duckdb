@@ -306,7 +306,7 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 			return 2 * maximum_chunk + (2 + 2 * fanout) * block_alloc_size + (1 + fanout) * vector_state_size;
 		};
 		const auto desired_workers =
-		    rows < 8 * STANDARD_VECTOR_SIZE ? 1 : MinValue<idx_t>(work.size(), number_of_threads);
+		    rows < idx_t(8) * STANDARD_VECTOR_SIZE ? 1 : MinValue<idx_t>(work.size(), number_of_threads);
 		idx_t pass_bits = maximum_delta;
 		while (pass_bits > 1 && task_bytes(pass_bits) > available() / desired_workers) {
 			pass_bits--;
