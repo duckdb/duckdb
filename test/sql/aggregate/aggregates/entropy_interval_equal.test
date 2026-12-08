@@ -1,0 +1,213 @@
+# name: test/sql/aggregate/aggregates/entropy_interval_equal.test
+# description: entropy over equal INTERVALs that are stored differently answers the same number in every form
+# group: [aggregates]
+
+statement ok
+CREATE TABLE e(id INTEGER, g INTEGER, i INTERVAL);
+
+statement ok
+INSERT INTO e VALUES (1, 1, INTERVAL '30 days'), (2, 1, INTERVAL '1 month'), (3, 1, INTERVAL '720 hours'), (4, 2, INTERVAL '1 month'), (5, 2, INTERVAL '1 month'), (6, 3, INTERVAL '1 month'), (7, 3, INTERVAL '2 months'), (8, 4, INTERVAL '45 days'), (9, 4, INTERVAL '720 hours'), (10, 4, INTERVAL '1 month'), (11, 4, NULL), (12, 5, NULL);
+
+# the comparison operators, DISTINCT and GROUP BY compare the normalized interval: 30 days, 1 month and 720 hours are
+# one value
+query IIII
+SELECT g, count(i), count(DISTINCT i), min(i) = max(i) FROM e GROUP BY g ORDER BY g
+----
+1	3	1	true
+2	2	1	true
+3	2	2	false
+4	3	2	false
+5	0	0	NULL
+
+query II
+SELECT g, count(*) FROM (SELECT g, i FROM e WHERE i IS NOT NULL GROUP BY g, i) GROUP BY g ORDER BY g
+----
+1	1
+2	1
+3	2
+4	2
+
+# the aggregate form
+query IR
+SELECT g, round(entropy(i), 6) FROM e GROUP BY g ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+query R
+SELECT entropy(i) FROM e WHERE g = 1
+----
+0.0
+
+# the window forms answer what the aggregate form answers
+query IR
+SELECT DISTINCT g, round(entropy(i) OVER (PARTITION BY g), 6) FROM e ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+query R
+SELECT DISTINCT round(entropy(i) OVER (), 6) FROM e WHERE g = 1
+----
+0.0
+
+query IIR
+SELECT id, g, round(entropy(i) OVER (PARTITION BY g ORDER BY id), 6) FROM e ORDER BY id
+----
+1	1	0.0
+2	1	0.0
+3	1	0.0
+4	2	0.0
+5	2	0.0
+6	3	0.0
+7	3	1.0
+8	4	0.0
+9	4	1.0
+10	4	0.918296
+11	4	0.918296
+12	5	0.0
+
+query IR
+SELECT id, round(entropy(i) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 6) FROM e ORDER BY id
+----
+1	0.0
+2	0.0
+3	0.0
+4	0.0
+5	0.0
+6	0.0
+7	1.0
+8	0.0
+9	1.0
+10	0.0
+11	0.0
+12	0.0
+
+query IR
+SELECT id, round(entropy(i) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW), 6) FROM e ORDER BY id
+----
+1	0.0
+2	0.0
+3	0.0
+4	0.0
+5	0.0
+6	0.0
+7	0.0
+8	0.0
+9	1.0
+10	1.0
+11	0.918296
+12	0.0
+
+query IR
+SELECT DISTINCT g, round(entropy(i) FILTER (WHERE id > 0) OVER (PARTITION BY g), 6) FROM e ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+# DISTINCT removes the equal values first
+query IR
+SELECT g, entropy(DISTINCT i) FROM e GROUP BY g ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	1.0
+5	0.0
+
+# the list forms answer what the aggregate form answers
+query IR
+SELECT g, round(list_entropy(list(i ORDER BY id)), 6) FROM e GROUP BY g ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+query IR
+SELECT g, round(list_aggr(list(i ORDER BY id), 'entropy'), 6) FROM e GROUP BY g ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+query R
+SELECT list_entropy([INTERVAL '1 month', INTERVAL '30 days'])
+----
+0.0
+
+statement ok
+CREATE TABLE l(g INTEGER, v INTERVAL[]);
+
+statement ok
+INSERT INTO l SELECT g, list(i ORDER BY id) FROM e GROUP BY g;
+
+query IR
+SELECT g, round(list_entropy(v), 6) FROM l ORDER BY g
+----
+1	0.0
+2	0.0
+3	1.0
+4	0.918296
+5	0.0
+
+# many rows, three spellings of one interval in each group: the states of several threads are combined
+statement ok
+CREATE TABLE big AS SELECT (r % 2)::INTEGER g, r, CASE r % 3 WHEN 0 THEN INTERVAL '30 days' WHEN 1 THEN INTERVAL '1 month' ELSE INTERVAL '720 hours' END i FROM range(300000) t(r);
+
+query IR
+SELECT g, entropy(i) FROM big GROUP BY g ORDER BY g
+----
+0	0.0
+1	0.0
+
+query IR
+SELECT DISTINCT g, round(entropy(i) OVER (PARTITION BY g), 6) FROM big ORDER BY g
+----
+0	0.0
+1	0.0
+
+query R
+SELECT DISTINCT round(entropy(i) OVER (), 6) FROM big
+----
+0.0
+
+query IR
+SELECT r, round(entropy(i) OVER (ORDER BY r ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 6) FROM big WHERE r BETWEEN 149990 AND 149994 ORDER BY r
+----
+149990	0.0
+149991	0.0
+149992	0.0
+149993	0.0
+149994	0.0
+
+# mode counts by the same equality in every form and returns a value that equals every row of the group
+query IIII
+SELECT g, a = INTERVAL '1 month', w = INTERVAL '1 month', lm = INTERVAL '1 month' FROM (SELECT g, mode(i) a, list_mode(list(i)) lm FROM big GROUP BY g) JOIN (SELECT DISTINCT g, mode(i) OVER (PARTITION BY g) w FROM big) USING (g) ORDER BY g
+----
+0	true	true	true
+1	true	true	true
+
+# 31 days is 1 month 1 day
+query RRR
+SELECT entropy(i), list_entropy(list(i)), any_value(w) FROM (SELECT i, entropy(i) OVER () w FROM (VALUES (INTERVAL '1 month'), (INTERVAL '31 days'), (INTERVAL '1 month 1 day'), (INTERVAL '2 months')) t(i))
+----
+1.5	1.5	1.5
+
+# values that are not equal stay apart
+query RRR
+SELECT entropy(i), list_entropy(list(i)), any_value(w) FROM (SELECT i, entropy(i) OVER () w FROM (VALUES (INTERVAL '1 month'), (INTERVAL '32 days'), (INTERVAL '1 month 1 day'), (INTERVAL '2 months')) t(i))
+----
+2.0	2.0	2.0
