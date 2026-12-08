@@ -1187,3 +1187,24 @@ TEST_CASE("C API struct with empty member names cannot bypass the storage versio
 	duckdb_destroy_logical_type(&struct_type);
 	duckdb_destroy_logical_type(&child_type);
 }
+
+TEST_CASE("C API array type size validation", "[capi]") {
+    auto int_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+    REQUIRE(int_type != nullptr);
+
+    auto size_one = duckdb_create_array_type(int_type, 1);
+    REQUIRE(size_one != nullptr);
+    duckdb_destroy_logical_type(&size_one);
+
+    auto max_size = duckdb_create_array_type(int_type, 100000);
+    REQUIRE(max_size != nullptr);
+    duckdb_destroy_logical_type(&max_size);
+
+    auto zero_size = duckdb_create_array_type(int_type, 0);
+    REQUIRE(zero_size == nullptr);
+
+    auto too_large = duckdb_create_array_type(int_type, 100001);
+    REQUIRE(too_large == nullptr);
+
+    duckdb_destroy_logical_type(&int_type);
+}
