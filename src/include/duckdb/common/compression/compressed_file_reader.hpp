@@ -19,13 +19,14 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/storage/buffer/buffer_handle.hpp"
 
 namespace duckdb {
 class AsyncTask;
 class Context;
 class ClientContext;
-class Allocator;
 struct FileHandle;
+class BlockHandle;
 
 //! What is known about a block of a compressed file without decoding it
 struct CompressedBlockExtent {
@@ -43,7 +44,8 @@ struct CompressedBlockExtent {
 //! with a content size), so the blocks of such files are decoded in parallel. The other blocks are decoded in order,
 //! each continuing the decoder of the block before it.
 //! The compressed data is read in chunks by I/O tasks the reader schedules on the async I/O pool (ScheduleIO), and by
-//! TryDecode itself for data that was not read yet - so progress never depends on the I/O tasks.
+//! TryDecode itself for data that was not read yet - so progress never depends on the I/O tasks. The chunks are
+//! buffers the buffer manager can destroy to free memory: a chunk that is needed again is then read again.
 //! A decode that has to wait for other threads (for its turn, for parts of the block other threads decode, or for
 //! their reads) parks the calling task, which is woken once they made progress.
 class CompressedFileReader : public enable_shared_from_this<CompressedFileReader> {
@@ -89,7 +91,10 @@ private:
 		idx_t offset = 0;
 		idx_t size = 0;
 		bool ready = false;
-		AllocatedData data;
+		//! The compressed bytes, which the buffer manager can destroy while they are not pinned
+		shared_ptr<BlockHandle> block;
+		//! Serializes reading the bytes again once they were destroyed
+		mutex load_lock;
 
 		idx_t End() const {
 			return offset + size;
@@ -162,6 +167,11 @@ private:
 	//! Release the decoders once every block of the file was decoded, with the lock held
 	void ReleaseIfDone();
 	vector<shared_ptr<CompressedChunk>> GetChunks(idx_t start, idx_t end) const;
+	//! Read the bytes of a chunk from the file into a new buffer, which is returned pinned
+	BufferHandle LoadChunk(CompressedChunk &chunk);
+	//! Pin the bytes of a ready chunk while they are read, reading them again if they were destroyed. Called without
+	//! the lock
+	BufferHandle PinChunk(CompressedChunk &chunk);
 	void ThrowIfError() const;
 
 	DecodeStep DecodeIndependent(ReaderGuard &guard, idx_t block_idx, data_ptr_t buffer);
@@ -180,12 +190,12 @@ private:
 	//! The streaming decompress function of the codec, and its frames function (if any)
 	shared_ptr<const ScalarFunction> decompress_function;
 	shared_ptr<const ScalarFunction> frames_function;
-	Allocator &allocator;
 	const idx_t block_size;
 	const idx_t file_size;
 	const idx_t chunk_size;
 	const idx_t max_read_ahead;
-	//! Bounds the compressed data that is read ahead of what the blocks being decoded need by the memory limit
+	//! Bounds the compressed data that is read ahead of what the blocks being decoded need by the memory limit: the
+	//! buffer manager could destroy it, but data read ahead only to be destroyed would be read twice
 	ManagedAsyncMemoryGovernor memory_governor;
 
 	mutable mutex lock;

@@ -7,6 +7,7 @@
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -17,11 +18,12 @@
 
 using namespace duckdb;
 
-// CompressedFileReader is driven directly here, to order the threads of a decode around a failure deterministically
+// CompressedFileReader is driven directly here, to order the threads of a decode around a failure or an eviction
+// deterministically
 
 namespace {
 
-//! An in-memory file whose reads fail from an offset on
+//! An in-memory file whose reads fail from an offset on, which counts its reads
 class FailingReadFileSystem : public BaseFileSystem {
 public:
 	FailingReadFileSystem(string data_p, idx_t fail_from_p) : data(std::move(data_p)), fail_from(fail_from_p) {
@@ -33,6 +35,7 @@ public:
 		return "FailingReadFileSystem";
 	}
 	void Read(FileHandle &, void *buffer, int64_t nr_bytes, idx_t location) override {
+		++reads;
 		if (location >= fail_from) {
 			throw IOException("injected read failure at offset %llu", location);
 		}
@@ -44,6 +47,8 @@ public:
 	bool OnDiskFile(FileHandle &) override {
 		return true;
 	}
+
+	atomic<idx_t> reads {0};
 
 private:
 	string data;
@@ -259,5 +264,61 @@ TEST_CASE("CompressedFileReader: a decoder that cannot be created fails the deco
 			return true;
 		});
 		REQUIRE(reset.outcome == CallOutcome::RETURNED);
+	}
+}
+
+//! Fill the memory with pinned buffers until it runs out, which destroys every buffer the buffer manager can destroy
+static void EvictEverything(DuckDB &db) {
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	static constexpr idx_t FILL_SIZE = 1ULL << 20;
+	vector<BufferHandle> pinned;
+	bool out_of_memory = false;
+	try {
+		for (idx_t i = 0; i <= buffer_manager.GetMaxMemory() / FILL_SIZE; i++) {
+			pinned.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, FILL_SIZE, false));
+		}
+	} catch (OutOfMemoryException &) {
+		out_of_memory = true;
+	}
+	REQUIRE(out_of_memory);
+}
+
+TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read again", "[api]") {
+	static constexpr idx_t CHUNK_SIZE = 1ULL << 18;
+	static constexpr idx_t BLOCK_SIZE = 4 * TEST_FRAME_SIZE;
+	// bytes that differ at every offset, so that data read from the wrong place shows
+	string data(4 * CHUNK_SIZE, '\0');
+	uint32_t state = 12345;
+	for (auto &c : data) {
+		state = state * 1103515245 + 12345;
+		c = static_cast<char>(state >> 24);
+	}
+	// a stream without frames is decoded in order, a stream of frames with known sizes in pieces
+	for (bool with_frames : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET memory_limit='64MB'"));
+		const string codec = with_frames ? "test_identity_frames" : "test_identity";
+		RegisterCodec(db, codec, with_frames, true);
+		con.BeginTransaction();
+		FailingReadFileSystem fs(data, NumericLimits<idx_t>::Maximum());
+		auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), codec, BLOCK_SIZE);
+		INFO("with frames: " << with_frames);
+		// every chunk holds several blocks: the chunk the next block is decoded from is destroyed before it is
+		string decoded;
+		for (idx_t block_idx = 0; block_idx <= data.size() / BLOCK_SIZE; block_idx++) {
+			EvictEverything(db);
+			auto buffer = make_shared_ptr<string>(BLOCK_SIZE, '\0');
+			auto size = make_shared_ptr<idx_t>(0);
+			auto result = RunBounded([reader, buffer, size, block_idx]() {
+				return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]), nullptr, *size);
+			});
+			INFO("block " << block_idx << ", outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+			REQUIRE(result.outcome == CallOutcome::RETURNED);
+			decoded.append(buffer->data(), *size);
+		}
+		REQUIRE(decoded == data);
+		// each chunk was read once, and again for the blocks decoded after it was destroyed
+		REQUIRE(fs.reads > data.size() / CHUNK_SIZE);
 	}
 }

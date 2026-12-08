@@ -1,11 +1,11 @@
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 
-#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include <algorithm>
 
@@ -51,8 +51,8 @@ CompressedFileReader::CompressedFileReader(ClientContext &context_p, unique_ptr<
                                            const string &codec, idx_t block_size_p)
     : context(context_p), file_handle(std::move(file_handle_p)), compression_type(codec),
       decompress_function(FileCompressionFunction::GetStreamDecompress(context_p, codec)),
-      frames_function(FileCompressionFunction::GetFrames(context_p, codec)), allocator(BufferAllocator::Get(context)),
-      block_size(block_size_p), file_size(file_handle->GetFileSize()),
+      frames_function(FileCompressionFunction::GetFrames(context_p, codec)), block_size(block_size_p),
+      file_size(file_handle->GetFileSize()),
       chunk_size(FileSystem::IsRemoteFile(file_handle->path) ? REMOTE_CHUNK_SIZE : LOCAL_CHUNK_SIZE),
       max_read_ahead(MaxValue<idx_t>(MIN_READ_AHEAD, 4 * block_size_p)), memory_governor(context) {
 	D_ASSERT(block_size > 0);
@@ -232,8 +232,8 @@ bool CompressedFileReader::ReadNextChunk(ReaderGuard &guard, bool ignore_read_ah
 	ErrorData read_error;
 	bool failed = false;
 	try {
-		chunk->data = allocator.Allocate(chunk->size);
-		file_handle->Read(context, chunk->data.get(), chunk->size, chunk->offset);
+		// nobody pins the chunk before it is ready, the buffer is unpinned once it was read
+		LoadChunk(*chunk);
 	} catch (std::exception &ex) {
 		read_error = ErrorData(ex);
 		failed = true;
@@ -352,7 +352,8 @@ void CompressedFileReader::ScanChunks(ReaderGuard &guard) {
 		bool recognized = false;
 		ErrorData scan_error;
 		try {
-			recognized = scanner->Scan(chunk->data.get() + chunk_offset, chunk->size - chunk_offset, found_frames);
+			auto pinned = PinChunk(*chunk);
+			recognized = scanner->Scan(pinned.Ptr() + chunk_offset, chunk->size - chunk_offset, found_frames);
 		} catch (std::exception &ex) {
 			scan_error = ErrorData(ex);
 		}
@@ -490,6 +491,27 @@ vector<shared_ptr<CompressedFileReader::CompressedChunk>> CompressedFileReader::
 		}
 	}
 	return result;
+}
+
+BufferHandle CompressedFileReader::LoadChunk(CompressedChunk &chunk) {
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	// the bytes can always be read again from the file, so the buffer manager can destroy them instead of spilling
+	auto handle = buffer_manager.Allocate(context, MemoryTag::CSV_READER,
+	                                      MaxValue<idx_t>(chunk.size, buffer_manager.GetBlockSize()), true);
+	file_handle->Read(context, handle.GetDataMutable(), chunk.size, chunk.offset);
+	chunk.block = handle.GetBlockHandle();
+	return handle;
+}
+
+BufferHandle CompressedFileReader::PinChunk(CompressedChunk &chunk) {
+	D_ASSERT(chunk.ready);
+	lock_guard<mutex> guard(chunk.load_lock);
+	auto handle = BufferManager::GetBufferManager(context).Pin(context, chunk.block);
+	if (handle.IsValid()) {
+		return handle;
+	}
+	// the buffer manager destroyed the bytes to free memory
+	return LoadChunk(chunk);
 }
 
 void CompressedFileReader::FinishBlock(idx_t block_idx, idx_t compressed_end, idx_t size) {
@@ -749,10 +771,9 @@ void CompressedFileReader::DecodePiece(const IndependentDecode &decode, const Fr
 	// the piece is made of complete frames, so its stream ends with them
 	for (auto &chunk : piece.input) {
 		const bool is_last = chunk->End() >= piece.compressed_end;
-		const_data_ptr_t in =
-		    chunk->data.get() + (MaxValue<idx_t>(chunk->offset, piece.compressed_start) - chunk->offset);
-		const_data_ptr_t in_end =
-		    chunk->data.get() + (MinValue<idx_t>(chunk->End(), piece.compressed_end) - chunk->offset);
+		auto pinned = PinChunk(*chunk);
+		const_data_ptr_t in = pinned.Ptr() + (MaxValue<idx_t>(chunk->offset, piece.compressed_start) - chunk->offset);
+		const_data_ptr_t in_end = pinned.Ptr() + (MinValue<idx_t>(chunk->End(), piece.compressed_end) - chunk->offset);
 		while (!state.Full() && state.Decode(in, in_end, is_last)) {
 		}
 		if (state.Full() || decoder.Finished()) {
@@ -849,12 +870,14 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 			D_ASSERT(input.size() == 1);
 			const auto &chunk = input[0];
 			guard.unlock();
-			const_data_ptr_t in = chunk->data.get() + (position - chunk->offset);
-			const_data_ptr_t in_end = chunk->data.get() + chunk->size;
+			auto pinned = PinChunk(*chunk);
+			const auto data = pinned.Ptr();
+			const_data_ptr_t in = data + (position - chunk->offset);
+			const_data_ptr_t in_end = data + chunk->size;
 			const bool is_last = chunk->End() >= file_size;
 			while (!state.Full() && state.Decode(in, in_end, is_last)) {
 			}
-			position = chunk->offset + NumericCast<idx_t>(in - chunk->data.get());
+			position = chunk->offset + NumericCast<idx_t>(in - data);
 			if (!state.Full() && !in_order_decoder->Finished() && in != in_end) {
 				throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 			}

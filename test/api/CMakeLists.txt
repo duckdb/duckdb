@@ -20,7 +20,7 @@ set(TEST_API_OBJECTS
     test_function_binding.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
-    test_compressed_file_reader_errors.cpp
+    test_compressed_file_reader.cpp
     test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
