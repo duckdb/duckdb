@@ -589,11 +589,21 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// bind any star expressions in the WHERE clause
 		BindWhereStarExpression(statement.where_clause);
 	}
-	for (idx_t i = 0; i < statement.groups.group_expressions.size(); i++) {
+	for (idx_t i = 0; i < statement.groups.group_expressions.size();) {
 		auto &grp = statement.groups.group_expressions[i];
 		ExpressionBinder::QualifyColumnNames(*this, grp);
 
-		GroupBinder::ReplaceSelectRef(statement, bind_state, ProjectionIndex(i), grp);
+		auto earlier = GroupBinder::ReplaceSelectRef(statement, bind_state, ProjectionIndex(i), grp);
+		if (!earlier.IsValid()) {
+			earlier = GroupBinder::FindDuplicateGroup(bind_state, ProjectionIndex(i), *grp);
+		}
+		if (earlier.IsValid()) {
+			// this term is an earlier term again: it refers to the same select list entry (GROUP BY 1, k), or it is
+			// the same expression now that select list references are replaced (GROUP BY 1, a % 2).
+			// the parser keeps one group for a term that is written twice (GROUP BY k, k): do the same here
+			GroupBinder::FoldDuplicateGroup(statement.groups, bind_state, ProjectionIndex(i), earlier);
+			continue;
+		}
 
 		// set up a mapping of expression -> group index so we can map expressions in the select list / having to groups
 		auto grp_copy = grp->Copy();
@@ -602,6 +612,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bind_state.has_compound_groups = true;
 		}
 		bind_state.unbound_groups.push_back(std::move(grp_copy));
+		i++;
 	}
 
 	if (statement.qualify) {

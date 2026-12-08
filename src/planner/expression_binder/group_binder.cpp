@@ -41,8 +41,8 @@ void GroupBinder::ThrowIfUnnestInLambda(const ColumnBinding &column_binding) {
 	}
 }
 
-void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state, ProjectionIndex group_index,
-                                   unique_ptr<ParsedExpression> &expr_ptr) {
+ProjectionIndex GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state,
+                                              ProjectionIndex group_index, unique_ptr<ParsedExpression> &expr_ptr) {
 	auto &expr = *expr_ptr;
 	idx_t select_list_idx;
 	switch (expr.GetExpressionClass()) {
@@ -50,13 +50,13 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 		// root is a column - check if it refers to an alias in the select list
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		if (!IsPotentialAlias(colref)) {
-			return;
+			return ProjectionIndex();
 		}
 		auto &alias_name = colref.GetColumnName();
 		auto entry = bind_state.alias_map.find(alias_name);
 		if (entry == bind_state.alias_map.end()) {
 			// no matching alias found
-			return;
+			return ProjectionIndex();
 		}
 		select_list_idx = entry->second;
 		bind_state.group_alias_map[alias_name] = group_index;
@@ -68,7 +68,7 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 		int64_t index;
 		if (!constant.GetLiteral().TryGetInt64(index)) {
 			// non-integral expression, we just leave the constant here.
-			return;
+			return ProjectionIndex();
 		}
 		// INTEGER constant: we use the integer as an index into the select list (e.g. GROUP BY 1)
 		select_list_idx = (idx_t)index - 1;
@@ -77,7 +77,7 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 	case ExpressionClass::PARAMETER:
 		throw ParameterNotAllowedException("Parameter not supported in GROUP BY clause");
 	default:
-		return;
+		return ProjectionIndex();
 	}
 	// this group entry directly refers to a select list expression
 	// we need to switch them around - the select list expression needs to become a group
@@ -85,23 +85,12 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 
 	// check if we already have a reference to this group
 	auto &used_aliases = bind_state.used_group_aliases;
-	if (used_aliases.find(select_list_idx) != used_aliases.end()) {
-		// the alias has already been bound to before!
-		// this happens if we group on the same alias twice
-		// e.g. GROUP BY k, k or GROUP BY 1, 1
-		// in this case, we can just replace the grouping with a constant since the second grouping has no effect
-		// (the constant grouping will be optimized out later)
-		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-			// this entry is an alias: the alias map entry written above names this entry, which becomes the constant
-			// make the alias refer to the group that holds the select list expression instead
-			auto entry = bind_state.group_alias_map.find(Identifier(to_string(select_list_idx)));
-			if (entry != bind_state.group_alias_map.end()) {
-				auto original_group = entry->second;
-				bind_state.group_alias_map[expr.Cast<ColumnRefExpression>().GetColumnName()] = original_group;
-			}
-		}
-		expr_ptr = ConstantExpression::Integer(42);
-		return;
+	auto used_entry = used_aliases.find(select_list_idx);
+	if (used_entry != used_aliases.end()) {
+		// the select list entry has already been bound to before!
+		// this happens if we group on the same entry twice, e.g. GROUP BY k, 1 or GROUP BY 1, k
+		// the second grouping has no effect: the caller folds it into the group that took over the entry
+		return used_entry->second;
 	}
 	if (select_list_idx >= node.select_list.size()) {
 		throw BinderException("GROUP BY term out of range - should be between 1 and %d", (int)node.select_list.size());
@@ -114,6 +103,59 @@ void GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state
 	node.select_list[select_list_idx] = make_uniq<ColumnRefExpression>(Identifier(to_string(select_list_idx)));
 	// remember which group took over the select list entry
 	used_aliases[select_list_idx] = group_index;
+	return ProjectionIndex();
+}
+
+static bool HoldsSelectListEntry(SelectBindState &bind_state, ProjectionIndex group_index) {
+	for (auto &entry : bind_state.used_group_aliases) {
+		if (entry.second == group_index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+ProjectionIndex GroupBinder::FindDuplicateGroup(SelectBindState &bind_state, ProjectionIndex group_index,
+                                                ParsedExpression &expr) {
+	auto entry = bind_state.group_map.find(expr);
+	if (entry == bind_state.group_map.end()) {
+		return ProjectionIndex();
+	}
+	auto earlier = entry->second;
+	if (HoldsSelectListEntry(bind_state, group_index) && HoldsSelectListEntry(bind_state, earlier)) {
+		// two select list entries are two columns of the result, also when they have the same expression
+		return ProjectionIndex();
+	}
+	return earlier;
+}
+
+void GroupBinder::FoldDuplicateGroup(GroupByNode &groups, SelectBindState &bind_state, ProjectionIndex group_index,
+                                     ProjectionIndex earlier) {
+	groups.group_expressions.erase_at(group_index.GetIndex());
+	for (auto &grouping_set : groups.grouping_sets) {
+		GroupingSet new_set;
+		for (auto &entry : grouping_set) {
+			if (entry < group_index) {
+				new_set.insert(entry);
+			} else if (entry == group_index) {
+				new_set.insert(earlier);
+			} else {
+				new_set.insert(ProjectionIndex(entry.GetIndex() - 1));
+			}
+		}
+		grouping_set = std::move(new_set);
+	}
+	// an alias or a select list entry that refers to the removed group refers to the earlier group
+	for (auto &entry : bind_state.group_alias_map) {
+		if (entry.second == group_index) {
+			entry.second = earlier;
+		}
+	}
+	for (auto &entry : bind_state.used_group_aliases) {
+		if (entry.second == group_index) {
+			entry.second = earlier;
+		}
+	}
 }
 
 bool GroupBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,
