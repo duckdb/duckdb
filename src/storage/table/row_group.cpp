@@ -1066,6 +1066,14 @@ void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 	}
 }
 
+//! Sets the update scan type of a column scan state and of the scan states of its child columns
+static void SetUpdateScanType(ColumnScanState &state, UpdateScanType update_type) {
+	state.update_scan_type = update_type;
+	for (auto &child_state : state.child_states) {
+		SetUpdateScanType(child_state, update_type);
+	}
+}
+
 void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result) {
 	const auto &column_ids = state.GetColumnIds();
 	auto &filter_info = state.GetFilterInfo();
@@ -1084,7 +1092,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
-			state.column_scans[i].update_scan_type = options.update_type;
+			SetUpdateScanType(state.column_scans[i], options.update_type);
 			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
 			col_data.Scan(transaction, state.vector_index, state.column_scans[i], result.data[i], max_count);
 			if (has_sample_selection) {
@@ -1176,7 +1184,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			}
 			auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
-			state.column_scans[i].update_scan_type = options.update_type;
+			SetUpdateScanType(state.column_scans[i], options.update_type);
 			col_data.Select(transaction, state.vector_index, state.column_scans[i], result.data[i], sel,
 			                approved_tuple_count);
 		}
