@@ -110,6 +110,10 @@ public:
 
 	DUCKDB_API bool SchemaInSearchPath(ClientContext &context, const Identifier &catalog_name,
 	                                   const Identifier &schema_name) const;
+	//! Whether the temporary catalog is part of the search path
+	bool IncludesTemp() const {
+		return include_temp;
+	}
 
 private:
 	//! Set paths without checking if they exist
