@@ -44,7 +44,7 @@ static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, u
 		if (!alias.empty() && alias[0] == '.') {
 			alias = alias.substr(1);
 		}
-		result->SetAlias(Identifier(alias));
+		result->SetAlias(Identifier(std::move(alias)));
 	} else {
 		result->SetAlias(Identifier(key_path[0]));
 	}
