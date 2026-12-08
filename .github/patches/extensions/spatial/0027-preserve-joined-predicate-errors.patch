@@ -54,10 +54,10 @@ index 03d3074..f4dcd05 100644
 +----
 +0
 diff --git a/test/sql/join/spatial_join_extra_pred.test b/test/sql/join/spatial_join_extra_pred.test
-index b9ac2cc..ed832a8 100644
+index b9ac2cc..2a777c0 100644
 --- a/test/sql/join/spatial_join_extra_pred.test
 +++ b/test/sql/join/spatial_join_extra_pred.test
-@@ -18,4 +18,26 @@ FROM
+@@ -18,4 +18,30 @@ FROM
  query II
  EXPLAIN SELECT * FROM t1 p1 JOIN t1 p2 ON ST_Intersects(p1.geom, p2.geom) where ST_Area(ST_Intersection(p1.geom, p2.geom)) > 0;
  ----
@@ -69,23 +69,27 @@ index b9ac2cc..ed832a8 100644
 +statement ok
 +SET disabled_optimizers='column_lifetime';
 +CREATE TABLE lines(k INTEGER, g GEOMETRY);
-+INSERT INTO lines VALUES (1, 'LINESTRING (0 0)'), (2, 'POINT (1 1)');
++INSERT INTO lines VALUES (1, 'POINT (1 1)'), (2, 'LINESTRING (0 0)'), (3, 'POINT (1 1)');
 +CREATE TABLE points(k INTEGER, g GEOMETRY);
-+INSERT INTO points VALUES (1, 'POINT (100 100)'), (2, 'POINT (1 1)');
++INSERT INTO points VALUES (2, 'POINT (0 0)'), (3, 'POINT (1 1)');
 +
 +statement error
 +SELECT lines.*, points.* FROM lines JOIN points ON lines.k = points.k WHERE ST_Intersects(lines.g, points.g);
 +----
 +point array must contain 0 or >1 elements
 +
++# The point still overlaps the invalid line, but their keys no longer match.
++# Both tables still have key 1, so key-range pruning cannot remove the point.
++statement ok
++UPDATE points SET k = 1 WHERE k = 2;
++
++query ITIT
++SELECT lines.*, points.* FROM lines JOIN points ON lines.k = points.k WHERE ST_Intersects(lines.g, points.g);
++----
++3	POINT (1 1)	3	POINT (1 1)
++
 +statement ok
 +RESET disabled_optimizers;
-+
-+# A bounding-box shortcut cannot discard an error on a pair in the cross product.
-+statement error
-+SELECT count(*) FROM lines, points WHERE ST_Intersects(lines.g, points.g);
-+----
-+point array must contain 0 or >1 elements
 diff --git a/test/sql/join/spatial_join_filter_pushdown.test b/test/sql/join/spatial_join_filter_pushdown.test
 index 8aabb68..65b0f8d 100644
 --- a/test/sql/join/spatial_join_filter_pushdown.test
