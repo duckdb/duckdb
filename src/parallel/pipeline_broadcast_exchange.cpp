@@ -3,6 +3,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parallel/pipeline.hpp"
@@ -609,7 +610,7 @@ PipelineExecutor &PipelineBroadcastExchangeLocalState::GetOrCreateDirectExecutor
 	auto &executor = direct_executors[index];
 	if (!executor) {
 		auto &pipeline = direct_pipeline_refs[index].get();
-		executor = make_uniq<PipelineExecutor>(context, pipeline);
+		executor = pipeline.executor.CreatePipelineExecutor(pipeline);
 	}
 	return *executor;
 }
