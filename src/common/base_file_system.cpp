@@ -953,7 +953,9 @@ void FileHandle::TryAddLogger(Context &context) {
 	}
 
 	auto &database = context.GetDatabase();
-	if (Logger::Get(database).ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
+	// Keep a logger on long-lived local handles so they can log after configuration changes.
+	const auto retain_database_logger = flags.MultiClientAccess() && file_system.IsLocalFileSystem();
+	if (retain_database_logger || Logger::Get(database).ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
 		logger = database.GetLogManager().GlobalLoggerReference();
 	}
 }
