@@ -682,14 +682,14 @@ TEST_CASE("Legacy mapped hint conjunctions retain pruning", "[optimizer][seriali
 	con.Rollback();
 }
 
-TEST_CASE("Nonthrowing unary expressions remain pushable after mapped filters", "[optimizer][filter_pushdown]") {
+TEST_CASE("Nonthrowing parameter filters remain pushable after mapped filters", "[optimizer][filter_pushdown]") {
 	const bool optional = GENERATE(false, true);
 	DuckDB db;
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE stable_inputs(a INTEGER, b INTEGER, ts TIMESTAMPTZ)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT ts > now() FROM stable_inputs");
+	parser.ParseQuery("SELECT ts > CAST($1 AS TIMESTAMPTZ) FROM stable_inputs");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto &projection = planner.plan->Cast<LogicalProjection>();
@@ -701,8 +701,11 @@ TEST_CASE("Nonthrowing unary expressions remain pushable after mapped filters", 
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    std::move(predecessor->expr), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(2)}));
 	auto &expression = *projection.expressions[0];
-	REQUIRE_FALSE(expression.IsConsistent());
+	REQUIRE(expression.HasParameter());
 	REQUIRE_FALSE(expression.CanThrow());
+	auto bound = get.BindPushdownExpression(*con.context, expression);
+	REQUIRE(bound);
+	REQUIRE_FALSE(bound->CanReorder());
 	FilterCombiner combiner(*con.context);
 	REQUIRE(combiner.TryPushdownGenericExpression(get, expression) == FilterPushdownResult::PUSHED_DOWN_FULLY);
 	REQUIRE(get.table_filters.ColumnFilterCount() == 1);
