@@ -31,7 +31,7 @@ static void DeduplicateGroupingDomains(vector<idx_t> &groups, vector<DistinctCou
 		}
 	}
 	groups.resize(count);
-	domains.erase(domains.begin() + count, domains.end());
+	domains.erase(domains.begin() + NumericCast<vector<DistinctCount>::difference_type>(count), domains.end());
 }
 
 static vector<idx_t> AliasRepresentatives(idx_t count, const vector<ColumnAlias> &aliases) {
