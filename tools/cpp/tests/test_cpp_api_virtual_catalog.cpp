@@ -910,24 +910,39 @@ TEST_CASE("Stable C++API: virtual catalog refuses DML on tables with constraints
 	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
 	conn.Register(catalog);
 
-	const char *constraints[] = {"FOREIGN KEY (value) REFERENCES other (id)", "FOREIGN KEY (value) REFERENCES other",
-	                             "FOREIGN KEY (value) REFERENCES t (value)", "PRIMARY KEY (value)",
+	const char *constraints[] = {"FOREIGN KEY (value) REFERENCES other (id)",
+	                             "FOREIGN KEY (value) REFERENCES other",
+	                             "FOREIGN KEY (value) REFERENCES t (value)",
+	                             "FOREIGN KEY (value) REFERENCES s2.other (id)",
+	                             "PRIMARY KEY (value)",
+	                             "UNIQUE (value)",
 	                             "CHECK (value > 0)"};
-	const char *statements[] = {"INSERT INTO v.main.t VALUES (1)",
-	                            "DELETE FROM v.main.t",
-	                            "UPDATE v.main.t SET value = 2",
-	                            "TRUNCATE v.main.t",
-	                            "MERGE INTO v.main.t USING (SELECT 1 AS id) s ON value = id WHEN MATCHED THEN DELETE "
-	                            "WHEN NOT MATCHED THEN INSERT VALUES (id)",
-	                            "CREATE INDEX idx ON v.main.t (value)"};
+	struct Refused {
+		const char *statement;
+		const char *error;
+	};
+	const Refused statements[] = {
+	    {"INSERT INTO v.main.t VALUES (1)", "INSERT is not supported in vconstrained databases"},
+	    {"DELETE FROM v.main.t", "DELETE is not supported in vconstrained databases"},
+	    {"DELETE FROM v.main.t WHERE value = 1", "DELETE is not supported in vconstrained databases"},
+	    {"UPDATE v.main.t SET value = 2", "UPDATE is not supported in vconstrained databases"},
+	    {"TRUNCATE v.main.t", "DELETE is not supported in vconstrained databases"},
+	    {"MERGE INTO v.main.t USING (SELECT 1 AS id) s ON value = id WHEN MATCHED THEN DELETE "
+	     "WHEN NOT MATCHED THEN INSERT VALUES (id)",
+	     "MERGE INTO is not supported in vconstrained databases"},
+	    {"CREATE INDEX idx ON v.main.t (value)", "Creating indexes is not supported in vconstrained databases"}};
 	for (auto constraint : constraints) {
 		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + constraint + "')").Drain();
-		for (auto statement : statements) {
-			INFO(constraint << ": " << statement);
-			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), NotImplementedException);
+		// The table is readable, so each statement reaches the catalog that refuses it.
+		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM v.main.t") == 3);
+		for (auto &refused : statements) {
+			INFO(constraint << ": " << refused.statement);
+			REQUIRE_THROWS_AS(conn.Execute(refused.statement).Drain(), NotImplementedException);
+			REQUIRE_THROWS_WITH(conn.Execute(refused.statement).Drain(), Catch::Matchers::Contains(refused.error));
 			// The database is still usable.
 			REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'v' AND "
 			                          "constraint_type <> 'NOT NULL'") == 1);
+			REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM v.main.t") == 3);
 		}
 		conn.Execute("DETACH v").Drain();
 	}
