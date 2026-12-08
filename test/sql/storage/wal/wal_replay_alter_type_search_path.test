@@ -1,0 +1,70 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_search_path.test
+# description: Replaying ALTER TABLE ... TYPE ... USING binds the USING expression in the database that is replayed
+# group: [wal]
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_search_path.db' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'happy');
+
+statement ok
+CREATE MACRO twice(x) AS x * 2;
+
+statement ok
+CREATE TABLE t (k INTEGER, m VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (10, 'happy');
+
+statement ok
+CHECKPOINT;
+
+# these end up in the WAL
+statement ok
+ALTER TABLE t ALTER k TYPE BIGINT USING twice(k);
+
+statement ok
+ALTER TABLE t ALTER m TYPE mood USING m::mood;
+
+query IT
+SELECT k, m FROM t;
+----
+20	happy
+
+statement ok
+USE memory;
+
+statement ok
+DETACH db1;
+
+# the default database of the connection that replays the WAL has a macro of the same name: it is not used instead
+statement ok
+CREATE MACRO twice(x) AS x * 1000;
+
+# replay the WAL under another alias
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_search_path.db' AS db2;
+
+query ITTT
+SELECT k, typeof(k), m, typeof(m) FROM db2.t;
+----
+20	BIGINT	happy	ENUM('sad', 'happy')
+
+# the same when the table is altered from another default database
+statement ok
+ALTER TABLE db2.t ALTER k TYPE HUGEINT USING twice(k);
+
+query IT
+SELECT k, typeof(k) FROM db2.t;
+----
+40	HUGEINT
