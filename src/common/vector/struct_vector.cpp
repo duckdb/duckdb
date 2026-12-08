@@ -332,6 +332,9 @@ const vector<Vector> &VectorIteratorGetStructEntries(const Vector &vector) {
 	return StructVector::GetEntries(vector);
 }
 
+VectorIteratorBase::~VectorIteratorBase() {
+}
+
 vector<Vector> &VectorWriterGetStructEntries(Vector &vector) {
 	return StructVector::GetEntries(vector);
 }

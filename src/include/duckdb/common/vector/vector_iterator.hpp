@@ -26,7 +26,21 @@ DUCKDB_API const vector<Vector> &VectorIteratorGetStructEntries(const Vector &ve
 DUCKDB_API const Vector &VectorIteratorGetListChild(const Vector &vector);
 DUCKDB_API idx_t VectorIteratorGetListSize(const Vector &vector);
 
-class VectorValidityIterator {
+//! Shared base of the vector iterators: holds the UnifiedVectorFormat so its (non-trivial) destruction
+//! is shared across all iterator instantiations instead of being emitted per element type
+class VectorIteratorBase {
+public:
+	DUCKDB_API ~VectorIteratorBase();
+
+protected:
+	VectorIteratorBase() = default;
+	VectorIteratorBase(VectorIteratorBase &&other) noexcept = default;
+	VectorIteratorBase &operator=(VectorIteratorBase &&) noexcept = default;
+
+	UnifiedVectorFormat format;
+};
+
+class VectorValidityIterator : private VectorIteratorBase {
 public:
 	explicit VectorValidityIterator(const Vector &vector) : count(vector.size()) {
 		vector.ToUnifiedFormat(format);
@@ -46,12 +60,11 @@ public:
 	}
 
 private:
-	UnifiedVectorFormat format;
 	idx_t count;
 };
 
 template <class T>
-class VectorIterator {
+class VectorIterator : private VectorIteratorBase {
 public:
 	explicit VectorIterator(const Vector &vector) : count(vector.size()) {
 		vector.ToUnifiedFormat(format);
@@ -184,7 +197,6 @@ public:
 	}
 
 private:
-	UnifiedVectorFormat format;
 	const T *data;
 	idx_t count;
 };
@@ -194,7 +206,7 @@ private:
 //! and per-child VectorIterator<T>::ValueEntry access via the compile-time
 //! GetValue<I>() accessor. Supports heterogeneous child types.
 template <class... Args>
-class VectorIterator<VectorStructType<Args...>> {
+class VectorIterator<VectorStructType<Args...>> : private VectorIteratorBase {
 private:
 	static_assert(sizeof...(Args) > 0, "FlatStruct must have at least one child type");
 
@@ -317,7 +329,6 @@ public:
 	}
 
 private:
-	UnifiedVectorFormat format;
 	ChildIterators children;
 	idx_t count;
 };
@@ -329,7 +340,7 @@ private:
 //!
 //! The source vector must not be a DICTIONARY_VECTOR; call Flatten() first if needed.
 template <class T>
-class VectorIterator<VectorListType<T>> {
+class VectorIterator<VectorListType<T>> : private VectorIteratorBase {
 private:
 	using ChildIteratorType = VectorIterator<T>;
 	using ChildEntryType = typename ChildIteratorType::ValueEntry;
@@ -489,14 +500,13 @@ public:
 	}
 
 private:
-	UnifiedVectorFormat format;
 	const list_entry_t *list_data;
 	ChildIteratorType child_iter;
 	idx_t count;
 };
 
 template <class T>
-class VectorValidValueIterator {
+class VectorValidValueIterator : private VectorIteratorBase {
 public:
 	explicit VectorValidValueIterator(const Vector &vector) : count(vector.size()) {
 		vector.ToUnifiedFormat(format);
@@ -587,7 +597,6 @@ public:
 	}
 
 private:
-	UnifiedVectorFormat format;
 	const T *data;
 	idx_t count;
 };
