@@ -24,6 +24,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBConstraintsFun::RegisterFunction(*this);
 	DuckDBCoordinateSystemsFun::RegisterFunction(*this);
 	DuckDBDatabasesFun::RegisterFunction(*this);
+	DuckDBFileSystemsFun::RegisterFunction(*this);
 	DuckDBFunctionsFun::RegisterFunction(*this);
 	DuckDBKeywordsFun::RegisterFunction(*this);
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
