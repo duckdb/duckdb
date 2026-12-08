@@ -91,6 +91,10 @@ public:
 		for (auto &collection : staged) {
 			collection.reset();
 		}
+		// the append states pin the last blocks of collections this sink no longer owns
+		for (auto &append : appends) {
+			append.current_chunk_state.handles.clear();
+		}
 	}
 
 private:
@@ -269,6 +273,12 @@ public:
 };
 
 void TrampolineState::CombineLocal(TrampolineLocalSinkState &local_state) {
+	// every staged collection is handed off below; its append state must not keep its blocks pinned
+	for (idx_t target = 0; target < local_state.staged.size(); target++) {
+		if (local_state.staged[target]) {
+			local_state.appends[target].current_chunk_state.handles.clear();
+		}
+	}
 	vector<unique_ptr<ColumnDataCollection>> drained;
 	{
 		lock_guard<mutex> guard(lock);
