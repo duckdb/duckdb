@@ -1,0 +1,326 @@
+# name: test/optimizer/outer_join_simplification_union_cast.test
+# description: Outer join simplification does not read a NULL-filtering test through a cast to UNION
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE l AS SELECT range::INTEGER + 1 AS id FROM range(3);
+
+statement ok
+CREATE TABLE r (id INTEGER, x INTEGER, s VARCHAR, u UNION(a INTEGER));
+
+statement ok
+INSERT INTO r VALUES (1, 10, '10', 10), (2, NULL, NULL, NULL);
+
+statement ok
+CREATE TABLE rn (id INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO rn VALUES (NULL, 1), (NULL, 2), (5, NULL);
+
+statement ok
+CREATE TABLE ls AS SELECT * FROM (VALUES ('p'), ('q')) t(s);
+
+statement ok
+CREATE TABLE k2 AS SELECT CAST(s AS UNION(a INTEGER, b VARCHAR)) AS u, s AS tag FROM (VALUES ('zz'), ('yy')) v(s);
+
+statement ok
+CREATE MACRO un(v) AS CAST(v AS UNION(a INTEGER, b VARCHAR));
+
+# a typed NULL cast to a UNION is a union with a NULL member, not a NULL
+query II
+SELECT CAST(NULL::INTEGER AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL, CAST(NULL AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL;
+----
+true	false
+
+query II
+SELECT id, CAST(x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL FROM r ORDER BY id;
+----
+1	true
+2	true
+
+# the predicate as a column of the join
+query II
+SELECT l.id, CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL FROM l LEFT JOIN r ON l.id = r.id ORDER BY 1;
+----
+1	true
+2	true
+3	true
+
+# a union of one tag compares with a union of another tag without reading the member
+query III
+SELECT un(NULL::INTEGER) < un('zz'), un(NULL::INTEGER) <> un('zz'), un(NULL::INTEGER) = un(NULL::INTEGER);
+----
+true	true	NULL
+
+# IS NOT NULL over the cast above the outer join: the padded row stays
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query II
+EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL;
+----
+physical_plan	<REGEX>:.*(LEFT|RIGHT).*
+
+query I
+SELECT l.id FROM r RIGHT JOIN l ON l.id = r.id WHERE CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query II
+SELECT l.id, r.id FROM l FULL JOIN r ON l.id = r.id + 1 WHERE CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1, 2;
+----
+1	NULL
+2	1
+3	2
+
+query II
+SELECT l.id, r.id FROM l FULL JOIN r ON l.id = r.id + 1 WHERE CAST(l.id AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1, 2;
+----
+1	NULL
+2	1
+3	2
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE TRY_CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.s AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+# a cast or a function around the cast, or below it
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(CAST(r.x AS UNION(a INTEGER, b VARCHAR)) AS UNION(a INTEGER, b VARCHAR, c DOUBLE)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(CAST(r.x AS UNION(a INTEGER, b VARCHAR)) AS VARCHAR) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(CAST(r.x AS BIGINT) AS UNION(a BIGINT, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(-r.x) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE union_tag(un(r.x)) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+# the filter reaches the join through a subquery, a CTE, HAVING, a second outer join
+
+query I
+SELECT id FROM (SELECT l.id, r.x AS c FROM l LEFT JOIN r ON l.id = r.id) WHERE un(c) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+WITH j AS MATERIALIZED (SELECT l.id, r.x FROM l LEFT JOIN r ON l.id = r.id) SELECT id FROM j WHERE un(x) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, r.x HAVING un(r.x) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT a.id FROM l a LEFT JOIN (l b LEFT JOIN r ON b.id = r.id) ON a.id = b.id + 1 WHERE un(r.x) IS NOT NULL ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(r.x) IS NOT NULL AND r.id IS NULL ORDER BY 1;
+----
+3
+
+# a comparison that a union of another tag decides
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(r.x) < un('zz') ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(r.x) <> un('zz') ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un('zz') >= un(r.x) ORDER BY 1;
+----
+1
+2
+3
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(r.x) < un(r.s) ORDER BY 1;
+----
+1
+2
+3
+
+query II
+SELECT l.id, r.id FROM l FULL JOIN r ON l.id = r.id + 1 WHERE un(r.x) < un('zz') ORDER BY 1, 2;
+----
+1	NULL
+2	1
+3	2
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE un(r.x) = un(10) ORDER BY 1;
+----
+1
+
+# the condition of an INNER join above the outer join
+
+query II
+SELECT l.id, k2.tag FROM (l LEFT JOIN r ON l.id = r.id) JOIN k2 ON un(r.x) < k2.u ORDER BY 1, 2;
+----
+1	yy
+1	zz
+2	yy
+2	zz
+3	yy
+3	zz
+
+query II
+SELECT l.id, k2.tag FROM (l LEFT JOIN r ON l.id = r.id) JOIN k2 ON un(r.x) <> k2.u ORDER BY 1, 2;
+----
+1	yy
+1	zz
+2	yy
+2	zz
+3	yy
+3	zz
+
+# LEFT JOIN .. WHERE rhs IS NULL: a join condition over the cast matches a NULL key, so this is no ANTI join
+
+query II
+SELECT ls.s, rn.x FROM ls LEFT JOIN rn ON un(ls.s) > un(rn.id) WHERE rn.id IS NULL ORDER BY 1, 2;
+----
+p	1
+p	2
+q	1
+q	2
+
+query I
+SELECT count(*) FROM ls LEFT JOIN rn ON un(ls.s) <> un(rn.id) WHERE rn.id IS NULL;
+----
+4
+
+query I
+SELECT ls.s FROM ls LEFT JOIN rn ON un(ls.s) > un(rn.id) AND ls.s <> 'q' WHERE rn.id IS NULL ORDER BY 1;
+----
+p
+p
+q
+
+query II
+EXPLAIN SELECT ls.s FROM ls LEFT JOIN rn ON un(ls.s) > un(rn.id) WHERE rn.id IS NULL;
+----
+physical_plan	<!REGEX>:.*ANTI.*
+
+# the IS NULL direction was never read through this cast
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.x AS UNION(a INTEGER, b VARCHAR)) IS NULL ORDER BY 1;
+----
+
+# a cast that propagates NULL is read through as before: the join becomes an INNER join
+foreach type BIGINT VARCHAR DOUBLE VARIANT HUGEINT DECIMAL(18,3)
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.x AS {type}) IS NOT NULL ORDER BY 1;
+----
+1
+
+query II
+EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.x AS {type}) IS NOT NULL;
+----
+physical_plan	<REGEX>:.*INNER.*
+
+endloop
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE TRY_CAST(r.s AS INTEGER) IS NOT NULL ORDER BY 1;
+----
+1
+
+query II
+EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE TRY_CAST(r.s AS INTEGER) IS NOT NULL;
+----
+physical_plan	<REGEX>:.*INNER.*
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(-CAST(r.x AS BIGINT) AS DOUBLE) < 100 ORDER BY 1;
+----
+1
+
+query II
+EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(-CAST(r.x AS BIGINT) AS DOUBLE) < 100;
+----
+physical_plan	<REGEX>:.*INNER.*
+
+# UNION to UNION keeps a NULL union NULL
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.u AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.u AS UNION(a INTEGER, b VARCHAR)) IS NULL ORDER BY 1;
+----
+2
+3
+
+# filter pushdown evaluates the filter over a NULL union and still makes this join an INNER join
+query II
+EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.u AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL;
+----
+physical_plan	<REGEX>:.*INNER.*
