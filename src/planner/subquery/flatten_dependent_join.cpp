@@ -916,24 +916,27 @@ ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
 	return can_throw;
 }
 
+//! Whether every expression of the operator is NULL for an input row whose columns are all NULL, without side effects:
+//! not volatile, NULL when the columns of the child are, and unable to throw on that input
+static bool ExpressionsBecomeNull(ClientContext &context, LogicalOperator &op) {
+	auto child_output = op.children[0]->GetColumnBindings();
+	column_binding_set_t child_bindings(child_output.begin(), child_output.end());
+	auto column_becomes_null = [&](const BoundColumnRefExpression &column) {
+		return column.Depth() == 0 && child_bindings.find(column.Binding()) != child_bindings.end();
+	};
+	for (auto &expr : op.expressions) {
+		if (expr->IsVolatile() || !ExpressionBecomesNull(*expr, column_becomes_null) ||
+		    ExpressionCanThrowOnNullInput(context, *expr, column_becomes_null)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownProjection(unique_ptr<LogicalOperator> &plan,
                                                                                 bool propagate_null_values,
                                                                                 vector<ColumnBinding> state) {
-	if (propagate_null_values) {
-		auto child_output = plan->children[0]->GetColumnBindings();
-		column_binding_set_t child_bindings(child_output.begin(), child_output.end());
-		auto column_becomes_null = [&](const BoundColumnRefExpression &column) {
-			return column.Depth() == 0 && child_bindings.find(column.Binding()) != child_bindings.end();
-		};
-		for (auto &expr : plan->expressions) {
-			if (expr->IsVolatile() || !ExpressionBecomesNull(*expr, column_becomes_null) ||
-			    ExpressionCanThrowOnNullInput(binder.context, *expr, column_becomes_null)) {
-				propagate_null_values = false;
-				break;
-			}
-		}
-	}
-
+	propagate_null_values = propagate_null_values && ExpressionsBecomeNull(binder.context, *plan);
 	propagate_null_values &= plan->children[0]->type != LogicalOperatorType::LOGICAL_DEPENDENT_JOIN;
 	auto result = PushDownChild(plan, propagate_null_values, std::move(state));
 	AppendCorrelatedColumns(plan->expressions, result.bindings, true);
@@ -1709,6 +1712,9 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_UNNEST: {
+		// a NULL list unnests to no row; any other list emits rows for an all-NULL input row, and a row that is not
+		// all-NULL (e.g. [coalesce(sum(x), 0)]) or more than one row is not "no row" to the operators above
+		propagate_null_values = propagate_null_values && ExpressionsBecomeNull(binder.context, *plan);
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
