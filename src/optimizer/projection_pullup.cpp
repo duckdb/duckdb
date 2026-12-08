@@ -20,6 +20,31 @@ void ProjectionPullup::PopParents(const LogicalOperator &op) {
 	}
 }
 
+void ProjectionPullup::VisitChildWithProjectionMap(unique_ptr<LogicalOperator> &child,
+                                                   vector<ProjectionIndex> &projection_map) {
+	pending_projection_maps.push_back({child, projection_map, child->GetColumnBindings()});
+	VisitOperator(child);
+	// A pull-up below may have remapped the map already: continue from the layout it left.
+	auto child_bindings_before = std::move(pending_projection_maps.back().bindings_before);
+	pending_projection_maps.pop_back();
+	RemapProjectionMap(projection_map, child_bindings_before, child->GetColumnBindings());
+}
+
+void ProjectionPullup::RefreshProjectionMaps() {
+	// Projections removed below an operator change the layout of its child at once, while its positional
+	// projection map is only remapped when the visit of that child returns. Innermost first: the layout of an
+	// outer child depends on the maps below it.
+	for (idx_t i = pending_projection_maps.size(); i > 0; i--) {
+		auto &pending = pending_projection_maps[i - 1];
+		if (pending.projection_map.empty()) {
+			continue;
+		}
+		auto child_bindings = pending.child->GetColumnBindings();
+		RemapProjectionMap(pending.projection_map, pending.bindings_before, child_bindings);
+		pending.bindings_before = std::move(child_bindings);
+	}
+}
+
 optional_ptr<LogicalOperator> ProjectionPullup::FindParent(LogicalOperator &target, LogicalOperator &current) {
 	if (&current == &target) {
 		return nullptr;
@@ -134,6 +159,9 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 		replacer.VisitOperator(parents[i].get());
 	}
 	replacer.replacement_bindings.clear();
+
+	// The layout read below goes through the projection maps of the operators the projection is pulled through.
+	RefreshProjectionMaps();
 
 	// actually pull up the projection
 	insert_at_node.ResolveOperatorTypes();
@@ -344,14 +372,14 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		parents.push_back(*op);
 		if (comp_join.join_type == JoinType::SEMI || comp_join.join_type == JoinType::ANTI) {
 			// LHS: can pull through
-			VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
+			VisitChildWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
 
 			// RHS: Cannot pull through. Add a projection "barrier"
 			InsertProjectionBelowOp(op, comp_join.children[1], false);
 		} else {
 			// All other joins: recurse normally on both sides
-			VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
-			VisitChildOfOperatorWithProjectionMap(comp_join.children[1], comp_join.right_projection_map);
+			VisitChildWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
+			VisitChildWithProjectionMap(comp_join.children[1], comp_join.right_projection_map);
 		}
 
 		PopParents(*op);
@@ -363,7 +391,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 
 		// Recurse
 		auto &filter = op->Cast<LogicalFilter>();
-		VisitChildOfOperatorWithProjectionMap(op->children[0], filter.projection_map);
+		VisitChildWithProjectionMap(op->children[0], filter.projection_map);
 
 		PopParents(*op);
 		return;

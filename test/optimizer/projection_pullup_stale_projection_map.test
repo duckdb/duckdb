@@ -1,0 +1,185 @@
+# name: test/optimizer/projection_pullup_stale_projection_map.test
+# description: Projection pullup moves a constant projection above a join only after the join's projection map follows the projections removed below it
+# group: [optimizer]
+
+# The decorrelated LATERAL join keeps one column of its right side through a projection map. The pullup removes
+# the column-reference projections below that join, which changes the layout the map counts in, and then moves
+# the constant projection of the one-row VALUES list above the join: the columns it carries along are the ones
+# the join exposes, read through the map.
+
+statement ok
+CREATE TABLE o(k INTEGER);
+
+statement ok
+INSERT INTO o VALUES (1), (2), (3), (NULL);
+
+statement ok
+CREATE TABLE i(k INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO i VALUES (1, 10), (1, 10), (2, 5);
+
+statement ok
+CREATE TABLE f(k INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO f VALUES (1, 10), (1, 11), (2, 12), (2, 13), (3, 14), (NULL, 15), (NULL, 16), (4, 17), (5, 18), (0, 19);
+
+statement ok
+CREATE TABLE d(k INTEGER);
+
+statement ok
+INSERT INTO d VALUES (1), (1), (2), (3), (NULL), (5), (0);
+
+statement ok
+CREATE TABLE pk(k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO pk VALUES (1, 1), (2, 2), (3, 3), (5, 5), (0, 0);
+
+foreach optimizer disable_optimizer enable_optimizer
+
+statement ok
+PRAGMA {optimizer}
+
+# shapes that never moved a projection through a pending map
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT count(*) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	2
+2	1
+3	0
+NULL	0
+
+query II
+SELECT o.k, l.* FROM o LEFT JOIN LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ON true ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+3	NULL
+NULL	NULL
+
+# the constant column selected: two projections move, the second one to directly below the join
+query III
+SELECT o.k, l.* FROM o, LATERAL (SELECT a, q FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	20	1
+2	5	1
+3	NULL	1
+NULL	NULL	1
+
+query III
+SELECT o.k, l.* FROM o, LATERAL (SELECT a, q FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1), (2)) v(q)) l ORDER BY 1 NULLS LAST, 3
+----
+1	20	1
+1	20	2
+2	5	1
+2	5	2
+3	NULL	1
+3	NULL	2
+NULL	NULL	1
+NULL	NULL	2
+
+# a join the pullup does not move projections through (RIGHT ASOF) directly above the operator a projection is
+# pulled up to: the join's map follows the layout of the projection that is its child now
+query III
+SELECT o.k, q.x, q.ts FROM (VALUES (1), (2)) o(k), LATERAL (SELECT v.x, r.ts FROM (VALUES (4)) v(x) ASOF RIGHT JOIN (VALUES (0), (2)) r(ts) ON v.x >= r.ts + o.k) q ORDER BY 1, 3
+----
+1	NULL	0
+1	4	2
+2	NULL	0
+2	4	2
+
+# shapes that move a projection above a join whose projection map is still waiting for its remap
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+3	NULL
+NULL	NULL
+
+# the constant source in front, an aggregate with a value of its own over no rows
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (VALUES (1)) v(q), (SELECT count(*) a FROM i WHERE i.k = o.k) t) l ORDER BY 1 NULLS LAST
+----
+1	2
+2	1
+3	0
+NULL	0
+
+# a grouped aggregate
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT i.k g, sum(i.x) a FROM i WHERE i.k = o.k GROUP BY i.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+
+# the kept column twice
+query III
+SELECT o.k, l.* FROM o, LATERAL (SELECT a, a b FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	20	20
+2	5	5
+3	NULL	NULL
+NULL	NULL	NULL
+
+# a filter on the constant column
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q) WHERE q = 1) l ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+3	NULL
+NULL	NULL
+
+# a filter above the join
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l WHERE o.k > 1 ORDER BY 1 NULLS LAST
+----
+2	5
+3	NULL
+
+# a LEFT lateral join that a filter on its right side makes an inner join before the pullup runs
+query II
+SELECT o.k, l.* FROM o LEFT JOIN LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ON true WHERE l.a IS NOT NULL ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+
+# the removed projection repeats a column: the pending map selects a position its child no longer has
+query II
+SELECT sum(f.x), count(*) FROM f LEFT JOIN LATERAL (SELECT * FROM (SELECT k, k AS k2, k AS m FROM (SELECT DISTINCT k FROM d) a WHERE k IN (SELECT k FROM pk WHERE v > 1)) i WHERE i.k = f.k) g ON true WHERE g.k IS NOT NULL
+----
+57	4
+
+query IIIII
+SELECT f.k, f.x, g.k, g.k2, g.m FROM f, LATERAL (SELECT * FROM (SELECT k, k AS k2, k AS m FROM (SELECT DISTINCT k FROM d) a WHERE k IN (SELECT k FROM pk WHERE v > 1)) i WHERE i.k = f.k) g ORDER BY f.x
+----
+2	12	2	2	2
+2	13	2	2	2
+3	14	3	3	3
+5	18	5	5	5
+
+# one level deeper: two joins with a map each, two constant projections
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT b FROM (SELECT a FROM (SELECT count(*) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) s, LATERAL (SELECT s.a b FROM (VALUES (3)) w(r)) m) l ORDER BY 1 NULLS LAST
+----
+1	2
+2	1
+3	0
+NULL	0
+
+endloop
+
+# every pass leaves a plan whose column references resolve
+statement ok
+SET debug_verify_column_bindings = true
+
+query II
+SELECT o.k, l.* FROM o, LATERAL (SELECT a FROM (SELECT sum(i.x) a FROM i WHERE i.k = o.k) t, (VALUES (1)) v(q)) l ORDER BY 1 NULLS LAST
+----
+1	20
+2	5
+3	NULL
+NULL	NULL
