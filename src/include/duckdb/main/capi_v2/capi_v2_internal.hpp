@@ -744,6 +744,15 @@ inline auto Convert(CV2FileSystem *fs) -> duckdb_v2_file_system_handle {
 	return reinterpret_cast<duckdb_v2_file_system_handle>(fs);
 }
 
+//! A file size given by a caller, as the engine holds it: one beyond what the engine can hold is invalid input.
+inline int64_t FileSizeFromCaller(idx_t size, const char *what) {
+	if (size > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+		throw InvalidInputException("%s %llu is larger than the largest file size, %lld", what, size,
+		                            NumericLimits<int64_t>::Maximum());
+	}
+	return static_cast<int64_t>(size);
+}
+
 // An open file, owned. Carries the context for the same reason the file system handle does.
 class CV2File {
 public:
@@ -878,7 +887,7 @@ public:
 		}
 		idx_t size;
 		if (is_known("file_size") && info.TryGetOption("file_size", size)) {
-			result.data.file_size = NumericCast<int64_t>(size);
+			result.data.file_size = FileSizeFromCaller(size, "The file size");
 		}
 		// The engine has no typed read for a timestamp option.
 		if (is_known("last_modified")) {

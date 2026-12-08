@@ -422,7 +422,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_truncate(duckdb_v2_file_handle file, idx_t size, 
 	DUCKDB_CHECK_ARG(file);
 	return WithErrorHandler(err, [&]() {
 		auto &f = *Convert(file);
-		f.Handle().Truncate(duckdb::NumericCast<int64_t>(size));
+		f.Handle().Truncate(FileSizeFromCaller(size, "The size to truncate to"));
 		// What a read knew about the end of the file is gone.
 		f.known_size = 0;
 	});
@@ -565,7 +565,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_type(duckdb_v2_file_metadata_handle 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_size(duckdb_v2_file_metadata_handle metadata, idx_t size,
                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
-	return WithErrorHandler(err, [&]() { Convert(metadata)->data.file_size = duckdb::NumericCast<int64_t>(size); });
+	return WithErrorHandler(err,
+	                        [&]() { Convert(metadata)->data.file_size = FileSizeFromCaller(size, "The file size"); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_last_modified(duckdb_v2_file_metadata_handle metadata,

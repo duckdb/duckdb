@@ -1309,6 +1309,34 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 	REQUIRE(mem.opens == mem.closes);
 }
 
+TEST_CASE("V2 virtual file system: a size beyond what the engine holds is invalid input", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://a.csv"] = CSV_A;
+	RegisterMemFs(fx.conn, mem);
+	auto fs = VfsEngineFs(fx.conn);
+	const idx_t too_large = static_cast<idx_t>(INT64_MAX) + 1;
+
+	// A file struct's size hint.
+	auto text = VfsQueryError(
+	    fx.conn, "SELECT * FROM read_csv([{'filename': 'mem://a.csv', 'file_size': 18446744073709551615::UBIGINT}])");
+	REQUIRE(text.find("Invalid Input Error") != std::string::npos);
+	REQUIRE(text.find("larger than the largest file size") != std::string::npos);
+
+	// A metadata's size.
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_metadata_create(&metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_set_size(metadata, too_large, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_file_metadata_set_size(metadata, too_large - 1, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_destroy(&metadata);
+
+	// A truncate.
+	auto handle = VfsOpen(fs, "mem://a.csv", {DUCKDB_V2_FILE_FLAG_WRITE});
+	REQUIRE(duckdb_v2_file_truncate(handle, too_large, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(mem.files["mem://a.csv"] == CSV_A);
+	duckdb_v2_file_destroy(&handle);
+}
+
 TEST_CASE("V2 virtual file system: a positional read needs no size and comes up short at the end", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
