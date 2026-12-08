@@ -764,6 +764,9 @@ AggregateFunction GetEntropyFunction(const LogicalType &type) {
 	case PhysicalType::VARCHAR:
 		return GetTypedEntropyFunction<string_t, ModeString>(type);
 #endif
+	case PhysicalType::INTERVAL:
+		// sort keys hold the months, days and micros as stored: equal intervals must share one bucket
+		return GetTypedEntropyFunction<interval_t>(type);
 	default:
 		return GetFallbackEntropyFunction(type);
 	}
