@@ -431,7 +431,8 @@ unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lo
 	}
 }
 
-shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template) {
+shared_ptr<IndexEntry> DataTable::AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
+                                                   const BoundIndex &index_template) {
 	auto &transaction_manager = DuckTransactionManager::Get(db);
 	// no commit is in progress: every later commit sees the entry
 	unique_lock<mutex> table_lock;
@@ -439,7 +440,7 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction,
 	// the transaction holds the checkpoint lock, so no checkpoint runs during the build
 	D_ASSERT(!transaction_manager.GetActiveCheckpoint().IsValid());
 	return info->indexes.AddBuildingIndex(index_template, transaction_manager.GetLastCommit(),
-	                                      transaction.GetTransactionId());
+	                                      transaction.GetTransactionId(), context.transaction.GetActiveQuery());
 }
 
 //! The maximum changed rows merged while holding the commit lock
@@ -458,7 +459,7 @@ void DataTable::AddIndex(unique_ptr<Index> index, idx_t index_oid) {
 shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckTransaction &transaction,
                                                    unique_ptr<BoundIndex> index, idx_t index_oid,
                                                    ConstraintCheckMode check_mode) {
-	auto entry = info->indexes.FindBuildingIndex(transaction.GetTransactionId());
+	auto entry = info->indexes.FindBuildingIndex(transaction.GetTransactionId(), context.transaction.GetActiveQuery());
 	if (!entry) {
 		// no building entry: publish between commits
 		D_ASSERT(!index->SupportsDeltaIndexes());

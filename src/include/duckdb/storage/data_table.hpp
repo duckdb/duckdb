@@ -316,7 +316,8 @@ public:
 	                                        unique_ptr<BoundIndex> index, idx_t index_oid,
 	                                        ConstraintCheckMode check_mode);
 	//! Adds a building entry for the index, whose deltas receive later commits
-	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template);
+	shared_ptr<IndexEntry> AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
+	                                        const BoundIndex &index_template);
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);

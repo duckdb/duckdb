@@ -129,7 +129,8 @@ class IndexEntry : public enable_shared_from_this<IndexEntry> {
 public:
 	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Creates the entry of an index that is being built, from an empty copy of the template
-	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction);
+	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction,
+	           idx_t build_query);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
@@ -234,6 +235,10 @@ public:
 	transaction_t GetBuildTransaction() const {
 		return build_transaction;
 	}
+	//! The query building the index
+	idx_t GetBuildQuery() const {
+		return build_query;
+	}
 	//! The last commit before the index was added to the index list
 	transaction_t GetLastCommit() const {
 		return last_commit;
@@ -273,6 +278,8 @@ private:
 	atomic<bool> building;
 	//! The transaction building the index (0 if not built in place)
 	const transaction_t build_transaction;
+	//! The query building the index: connections that share a transaction can build indexes at the same time
+	const idx_t build_query;
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit

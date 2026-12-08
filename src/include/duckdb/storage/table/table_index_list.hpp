@@ -50,9 +50,9 @@ public:
 	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Adds the entry of an index being built (requires the commit lock)
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-	                                        transaction_t build_transaction);
-	//! Returns the entry being built by the transaction, if any
-	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction) const;
+	                                        transaction_t build_transaction, idx_t build_query);
+	//! Returns the entry being built by the query of the transaction, if any
+	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
 	//! Returns the number of indexes that are not being built

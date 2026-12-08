@@ -122,17 +122,19 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-                                                        transaction_t build_transaction) {
+                                                        transaction_t build_transaction, idx_t build_query) {
 	annotated_lock_guard lock(index_entries_lock);
-	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction);
+	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction, build_query);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }
 
-shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_transaction) const {
+shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (auto &entry : index_entries) {
-		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction) {
+		// connections that share a transaction can build indexes on the table at the same time
+		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction &&
+		    entry->GetBuildQuery() == build_query) {
 			return entry;
 		}
 	}
