@@ -550,6 +550,9 @@ void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &
                               idx_t offset, const MinMaxNSharedOps &ops);
 void MinMaxNImportStateShared(AggregateImportInputData &input, minmaxn_import_rows_t import_rows);
 
+//! Validates and returns row i's n value when it initializes a state; shared across the Update instantiations
+idx_t MinMaxNGetInitialN(const UnifiedVectorFormat &n_format, idx_t i, const char *function_name);
+
 struct MinMaxNOperation {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input) {

@@ -136,4 +136,19 @@ void MinMaxNImportStateShared(AggregateImportInputData &input, minmaxn_import_ro
 	import_rows(input, ListVector::GetChild(fields[1]), child_count, nulls_last, reject_nulls, rows);
 }
 
+idx_t MinMaxNGetInitialN(const UnifiedVectorFormat &n_format, idx_t i, const char *function_name) {
+	const auto nidx = n_format.sel->get_index(i);
+	if (!n_format.validity.RowIsValid(nidx)) {
+		throw InvalidInputException("Invalid input for %s: n value cannot be NULL", function_name);
+	}
+	const auto nval = UnifiedVectorFormat::GetData<int64_t>(n_format)[nidx];
+	if (nval <= 0) {
+		throw InvalidInputException("Invalid input for %s: n value must be > 0", function_name);
+	}
+	if (nval >= MIN_MAX_N_MAX_VALUE) {
+		throw InvalidInputException("Invalid input for %s: n value must be < %d", function_name, MIN_MAX_N_MAX_VALUE);
+	}
+	return UnsafeNumericCast<idx_t>(nval);
+}
+
 } // namespace duckdb
