@@ -1061,6 +1061,13 @@ struct CV2ErrorInfo {
 		// round-trips (mirrors InvokeWithErrorSlot); InvalidInput is the fallback
 		// for codes with no specific type.
 		if (const auto type = TryGetExceptionTypeFromErrorCode(code)) {
+			// The IO errors as their classes, so that `catch (IOException &)` sees them.
+			if (*type == ExceptionType::FILE_NOT_FOUND) {
+				throw FileNotFoundException(message);
+			}
+			if (*type == ExceptionType::IO) {
+				throw IOException(ExceptionType::IO, message);
+			}
 			throw duckdb::Exception(*type, message);
 		}
 		throw duckdb::InvalidInputException(message);
