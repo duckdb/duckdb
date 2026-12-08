@@ -101,6 +101,35 @@ BoundCastInfo StructBoundCastData::BindStructToStructCast(BindCastInput &input, 
 	return result;
 }
 
+//! The children of a NULL struct are NULL. A child cast can produce a value for a NULL input (a cast to a UNION
+//! yields a union with a NULL member), so the children are set to NULL in the rows where the struct is NULL.
+static void SetChildrenOfNullStructsNull(Vector &result, idx_t count) {
+	auto &validity = FlatVector::Validity(result);
+	if (validity.CannotHaveNull()) {
+		return;
+	}
+	for (auto &child : StructVector::GetEntries(result)) {
+		UnifiedVectorFormat child_format;
+		child.ToUnifiedFormat(child_format);
+		bool has_value = false;
+		for (idx_t i = 0; i < count; i++) {
+			if (!validity.RowIsValid(i) && child_format.validity.RowIsValid(child_format.sel->get_index(i))) {
+				has_value = true;
+				break;
+			}
+		}
+		if (!has_value) {
+			continue;
+		}
+		child.Flatten();
+		for (idx_t i = 0; i < count; i++) {
+			if (!validity.RowIsValid(i)) {
+				FlatVector::SetNull(child, i, true);
+			}
+		}
+	}
+}
+
 bool StructBoundCastData::StructToStructCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &cast_data = parameters.cast_data->Cast<StructBoundCastData>();
 
@@ -131,6 +160,7 @@ bool StructBoundCastData::StructToStructCast(Vector &source, Vector &result, idx
 	}
 	FlatVector::CopyValidity(result, source, count);
 	FlatVector::SetSize(result, count);
+	SetChildrenOfNullStructsNull(result, count);
 	result.Verify();
 	return all_converted;
 }
