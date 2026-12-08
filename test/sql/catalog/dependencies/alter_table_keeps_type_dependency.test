@@ -33,6 +33,9 @@ ALTER TABLE person ALTER age DROP NOT NULL;
 statement ok
 ALTER TABLE person ADD PRIMARY KEY (full_name);
 
+statement ok
+COMMENT ON COLUMN person.age IS 'in years';
+
 statement error
 DROP TYPE mood;
 ----
