@@ -244,6 +244,38 @@ functions:
         description: "Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`."
     return_type: ERROR
 
+  cast_get_implicit_cast_cost:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-12-01" ]
+    description: |
+      Retrieves the cost the binder assigns to converting `source_type` to `target_type` on its own, or -1 when it
+      does not convert them implicitly.
+
+      A cast that implements a conversion the engine already knows, e.g. one that applies a time zone, passes this to
+      `[[cast_function_set_implicit_cast_cost]]` to keep the binder's choices between implicit casts as they are. The
+      rules of the engine are not part of the API: they change between versions, which is why they are read rather
+      than copied. The cost includes the casts registered on the factory's database so far.
+    parameters:
+      factory:
+        type: factory
+        description: The factory of the database to read the cost from.
+      source_type:
+        type: logical_type
+        description: The type to cast from. Borrowed for the call only.
+      target_type:
+        type: logical_type
+        description: The type to cast to. Borrowed for the call only.
+      cost:
+        type: i64
+        indirection: 1
+        kind: OUT
+        description: Receives the cost, or -1.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
   #---------------------------------------------------------------------------------------------------------------------
   # Destroy
   #---------------------------------------------------------------------------------------------------------------------

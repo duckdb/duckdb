@@ -18,6 +18,7 @@ from comparison import (
     sampling_batch_sizes,
 )
 
+
 print = functools.partial(print, flush=True)
 
 INITIAL_RUNS = 2 * SAMPLE_BATCH_SIZE
@@ -842,11 +843,13 @@ def report_geomean_regression(old_geomean: float, new_geomean: float, nofail: bo
 def print_failure_summary(failures: List[BenchmarkResult]):
     if not failures:
         return
-    print("""\n
+    print(
+        """\n
 ====================================================
 ================  FAILURES SUMMARY  ================
 ====================================================
-""")
+"""
+    )
     for index, result in enumerate(failures, start=1):
         print(f"{index}: {result.benchmark}")
         if result.old_failure != result.new_failure:
@@ -972,6 +975,7 @@ def main() -> int:
     ]
     missing_base_names = [display_names[result.benchmark] for result in missing_base]
     rows.sort(key=row_sort_key)
+    # a confirmed benchmark contributes its confirmation samples, not its noisier initial ones
     geomean_measurements = [result.measurement for result in results if result.measurement is not None]
     old_geomean = geomean([measurement.old_timing for measurement in geomean_measurements])
     new_geomean = geomean([measurement.new_timing for measurement in geomean_measurements])
@@ -990,7 +994,7 @@ def main() -> int:
     )
     print_failure_summary(execution_failures)
     if args.samples is None:
-        sample_text = "(adaptive samples)"
+        sample_text = f"(initial {INITIAL_RUNS} samples, confirmation samples when confirmed)"
     elif args.early_stop:
         sample_text = f"(up to {rounded_samples} samples)"
     else:

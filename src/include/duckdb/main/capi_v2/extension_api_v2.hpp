@@ -1773,6 +1773,8 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_data_source)
 	(duckdb_v2_copy_function_handle function, duckdb_v2_data_source_handle data_source,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_context_interrupt_check)
+	(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_add_task)
 	(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_data_source_task_callback_fn task, duckdb_v2_opaque *data,
 	 duckdb_v2_error_info_handle *err);
@@ -1791,6 +1793,8 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_argument_monotonicity)
 	(duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
+	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_property)
 	(duckdb_v2_table_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
 	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
@@ -1800,6 +1804,9 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_try_function)
 	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_cast_get_implicit_cast_cost)
+	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle source_type,
+	 duckdb_v2_logical_type_handle target_type, int64_t *cost, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_file_size_callback)
 	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_file_size_callback_fn callback,
 	 duckdb_v2_error_info_handle *err);
@@ -2597,6 +2604,7 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_value_variant_to_value = duckdb_v2_value_variant_to_value;
 	result.duckdb_v2_connection_create_in_transaction = duckdb_v2_connection_create_in_transaction;
 	result.duckdb_v2_copy_from_set_data_source = duckdb_v2_copy_from_set_data_source;
+	result.duckdb_v2_context_interrupt_check = duckdb_v2_context_interrupt_check;
 	result.duckdb_v2_data_source_exec_add_task = duckdb_v2_data_source_exec_add_task;
 	result.duckdb_v2_data_source_exec_set_result = duckdb_v2_data_source_exec_set_result;
 	result.duckdb_v2_scalar_function_bind_replace_call = duckdb_v2_scalar_function_bind_replace_call;
@@ -2604,9 +2612,12 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	    duckdb_v2_scalar_function_bind_set_argument_monotonicity;
 	result.duckdb_v2_scalar_function_bind_set_property = duckdb_v2_scalar_function_bind_set_property;
 	result.duckdb_v2_scalar_function_set_argument_monotonicity = duckdb_v2_scalar_function_set_argument_monotonicity;
+	result.duckdb_v2_scalar_function_stats_propagate_monotone_bounds =
+	    duckdb_v2_scalar_function_stats_propagate_monotone_bounds;
 	result.duckdb_v2_table_function_set_property = duckdb_v2_table_function_set_property;
 	result.duckdb_v2_cast_function_set_function = duckdb_v2_cast_function_set_function;
 	result.duckdb_v2_cast_function_set_try_function = duckdb_v2_cast_function_set_try_function;
+	result.duckdb_v2_cast_get_implicit_cast_cost = duckdb_v2_cast_get_implicit_cast_cost;
 	result.duckdb_v2_copy_to_set_file_size_callback = duckdb_v2_copy_to_set_file_size_callback;
 	result.duckdb_v2_copy_to_statistics_set_extra_info = duckdb_v2_copy_to_statistics_set_extra_info;
 	result.duckdb_v2_copy_to_statistics_set_footer_size = duckdb_v2_copy_to_statistics_set_footer_size;
