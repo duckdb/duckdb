@@ -719,6 +719,8 @@ private:
 	void ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr,
 	                                   vector<unique_ptr<ParsedExpression>> &replacements, StarExpression &star,
 	                                   optional_ptr<duckdb_re2::RE2> regex);
+	void BindUnpackedStarDependency(const ParsedExpression &expr, vector<unique_ptr<ParsedExpression>> &columns,
+	                                StarExpression &star, idx_t position, unique_ptr<ParsedExpression> &replacement);
 	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr);
 	void NormalizeFilterStarExpression(ParsedExpression &expr);
 	void NormalizeFilterStarExpressions(SelectNode &statement);

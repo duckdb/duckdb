@@ -558,18 +558,26 @@ string CandidateColumnMessage(const vector<Identifier> &candidate_columns, const
 
 bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
                                                vector<unique_ptr<ParsedExpression>> &new_select_list,
-                                               optional_ptr<vector<unique_ptr<ParsedExpression>>> unmatched) {
+                                               optional_ptr<StarExpansionInfo> expansion_info) {
 	if (bindings_list.empty() && expr.RelationName().empty()) {
 		throw BinderException("* expression without FROM clause!");
 	}
 	StarBindState star_state(new_select_list);
 	bool has_unknown_column_count = false;
+	auto record_unknown_columns = [&](idx_t start) {
+		if (expansion_info) {
+			for (idx_t i = start; i < new_select_list.size(); i++) {
+				expansion_info->unknown_column_positions.push_back(i);
+			}
+		}
+	};
 	if (expr.RelationName().empty()) {
 		// SELECT * case
 		// bind all expressions of each table in-order
 		reference_set_t<UsingColumnSet> handled_using_columns;
 		for (auto &entry : bindings_list) {
 			auto &binding = *entry;
+			auto start = new_select_list.size();
 			has_unknown_column_count |= binding.has_unknown_column_count;
 			auto &column_names = binding.GetColumnNames();
 			auto &binding_alias = binding.GetBindingAlias();
@@ -619,6 +627,9 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					new_select_list.push_back(std::move(new_expr));
 				}
 			}
+			if (binding.has_unknown_column_count) {
+				record_unknown_columns(start);
+			}
 		}
 	} else {
 		// SELECT tbl.* case
@@ -637,7 +648,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					ErrorData scope_error;
 					if (scope_context.GetBinding(expr.RelationName(), scope_error) ||
 					    scope_context.GetMatchingBinding(expr.RelationName(), expr)) {
-						return scope_context.GenerateAllColumnExpressions(expr, new_select_list, unmatched);
+						return scope_context.GenerateAllColumnExpressions(expr, new_select_list, expansion_info);
 					}
 				}
 				if (bindings_list.empty()) {
@@ -676,6 +687,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			}
 		} else {
 			has_unknown_column_count = binding->has_unknown_column_count;
+			auto start = new_select_list.size();
 			for (auto &column_name : column_names) {
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_name(binding_alias, column_name);
@@ -688,16 +700,19 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					new_select_list.push_back(std::move(new_expr));
 				}
 			}
+			if (has_unknown_column_count) {
+				record_unknown_columns(start);
+			}
 		}
 	}
 
 	auto mode = binder.GetBindingMode();
 	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		// Placeholder columns can leave replacements for the caller to bind in their original expression.
-		if (unmatched) {
+		if (expansion_info) {
 			for (auto &entry : expr.ReplaceListMutable()) {
 				if (star_state.replaced_columns.find(entry.first) == star_state.replaced_columns.end()) {
-					unmatched->push_back(std::move(entry.second));
+					expansion_info->unmatched_replacements.push_back(std::move(entry.second));
 				}
 			}
 		}

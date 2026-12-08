@@ -1,6 +1,4 @@
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
-#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -491,62 +489,6 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
-static bool IsEnclosingMacro(Binder &binder, ParsedExpression &expr, bool &unary_unpack) {
-	optional_ptr<CatalogEntry> entry;
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expr.Cast<FunctionExpression>();
-		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			auto copy = function.Copy();
-			ColumnQualifier qualifier(binder, binder.lambda_bindings);
-			auto &call = copy->Cast<FunctionExpression>();
-			entry = qualifier.QualifyFunction(call);
-			if (entry && entry->type == CatalogType::MACRO_ENTRY) {
-				const auto &args = call.GetArguments();
-				const auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
-				unary_unpack = args.size() == 1 && StarExpression::IsColumnsUnpacked(args[0].GetExpression()) &&
-				               std::all_of(macros.begin(), macros.end(), [](const unique_ptr<MacroFunction> &macro) {
-					               return macro->parameters.size() == 1;
-				               });
-				return true;
-			}
-		}
-	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
-		auto &window = expr.Cast<WindowExpression>();
-		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(),
-		                       QueryErrorContext(window.GetQueryLocation()));
-		entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
-	}
-	return entry && entry->type == CatalogType::MACRO_ENTRY;
-}
-
-static bool HasStarOutsideMacro(Binder &binder, ParsedExpression &expr, const StarExpression &star,
-                                vector<reference<ParsedExpression>> &ancestors, bool &only_unary_macros) {
-	if (expr.GetExpressionClass() == ExpressionClass::STAR) {
-		if (!expr.Equals(star)) {
-			return false;
-		}
-		// The macro nearest to UNPACK determines which parameter receives the column.
-		for (idx_t i = ancestors.size(); i > 0; i--) {
-			bool unary_unpack = false;
-			if (IsEnclosingMacro(binder, ancestors[i - 1].get(), unary_unpack)) {
-				only_unary_macros &= unary_unpack;
-				return false;
-			}
-		}
-		return true;
-	}
-	ancestors.emplace_back(expr);
-	bool has_star = false;
-	for (auto &child : expr.ChildrenMutable()) {
-		if (HasStarOutsideMacro(binder, *child, star, ancestors, only_unary_macros)) {
-			has_star = true;
-			break;
-		}
-	}
-	ancestors.pop_back();
-	return has_star;
-}
-
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
 	TryTransformStarLike(expr);
@@ -564,36 +506,21 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	}
 	D_ASSERT(star);
 	vector<unique_ptr<ParsedExpression>> star_list;
-	auto mode = GetBindingMode();
-	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
-	bool unpacked_outside_macro = false;
-	bool only_unary_macros = true;
-	if (extract_names && star_type == StarExpressionType::UNPACKED && !star->ReplaceList().empty()) {
-		vector<reference<ParsedExpression>> ancestors;
-		unpacked_outside_macro = HasStarOutsideMacro(*this, *expr, *star, ancestors, only_unary_macros);
-	}
-	vector<unique_ptr<ParsedExpression>> unmatched_replacements;
-	auto has_unknown_column_count =
-	    bind_context.GenerateAllColumnExpressions(*star, star_list, &unmatched_replacements);
-	for (auto &replacement : unmatched_replacements) {
-		// Bind a copy in its original scope so macros decide whether they use the replacement.
-		unique_ptr<ParsedExpression> dependency;
+	StarExpansionInfo expansion_info;
+	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
+	    *star, star_list, star->ReplaceList().empty() ? nullptr : &expansion_info);
+	for (auto &replacement : expansion_info.unmatched_replacements) {
+		// Bind copies in the original scope so macro substitution decides which arguments get bound.
 		if (star_type != StarExpressionType::UNPACKED) {
-			dependency = expr->Copy();
+			auto dependency = expr->Copy();
 			ReplaceStarExpression(dependency, replacement);
-		} else if (has_unknown_column_count && !unpacked_outside_macro && only_unary_macros && star_list.size() == 1) {
-			// A valid unary macro call can receive the missing column in only one position.
-			dependency = expr->Copy();
-			vector<unique_ptr<ParsedExpression>> unpacked;
-			unpacked.push_back(std::move(replacement));
-			ReplaceUnpackedStarExpression(dependency, unpacked, *star, nullptr);
-		} else if (unpacked_outside_macro) {
-			// There is no macro parameter to assign the unmatched column to.
-			dependency = std::move(replacement);
-		} else {
+			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
 			continue;
 		}
-		ExpressionBinder::BindForTableNames(*this, std::move(dependency));
+		// Try the replacement in each uncertain slot without shifting the other arguments.
+		for (auto position : expansion_info.unknown_column_positions) {
+			BindUnpackedStarDependency(*expr, star_list, *star, position, replacement);
+		}
 	}
 
 	unique_ptr<duckdb_re2::RE2> regex;

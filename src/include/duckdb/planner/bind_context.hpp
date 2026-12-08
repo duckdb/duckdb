@@ -36,6 +36,11 @@ struct UsingColumnSet {
 	vector<BindingAlias> bindings;
 };
 
+struct StarExpansionInfo {
+	vector<unique_ptr<ParsedExpression>> unmatched_replacements;
+	vector<idx_t> unknown_column_positions;
+};
+
 enum class ColumnBindType { EXPAND_GENERATED_COLUMNS, DO_NOT_EXPAND_GENERATED_COLUMNS };
 
 //! The BindContext object keeps track of all the tables and columns that are
@@ -83,7 +88,7 @@ public:
 	//! referenced tables. This is used to resolve the * expression in a
 	//! selection list.
 	bool GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
-	                                  optional_ptr<vector<unique_ptr<ParsedExpression>>> unmatched = nullptr);
+	                                  optional_ptr<StarExpansionInfo> expansion_info = nullptr);
 
 	const vector<unique_ptr<Binding>> &GetBindingsList() {
 		return bindings_list;

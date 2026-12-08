@@ -302,6 +302,28 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	     {"input_table", "extra_table"}},
 	    {"SELECT omit_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
 	     {"input_table"}},
+	    {"SELECT keep_argument(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)))) "
+	     "FROM missing_input",
+	     {"missing_input", "extra_table"}},
+	    {"SELECT omit_argument(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)))) "
+	     "FROM missing_input",
+	     {"missing_input"}},
+	    {"INSERT INTO destination "
+	     "SELECT keep_argument(list_value(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)))) "
+	     "FROM missing_input",
+	     {"destination", "missing_input", "extra_table"}},
+	    {"SELECT keep_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)) + 1) FROM missing_input",
+	     {"missing_input", "extra_table"}},
+	    {"SELECT second_argument(1, *COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM missing_input",
+	     {"missing_input", "extra_table"}},
+	    {"SELECT second_argument(*COLUMNS(* REPLACE (unknown_scalar() AS a)), 1) FROM missing_input",
+	     {"missing_input"}},
+	    {"SELECT second_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "FROM (VALUES (1)) AS prefix(p), missing_input",
+	     {"missing_input", "extra_table"}},
+	    {"SELECT second_argument(*COLUMNS(* REPLACE (unknown_scalar() AS a))) "
+	     "FROM missing_input, (VALUES (1)) AS suffix(s)",
+	     {"missing_input"}},
 	    {"SELECT second_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
 	     "FROM input_table, shadowed_table",
 	     {"input_table", "shadowed_table"}},

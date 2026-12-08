@@ -1,15 +1,30 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
 
 using expression_list_t = vector<unique_ptr<ParsedExpression>>;
 
+struct UnpackedStarDependency {
+	idx_t position;
+	unique_ptr<ParsedExpression> &replacement;
+	bool used = false;
+};
+
+struct UnpackedStarExpansion {
+	expression_list_t &columns;
+	StarExpression &star;
+	optional_ptr<duckdb_re2::RE2> regex;
+	optional_ptr<UnpackedStarDependency> dependency;
+};
+
 static void AddChild(unique_ptr<ParsedExpression> &child, expression_list_t &new_children,
-                     expression_list_t &replacements, StarExpression &star, optional_ptr<duckdb_re2::RE2> regex) {
+                     const UnpackedStarExpansion &expansion) {
 	if (!StarExpression::IsColumnsUnpacked(*child)) {
 		// Just add the child directly
 		new_children.push_back(std::move(child));
@@ -21,18 +36,25 @@ static void AddChild(unique_ptr<ParsedExpression> &child, expression_list_t &new
 	auto &unpack_child = unpack.GetChildrenMutable()[0];
 
 	// Replace the child with the replacement expression(s)
-	for (auto &replacement : replacements) {
+	auto dependency = expansion.dependency;
+	for (idx_t i = 0; i < expansion.columns.size(); i++) {
+		auto use_dependency = dependency && i == dependency->position;
+		auto &replacement = use_dependency ? dependency->replacement : expansion.columns[i];
+		if (use_dependency) {
+			dependency->used = true;
+		}
 		auto new_expr = unpack_child->Copy();
 		Binder::ReplaceStarExpression(new_expr, replacement);
-		if (StarExpression::IsColumns(star)) {
+		if (StarExpression::IsColumns(expansion.star)) {
 			auto expr = Binder::GetResolvedColumnExpression(*replacement);
 			if (expr) {
 				auto &colref = expr->Cast<ColumnRefExpression>();
 				if (new_expr->GetAlias().empty()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
-					new_expr->SetAlias(Identifier(Binder::ReplaceColumnsAlias(
-					    new_expr->GetAlias().GetIdentifierName(), colref.GetColumnName().GetIdentifierName(), regex)));
+					new_expr->SetAlias(Identifier(
+					    Binder::ReplaceColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
+					                                colref.GetColumnName().GetIdentifierName(), expansion.regex)));
 				}
 			}
 		}
@@ -40,14 +62,45 @@ static void AddChild(unique_ptr<ParsedExpression> &child, expression_list_t &new
 	}
 }
 
-static void ReplaceInFunction(unique_ptr<ParsedExpression> &expr, expression_list_t &star_list, StarExpression &star,
-                              optional_ptr<duckdb_re2::RE2> regex) {
+static bool CanAssignUnpackedArgument(Binder &binder, const FunctionExpression &function, idx_t column_count) {
+	idx_t argument_count = 0;
+	bool has_unpack = false;
+	for (auto &argument : function.GetArguments()) {
+		if (StarExpression::IsColumnsUnpacked(argument.GetExpression())) {
+			argument_count += column_count;
+			has_unpack = true;
+		} else {
+			argument_count++;
+		}
+	}
+	if (!has_unpack) {
+		return true;
+	}
+	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+	                       QueryErrorContext(function.GetQueryLocation()));
+	auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
+		return true;
+	}
+	// More input columns could change the receiving parameter or select a different overload.
+	auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
+	return std::none_of(macros.begin(), macros.end(), [&](const unique_ptr<MacroFunction> &macro) {
+		return macro->parameters.size() > argument_count;
+	});
+}
+
+static void ReplaceInFunction(Binder &binder, unique_ptr<ParsedExpression> &expr,
+                              const UnpackedStarExpansion &expansion) {
 	auto &function_expr = expr->Cast<FunctionExpression>();
+	auto arguments = expansion;
+	if (arguments.dependency && !CanAssignUnpackedArgument(binder, function_expr, expansion.columns.size())) {
+		arguments.dependency = nullptr;
+	}
 
 	// Replace children
 	expression_list_t new_children;
 	for (auto &child : function_expr.GetArgumentsMutable()) {
-		AddChild(child.GetExpressionMutable(), new_children, star_list, star, regex);
+		AddChild(child.GetExpressionMutable(), new_children, arguments);
 	}
 
 	function_expr.GetArgumentsMutable().clear();
@@ -60,7 +113,7 @@ static void ReplaceInFunction(unique_ptr<ParsedExpression> &expr, expression_lis
 	if (function_expr.OrderBy()) {
 		expression_list_t new_orders;
 		for (auto &order : function_expr.OrderByMutable()->orders) {
-			AddChild(order.expression, new_orders, star_list, star, regex);
+			AddChild(order.expression, new_orders, expansion);
 		}
 		if (new_orders.size() != function_expr.OrderBy()->orders.size()) {
 			throw NotImplementedException("*COLUMNS(...) is not supported in the order expression");
@@ -72,8 +125,7 @@ static void ReplaceInFunction(unique_ptr<ParsedExpression> &expr, expression_lis
 	}
 }
 
-static void ReplaceInOperator(unique_ptr<ParsedExpression> &expr, expression_list_t &star_list, StarExpression &star,
-                              optional_ptr<duckdb_re2::RE2> regex) {
+static void ReplaceInOperator(unique_ptr<ParsedExpression> &expr, const UnpackedStarExpansion &expansion) {
 	auto &operator_expr = expr->Cast<OperatorExpression>();
 
 	vector<ExpressionType> allowed_types({
@@ -96,29 +148,29 @@ static void ReplaceInOperator(unique_ptr<ParsedExpression> &expr, expression_lis
 	// Replace children
 	expression_list_t new_children;
 	for (auto &child : operator_expr.GetChildrenMutable()) {
-		if (star_list.empty() && StarExpression::IsColumnsUnpacked(*child)) {
+		if (expansion.columns.empty() && StarExpression::IsColumnsUnpacked(*child)) {
 			throw BinderException("*COLUMNS() expanded to zero columns, which is not supported in this place");
 		}
-		AddChild(child, new_children, star_list, star, regex);
+		AddChild(child, new_children, expansion);
 	}
 	operator_expr.GetChildrenMutable() = std::move(new_children);
 }
 
-void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, expression_list_t &star_list,
-                                           StarExpression &star, optional_ptr<duckdb_re2::RE2> regex) {
+static void ExpandUnpackedStar(Binder &binder, unique_ptr<ParsedExpression> &expr,
+                               const UnpackedStarExpansion &expansion) {
 	D_ASSERT(expr);
 	auto expression_class = expr->GetExpressionClass();
 	// Replace *COLUMNS(...) in the supported places
 	switch (expression_class) {
 	case ExpressionClass::FUNCTION: {
-		ReplaceInFunction(expr, star_list, star, regex);
+		ReplaceInFunction(binder, expr, expansion);
 		break;
 	}
 	case ExpressionClass::OPERATOR: {
 		if (StarExpression::IsColumnsUnpacked(*expr)) {
 			throw BinderException("*COLUMNS() can not be used in this place");
 		}
-		ReplaceInOperator(expr, star_list, star, regex);
+		ReplaceInOperator(expr, expansion);
 		break;
 	}
 	default: {
@@ -127,9 +179,23 @@ void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, e
 	}
 
 	// Visit the children of this expression, collecting the unpacked expressions
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child_expr) {
-		ReplaceUnpackedStarExpression(child_expr, star_list, star, regex);
-	});
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child_expr) { ExpandUnpackedStar(binder, child_expr, expansion); });
+}
+
+void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, expression_list_t &star_list,
+                                           StarExpression &star, optional_ptr<duckdb_re2::RE2> regex) {
+	ExpandUnpackedStar(*this, expr, {star_list, star, regex, nullptr});
+}
+
+void Binder::BindUnpackedStarDependency(const ParsedExpression &expr, expression_list_t &columns, StarExpression &star,
+                                        idx_t position, unique_ptr<ParsedExpression> &replacement) {
+	auto copy = expr.Copy();
+	UnpackedStarDependency dependency {position, replacement};
+	ExpandUnpackedStar(*this, copy, {columns, star, nullptr, &dependency});
+	if (dependency.used) {
+		ExpressionBinder::BindForTableNames(*this, std::move(copy));
+	}
 }
 
 } // namespace duckdb
