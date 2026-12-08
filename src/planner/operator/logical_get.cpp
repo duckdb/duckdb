@@ -10,6 +10,7 @@
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -38,15 +39,15 @@ static void ConvertLegacyTableFilters(LogicalGet &get) {
 }
 
 //! Pre-v2.0.0 versions key their table filters by table column index. Map each key to the scanned column it names.
-static void MapLegacyTableFilterKeys(LogicalGet &get) {
-	if (get.table_filters.HasMultiColumnFilters()) {
+static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilters &filters) {
+	if (!filters.mapped_filters.empty()) {
 		throw SerializationException(
 		    "LogicalGet::Deserialize - unexpected multi-column filters in legacy table filters");
 	}
 	auto &column_ids = get.GetColumnIds();
-	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> filters;
-	for (auto &entry : get.table_filters.ColumnFilters()) {
-		auto table_column = entry.GetIndex().GetIndexUnsafe();
+	map<column_t, unique_ptr<TableFilter>> remapped;
+	for (auto &entry : filters.column_filters) {
+		auto table_column = entry.first;
 		optional_idx projection_index;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			auto &column_index = column_ids[i];
@@ -59,12 +60,9 @@ static void MapLegacyTableFilterKeys(LogicalGet &get) {
 			throw SerializationException("LogicalGet::Deserialize - table filter on column %llu that is not scanned",
 			                             table_column);
 		}
-		filters.emplace_back(ProjectionIndex(projection_index.GetIndex()), entry.TakeFilter());
+		remapped.emplace(projection_index.GetIndex(), std::move(entry.second));
 	}
-	get.table_filters.ClearFilters();
-	for (auto &filter : filters) {
-		get.table_filters.SetFilterByColumnIndex(filter.first, std::move(filter.second));
-	}
+	filters.column_filters = std::move(remapped);
 }
 
 LogicalGet::LogicalGet() : LogicalOperator(LogicalOperatorType::LOGICAL_GET) {
@@ -460,7 +458,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	deserializer.ReadProperty(202, "names", result->names);
 	deserializer.ReadPropertyWithDefault(203, "column_ids", legacy_column_ids);
 	deserializer.ReadProperty(204, "projection_ids", result->projection_ids);
-	deserializer.ReadProperty(205, "table_filters", result->table_filters);
+	auto filters = deserializer.ReadProperty<SerializedTableFilters>(205, "table_filters");
 	auto entry = FunctionSerializer::DeserializeTableFunction(deserializer);
 	result->function = entry.first;
 	auto &function = result->function;
@@ -500,8 +498,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		}
 	}
 	if (!table_filters_by_projection) {
-		MapLegacyTableFilterKeys(*result);
+		MapLegacyTableFilterKeys(*result, filters);
 	}
+	result->table_filters = filters.TakeFilters();
 	auto &context = deserializer.Get<ClientContext &>();
 	virtual_column_map_t virtual_columns;
 	if (!has_serialize) {

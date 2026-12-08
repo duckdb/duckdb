@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/execution/radix_ht_adaptivity.hpp
+// duckdb/execution/aggregate/radix_ht_adaptivity.hpp
 //
 //
 //===----------------------------------------------------------------------===//

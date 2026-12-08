@@ -19,6 +19,7 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/database.hpp"
@@ -368,6 +369,15 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
+void ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> sink) {
+	if (LogManager::IsBuiltInLogSinkName(name)) {
+		throw InvalidInputException("'%s' is a built-in log sink name", name);
+	}
+	if (!db.GetLogManager().RegisterLogSink(name, sink, GetRegisteredExtensionName().GetIdentifierName())) {
+		throw InvalidInputException("Registered log sink '%s' already exists", name);
+	}
+}
+
 void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
 	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
 	db.GetLogManager().RegisterLogType(std::move(type));
@@ -381,6 +391,11 @@ void ExtensionLoader::RegisterIndexType(const IndexType &index_type) {
 
 void ExtensionLoader::RegisterFileSystem(unique_ptr<BaseFileSystem> fs) {
 	VirtualFileSystem::Get(db).RegisterSubSystem(std::move(fs), GetRegisteredExtensionName().GetIdentifierName());
+}
+
+void ExtensionLoader::RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension) {
+	DBConfig::GetConfig(db).GetCallbackManager().Register(name, std::move(storage_extension),
+	                                                      GetRegisteredExtensionName().GetIdentifierName());
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
