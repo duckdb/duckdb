@@ -74,6 +74,13 @@ TEST_CASE("Value::MAP over entries checks the cast keys if a key has another typ
 	                       MapEntry(Value::INTEGER(2), Value("c"))}) == DUPLICATE_KEY);
 	REQUIRE(IntegerKeyMap({MapEntry(Value::INTEGER(2), Value("a")), MapEntry(Value::DOUBLE(1.2), Value("b")),
 	                       MapEntry(Value::DOUBLE(1.4), Value("c"))}) == DUPLICATE_KEY);
+	// the first key of another type is the third, so two keys are entered into the set before it
+	REQUIRE(IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")), MapEntry(Value::INTEGER(2), Value("b")),
+	                       MapEntry(Value("2"), Value("c"))}) == DUPLICATE_KEY);
+	REQUIRE(IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")), MapEntry(Value::INTEGER(2), Value("b")),
+	                       MapEntry(Value("1"), Value("c"))}) == DUPLICATE_KEY);
+	REQUIRE(IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")), MapEntry(Value::INTEGER(2), Value("b")),
+	                       MapEntry(Value("3"), Value("c"))}) == "{1=a, 2=b, 3=c}");
 
 	// the key type is compared as a whole: 1.04 and 1.01 as DECIMAL(4,2) are both 1.0 as DECIMAL(4,1)
 	REQUIRE(MapOfEntries(LogicalType::DECIMAL(4, 1), LogicalType::VARCHAR,
