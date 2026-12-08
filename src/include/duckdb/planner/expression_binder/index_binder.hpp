@@ -49,13 +49,12 @@ public:
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, const Identifier &schema);
 
 protected:
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
-	                          bool root_expression = false) override;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 	string UnsupportedAggregateMessage() override;
 
 private:
 	//! Binds a literal of a stored key as the engines before wide decimals bound it
-	BindResult BindLegacyConstant(ConstantExpression &expr);
+	BindResult BindLegacyConstant(const ConstantExpression &expr);
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them
 	void BindLegacyCasts(unique_ptr<Expression> &expr);
 	void BindLegacyCast(unique_ptr<Expression> &expr);

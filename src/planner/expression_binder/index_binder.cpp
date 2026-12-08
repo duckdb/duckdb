@@ -453,9 +453,8 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
-			auto copy = expr->Copy();
 			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
+			unbound_expressions.push_back(Bind(*expr));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
@@ -555,7 +554,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		KeyDecimalWidthScope key_width(binder, key_version);
 		for (auto &expr : create_index_info->expressions) {
 			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
+			expressions.push_back(Bind(*expr));
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
 				error.Throw();
@@ -575,8 +574,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	return std::move(result);
 }
 
-BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult IndexBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	const bool legacy_keys = keys && KeysPredateWideDecimals(keys->version);
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
@@ -602,7 +600,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		Binder &binder;
 		bool previous;
 	} scope(binder);
-	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = ExpressionBinder::BindExpression(expr, depth);
 	if (legacy_keys && !result.HasError()) {
 		// the casts this node adds are bound now: an enclosing function folds a constant node to its value
 		BindLegacyCasts(result.expression);
@@ -610,7 +608,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	return result;
 }
 
-BindResult IndexBinder::BindLegacyConstant(ConstantExpression &expr) {
+BindResult IndexBinder::BindLegacyConstant(const ConstantExpression &expr) {
 	// those engines bind a literal wider than 38 digits to a DOUBLE, the stored keys hold that value
 	return BindResult(make_uniq<BoundConstantExpression>(expr.GetLiteral().ToValue(Decimal::MAX_WIDTH_INT128)));
 }

@@ -93,7 +93,7 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 			unique_ptr<Expression> bound_expr;
 			// A known target type fixes the type of this VALUES slot.
 			if (binder.target_type.IsValid() && value_expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
-				auto bound_result = binder.Bind(value_expr, idx_t(0), true);
+				auto bound_result = binder.Bind(*value_expr, idx_t(0), true);
 				if (bound_result.HasError()) {
 					bound_result.error.Throw();
 				}
@@ -102,7 +102,7 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 					bound_expr = BoundCastExpression::AddCastToType(context, std::move(bound_expr), binder.target_type);
 				}
 			} else {
-				bound_expr = binder.Bind(value_expr);
+				bound_expr = binder.Bind(*value_expr);
 			}
 			list.push_back(std::move(bound_expr));
 		}

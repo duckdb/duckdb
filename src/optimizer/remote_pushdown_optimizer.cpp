@@ -1176,14 +1176,12 @@ ExpressionPushdownResult RemotePushdownOptimizer::AnalyzeExpression(const Column
 
 RemotePushdownOptimizer::ConstantFoldResult
 RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
-	// bind a copy of the expression (binding modifies the expression in-place)
 	unique_ptr<Expression> bound_expr;
 	bool requires_rebind = false;
 	try {
-		auto expr_copy = expr->Copy();
 		auto fold_binder = Binder::CreateBinder(binder.context);
 		ConstantBinder constant_binder(*fold_binder, binder.context, "remote pushdown");
-		bound_expr = constant_binder.Bind(expr_copy);
+		bound_expr = constant_binder.Bind(*expr);
 		// binding can fold arguments that depend on the query or on settings into constants
 		requires_rebind = fold_binder->GetStatementProperties().always_require_rebind;
 	} catch (std::exception &) {

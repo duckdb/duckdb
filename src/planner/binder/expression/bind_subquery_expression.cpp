@@ -59,7 +59,7 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 	}
 }
 
-BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_t depth) {
 	// consume the one-shot marker BindTrySubquery sets for the subquery it is about to bind
 	const bool try_subquery = bind_try_subquery;
 	bind_try_subquery = false;
@@ -91,7 +91,9 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 	}
 
 	subquery_binder->BeginSubqueryBind(binder, *this);
-	auto bound_node = subquery_binder->BindNode(*expr.Subquery()->node);
+	// binding a query node rewrites it, so bind a copy and leave the subquery intact
+	auto subquery_node = expr.Subquery()->node->Copy();
+	auto bound_node = subquery_binder->BindNode(*subquery_node);
 	subquery_binder->FinishSubqueryBind();
 
 	// check the correlated columns of the subquery for correlated columns with depth > 1
@@ -110,7 +112,7 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 	if (expr.GetChild()) {
 		const auto save_transport_try_errors = transport_try_errors;
 		transport_try_errors = false;
-		auto child_result = Bind(expr.GetChildMutable(), depth);
+		auto child_result = Bind(*expr.GetChild(), depth);
 		transport_try_errors = save_transport_try_errors;
 		if (child_result.HasError()) {
 			return child_result;

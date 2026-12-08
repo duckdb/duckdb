@@ -119,7 +119,8 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 }
 
-BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFunctionCatalogEntry &func, idx_t depth) {
+BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
+                                           idx_t depth) {
 	unique_ptr<Expression> presence;
 	auto count_star = TryRewriteQualifiedCountStar(aggr, presence);
 	if (count_star) {
@@ -164,7 +165,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	// Now we bind the filter (if any)
 	unique_ptr<Expression> bound_filter_child;
 	if (aggr.Filter()) {
-		bound_filter_child = BindChild(aggr.FilterMutable(), 0, error);
+		bound_filter_child = BindChild(*aggr.Filter(), 0, error);
 	}
 	inside_aggregate_filter = false;
 
@@ -194,9 +195,9 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		bound_arguments.push_back(std::move(presence));
 	} else {
 		for (idx_t i = 0; i < aggr.GetArguments().size(); ++i) {
-			auto &child = aggr.GetArgumentsMutable()[i];
+			auto &child = aggr.GetArguments()[i];
 			// arguments are aliased by their name, if any (see BindFunction for the rationale)
-			bound_arguments.push_back(BindChild(child.GetExpressionMutable(), 0, error, child.GetName()));
+			bound_arguments.push_back(BindChild(child.GetExpression(), 0, error, child.GetName()));
 			// We have to negate the fractions for PERCENTILE_XXXX DESC
 			if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
 				NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
@@ -207,7 +208,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	// Bind the ORDER BYs, if any
 	vector<unique_ptr<Expression>> bound_orders;
 	if (aggr.OrderBy() && !aggr.OrderBy()->orders.empty()) {
-		for (auto &order : aggr.OrderByMutable()->orders) {
+		for (auto &order : aggr.OrderBy()->orders) {
 			if (order.expression->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
 				auto &const_expr = order.expression->Cast<ConstantExpression>();
 				if (const_expr.GetLiteral().kind != LiteralKind::INTEGER) {
@@ -221,7 +222,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 					}
 				}
 			}
-			bound_orders.push_back(BindChild(order.expression, 0, error));
+			bound_orders.push_back(BindChild(*order.expression, 0, error));
 		}
 	}
 
@@ -241,6 +242,8 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	// The positional/named split and (for legacy calls) the alias capture are resolved later, per candidate overload.
 	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
 
+	// an order-insensitive ordered-set aggregate consumes its ORDER BY as an argument
+	bool sort_arguments = !aggr.OrderBy()->orders.empty();
 	if (ordered_set_agg) {
 		const bool order_sensitive = (aggr.FunctionName() == "mode");
 		// Inject missing ordering arguments as positional arguments
@@ -254,12 +257,12 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 			}
 		}
 		if (!order_sensitive) {
-			aggr.OrderByMutable()->orders.clear();
+			sort_arguments = false;
 		}
 	}
 
-	for (idx_t arg_idx = 0; arg_idx < aggr.GetArgumentsMutable().size(); arg_idx++) {
-		auto &arg = aggr.GetArgumentsMutable()[arg_idx];
+	for (idx_t arg_idx = 0; arg_idx < aggr.GetArguments().size(); arg_idx++) {
+		auto &arg = aggr.GetArguments()[arg_idx];
 		auto bound_arg = std::move(bound_arguments[arg_idx]);
 		if (aggr.IsLegacyFunctionCall()) {
 			arguments.emplace_back(Identifier(), std::move(bound_arg));
@@ -270,11 +273,11 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// Bind any sort columns, unless the aggregate is order-insensitive
 	unique_ptr<BoundOrderModifier> order_bys;
-	if (!aggr.OrderBy()->orders.empty()) {
+	if (sort_arguments) {
 		order_bys = make_uniq<BoundOrderModifier>();
 		auto &config = DBConfig::GetConfig(context);
-		for (idx_t order_idx = 0; order_idx < aggr.OrderByMutable()->orders.size(); order_idx++) {
-			auto &order = aggr.OrderByMutable()->orders[order_idx];
+		for (idx_t order_idx = 0; order_idx < aggr.OrderBy()->orders.size(); order_idx++) {
+			auto &order = aggr.OrderBy()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
 			PushCollation(context, order_expr, order_expr->GetReturnType());
 			const auto sense = config.ResolveOrder(context, order.type);
