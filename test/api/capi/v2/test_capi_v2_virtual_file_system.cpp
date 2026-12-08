@@ -127,6 +127,8 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
              duckdb_v2_file_metadata_handle listed, duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto path = std::string(path_view, path_view_length);
+	// Opens run on several threads at once, and every one latches what it saw.
+	std::lock_guard<std::mutex> guard(fs.lock);
 
 	// Walk the complete flag list first: an open carrying a flag this file system does not know is refused.
 	fs.last_open_flags.assign(flags, flags + flag_count);
@@ -168,7 +170,6 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	duckdb_v2_vfs_file_open_set_property(open_info, DUCKDB_V2_FILE_PROPERTY_IS_SEEKABLE, fs.seekable, err);
 	duckdb_v2_vfs_file_open_set_property(open_info, DUCKDB_V2_FILE_PROPERTY_IS_ON_DISK, fs.on_disk, err);
 
-	std::lock_guard<std::mutex> guard(fs.lock);
 	fs.last_open_path = path;
 	fs.last_open_for_write = write || append;
 	fs.last_open_parallel = parallel;
