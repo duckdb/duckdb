@@ -485,3 +485,18 @@ query II
 SELECT * FROM copy_rt
 ----
 1	x
+
+# a prepared statement binds the file again at each execution, so it sees a rewritten file
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/rewritten.json'
+
+statement ok
+PREPARE read_rewritten AS SELECT * FROM read_single_json_file('{TEST_DIR}/rewritten.json')
+
+statement ok
+COPY (SELECT 2 AS b, 3 AS c) TO '{TEST_DIR}/rewritten.json'
+
+query II
+EXECUTE read_rewritten
+----
+2	3

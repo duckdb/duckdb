@@ -130,6 +130,57 @@ TEST_CASE("Test logging", "[logging][.]") {
 	}
 }
 
+namespace {
+
+class MutableLoggerTest : public MutableLogger {
+public:
+	using MutableLogger::MutableLogger;
+
+	void SetLockedConfig(const LogConfig &new_config) {
+		// Model a config update between the reader's atomic checks and lock acquisition.
+		lock_guard<mutex> guard(lock);
+		config = new_config;
+	}
+};
+
+} // namespace
+
+TEST_CASE("Mutable logger rechecks configuration under the lock", "[logging]") {
+	DuckDB db(nullptr);
+	LoggingContext context(LogContextScope::DATABASE);
+	LogConfig config;
+	config.enabled = true;
+	config.mode = LogMode::ENABLE_SELECTED;
+	config.level = LogLevel::LOG_INFO;
+	config.enabled_log_types.insert(DefaultLogType::NAME);
+	MutableLoggerTest logger(config, context, db.instance->GetLogManager());
+
+	SECTION("Logging mode switches to level only") {
+		config.mode = LogMode::LEVEL_ONLY;
+		config.enabled_log_types.clear();
+		logger.SetLockedConfig(config);
+		REQUIRE(logger.ShouldLog(FileSystemLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Logging becomes disabled") {
+		config.enabled = false;
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Minimum log level increases") {
+		config.level = LogLevel::LOG_WARNING;
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+	}
+	SECTION("Logging mode switches to the exclusion list") {
+		config.mode = LogMode::DISABLE_SELECTED;
+		config.enabled_log_types.clear();
+		config.disabled_log_types.insert(DefaultLogType::NAME);
+		logger.SetLockedConfig(config);
+		REQUIRE_FALSE(logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_INFO));
+		REQUIRE(logger.ShouldLog(FileSystemLogType::NAME, LogLevel::LOG_INFO));
+	}
+}
+
 struct TestLoggingData : public LocalTableFunctionState {
 	explicit TestLoggingData(ExecutionContext &context_p) : context(context_p) {};
 	ExecutionContext &context;

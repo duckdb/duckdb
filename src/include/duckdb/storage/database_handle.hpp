@@ -37,6 +37,8 @@ struct DatabaseHandle {
 	void Truncate(idx_t new_size);
 	void Trim(idx_t offset, idx_t length);
 	idx_t GetFileSize();
+	//! The number of bytes that blocks can be stored in: the size of the file, or of the mapping in MAP mode
+	idx_t GetBlockStorageSize();
 
 	FileHandle &GetFileHandle();
 

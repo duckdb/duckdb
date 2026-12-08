@@ -24,6 +24,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBConstraintsFun::RegisterFunction(*this);
 	DuckDBCoordinateSystemsFun::RegisterFunction(*this);
 	DuckDBDatabasesFun::RegisterFunction(*this);
+	DuckDBFileSystemsFun::RegisterFunction(*this);
 	DuckDBFunctionsFun::RegisterFunction(*this);
 	DuckDBKeywordsFun::RegisterFunction(*this);
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
@@ -31,6 +32,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBLogContextFun::RegisterFunction(*this);
 	DuckDBLogTypesFun::RegisterFunction(*this);
 	DuckDBIndexesFun::RegisterFunction(*this);
+	DuckDBIndexTypesFun::RegisterFunction(*this);
 	DuckDBSchemasFun::RegisterFunction(*this);
 	DuckDBDependenciesFun::RegisterFunction(*this);
 	DuckDBDialectsFun::RegisterFunction(*this);

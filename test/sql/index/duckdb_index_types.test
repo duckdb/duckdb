@@ -1,0 +1,41 @@
+# name: test/sql/index/duckdb_index_types.test
+# description: duckdb_index_types() lists the registered index types and the extension that registered each one
+# group: [index]
+
+# the built-in index type is internal
+query III
+SELECT name, internal, registered_by FROM duckdb_index_types() ORDER BY name
+----
+ART	true	NULL
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# an index type registered through the extension's loader carries that extension as registered_by
+query III
+SELECT name, internal, registered_by FROM duckdb_index_types() ORDER BY name
+----
+ART	true	NULL
+DEMO_INDEX	false	loadable_extension_demo
+
+# the listed index type is usable in CREATE INDEX ... USING
+statement ok
+CREATE TABLE tbl(i INTEGER);
+
+statement ok
+CREATE INDEX demo_idx ON tbl USING DEMO_INDEX (i);
+
+statement ok
+INSERT INTO tbl SELECT range FROM range(100);
+
+query I
+SELECT count(*) FROM tbl WHERE i = 42
+----
+1
