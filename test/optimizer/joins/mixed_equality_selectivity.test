@@ -146,3 +146,92 @@ JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
 WHERE a.x=b.y OR a.y=c.z;
 ----
 114688
+
+# Inequality and range conditions retain their own selectivity beside an equality.
+statement ok
+CREATE TABLE comparisons AS
+SELECT (i%10)::INTEGER x, ((i//10)%10)::INTEGER y, (i%7)::INTEGER z
+FROM range(100) t(i);
+
+statement ok
+ANALYZE comparisons;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.x FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<>b.y;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"826"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<>b.y;
+----
+900
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.x FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<b.y AND a.z<b.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"227"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<b.y AND a.z<b.z;
+----
+207
+
+# Observed evidence on another equality does not disable the fallback cycle bound.
+statement ok
+CREATE TABLE observed_keys AS SELECT i::INTEGER k FROM range(4) t(i);
+
+statement ok
+ANALYZE observed_keys;
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, (i%4)::INTEGER w, i v
+    FROM range(512) t(i)
+)
+SELECT a.v FROM c a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z
+JOIN observed_keys d ON a.w=d.k;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$
+
+query I
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, (i%4)::INTEGER w, i v
+    FROM range(512) t(i)
+)
+SELECT count(*) FROM c a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z
+JOIN observed_keys d ON a.w=d.k;
+----
+2097152
+
+# The unused grouping key v does not supply distinctness for x or z.
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+), g AS NOT MATERIALIZED (
+    SELECT v, first(x) x, first(z) z FROM c GROUP BY v
+)
+SELECT a.v FROM g a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$
+
+query I
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+), g AS NOT MATERIALIZED (
+    SELECT v, first(x) x, first(z) z FROM c GROUP BY v
+)
+SELECT count(*) FROM g a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z;
+----
+2097152

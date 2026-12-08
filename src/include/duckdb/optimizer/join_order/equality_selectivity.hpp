@@ -26,6 +26,7 @@ struct EqualitySelectivityFactor {
 	vector<EqualitySelectivityTerm> implied;
 	//! Keep local joint-domain evidence independent of previously connected fallback values.
 	CardinalityValue scalar_adjustment = 1;
+	CardinalityValue fallback_adjustment = 1;
 };
 
 struct EqualitySelectivityInput {
@@ -37,6 +38,7 @@ struct EqualitySelectivityInput {
 
 struct EqualityFallbackSupport {
 	vector<RelationIndex> relations;
+	column_binding_set_t bindings;
 	//! Equality ranks between different bindings of the same input are not interrelation selectivity.
 	CardinalityValue intra_relation_domain = 1;
 };
@@ -52,7 +54,7 @@ public:
 	vector<RelationIndex> GetCommonRelations(const vector<EqualitySelectivityTerm> &terms) const;
 	optional_ptr<const ColumnBinding> GetColumnBinding(idx_t value) const;
 	const vector<EqualityFallbackSupport> &GetFallbackSupports() const;
-	optional_idx GetFallbackSupport(RelationIndex relation) const;
+	optional_idx GetFallbackSupport(idx_t equality_class) const;
 
 private:
 	class Connections {
@@ -76,7 +78,8 @@ private:
 	};
 
 	void AddValue(idx_t group, idx_t value);
-	void BuildFallbackSupports(const vector<EqualitySelectivityInput> &equalities);
+	void BuildFallbackSupports(const vector<EqualitySelectivityInput> &equalities,
+	                           const vector<EqualitySelectivityTerm> &terms);
 	void ConnectTerm(EqualitySelectivityFactor &factor, Connections &connections, const EqualitySelectivityTerm &term);
 
 private:
@@ -85,9 +88,9 @@ private:
 	vector<EqualityValue> values;
 	vector<CardinalityValue> component_domains;
 
-	//! Connected inputs with only row-count fallback evidence.
+	//! Fallback coordinates may share inputs with coordinates having observed domains.
 	vector<EqualityFallbackSupport> fallback_supports;
-	unordered_map<RelationIndex, idx_t> fallback_support_by_relation;
+	unordered_map<idx_t, idx_t> fallback_support_by_class;
 
 	//! Only relations and classes touched by applicable predicates are materialized.
 	unordered_map<idx_t, EqualityClass> classes;

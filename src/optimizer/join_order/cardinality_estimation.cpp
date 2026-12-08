@@ -183,10 +183,7 @@ public:
 	static constexpr double MAX_CARDINALITY_TO_DISTINCT_RATIO = 8;
 
 	void RegisterDistinctCount(CardinalityValue distinct_count) {
-		if (!has_distinct_count) {
-			first_distinct_count = distinct_count;
-			has_distinct_count = true;
-		}
+		has_distinct_count = true;
 		if (distinct_count > max_distinct_count) {
 			max_distinct_count = distinct_count;
 		}
@@ -198,7 +195,6 @@ public:
 	}
 
 public:
-	CardinalityValue first_distinct_count = 0;
 	CardinalityValue max_distinct_count = 0;
 	bool has_distinct_count = false;
 };
@@ -548,9 +544,11 @@ private:
 	};
 
 	//! Exact key coverage stays pair-specific; statistical support can be shared across factors.
+	bool CoversUniqueKey(RelationIndex relation, const column_binding_set_t &bindings) const;
 	CardinalityValue GetUniqueKeyDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	optional<CardinalityValue> GetDomainCap(const vector<EqualitySelectivityTerm> &terms, CardinalityValue largest);
+	CardinalityValue EstimateFactor(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
 
 private:
 	CardinalityEstimation &estimation;
@@ -560,6 +558,26 @@ private:
 	map<vector<idx_t>, vector<DomainCap>> domain_caps;
 	vector<CardinalityValue> fallback_selectivities;
 };
+
+bool CardinalityEstimation::EqualityEstimates::CoversUniqueKey(RelationIndex relation,
+                                                               const column_binding_set_t &bindings) const {
+	for (auto &key : estimation.leaves.at(relation.index).unique_keys) {
+		if (key.empty()) {
+			continue;
+		}
+		bool covered = true;
+		for (auto column : key) {
+			if (!bindings.count(ColumnBinding(TableIndex(relation.index), ProjectionIndex(column)))) {
+				covered = false;
+				break;
+			}
+		}
+		if (covered) {
+			return true;
+		}
+	}
+	return false;
+}
 
 CardinalityValue
 CardinalityEstimation::EqualityEstimates::GetUniqueKeyDomain(JoinRelationSet &join_pair,
@@ -577,15 +595,8 @@ CardinalityEstimation::EqualityEstimates::GetUniqueKeyDomain(JoinRelationSet &jo
 	CardinalityValue domain(0);
 	for (idx_t relation_index = 0; relation_index < join_pair.count; relation_index++) {
 		auto relation = join_pair.relations[relation_index];
-		for (auto &unique_key : estimation.leaves.at(relation.index).unique_keys) {
-			bool covered = !unique_key.empty();
-			for (auto column : unique_key) {
-				covered &= bindings.count(ColumnBinding(TableIndex(relation.index), ProjectionIndex(column))) != 0;
-			}
-			if (covered) {
-				domain = MaxValue(domain, estimation.GetNumerator(estimation.set_manager.GetJoinRelation(relation)));
-				break;
-			}
+		if (CoversUniqueKey(relation, bindings)) {
+			domain = MaxValue(domain, estimation.GetNumerator(estimation.set_manager.GetJoinRelation(relation)));
 		}
 	}
 	return domain;
@@ -653,7 +664,7 @@ CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_p
 	return MinValue(product, largest * CardinalityValue(1 + additional_domains.size()));
 }
 
-CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRelationSet &join_pair,
+CardinalityValue CardinalityEstimation::EqualityEstimates::EstimateFactor(JoinRelationSet &join_pair,
                                                                           const EqualitySelectivityFactor &factor) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
@@ -670,10 +681,42 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRe
 		domain = GetJointDomain(join_pair, factor.terms);
 		implied_domain = GetJointDomain(join_pair, factor.implied);
 	}
-	auto result = MinValue(CardinalityValue(1), factor.scalar_adjustment * implied_domain / domain);
-	auto support = equalities.GetFallbackSupport(join_pair.relations[0]);
+	return MinValue(CardinalityValue(1), factor.scalar_adjustment * implied_domain / domain);
+}
+
+CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRelationSet &join_pair,
+                                                                          const EqualitySelectivityFactor &factor) {
+	auto result = EstimateFactor(join_pair, factor);
+	if (equalities.GetFallbackSupports().empty()) {
+		return result;
+	}
+	EqualitySelectivityFactor supported;
+	optional_idx support;
+	for (auto &term : factor.terms) {
+		auto index = equalities.GetFallbackSupport(term.equality_class);
+		if (index.IsValid()) {
+			D_ASSERT(!support.IsValid() || support.GetIndex() == index.GetIndex());
+			support = index;
+		} else {
+			supported.terms.push_back(term);
+		}
+	}
 	if (support.IsValid()) {
-		fallback_selectivities[support.GetIndex()] *= result;
+		for (auto &term : factor.implied) {
+			if (!equalities.GetFallbackSupport(term.equality_class).IsValid()) {
+				supported.implied.push_back(term);
+			}
+		}
+		// A mixed factor can establish a key using both observed and fallback coordinates.
+		if (!supported.terms.empty() && GetUniqueKeyDomain(join_pair, factor.terms) > 0) {
+			return result;
+		}
+		supported.scalar_adjustment = factor.scalar_adjustment / factor.fallback_adjustment;
+		auto supported_selectivity = EstimateFactor(join_pair, supported);
+		if (!supported_selectivity.IsZero()) {
+			// Bound only the conditional contribution of fallback coordinates.
+			fallback_selectivities[support.GetIndex()] *= MinValue(CardinalityValue(1), result / supported_selectivity);
+		}
 	}
 	return result;
 }
@@ -687,7 +730,7 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetFallbackCorrection
 		bool can_bound = true;
 		for (auto relation : support.relations) {
 			auto &stats = estimation.leaves.at(relation.index);
-			if (!stats.unique_keys.empty() || stats.row_retention.IsZero()) {
+			if (CoversUniqueKey(relation, support.bindings) || stats.row_retention.IsZero()) {
 				can_bound = false;
 				break;
 			}

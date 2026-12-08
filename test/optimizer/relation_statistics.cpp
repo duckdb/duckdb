@@ -5121,11 +5121,16 @@ TEST_CASE("Disconnected fallback supports retain separate confidence bounds", "[
 	JoinPredicateModel model;
 	vector<unique_ptr<FilterInfo>> filters;
 	vector<RelationStats> stats;
+	auto binding = [](idx_t relation, idx_t column) {
+		return ColumnBinding(TableIndex(relation), ProjectionIndex(column));
+	};
+	vector<pair<ColumnBinding, ColumnBinding>> edges {{binding(0, 0), binding(1, 0)},
+	                                                  {binding(1, 1), binding(2, 0)},
+	                                                  {binding(2, 1), binding(0, 1)},
+	                                                  {binding(3, 0), binding(4, 0)}};
 	for (idx_t i = 0; i < 5; i++) {
-		auto x = ColumnBinding(TableIndex(i), ProjectionIndex(0));
-		auto y = ColumnBinding(TableIndex(i), ProjectionIndex(1));
 		auto rows = i < 3 ? idx_t(64) : idx_t(4096);
-		stats.push_back(CreateStats({x, y}, {rows, rows}, rows));
+		stats.push_back(CreateStats({binding(i, 0), binding(i, 1), binding(i, 2)}, {rows, rows, 8}, rows));
 		for (auto &column : stats.back().columns) {
 			column.current_domain.source = DistinctCountSource::CARDINALITY;
 			column.total_domain.source = DistinctCountSource::CARDINALITY;
@@ -5134,20 +5139,41 @@ TEST_CASE("Disconnected fallback supports retain separate confidence bounds", "[
 	idx_t expected = 64 * 4096;
 	SECTION("Both components lack domain evidence") {
 	}
-	SECTION("An observed domain excludes its component from the fallback bound") {
+	SECTION("An observed domain protects its equality coordinate") {
 		stats[0].columns[0].current_domain.source = DistinctCountSource::EXACT;
 		stats[0].columns[0].total_domain.source = DistinctCountSource::EXACT;
 		expected = 4096;
 	}
-	SECTION("An existing key excludes its component from the fallback bound") {
+	SECTION("A covered key excludes its component from the fallback bound") {
 		stats[0].unique_keys.push_back({0});
 		expected = 4096;
 	}
-	auto binding = [](idx_t relation, idx_t column) {
-		return ColumnBinding(TableIndex(relation), ProjectionIndex(column));
-	};
-	for (auto edge : {make_pair(binding(0, 0), binding(1, 0)), make_pair(binding(1, 1), binding(2, 0)),
-	                  make_pair(binding(2, 1), binding(0, 1)), make_pair(binding(3, 0), binding(4, 0))}) {
+	SECTION("An unused key does not establish distinctness for the equalities") {
+		stats[0].unique_keys.push_back({2});
+	}
+	SECTION("An observed equality between fallback components keeps its selectivity") {
+		for (auto relation : {0, 3}) {
+			stats[relation].columns[2].current_domain.source = DistinctCountSource::EXACT;
+			stats[relation].columns[2].total_domain.source = DistinctCountSource::EXACT;
+		}
+		edges.emplace_back(binding(0, 2), binding(3, 2));
+		expected /= 8;
+	}
+	SECTION("A mixed composite factor retains its observed coordinate") {
+		for (auto relation : {0, 1}) {
+			stats[relation].columns[2].current_domain.source = DistinctCountSource::EXACT;
+			stats[relation].columns[2].total_domain.source = DistinctCountSource::EXACT;
+		}
+		edges.emplace_back(binding(0, 2), binding(1, 2));
+		expected /= 8;
+		SECTION("No covered key") {
+		}
+		SECTION("Both coordinates together cover a key") {
+			stats[0].unique_keys.push_back({0, 2});
+			expected = 4096;
+		}
+	}
+	for (auto edge : edges) {
 		auto &left = sets.GetJoinRelation(RelationIndex(edge.first.table_index.index));
 		auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
 		auto filter =
