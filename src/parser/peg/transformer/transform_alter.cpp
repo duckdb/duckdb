@@ -452,6 +452,7 @@ PEGTransformerFactory::TransformRenameColumn(PEGTransformer &transformer, const 
 
 unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformRenameAlter(PEGTransformer &transformer,
                                                                        const Identifier &identifier) {
+	VerifyNonEmptyName(identifier, "table");
 	return make_uniq<RenameTableInfo>(AlterEntryData(), identifier);
 }
 

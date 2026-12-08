@@ -103,3 +103,37 @@ statement error
 DELETE FROM alias_target AS "";
 ----
 Empty table alias name not supported
+
+# renaming a table or view to an empty name is rejected
+statement error
+ALTER TABLE alias_target RENAME TO "";
+----
+Empty table name not supported
+
+statement ok
+CREATE VIEW rename_view AS SELECT 42 AS i;
+
+statement error
+ALTER VIEW rename_view RENAME TO "";
+----
+Empty table name not supported
+
+# an empty argument name is a named argument, not a positional one
+statement error
+SELECT * FROM range("" := 1);
+----
+<REGEX>:.*Invalid named parameter.*
+
+statement ok
+PREPARE empty_named_param AS SELECT $1;
+
+statement error
+EXECUTE empty_named_param("" := 1);
+----
+<REGEX>:.*Parameter argument/count mismatch.*
+
+# attaching a database under an empty name is rejected
+statement error
+ATTACH ':memory:' AS "";
+----
+Empty database name not supported

@@ -137,7 +137,7 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 		Identifier parameter_name = argument.GetName();
 
 		// Explicit argument names take precedence over the legacy name = expression form.
-		if (parameter_name.empty() && child->GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
+		if (!parameter_name.IsSet() && child->GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
 			// comparison, check if the LHS is a columnref
 			auto &comp = child->Cast<ComparisonExpression>();
 			if (comp.Left().GetExpressionType() == ExpressionType::COLUMN_REF) {
@@ -147,13 +147,13 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 					child = std::move(comp.RightMutable());
 				}
 			}
-		} else if (parameter_name.empty() && child->HasAlias() &&
+		} else if (!parameter_name.IsSet() && child->HasAlias() &&
 		           !(bind_type == TableFunctionBindType::TABLE_IN_OUT_FUNCTION &&
 		             child->GetExpressionType() == ExpressionType::SUBQUERY)) {
 			// <name> => <expression> will set the alias of <expression> to <name>
 			parameter_name = child->GetAlias();
 		}
-		if (bind_type == TableFunctionBindType::TABLE_IN_OUT_FUNCTION && parameter_name.empty()) {
+		if (bind_type == TableFunctionBindType::TABLE_IN_OUT_FUNCTION && !parameter_name.IsSet()) {
 			if (!named_arguments.empty()) {
 				error = ErrorData("Unnamed parameters cannot come after named parameters");
 				return false;
@@ -161,7 +161,7 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 			input_expressions.push_back(std::move(child));
 			continue;
 		}
-		if (bind_type == TableFunctionBindType::TABLE_PARAMETER_FUNCTION && parameter_name.empty() &&
+		if (bind_type == TableFunctionBindType::TABLE_PARAMETER_FUNCTION && !parameter_name.IsSet() &&
 		    child->GetExpressionType() == ExpressionType::SUBQUERY) {
 			D_ASSERT(table_function.functions.Size() == 1);
 			const auto &fun = *table_function.functions.GetFunctionByOffset(0);
@@ -200,7 +200,7 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 		// The argument is folded to a constant only after the overload has been chosen, so that the bound
 		// expression's STRING_LITERAL / INTEGER_LITERAL type reaches overload selection - which is what lets
 		// "header = 1" match a BOOLEAN option, exactly as it already does for scalar functions
-		if (parameter_name.empty()) {
+		if (!parameter_name.IsSet()) {
 			// unnamed parameter
 			if (!named_arguments.empty()) {
 				error = ErrorData("Unnamed parameters cannot come after named parameters");

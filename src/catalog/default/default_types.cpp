@@ -246,7 +246,7 @@ LogicalType BindStructType(BindLogicalTypeInput &input) {
 	children.reserve(arguments.size());
 
 	for (auto &arg : arguments) {
-		children.emplace_back(arg.GetName(), TypeValue::GetType(arg.GetValue()));
+		children.emplace_back(arg.GetName().AsSet(), TypeValue::GetType(arg.GetValue()));
 	}
 	return LogicalType::STRUCT(std::move(children));
 }
@@ -307,7 +307,7 @@ LogicalType BindUnionType(BindLogicalTypeInput &input) {
 
 	child_list_t<LogicalType> children;
 	for (auto &arg : arguments) {
-		children.emplace_back(arg.GetName(), TypeValue::GetType(arg.GetValue()));
+		children.emplace_back(arg.GetName().AsSet(), TypeValue::GetType(arg.GetValue()));
 	}
 
 	return LogicalType::UNION(std::move(children));

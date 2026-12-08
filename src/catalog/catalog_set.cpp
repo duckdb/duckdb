@@ -279,6 +279,10 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto &original_name = old.name;
 
 	auto &context = *transaction.context;
+	if (new_name.empty()) {
+		old.UndoAlter(context, alter_info);
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(old.type));
+	}
 	auto entry_value = map.GetEntry(new_name);
 	if (entry_value) {
 		auto &existing_entry = GetEntryForTransaction(transaction, *entry_value);
