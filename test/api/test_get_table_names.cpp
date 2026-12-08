@@ -204,6 +204,12 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	     {"input_table"}},
 	    {"SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
 	     {"input_table", "extra_table"}},
+	    {"SELECT grouping(a) + COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)) "
+	     "FROM input_table GROUP BY ROLLUP(a)",
+	     {"input_table", "extra_table"}},
+	    {"SELECT grouping(a) + omit_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "FROM input_table GROUP BY ROLLUP(a)",
+	     {"input_table"}},
 	    {"INSERT INTO destination "
 	     "SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
 	     {"destination", "input_table", "extra_table"}},
