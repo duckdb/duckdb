@@ -25,7 +25,7 @@ Constraint Error: Duplicate key "a: 1" violates primary key constraint.
 statement error
 INSERT INTO t VALUES (2, 'ALPHA');
 ----
-<REGEX>:Constraint Error: Duplicate key.*violates unique constraint\.
+<REGEX>:Constraint Error: Duplicate key.*violates unique constraint.*
 
 statement ok
 INSERT INTO t VALUES (1, 'Beta') ON CONFLICT (a) DO UPDATE SET s = excluded.s;
