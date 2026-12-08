@@ -18,17 +18,17 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	}
 
 	// Small aggregates are not worth parallelizing: limit the threads by the amount of data to combine and scan
-	const auto data_size = sink.size_before_combining + sink.stored_allocators_size;
+	const auto data_size = sink.size_before_combining + sink.retained_arena_size.load();
 	const auto threads_for_size = MaxValue<idx_t>(data_size / RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD, 1);
 	const auto max_threads =
 	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),
 	                    sink.partitions.size());
 	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context.GetContext(), sink.stored_allocators_size + max_threads * sink.max_partition_size);
+	    sink.context.GetContext(), sink.retained_arena_size.load() + max_threads * sink.max_partition_size);
 
 	// we cannot spill aggregate state memory
-	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.stored_allocators_size
-	                               ? sink.temporary_memory_state->GetReservation() - sink.stored_allocators_size
+	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.retained_arena_size.load()
+	                               ? sink.temporary_memory_state->GetReservation() - sink.retained_arena_size.load()
 	                               : 0;
 	// This many partitions will fit given our reservation (at least 1))
 	const auto partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
@@ -50,6 +50,7 @@ class RadixHTGlobalSourceState : public GlobalSourceState {
 public:
 	RadixHTGlobalSourceState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
 
+public:
 	//! Assigns a task to a local source state
 	SourceResultType AssignTask(RadixHTGlobalSinkState &sink, RadixHTLocalSourceState &lstate,
 	                            InterruptState &interrupt_state);
@@ -79,9 +80,11 @@ enum class RadixHTScanStatus : uint8_t { INIT, IN_PROGRESS, DONE };
 class RadixHTLocalSourceState : public LocalSourceState {
 public:
 	explicit RadixHTLocalSourceState(ExecutionContext &context, const RadixPartitionedHashTable &radix_ht);
-	void ResetForReuse();
 
 public:
+	//! Reset local scan state for another execution.
+	void ResetForReuse();
+
 	//! Do the work this thread has been assigned
 	void ExecuteTask(RadixHTGlobalSinkState &sink, RadixHTGlobalSourceState &gstate, DataChunk &chunk);
 	//! Whether this thread has finished the work it has been assigned
@@ -220,68 +223,59 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 
 	// When a partition holds exported states, it gets a fresh HT so that its arena can be
 	// released as soon as the partition has been scanned
-	const auto imports_states = partition.exported_data != nullptr;
-	const auto fresh_ht = !ht || imports_states;
-	if (fresh_ht) {
+	const auto imports_states = !partition.exported_data.empty();
+	if (!ht || imports_states) {
+		idx_t count = partition.Count();
+		for (auto &exported : partition.exported_data) {
+			count += exported->Count();
+		}
 		// Prefer observed distinct groups; ordinary growth handles an underestimate.
-		const auto exported_count = partition.exported_data ? partition.exported_data->Count() : 0;
-		const auto count = MinValue(partition.data->Count() + exported_count, sink.estimated_groups_per_partition);
-		const auto capacity = GroupedAggregateHashTable::GetCapacityForCount(count);
-
-		// However, we will limit the initial capacity so we don't do a huge over-allocation
+		const auto capacity =
+		    GroupedAggregateHashTable::GetCapacityForCount(MinValue(count, sink.estimated_groups_per_partition));
 		const auto n_threads = TaskScheduler::GetScheduler(gstate.context).NumberOfThreads();
 		const auto memory_limit = BufferManager::GetBufferManager(gstate.context).GetMaxMemory();
 		const idx_t thread_limit = LossyNumericCast<idx_t>(0.6 * double(memory_limit) / double(n_threads));
-
-		const idx_t size_per_entry = partition.data->SizeInBytes() / MaxValue<idx_t>(partition.data->Count(), 1) +
-		                             idx_t(GroupedAggregateHashTable::LOAD_FACTOR * sizeof(ht_entry_t));
-		// but not lower than the initial capacity
+		const auto size_per_entry = partition.SizeInBytes() / MaxValue<idx_t>(partition.Count(), 1) +
+		                            idx_t(GroupedAggregateHashTable::LOAD_FACTOR * sizeof(ht_entry_t));
 		const auto capacity_limit =
 		    MaxValue(NextPowerOfTwo(thread_limit / size_per_entry), GroupedAggregateHashTable::InitialCapacity());
-
-		ht = sink.radix_ht.CreateHT(gstate.context, MinValue<idx_t>(capacity, capacity_limit), 0);
-	} else {
-		ht->Abandon();
+		ht = sink.radix_ht.CreateHT(gstate.context, MinValue(capacity, capacity_limit), 0);
 	}
 	const auto allocator_size = ht->GetAggregateAllocator()->AllocationSize();
-
-	// Now combine the uncombined data using this thread's HT
-	partition.combine_chunk_count = partition.data->ChunkCount();
-	ht->Combine(*partition.data, &partition.combined_chunks);
-	if (partition.exported_data) {
-		// Rebuild the exported states on an arena of their own, one chunk at a time, and combine
-		// them like the rest. Combining may steal from the imported states, so the arena lives
-		// until the scan is done.
-		partition.import_allocator = make_shared_ptr<ArenaAllocator>(BufferAllocator::Get(gstate.context));
-		AggregateStateSpilling::ImportStates(gstate.context, sink.radix_ht.GetLayoutPtr(), *sink.spill_plan,
-		                                     *partition.exported_data, *partition.import_allocator,
-		                                     [&](TupleDataCollection &imported) { ht->Combine(imported); });
-		partition.exported_data.reset();
+	for (auto &input : partition.data) {
+		partition.combine_chunk_count += input->Rows().ChunkCount();
+	}
+	for (auto &input : partition.data) {
+		ht->Combine(*input, &partition.combined_chunks);
+	}
+	partition.data.clear();
+	if (imports_states) {
+		auto import_allocator = make_shared_ptr<ArenaAllocator>(BufferAllocator::Get(gstate.context));
+		ht->RetainAllocator(import_allocator);
+		for (auto &exported : partition.exported_data) {
+			AggregateStateSpilling::ImportStates(gstate.context, sink.radix_ht.GetLayoutPtr(), *sink.spill_plan,
+			                                     *exported, *import_allocator,
+			                                     [&](TupleDataCollection &imported) { ht->Combine(imported); });
+		}
+		partition.exported_data.clear();
+	}
+	auto output = ht->AcquireData();
+	D_ASSERT(output.size() <= 1);
+	if (!output.empty()) {
+		D_ASSERT(output[0].radix_bits == 0 && output[0].partition_index == 0);
+		partition.output = std::move(output[0].data);
 	}
 	partition.finalized = true;
-
-	// Move the combined data back to the partition
-	partition.data =
-	    make_uniq<TupleDataCollection>(BufferManager::GetBufferManager(gstate.context), sink.radix_ht.GetLayoutPtr(),
-	                                   MemoryTag::HASH_TABLE, nullptr, gstate.context);
-	partition.data->Combine(*ht->AcquirePartitionedData()->GetPartitions()[0]);
-
-	// Update thread-global state
 	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
 	if (imports_states) {
-		// The arena only holds this partition's states, release it once the partition is scanned
-		partition.allocator = ht->GetAggregateAllocator();
-	} else {
-		sink.stored_allocators.emplace_back(ht->GetAggregateAllocator());
-		sink.stored_allocators_size += sink.stored_allocators.back()->AllocationSize() - allocator_size;
-	}
-	if (task_idx == sink.partitions.size()) {
+		// Keep this partition's import arena out of subsequent native-only partitions.
 		ht.reset();
+	} else {
+		sink.retained_arena_size += ht->GetAggregateAllocator()->AllocationSize() - allocator_size;
 	}
 	const auto finalizes_done = ++sink.finalize_done;
 	D_ASSERT(finalizes_done <= sink.partitions.size());
 	if (finalizes_done == sink.partitions.size()) {
-		// All finalizes are done, set remaining size to 0
 		sink.temporary_memory_state->SetZero();
 	}
 
@@ -301,23 +295,18 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 
 	auto &partition = *sink.partitions[task_idx];
 	D_ASSERT(partition.state == AggregatePartitionState::READY_TO_SCAN);
-	auto &data_collection = *partition.data;
-
 	if (scan_status == RadixHTScanStatus::INIT) {
-		data_collection.InitializeScan(scan_state, gstate.column_ids, sink.scan_pin_properties);
-		scan_status = RadixHTScanStatus::IN_PROGRESS;
-		gstate.started_rows.fetch_add(data_collection.Count(), std::memory_order_relaxed);
+		gstate.started_rows.fetch_add(partition.Count(), std::memory_order_relaxed);
 		gstate.started_partitions.fetch_add(1, std::memory_order_relaxed);
+		if (partition.output) {
+			partition.output->Rows().InitializeScan(scan_state, gstate.column_ids, sink.scan_pin_properties);
+		}
+		scan_status = RadixHTScanStatus::IN_PROGRESS;
 	}
-
-	if (!data_collection.Scan(scan_state, scan_chunk)) {
+	if (!partition.output || !partition.output->Rows().Scan(scan_state, scan_chunk)) {
+		scan_state.Reset();
 		if (sink.scan_pin_properties == TupleDataPinProperties::DESTROY_AFTER_DONE) {
-			// This partition will not be scanned again. Release its metadata here instead of
-			// retaining reusable capacity until the global state is destroyed.
-			scan_state.Reset();
-			partition.data.reset();
-			partition.allocator.reset();
-			partition.import_allocator.reset();
+			partition.output.reset();
 		}
 		scan_status = RadixHTScanStatus::DONE;
 		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
@@ -326,14 +315,14 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 		}
 		return;
 	}
-
 	gstate.scanned_rows.fetch_add(scan_chunk.size(), std::memory_order_relaxed);
-
 	const auto group_cols = layout.ColumnCount() - 1;
 	RowOperations::FinalizeStates(row_state, layout, scan_state.chunk_state.row_locations, scan_chunk, group_cols);
-
-	if (sink.scan_pin_properties == TupleDataPinProperties::DESTROY_AFTER_DONE && layout.HasDestructor()) {
-		RowOperations::DestroyStates(row_state, layout, scan_state.chunk_state.row_locations);
+	if (sink.scan_pin_properties == TupleDataPinProperties::DESTROY_AFTER_DONE) {
+		if (layout.HasDestructor()) {
+			RowOperations::DestroyStates(row_state, layout, scan_state.chunk_state.row_locations);
+		}
+		partition.output->RetireChunk();
 	}
 
 	auto &radix_ht = sink.radix_ht;

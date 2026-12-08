@@ -27,6 +27,27 @@ WHERE w != repeat(md5(k::VARCHAR), 25);
 ----
 0
 
+# Repeated imports reuse vector buffers for nested, nullable keys and arena-backed states.
+statement ok
+SET memory_limit='32MB';
+
+query II
+SELECT count(*), count(*) FILTER (WHERE f IS DISTINCT FROM repeat(k[1], 25) OR k[1] IS NULL OR k[2] IS NOT NULL)
+FROM (
+    SELECT k, first(s) AS f FROM (
+        SELECT [md5(i::VARCHAR), NULL]::VARCHAR[2] AS k, repeat(md5(i::VARCHAR), 25) AS s
+        FROM range(12) t(i)
+        UNION ALL
+        SELECT [md5((i % 62500)::VARCHAR), NULL]::VARCHAR[2], repeat(md5((i % 62500)::VARCHAR), 25)
+        FROM range(250000) t(i)
+    ) input GROUP BY k
+) grouped;
+----
+62500	0
+
+statement ok
+SET memory_limit='16MB';
+
 # last is covered by the same mechanism
 query I
 SELECT count(*) FROM (
@@ -88,7 +109,7 @@ WHERE f <> repeat(md5(g::VARCHAR), 10);
 ----
 0
 
-# reusable external aggregation must reset the exported collections and the spill phase
+# reusable external aggregation must reset the exported collections and partitioning
 # between iterations, with states that actually spill
 statement ok
 SET memory_limit='64MB';

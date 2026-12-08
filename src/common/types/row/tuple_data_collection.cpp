@@ -336,11 +336,12 @@ static void InitializeVectorFormat(vector<TupleDataVectorFormat> &vector_data, c
 }
 
 void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state, vector<column_t> column_ids) {
-	TupleDataCollection::InitializeChunkState(chunk_state, layout.GetTypes(), std::move(column_ids));
+	TupleDataCollection::InitializeChunkState(chunk_state, layout.GetTypes(), std::move(column_ids),
+	                                          allocator->GetAllocator());
 }
 
 void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state, const vector<LogicalType> &types,
-                                               vector<column_t> column_ids) {
+                                               vector<column_t> column_ids, Allocator &chunk_allocator) {
 	if (column_ids.empty()) {
 		GetAllColumnIDsInternal(column_ids, types.size());
 	}
@@ -352,8 +353,7 @@ void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state,
 		auto &type = types[col];
 		if (TypeVisitor::Contains(type, LogicalTypeId::ARRAY)) {
 			auto cast_type = ArrayType::ConvertToList(type);
-			chunk_state.cached_cast_vector_cache.push_back(
-			    make_uniq<VectorCache>(Allocator::DefaultAllocator(), cast_type));
+			chunk_state.cached_cast_vector_cache.push_back(make_uniq<VectorCache>(chunk_allocator, cast_type));
 			chunk_state.cached_cast_vectors.push_back(make_uniq<Vector>(*chunk_state.cached_cast_vector_cache.back()));
 		} else {
 			chunk_state.cached_cast_vectors.emplace_back();
@@ -767,7 +767,7 @@ void TupleDataCollection::InitializeScan(TupleDataScanState &state, vector<colum
 		if (TypeVisitor::Contains(type, LogicalTypeId::ARRAY)) {
 			auto cast_type = ArrayType::ConvertToList(type);
 			chunk_state.cached_cast_vector_cache.push_back(
-			    make_uniq<VectorCache>(Allocator::DefaultAllocator(), cast_type));
+			    make_uniq<VectorCache>(allocator->GetAllocator(), cast_type));
 			chunk_state.cached_cast_vectors.push_back(make_uniq<Vector>(*chunk_state.cached_cast_vector_cache.back()));
 		} else {
 			chunk_state.cached_cast_vectors.emplace_back();
