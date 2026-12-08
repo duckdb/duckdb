@@ -1,8 +1,10 @@
 #include "duckdb/optimizer/filter_statistics.hpp"
 
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -30,12 +32,26 @@ bool FilterStatisticsOptimizer::HasResidualFilter(const LogicalOperator &op) con
 	return false;
 }
 
-bool FilterStatisticsOptimizer::ContainsDelimJoin(const LogicalOperator &op) const {
+bool FilterStatisticsOptimizer::ContainsEarlyStatisticsBarrier(LogicalOperator &op) const {
 	if (op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		return true;
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		// Early pruning can hide an explicit error, including a scalar subquery's cardinality check.
+		for (auto &expr : op.expressions) {
+			bool has_error = false;
+			ExpressionIterator::EnumerateExpression(expr, [&](const Expression &child) {
+				if (child.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+					has_error |= ErrorFun::IsError(child.Cast<BoundFunctionExpression>().Function());
+				}
+			});
+			if (has_error) {
+				return true;
+			}
+		}
+	}
 	for (auto &child : op.children) {
-		if (ContainsDelimJoin(*child)) {
+		if (ContainsEarlyStatisticsBarrier(*child)) {
 			return true;
 		}
 	}
@@ -183,7 +199,7 @@ bool FilterStatisticsOptimizer::ComparesAllNullColumn(LogicalOperator &plan) con
 }
 
 bool FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
-	if (ContainsDelimJoin(*plan)) {
+	if (ContainsEarlyStatisticsBarrier(*plan)) {
 		return false;
 	}
 	// a comparison with a column that holds only NULLs never passes: propagating the statistics here removes
