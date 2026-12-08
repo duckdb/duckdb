@@ -1,5 +1,5 @@
 diff --git a/src/uc_api.cpp b/src/uc_api.cpp
-index 5332a32..41437f3 100644
+index 5332a32..ae304ee 100644
 --- a/src/uc_api.cpp
 +++ b/src/uc_api.cpp
 @@ -96,14 +96,17 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
@@ -21,7 +21,21 @@ index 5332a32..41437f3 100644
  		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
  		                  static_cast<int>(resp->status), resp->GetError(),
  		                  resp->body.empty() ? "(empty)" : resp->body);
-@@ -150,7 +153,13 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
+@@ -139,10 +142,10 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
+ 	if (plan_id.empty()) {
+ 		return;
+ 	}
+-	UC_LOG_DEBUG(ctx, "api-irc.CancelPlan plan_id=%s", plan_id);
+-	string url = scan_plan_endpoint + "/v1/catalogs/" + catalog_name + "/namespaces/" + schema_name + "/tables/" +
+-	             table_name + "/plan/" + plan_id;
+ 	try {
++		UC_LOG_DEBUG(ctx, "api-irc.CancelPlan plan_id=%s", plan_id);
++		string url = scan_plan_endpoint + "/v1/catalogs/" + catalog_name + "/namespaces/" + schema_name + "/tables/" +
++		             table_name + "/plan/" + plan_id;
+ 		auto db = ctx.db;
+ 		auto &http_util = HTTPUtil::Get(*db);
+ 		auto params = http_util.InitializeParameters(*db, url);
+@@ -150,11 +153,21 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
  		HTTPHeaders hdrs(*ctx.db);
  		AuthenticateViaBearerToken(hdrs, token);
  		DeleteRequestInfo req(url, hdrs, *params);
@@ -36,6 +50,15 @@ index 5332a32..41437f3 100644
  	} catch (const std::exception &e) {
  		// Still best-effort (we don't rethrow), but a failed cleanup means a plan may leak
  		// server-side until it ages out — worth a WARNING so an operator can spot it.
+-		UC_LOG_WARNING(ctx, "api-irc.CancelPlan plan_id=%s cleanup DELETE failed: %s", plan_id, e.what());
++		try {
++			UC_LOG_WARNING(ctx, "api-irc.CancelPlan plan_id=%s cleanup DELETE failed: %s", plan_id, e.what());
++		} catch (...) {
++			// Logging must not replace the planning error or interrupt.
++		}
+ 	} catch (...) {
+ 		// best-effort cleanup — swallow
+ 	}
 diff --git a/test/functions/test_create_recovery.py b/test/functions/test_create_recovery.py
 index a8ac074..9a57bc7 100644
 --- a/test/functions/test_create_recovery.py
@@ -51,10 +74,10 @@ index a8ac074..9a57bc7 100644
 +        assert "registration blew up" in result.stderr, result.stderr
          assert "not found" not in result.stderr.lower(), result.stderr
 diff --git a/test/irc/test_irc_api_retry.py b/test/irc/test_irc_api_retry.py
-index ead3502..b60a4f0 100644
+index ead3502..d6cc1da 100644
 --- a/test/irc/test_irc_api_retry.py
 +++ b/test/irc/test_irc_api_retry.py
-@@ -190,6 +190,33 @@ def test_timeout_cancel_issues_plan_delete():
+@@ -190,6 +190,40 @@ def test_timeout_cancel_issues_plan_delete():
          assert srv.count("DELETE") >= 1, [r["method"] for r in srv.requests]
  
  
@@ -62,27 +85,34 @@ index ead3502..b60a4f0 100644
 +    "cleanup_status,incomplete",
 +    [(204, False), (404, False), (410, False), (500, False), (404, True)],
 +)
-+def test_cleanup_response_handling(cleanup_status, incomplete):
++@pytest.mark.parametrize("interrupted,warnings_as_errors", [(False, True), (True, True), (False, False)])
++def test_cleanup_preserves_planning_error(cleanup_status, incomplete, interrupted, warnings_as_errors):
 +    def script(method, path, requests):
 +        if method == "POST":
 +            return _resp("submitted", retry_after=0)
 +        if method == "GET":
++            if interrupted:
++                return _resp("submitted")
 +            return 400, {}, json.dumps({"message": "poll failed"})
 +        headers = {"Content-Length": "1000"} if incomplete else {}
 +        return cleanup_status, headers, None if cleanup_status == 204 else "{}"
 +
++    settings = "SET http_retries=0; SET enable_logging=true;"
++    settings += f"SET warnings_as_errors={str(warnings_as_errors).lower()};"
++    if interrupted:
++        settings += "SET max_execution_time=1000;"
 +    with MockPlanServer(script) as srv:
-+        result = _run_plan_scan(
-+            srv.endpoint,
-+            pre="SET http_retries=0; SET enable_logging=true; SET warnings_as_errors=true;",
-+        )
++        result = _run_plan_scan(srv.endpoint, pre=settings)
 +        assert result.returncode != 0
 +        assert srv.count("DELETE") == 1
-+        if incomplete or cleanup_status == 500:
-+            assert "cleanup DELETE failed" in result.stderr, result.stderr
++        if interrupted:
++            assert "INTERRUPT" in result.stderr, result.stderr
++            assert "Query exceeded maximum execution time" in result.stderr, result.stderr
 +        else:
 +            assert "poll failed" in result.stderr, result.stderr
-+            assert "cleanup DELETE failed" not in result.stderr, result.stderr
++        output = result.stdout + result.stderr
++        expect_warning = not warnings_as_errors and (incomplete or cleanup_status == 500)
++        assert ("cleanup DELETE failed" in output) == expect_warning, output
 +
 +
  # -----------------------------------------------------------------------------
