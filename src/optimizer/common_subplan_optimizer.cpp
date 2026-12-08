@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -1965,6 +1966,13 @@ class UnionAggregateMerge {
 
 	//! The table filters of a scan as conjuncts over its columns
 	struct ScanFilters {
+		ScanFilters() = default;
+		// vector reallocation requires a nothrow move
+		ScanFilters(ScanFilters &&) noexcept = default;
+		ScanFilters &operator=(ScanFilters &&) noexcept = default;
+		ScanFilters(const ScanFilters &) = delete;
+		ScanFilters &operator=(const ScanFilters &) = delete;
+
 		//! column = constant, by column (index in the column ids of the scan)
 		map<idx_t, Value> equalities;
 		//! Everything else, in the order of the filters
@@ -1975,6 +1983,10 @@ class UnionAggregateMerge {
 	struct Branch {
 		explicit Branch(idx_t child_index_p) : child_index(child_index_p) {
 		}
+		Branch(Branch &&) noexcept = default;
+		Branch &operator=(Branch &&) noexcept = default;
+		Branch(const Branch &) = delete;
+		Branch &operator=(const Branch &) = delete;
 
 		//! The position among the children of the UNION ALL
 		idx_t child_index;
@@ -1992,6 +2004,9 @@ class UnionAggregateMerge {
 		//! The constants that the filters of the varying scan compare its columns with
 		vector<Value> keys;
 	};
+
+	static_assert(std::is_nothrow_move_constructible<ScanFilters>::value, "ScanFilters must be nothrow movable");
+	static_assert(std::is_nothrow_move_constructible<Branch>::value, "Branch must be nothrow movable");
 
 public:
 	explicit UnionAggregateMerge(Optimizer &optimizer_p) : optimizer(optimizer_p) {
