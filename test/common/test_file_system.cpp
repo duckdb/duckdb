@@ -1558,21 +1558,38 @@ TEST_CASE("Check path canonicalization on Windows", "[file_system]") {
 
 TEST_CASE("Test drive-relative paths use the current directory of their drive", "[file_system]") {
 	LocalFileSystem fs;
-	auto current_drive = FileSystem::GetWorkingDirectory()[0];
-	const wchar_t drive = current_drive == 'Q' || current_drive == 'q' ? L'R' : L'Q';
-	// Windows remembers the current directory of another drive in the "=Q:" environment variable
-	const std::wstring variable = std::wstring(L"=") + drive + L":";
-	const std::wstring drive_directory = std::wstring(1, drive) + L":\\cache\\sub";
+	// Windows only uses a drive's remembered directory if it exists, so map a free drive letter onto a test directory
+	auto used_drives = GetLogicalDrives();
+	wchar_t drive = 0;
+	for (wchar_t letter = L'Z'; letter >= L'D'; letter--) {
+		if (!(used_drives & (1u << (letter - L'A')))) {
+			drive = letter;
+			break;
+		}
+	}
+	REQUIRE(drive != 0);
+	auto target =
+	    fs.ConvertSeparators(TestMakeAbsolute(TestCreatePath("drive_relative"), FileSystem::GetWorkingDirectory()));
+	fs.CreateDirectoriesRecursive(fs.JoinPath(target, "sub"));
+	const std::wstring device = std::wstring(1, drive) + L":";
+	const std::wstring target_unicode = WindowsUtil::UTF8ToUnicode(target.c_str());
+	REQUIRE(DefineDosDeviceW(0, device.c_str(), target_unicode.c_str()));
+
+	// Windows remembers the current directory of another drive in the "=X:" environment variable
+	const std::wstring variable = L"=" + device;
+	const std::wstring drive_directory = device + L"\\sub";
 	wchar_t previous[MAX_PATH];
 	auto previous_length = GetEnvironmentVariableW(variable.c_str(), previous, MAX_PATH);
-	REQUIRE(SetEnvironmentVariableW(variable.c_str(), drive_directory.c_str()));
+	auto set_variable = SetEnvironmentVariableW(variable.c_str(), drive_directory.c_str());
 
-	const std::wstring input = std::wstring(1, drive) + L":extensions\\x.duckdb_extension";
+	const std::wstring input = device + L"extensions\\x.duckdb_extension";
 	wchar_t native[MAX_PATH];
 	auto native_length = GetFullPathNameW(input.c_str(), MAX_PATH, native, nullptr);
 	auto result = fs.MakePathAbsolute(WindowsUtil::UnicodeToUTF8(input.c_str()), "");
 
 	SetEnvironmentVariableW(variable.c_str(), previous_length > 0 ? previous : nullptr);
+	DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, device.c_str(), target_unicode.c_str());
+	REQUIRE(set_variable);
 	REQUIRE(native_length > 0);
 	auto expected = WindowsUtil::UnicodeToUTF8(native);
 	REQUIRE(expected == WindowsUtil::UnicodeToUTF8(drive_directory.c_str()) + "\\extensions\\x.duckdb_extension");
