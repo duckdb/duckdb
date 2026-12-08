@@ -36,7 +36,7 @@ index c2bf5f0..963497c 100644
  	void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) override;
  	HTTPTransportReusePolicy GetTransportReusePolicy() const override;
 diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
-index 0dd54d1..0928382 100644
+index cbff611..babc737 100644
 --- a/src/s3/s3_request.cpp
 +++ b/src/s3/s3_request.cpp
 @@ -859,6 +859,13 @@ unique_ptr<HTTPResponse> S3RequestExecutor::SendSessionRequest(HTTPRequestSessio
@@ -51,7 +51,7 @@ index 0dd54d1..0928382 100644
 +		return HTTPRetryAction::DEFAULT;
 +	};
  	// Return failures for S3 recovery and caller-side reporting.
- 	request.try_request = true;
+ 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
  	auto response = session.Request(request);
 diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
 index 8fb1d04..c5f1503 100644

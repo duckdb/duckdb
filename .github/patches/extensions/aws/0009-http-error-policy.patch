@@ -1,0 +1,61 @@
+diff --git a/src/aws_http_client.cpp b/src/aws_http_client.cpp
+index 0a0a9f3..e4177f5 100644
+--- a/src/aws_http_client.cpp
++++ b/src/aws_http_client.cpp
+@@ -236,7 +236,7 @@ public:
+ 			string response_body; // collected once, then written to the SDK response below
+ 
+ 			// Going through HTTPUtil::Request (rather than calling client->Get/Post/... directly)
+-			// is what activates try_request, RunRequestWithRetry's backoff and LogRequest, and it
++			// applies the error policy, RunRequestWithRetry's backoff and LogRequest, and it
+ 			// initializes the client for us, including the null-transport check.
+ 			switch (request_type) {
+ 			case RequestType::GET_REQUEST: {
+@@ -251,7 +251,7 @@ public:
+ 					    response_body.append(const_char_ptr_cast(data), len);
+ 					    return true;
+ 				    });
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+@@ -259,7 +259,7 @@ public:
+ 				body_buffer = ReadRequestBody(request);
+ 				PostRequestInfo info(url, headers, *params, const_data_ptr_cast(body_buffer.c_str()),
+ 				                     body_buffer.size());
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				// POST is the one method that buffers into buffer_out; the transports fill both
+ 				// this and response->body, so take exactly one of them.
+@@ -271,25 +271,25 @@ public:
+ 				string content_type = request->GetContentType().c_str();
+ 				PutRequestInfo info(url, headers, *params, const_data_ptr_cast(body_buffer.c_str()), body_buffer.size(),
+ 				                    content_type);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+ 			case RequestType::HEAD_REQUEST: {
+ 				HeadRequestInfo info(url, headers, *params);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+ 			case RequestType::DELETE_REQUEST: {
+ 				DeleteRequestInfo info(url, headers, *params);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+ 			default: {
+ 				OptionsRequestInfo info(url, headers, *params);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}

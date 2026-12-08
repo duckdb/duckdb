@@ -1,12 +1,77 @@
+diff --git a/src/hffs.cpp b/src/hffs.cpp
+index 73edb4b..481f44c 100644
+--- a/src/hffs.cpp
++++ b/src/hffs.cpp
+@@ -59,7 +59,7 @@ string HuggingFaceFileSystem::ListHFRequest(const ParsedHFUrl &url, HTTPRequestS
+ 	const HTTPRequestTarget target {url.endpoint + fragment_next_page_url, next_page_url};
+ 	GetRequestInfo get_request(target.http_url, session_request.headers, http_params, nullptr, nullptr);
+ 	// Return failed responses so the checks below can report a listing error.
+-	get_request.try_request = true;
++	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto res = session.Request(get_request);
+ 	HTTPFSUtil::ThrowIfRequestError(*res, RequestType::GET_REQUEST, target.display_url);
+ 	if (res->status != HTTPStatusCode::OK_200) {
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index 612ae50..1b8cd26 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -37,7 +37,7 @@ unique_ptr<HTTPResponse> HTTPFileSystem::RunHeadRequest(const HTTPRequestTarget
+ 	auto request_headers = RemoveRangeHeader(header_map);
+ 	http_params.extra_headers.erase("Range");
+ 	HeadRequestInfo head_request(target.http_url, request_headers, http_params);
+-	head_request.try_request = true;
++	head_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	return send_request(head_request);
+ }
+ 
+@@ -103,7 +103,7 @@ unique_ptr<HTTPResponse> HTTPFileSystem::RunGetRequest(HTTPFileHandle &hfh, cons
+ 	    });
+ 
+ 	// Return failed responses so callers can handle repairs and report errors.
+-	get_request.try_request = true;
++	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	return send_request(get_request);
+ }
+ 
+@@ -250,7 +250,7 @@ HTTPResultBase HTTPFileSystem::RunGetRangeRequest(HTTPFileHandle &hfh, const HTT
+ 	    [&](const HTTPResponse &response) { return context.HandleResponse(response); },
+ 	    [&](const_data_ptr_t data, idx_t data_length) { return context.HandleContent(data, data_length); });
+ 
+-	get_request.try_request = true;
++	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	return context.Finalize(send_request(get_request), get_request);
+ }
+ 
+diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
+index 0dd54d1..cbff611 100644
+--- a/src/s3/s3_request.cpp
++++ b/src/s3/s3_request.cpp
+@@ -860,7 +860,7 @@ unique_ptr<HTTPResponse> S3RequestExecutor::SendSessionRequest(HTTPRequestSessio
+ 	D_ASSERT(&request.params == request_data.http_params.get());
+ 	request.retry_budget = request_data.retry_budget;
+ 	// Return failures for S3 recovery and caller-side reporting.
+-	request.try_request = true;
++	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto response = session.Request(request);
+ 	if (response && S3RequestUtil::IsRequestTimeout(*response)) {
+ 		InvalidateSessionConnections(session);
 diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
-index c07e3aa..3766734 100644
+index c07e3aa..d1cf2ef 100644
 --- a/test/unittest/http/connection_reuse_test.cpp
 +++ b/test/unittest/http/connection_reuse_test.cpp
-@@ -60,6 +60,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+@@ -53,13 +53,14 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+ 	HTTPHeaders headers;
+ 	headers.InsertIfAbsent("Range", "bytes=0-3");
+ 	GetRequestInfo failed_request(server.HTTPPath(), headers, params, nullptr, nullptr);
+-	failed_request.try_request = true;
++	failed_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto failed_response = session.Request(failed_request);
+ 	REQUIRE(failed_response);
+ 	REQUIRE(failed_response->HasRequestError());
  	CHECK(failed_response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
  
  	HeadRequestInfo completed_error_request(server.HTTPPath(), HTTPHeaders(), params);
-+	completed_error_request.try_request = true;
++	completed_error_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
  	auto completed_error_response = session.Request(completed_error_request);
  	REQUIRE(completed_error_response);
  	REQUIRE_FALSE(completed_error_response->HasRequestError());
@@ -14,7 +79,38 @@ index c07e3aa..3766734 100644
  	REQUIRE(hits->Collection().GetValue(0, 0).GetValue<idx_t>() == 0);
  
  	HeadRequestInfo reused_error_request(server.HTTPPath(), HTTPHeaders(), params);
-+	reused_error_request.try_request = true;
++	reused_error_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
  	auto reused_error_response = session.Request(reused_error_request);
  	REQUIRE(reused_error_response);
  	REQUIRE_FALSE(reused_error_response->HasRequestError());
+@@ -416,7 +418,7 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 		    content.append(const_char_ptr_cast(data), size);
+ 		    return true;
+ 	    });
+-	request.try_request = true;
++	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto response = http_util.Request(request);
+ 	REQUIRE(response);
+ 	const bool retried = truncate && retries > 0;
+@@ -468,7 +470,7 @@ TEST_CASE("HTTP GET response handlers can stop before reading the body", "[httpf
+ 		    content_calls++;
+ 		    return true;
+ 	    });
+-	request.try_request = true;
++	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto response = http_util.Request(request);
+ 	REQUIRE(response);
+ 	CHECK_FALSE(response->HasRequestError());
+diff --git a/test/unittest/s3/s3_file_credentials_test.cpp b/test/unittest/s3/s3_file_credentials_test.cpp
+index 1845b3f..bbddb67 100644
+--- a/test/unittest/s3/s3_file_credentials_test.cpp
++++ b/test/unittest/s3/s3_file_credentials_test.cpp
+@@ -948,7 +948,7 @@ TEST_CASE("Named S3 files retain metadata through credential refresh and region
+ 						        buffer.append(const_char_ptr_cast(data), size);
+ 						        return true;
+ 					        });
+-					    request.try_request = true;
++					    request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 					    return HTTPResultBase {S3RequestExecutor::SendSessionRequest(*session, request_data, request)};
+ 				    });
+ 				REQUIRE(result.response->status == HTTPStatusCode::PartialContent_206);

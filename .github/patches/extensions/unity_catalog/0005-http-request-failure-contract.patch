@@ -1,16 +1,16 @@
 diff --git a/src/uc_api.cpp b/src/uc_api.cpp
-index 5332a32..b2277e3 100644
+index 5332a32..41437f3 100644
 --- a/src/uc_api.cpp
 +++ b/src/uc_api.cpp
 @@ -96,14 +96,17 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
  	unique_ptr<HTTPResponse> resp;
  	if (body.empty()) {
  		GetRequestInfo req(url, hdrs, *params, nullptr, nullptr);
-+		req.try_request = true;
++		req.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
  		resp = http_util.Request(req);
  	} else {
  		PostRequestInfo req(url, hdrs, *params, const_data_ptr_cast(body.data()), body.size());
-+		req.try_request = true;
++		req.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
  		req.send_post_as_get_request = send_as_get;
  		resp = http_util.Request(req);
  	}
@@ -21,6 +21,21 @@ index 5332a32..b2277e3 100644
  		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
  		                  static_cast<int>(resp->status), resp->GetError(),
  		                  resp->body.empty() ? "(empty)" : resp->body);
+@@ -150,7 +153,13 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
+ 		HTTPHeaders hdrs(*ctx.db);
+ 		AuthenticateViaBearerToken(hdrs, token);
+ 		DeleteRequestInfo req(url, hdrs, *params);
+-		http_util.Request(req);
++		req.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
++		auto response = http_util.Request(req);
++		// A completed 404 or 410 means the plan is already gone.
++		if (response->HasRequestError() || (!response->Success() && response->status != HTTPStatusCode::NotFound_404 &&
++		                                    response->status != HTTPStatusCode::Gone_410)) {
++			throw IOException("HTTP %d: %s", static_cast<int>(response->status), response->GetError());
++		}
+ 	} catch (const std::exception &e) {
+ 		// Still best-effort (we don't rethrow), but a failed cleanup means a plan may leak
+ 		// server-side until it ages out — worth a WARNING so an operator can spot it.
 diff --git a/test/functions/test_create_recovery.py b/test/functions/test_create_recovery.py
 index a8ac074..9a57bc7 100644
 --- a/test/functions/test_create_recovery.py
@@ -35,6 +50,44 @@ index a8ac074..9a57bc7 100644
 +        ), result.stderr
 +        assert "registration blew up" in result.stderr, result.stderr
          assert "not found" not in result.stderr.lower(), result.stderr
+diff --git a/test/irc/test_irc_api_retry.py b/test/irc/test_irc_api_retry.py
+index ead3502..b60a4f0 100644
+--- a/test/irc/test_irc_api_retry.py
++++ b/test/irc/test_irc_api_retry.py
+@@ -190,6 +190,33 @@ def test_timeout_cancel_issues_plan_delete():
+         assert srv.count("DELETE") >= 1, [r["method"] for r in srv.requests]
+ 
+ 
++@pytest.mark.parametrize(
++    "cleanup_status,incomplete",
++    [(204, False), (404, False), (410, False), (500, False), (404, True)],
++)
++def test_cleanup_response_handling(cleanup_status, incomplete):
++    def script(method, path, requests):
++        if method == "POST":
++            return _resp("submitted", retry_after=0)
++        if method == "GET":
++            return 400, {}, json.dumps({"message": "poll failed"})
++        headers = {"Content-Length": "1000"} if incomplete else {}
++        return cleanup_status, headers, None if cleanup_status == 204 else "{}"
++
++    with MockPlanServer(script) as srv:
++        result = _run_plan_scan(
++            srv.endpoint,
++            pre="SET http_retries=0; SET enable_logging=true; SET warnings_as_errors=true;",
++        )
++        assert result.returncode != 0
++        assert srv.count("DELETE") == 1
++        if incomplete or cleanup_status == 500:
++            assert "cleanup DELETE failed" in result.stderr, result.stderr
++        else:
++            assert "poll failed" in result.stderr, result.stderr
++            assert "cleanup DELETE failed" not in result.stderr, result.stderr
++
++
+ # -----------------------------------------------------------------------------
+ # Request body: the filter JSON is wrapped into the plan request
+ #
 diff --git a/test/oss_local/table-cmt/create_table.test b/test/oss_local/table-cmt/create_table.test
 index 2875f9a..8ecc1d2 100644
 --- a/test/oss_local/table-cmt/create_table.test

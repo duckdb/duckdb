@@ -1,20 +1,15 @@
 diff --git a/src/catalog/rest/api/api_utils.cpp b/src/catalog/rest/api/api_utils.cpp
-index ab58496..be84d6d 100644
+index ab58496..37ea596 100644
 --- a/src/catalog/rest/api/api_utils.cpp
 +++ b/src/catalog/rest/api/api_utils.cpp
-@@ -29,26 +29,36 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
+@@ -29,26 +29,31 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
  
  	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
  	auto &params = session.Parameters();
 +	auto perform_request = [&session](BaseRequest &request) {
 +		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
-+		request.try_request = true;
-+		auto response = session.Request(request);
-+		if (response->HasRequestError()) {
-+			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
-+			                  request.url);
-+		}
-+		return response;
++		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
++		return session.Request(request);
 +	};
  
  	switch (request_type) {
@@ -44,22 +39,17 @@ index ab58496..be84d6d 100644
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
 diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
-index d057d5d..14db1a0 100644
+index d057d5d..99e25b9 100644
 --- a/src/catalog/rest/storage/aws.cpp
 +++ b/src/catalog/rest/storage/aws.cpp
-@@ -259,24 +259,34 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
+@@ -259,24 +259,29 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
  	string request_url = URL();
  	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
  	auto &params = session.Parameters();
 +	auto perform_request = [&session](BaseRequest &request) {
 +		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
-+		request.try_request = true;
-+		auto response = session.Request(request);
-+		if (response->HasRequestError()) {
-+			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
-+			                  request.url);
-+		}
-+		return response;
++		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
++		return session.Request(request);
 +	};
  
  	switch (request_type) {
@@ -86,6 +76,53 @@ index d057d5d..14db1a0 100644
  		if (x) {
  			x->body = post_request.buffer_out;
  		}
+diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
+index 4c702be..877bfd1 100644
+--- a/test/native_catalog/catalog_transport.cpp
++++ b/test/native_catalog/catalog_transport.cpp
+@@ -184,36 +184,36 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
+ 	auto &body = arguments[2];
+ 	if (method == "GET") {
+ 		GetRequestInfo request(url, headers, params, nullptr, nullptr);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "POST") {
+ 		PostRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size());
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		auto result = session.Request(request);
+ 		result->body = request.buffer_out;
+ 		return result;
+ 	}
+ 	if (method == "DELETE") {
+ 		DeleteRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "HEAD") {
+ 		HeadRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "PUT") {
+ 		string content_type = "application/json";
+ 		PutRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size(),
+ 		                       content_type);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "OPTIONS") {
+ 		OptionsRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	throw InvalidInputException("Unsupported native catalog request method '%s'", method);
 diff --git a/test/sql/local/native_catalog/attach_config.test b/test/sql/local/native_catalog/attach_config.test
 index 9eb589f..ee67101 100644
 --- a/test/sql/local/native_catalog/attach_config.test
