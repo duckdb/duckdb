@@ -366,15 +366,16 @@ void Executor::CancelTasks() {
 		auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
 		rec_cte.recursive_meta_pipeline.reset();
 	}
+	pipelines.clear();
+	root_pipelines.clear();
+	to_be_rescheduled_tasks.clear();
+	events.clear();
+	// source states can reference the sink and operator states, so release those after the pipelines
 	for (auto &op : stateful_operators) {
 		op.get().op_state.reset();
 		op.get().sink_state.reset();
 	}
 	stateful_operators.clear();
-	pipelines.clear();
-	root_pipelines.clear();
-	to_be_rescheduled_tasks.clear();
-	events.clear();
 }
 
 bool Executor::WorkOnTasks() {
