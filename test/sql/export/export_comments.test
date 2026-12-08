@@ -1,0 +1,100 @@
+# name: test/sql/export/export_comments.test
+# description: EXPORT DATABASE writes the comments on tables, columns, views, sequences, macros, types and indexes
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE s1.tbl (i INTEGER, "j k" INTEGER);
+
+statement ok
+COMMENT ON TABLE s1.tbl IS 'table comment';
+
+statement ok
+COMMENT ON COLUMN s1.tbl."j k" IS 'it''s a column';
+
+statement ok
+CREATE VIEW v1 AS SELECT 1 AS a, 2 AS b;
+
+statement ok
+COMMENT ON VIEW v1 IS 'view comment';
+
+statement ok
+COMMENT ON COLUMN v1.b IS 'view column';
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+COMMENT ON SEQUENCE seq IS 'sequence comment';
+
+statement ok
+CREATE MACRO m1(x) AS x + 1;
+
+statement ok
+COMMENT ON MACRO m1 IS 'macro comment';
+
+statement ok
+CREATE MACRO tm1(x) AS TABLE SELECT x;
+
+statement ok
+COMMENT ON MACRO TABLE tm1 IS 'table macro comment';
+
+statement ok
+CREATE TYPE mood AS ENUM ('happy');
+
+statement ok
+COMMENT ON TYPE mood IS 'type comment';
+
+statement ok
+CREATE INDEX idx ON s1.tbl (i);
+
+statement ok
+COMMENT ON INDEX s1.idx IS 'index comment';
+
+# an entry without a comment
+statement ok
+CREATE TABLE plain (i INTEGER);
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_comments' (FORMAT CSV);
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+USE db2;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_comments';
+
+query TTT
+SELECT 'table', table_name, comment FROM duckdb_tables() WHERE database_name = 'db2'
+UNION ALL SELECT 'column', column_name, comment FROM duckdb_columns() WHERE database_name = 'db2'
+UNION ALL SELECT 'view', view_name, comment FROM duckdb_views() WHERE database_name = 'db2' AND NOT internal
+UNION ALL SELECT 'sequence', sequence_name, comment FROM duckdb_sequences() WHERE database_name = 'db2'
+UNION ALL SELECT 'macro', function_name, comment FROM duckdb_functions() WHERE database_name = 'db2' AND NOT internal
+UNION ALL SELECT 'type', type_name, comment FROM duckdb_types() WHERE database_name = 'db2' AND NOT internal
+UNION ALL SELECT 'index', index_name, comment FROM duckdb_indexes() WHERE database_name = 'db2'
+ORDER BY ALL;
+----
+column	a	NULL
+column	b	view column
+column	i	NULL
+column	i	NULL
+column	j k	it's a column
+index	idx	index comment
+macro	m1	macro comment
+macro	tm1	table macro comment
+sequence	seq	sequence comment
+table	plain	NULL
+table	tbl	table comment
+type	mood	type comment
+view	v1	view comment
