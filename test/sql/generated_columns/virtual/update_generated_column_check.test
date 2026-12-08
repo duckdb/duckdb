@@ -1,0 +1,84 @@
+# name: test/sql/generated_columns/virtual/update_generated_column_check.test
+# description: An UPDATE is refused when a generated column cannot be computed from the new values, as an INSERT is
+# group: [virtual]
+
+statement ok
+CREATE TABLE tbl (k INTEGER, a VARCHAR, g INTEGER AS (CAST(a AS INTEGER)));
+
+statement error
+INSERT INTO tbl VALUES (1, 'x');
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement ok
+INSERT INTO tbl VALUES (1, '1');
+
+statement error
+UPDATE tbl SET a = 'x';
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement error
+MERGE INTO tbl USING (SELECT 1 AS k) s ON tbl.k = s.k WHEN MATCHED THEN UPDATE SET a = 'x';
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+query ITI
+SELECT * FROM tbl;
+----
+1	1	1
+
+# updates that keep the generated column computable
+statement ok
+UPDATE tbl SET a = '2';
+
+statement ok
+UPDATE tbl SET k = 3;
+
+query ITI
+SELECT * FROM tbl;
+----
+3	2	2
+
+# a row the transaction inserted itself
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tbl VALUES (4, '4');
+
+statement error
+UPDATE tbl SET a = 'y' WHERE k = 4;
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement ok
+ROLLBACK;
+
+# a generated column over two columns, one of them updated
+statement ok
+CREATE TABLE tbl2 (k INTEGER PRIMARY KEY, a VARCHAR, b VARCHAR, g INTEGER AS (CAST(a || b AS INTEGER)), h AS (g + 1));
+
+statement ok
+INSERT INTO tbl2 VALUES (1, '1', '2');
+
+statement error
+UPDATE tbl2 SET b = 'x';
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement error
+INSERT INTO tbl2 VALUES (1, '5', '6') ON CONFLICT (k) DO UPDATE SET b = 'x';
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement ok
+UPDATE tbl2 SET b = '3';
+
+statement ok
+INSERT INTO tbl2 VALUES (1, '5', '6') ON CONFLICT (k) DO UPDATE SET a = '4';
+
+query ITTII
+SELECT * FROM tbl2;
+----
+1	4	3	43	44
