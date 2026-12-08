@@ -10,6 +10,8 @@
 
 #include "decode_utils.hpp"
 
+#include <type_traits>
+
 namespace duckdb {
 
 class DbpDecoder {
@@ -109,10 +111,31 @@ private:
 			const idx_t next = MinValue(batch_size - target_values_offset, unpacked_data_count - unpacked_data_offset);
 			if (next != 0) {
 				auto previous = previous_value;
-				for (idx_t i = 0; i < next; i++) {
-					const auto &unpacked_value = unpacked_data[unpacked_data_offset + i];
-					auto current_value = static_cast<T>(static_cast<uint64_t>(previous) +
-					                                    static_cast<uint64_t>(min_delta) + unpacked_value);
+				const auto delta = static_cast<uint64_t>(min_delta);
+				const auto unpacked = unpacked_data + unpacked_data_offset;
+				idx_t i = 0;
+				if constexpr (!SKIP_READ && (std::is_same<T, int32_t>::value || std::is_same<T, int64_t>::value ||
+				                             std::is_same<T, uint32_t>::value || std::is_same<T, uint64_t>::value)) {
+					// Sum both pairs of deltas independently before adding the preceding value.
+					for (; i + 4 <= next; i += 4) {
+						const auto values = unpacked + i;
+						const auto first_delta = values[0] + delta;
+						const auto first_pair_sum = first_delta + (values[1] + delta);
+						const auto third_delta = values[2] + delta;
+						const auto last_pair_sum = third_delta + (values[3] + delta);
+
+						const auto base = static_cast<uint64_t>(previous);
+						auto *output = target_values + target_values_offset + i;
+						output[0] = static_cast<T>(base + first_delta);
+						output[1] = static_cast<T>(base + first_pair_sum);
+						output[2] = static_cast<T>(base + (first_pair_sum + third_delta));
+						output[3] = static_cast<T>(base + (first_pair_sum + last_pair_sum));
+						previous = static_cast<int64_t>(output[3]);
+					}
+				}
+				for (; i < next; i++) {
+					const auto &unpacked_value = unpacked[i];
+					auto current_value = static_cast<T>(static_cast<uint64_t>(previous) + delta + unpacked_value);
 					if (!SKIP_READ) {
 						target_values[target_values_offset + i] = current_value;
 					}
