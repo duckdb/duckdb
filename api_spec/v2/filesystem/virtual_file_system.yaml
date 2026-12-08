@@ -44,18 +44,18 @@ handles:
       `[[vfs_add_prefix]]`, `[[vfs_set_file_open_callback]]`, etc.), made available with
       `[[vfs_register]]`, and destroyed with `[[vfs_destroy]]`.
 
-      A "virtual file system" is a set of callbacks that DuckDB can invoke when performing different file system 
-      operations, instead of its own built-in file system routines. This is useful for implementing file systems that 
+      A "virtual file system" is a set of callbacks that DuckDB can invoke when performing different file system
+      operations, instead of its own built-in file system routines. This is useful for implementing file systems that
       DuckDB does not support natively, such as object stores, encrypted file systems, or other custom storage backends.
-      
-      In order to determine which file system to use when e.g. attempting to open a file at a specific path, DuckDB will 
-      probe each virtual file system in registration order. Each (virtual) file system can then "claim" the path either 
-      by prefix (`[[vfs_add_prefix]]`) or by inspecting through a "claim" callback 
-      (`[[vfs_set_claim_callback]]`), The last registered virtual file system whose prefix matches the 
-      path, or claims the path through the callback will be selected to handle that operation. If no virtual file system 
+
+      In order to determine which file system to use when e.g. attempting to open a file at a specific path, DuckDB will
+      probe each virtual file system in registration order. Each (virtual) file system can then "claim" the path either
+      by prefix (`[[vfs_add_prefix]]`) or by inspecting through a "claim" callback
+      (`[[vfs_set_claim_callback]]`), The last registered virtual file system whose prefix matches the
+      path, or claims the path through the callback will be selected to handle that operation. If no virtual file system
       matches or claims a path, DuckDB will fall back to its built-in file system instead, which will likely throw an error.
-      
-      Once a file system is registered, everything in DuckDB that reads or writes files (`read_parquet`, `read_csv`, 
+
+      Once a file system is registered, everything in DuckDB that reads or writes files (`read_parquet`, `read_csv`,
       `COPY TO`, `ATTACH`, ...) can make use of it.
 
       All I/O is positional. Reads and writes (`read_at`, `write_at`) pass an absolute byte offset with every call,
@@ -95,20 +95,20 @@ handles:
 
       Open-file attempts, and other file-system level operations may run concurrently, and `claim` can be called from
       any thread as soon as `register` returns.
-      
+
       The file level operations never run concurrently with `close` or `abort` (or after either of them have been called
-      ) on the same file. Similarly, the individual file's "data" destructor will run after either `close` or `abort` 
+      ) on the same file. Similarly, the individual file's "data" destructor will run after either `close` or `abort`
       have been called.
-      
+
       A file system can delegate to other file systems. The shared info handle has a
       `get_file_system` function that returns the engine's file system, which is also reachable through a
       context, and the "open" callback receives the same flags and metadata view that `[[file_system_open]]` takes.
       This is how an overlay (caching, encryption, logging, ...) file system can open the underlying file with
-      exactly the flags and values it was given, by passing them on. An overlay should claim paths of its own, 
-      typically its own URI scheme, and map them onto the paths of the file system it wraps, since a path the overlay 
+      exactly the flags and values it was given, by passing them on. An overlay should claim paths of its own,
+      typically its own URI scheme, and map them onto the paths of the file system it wraps, since a path the overlay
       itself claims would be routed back into itself recursively.
 
-      A virtual file system registration lasts for the life of the database instance, like an extension load, and its 
+      A virtual file system registration lasts for the life of the database instance, like an extension load, and its
       name stays taken.
 
   vfs_info:

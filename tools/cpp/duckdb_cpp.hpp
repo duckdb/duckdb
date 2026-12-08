@@ -7900,7 +7900,8 @@ public:
 	/// Flushes buffered writes to durable storage. The engine calls it where it needs durability, and not before
 	/// a close, which means publishing and nothing more.
 	using FileSyncCallback = void (*)(Info &info, VirtualFile &file);
-	/// Cuts the file down to `size` bytes, or extends it with zeros. Needed to attach a database on the file system.
+	/// Cuts the file down to `size` bytes, which is no larger than its current size. Needed to attach a database on
+	/// the file system.
 	using FileTruncateCallback = void (*)(Info &info, VirtualFile &file, idx_t size);
 	/// Closes the file, before its state is destroyed. Called once, never concurrently with other file callbacks.
 	using FileCloseCallback = void (*)(Info &info, VirtualFile &file);
