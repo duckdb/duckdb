@@ -107,10 +107,14 @@ public:
 	void FlushAll() const noexcept DUCKDB_EXCLUDES(flush_lock);
 	//! Leave pool backing for unmapping and release cached fallback allocations.
 	void FlushOnShutdown() const noexcept DUCKDB_EXCLUDES(flush_lock);
-	//! Retain cached backing that fits alongside the buffer manager's live reservations.
-	void FlushForAllocation(idx_t extra_memory, idx_t memory_headroom) const noexcept DUCKDB_EXCLUDES(flush_lock);
+	//! Retain backing that fits within the budget after subtracting any live reservations in the given pool.
+	void FlushForAllocation(idx_t extra_memory, idx_t memory_limit,
+	                        optional_ptr<const BufferPool> reservations = nullptr) const noexcept
+	    DUCKDB_EXCLUDES(flush_lock);
 	//! Trim cached backing, then purge accumulated fallback frees that do not fit in the headroom.
-	bool TryFlushDeallocated(idx_t threshold, idx_t memory_headroom) const noexcept DUCKDB_EXCLUDES(flush_lock);
+	bool TryFlushDeallocated(idx_t threshold, idx_t memory_limit,
+	                         optional_ptr<const BufferPool> reservations = nullptr) const noexcept
+	    DUCKDB_EXCLUDES(flush_lock);
 
 private:
 	//! Explicit pool geometry for tests; production construction uses the CPU-count heuristic.
@@ -130,8 +134,8 @@ private:
 	void FlushDeallocated() const noexcept DUCKDB_REQUIRES(query_activity_lock);
 	bool CanPurgeIdleMemory() const noexcept;
 	//! Trim cached backing to the headroom. Bytes released to the fallback allocator join the unflushed estimate.
-	void TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit = optional_idx()) const noexcept
-	    DUCKDB_EXCLUDES(flush_lock);
+	void TrimCachedMemory(idx_t memory_limit, optional_ptr<const BufferPool> reservations,
+	                      optional_idx pool_block_limit = optional_idx()) const noexcept DUCKDB_EXCLUDES(flush_lock);
 	idx_t FlushAllocationCache(idx_t byte_limit, ReclaimMode mode = ReclaimMode::FORCE) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
 	bool HasReclaimableMemory() const DUCKDB_REQUIRES(flush_lock);
@@ -144,8 +148,7 @@ private:
 	bool TryScheduleFlush(TaskScheduler &scheduler) const DUCKDB_EXCLUDES(flush_lock);
 	//! Return the unprocessed portion of the initial free-block budget.
 	idx_t FlushPool(optional_idx block_limit = optional_idx(), optional_idx task_limit = optional_idx(),
-	                ReclaimMode mode = ReclaimMode::FORCE, optional_idx cache_limit = optional_idx()) const noexcept
-	    DUCKDB_EXCLUDES(flush_lock);
+	                ReclaimMode mode = ReclaimMode::FORCE) const noexcept DUCKDB_EXCLUDES(flush_lock);
 
 private:
 	//! Identifier
