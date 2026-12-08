@@ -822,7 +822,7 @@ TEST_CASE("Optional pruning evidence is not a proof about required rows", "[opti
 #ifndef DUCKDB_CRASH_ON_ASSERT
 TEST_CASE("Unary filters and mapped hints validate scan inputs before consumption",
           "[optimizer][filter_pushdown][serialization]") {
-	const string boundary = GENERATE("supplied", "restored", "statistics", "relation_statistics");
+	const string boundary = GENERATE("supplied", "restored", "restored_v2_0", "statistics", "relation_statistics");
 	const string form = GENERATE("unary", "mapped_hint");
 	const bool mapped = form == "mapped_hint";
 	const string invalid = GENERATE("none", "type", "range");
@@ -855,9 +855,10 @@ TEST_CASE("Unary filters and mapped hints validate scan inputs before consumptio
 			LogicalPlanStatement statement(std::move(planner.plan));
 			auto binder = Binder::CreateBinder(context);
 			binder->Bind(static_cast<SQLStatement &>(statement));
-		} else if (boundary == "restored") {
+		} else if (boundary == "restored" || boundary == "restored_v2_0") {
 			SerializationOptions options;
-			options.storage_compatibility = StorageCompatibility::Latest();
+			options.storage_compatibility = boundary == "restored_v2_0" ? StorageCompatibility::FromString("v2.0.0")
+			                                                            : StorageCompatibility::Latest();
 			MemoryStream stream(Allocator::Get(context));
 			BinarySerializer::Serialize(*planner.plan, stream, options);
 			stream.Rewind();
@@ -878,7 +879,7 @@ TEST_CASE("Unary filters and mapped hints validate scan inputs before consumptio
 		REQUIRE_NOTHROW(consume());
 	} else {
 		const auto error_type =
-		    boundary == "restored" && !mapped ? ExceptionType::SERIALIZATION : ExceptionType::INTERNAL;
+		    boundary == "restored_v2_0" && !mapped ? ExceptionType::SERIALIZATION : ExceptionType::INTERNAL;
 		REQUIRE_THROWS_MATCHES(consume(), std::exception, ExceptionMatches(error_type, Catch::Contains("filter")));
 	}
 	con.Rollback();
