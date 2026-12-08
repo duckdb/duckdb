@@ -63,6 +63,12 @@ EXPLAIN (FORMAT JSON) EXECUTE capped([])
 ----
 physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"0".*
 
+# With no input rows the optimizer can remove the LIMIT.
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([])
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
 query I
 EXECUTE capped([1, 2, 3, 4, 5])
 ----
@@ -72,6 +78,12 @@ query II
 EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
 ----
 physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"5".*
+
+# The rebound plan must keep the LIMIT for five input rows.
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
 
 query I
 EXECUTE capped(NULL)
