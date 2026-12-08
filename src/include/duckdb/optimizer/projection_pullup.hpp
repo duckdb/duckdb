@@ -25,12 +25,24 @@ private:
 	//! Borrowed from OptimizeSubtree and shared by nested pullup scopes within the same binding boundary.
 	BindingReplacementGraph &replacements;
 	vector<reference<LogicalOperator>> parents;
+	//! A projection map whose remap is due when the visit of its child returns
+	struct PendingProjectionMap {
+		unique_ptr<LogicalOperator> &child;
+		vector<ProjectionIndex> &projection_map;
+		//! The child layout the positions of the map refer to
+		vector<ColumnBinding> bindings_before;
+	};
+	//! The child visits that have not returned yet, outermost first
+	vector<PendingProjectionMap> pending_projection_maps;
 	static void OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                            unique_ptr<LogicalOperator> &op);
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	void FlushReplacements();
 	optional_ptr<LogicalOperator> FindParent(LogicalOperator &target, LogicalOperator &current);
 	void PopParents(const LogicalOperator &op);
+	void VisitChildWithProjectionMap(unique_ptr<LogicalOperator> &child, vector<ProjectionIndex> &projection_map);
+	//! Remap the pending projection maps to the current layout of their children
+	void RefreshProjectionMaps();
 	void InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, unique_ptr<LogicalOperator> &child, bool stop_at_op);
 	void CanPullThrough(column_binding_map_t<unique_ptr<Expression>> &projection_map, const LogicalProjection &proj,
 	                    bool &can_pull_through);
