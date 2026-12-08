@@ -557,14 +557,7 @@ string CandidateColumnMessage(const vector<Identifier> &candidate_columns, const
 
 void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
                                                vector<unique_ptr<ParsedExpression>> &new_select_list,
-                                               bool bind_unmatched_replacements) {
-	auto expression_scope = bind_unmatched_replacements ? optional_ptr<Binder>(binder) : nullptr;
-	GenerateAllColumnExpressions(expr, new_select_list, expression_scope);
-}
-
-void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
-                                               vector<unique_ptr<ParsedExpression>> &new_select_list,
-                                               optional_ptr<Binder> expression_scope) {
+                                               optional_ptr<vector<unique_ptr<ParsedExpression>>> unmatched) {
 	if (bindings_list.empty() && expr.RelationName().empty()) {
 		throw BinderException("* expression without FROM clause!");
 	}
@@ -641,7 +634,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					ErrorData scope_error;
 					if (scope_context.GetBinding(expr.RelationName(), scope_error) ||
 					    scope_context.GetMatchingBinding(expr.RelationName(), expr)) {
-						scope_context.GenerateAllColumnExpressions(expr, new_select_list, expression_scope);
+						scope_context.GenerateAllColumnExpressions(expr, new_select_list, unmatched);
 						return;
 					}
 				}
@@ -697,12 +690,11 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 
 	auto mode = binder.GetBindingMode();
 	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		// Placeholder columns can leave replacements unmatched. Bind those in their originating query scope.
-		if (expression_scope) {
+		// Placeholder columns can leave replacements for the caller to bind in their original expression.
+		if (unmatched) {
 			for (auto &entry : expr.ReplaceListMutable()) {
 				if (star_state.replaced_columns.find(entry.first) == star_state.replaced_columns.end()) {
-					ExpressionBinder replacement_binder(*expression_scope, expression_scope->context);
-					replacement_binder.Bind(entry.second);
+					unmatched->push_back(std::move(entry.second));
 				}
 			}
 		}

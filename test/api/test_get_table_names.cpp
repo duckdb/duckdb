@@ -162,6 +162,7 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shadowed_table(v INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO omit_argument(value) AS 7"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_argument(value) AS value"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO second_argument(x, y) AS y"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO window_replace(ignored_arg) AS sum(1) + (SELECT max(v) FROM extra_table)"));
 
 	const char *select_sql = "SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table";
@@ -201,6 +202,21 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	     {"input_table"}},
 	    {"SELECT omit_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
 	     {"input_table"}},
+	    {"SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"INSERT INTO destination "
+	     "SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
+	     {"destination", "input_table", "extra_table"}},
+	    {"SELECT keep_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
+	     {"input_table", "extra_table"}},
+	    {"SELECT omit_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
+	     {"input_table"}},
+	    {"SELECT second_argument(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "FROM input_table, shadowed_table",
+	     {"input_table", "shadowed_table"}},
+	    {"SELECT coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
+	     "FROM (SELECT * FROM input_table) AS t",
+	     {"input_table", "extra_table"}},
 	    {"SELECT omit_argument(unknown_db.unknown_schema.unknown_call("
 	     "COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)))) FROM input_table",
 	     {"input_table"}},

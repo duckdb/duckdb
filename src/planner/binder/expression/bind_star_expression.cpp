@@ -552,11 +552,33 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	vector<unique_ptr<ParsedExpression>> star_list;
 	auto mode = GetBindingMode();
 	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
-	// An enclosing macro can discard its COLUMNS argument before expression binding.
-	vector<reference<ParsedExpression>> ancestors;
-	auto bind_unmatched_replacements =
-	    extract_names && !star->ReplaceList().empty() && HasStarOutsideMacro(*this, *expr, *star, ancestors);
-	bind_context.GenerateAllColumnExpressions(*star, star_list, bind_unmatched_replacements);
+	bool unpacked_outside_macro = false;
+	if (extract_names && star_type == StarExpressionType::UNPACKED && !star->ReplaceList().empty()) {
+		vector<reference<ParsedExpression>> ancestors;
+		unpacked_outside_macro = HasStarOutsideMacro(*this, *expr, *star, ancestors);
+	}
+	vector<unique_ptr<ParsedExpression>> unmatched_replacements;
+	bind_context.GenerateAllColumnExpressions(*star, star_list, &unmatched_replacements);
+	for (auto &replacement : unmatched_replacements) {
+		// Bind a copy in its original scope so macros decide whether they use the replacement.
+		unique_ptr<ParsedExpression> dependency;
+		if (star_type != StarExpressionType::UNPACKED) {
+			dependency = expr->Copy();
+			ReplaceStarExpression(dependency, replacement);
+		} else if (star_list.size() == 1) {
+			dependency = expr->Copy();
+			vector<unique_ptr<ParsedExpression>> unpacked;
+			unpacked.push_back(std::move(replacement));
+			ReplaceUnpackedStarExpression(dependency, unpacked, *star, nullptr);
+		} else if (unpacked_outside_macro) {
+			// With several unpacked arguments we cannot assign the replacement to a macro parameter.
+			dependency = std::move(replacement);
+		} else {
+			continue;
+		}
+		ExpressionBinder replacement_binder(*this, context);
+		replacement_binder.Bind(dependency);
+	}
 
 	unique_ptr<duckdb_re2::RE2> regex;
 	if (star->Expression()) {
