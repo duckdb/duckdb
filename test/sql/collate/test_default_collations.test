@@ -56,7 +56,7 @@ statement ok
 RESET default_collation
 
 statement ok
-CREATE TABLE collate_states AS SELECT max(s) EXPORT_STATE st_bin, max(s COLLATE noaccent) EXPORT_STATE st_acc FROM collate_test
+CREATE TEMP TABLE collate_states AS SELECT max(s) EXPORT_STATE st_bin, max(s COLLATE noaccent) EXPORT_STATE st_acc FROM collate_test
 
 statement ok
 SET default_collation='nocase'
