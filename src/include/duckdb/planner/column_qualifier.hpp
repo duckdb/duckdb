@@ -8,11 +8,21 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
 class ColumnAliasBinder;
 class HavingBinder;
+
+struct FunctionResolution {
+	optional_ptr<CatalogEntry> entry;
+	QualifiedName name;
+	unique_ptr<ParsedExpression> receiver;
+
+	void Apply(FunctionExpression &function);
+};
 
 class ColumnQualifier {
 public:
@@ -36,24 +46,26 @@ public:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(ColumnRefExpression &col_ref, ErrorData &error);
 	//! Returns a qualified column reference from a column reference
 	unique_ptr<ParsedExpression> QualifyColumnName(ColumnRefExpression &col_ref, ErrorData &error);
-	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector
-	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
 	//! Recursively qualifies the column references in the (children) of the expression. Passes on the
 	//! within_function_expression state from outer expressions, or sets it
 	void QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
 	                        const bool within_function_expression = false);
 
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
+	FunctionResolution ResolveFunction(const FunctionExpression &function,
+	                                   optional_ptr<const vector<identifier_set_t>> lambda_params = nullptr);
 
 private:
 	Binder &binder;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	optional_ptr<ColumnAliasBinder> alias_binder;
 	optional_ptr<HavingBinder> having_binder;
-	//! The parameters of enclosing keyword-syntax lambdas, pushed while qualifying their bodies
+	//! The parameters of enclosing unambiguous lambdas, pushed while qualifying their bodies
 	vector<identifier_set_t> definite_lambda_params;
 
 private:
+	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+	                                optional_idx lambda_index = optional_idx());
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,
 	                                                                   idx_t &struct_extract_start);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context

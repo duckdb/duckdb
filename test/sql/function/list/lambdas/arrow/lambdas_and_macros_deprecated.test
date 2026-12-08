@@ -95,9 +95,47 @@ SELECT (SELECT max(invoke(i -> i + 1, 4))) FROM test;
 5
 5
 
-# WHERE reaches ownership resolution before the named dot receiver is inserted.
-statement error
+# A named dot receiver is an outer column even when the lambda shadows another outer column.
+query I
 SELECT (SELECT 1 WHERE max(xs.list_transform(i -> i + 1)[1]) = 5)
 FROM test, (VALUES ([4])) t(xs);
+----
+1
+
+query I
+SELECT (SELECT 1 WHERE max(list_transform(xs, i -> i + 1)[1]) = 5)
+FROM test, (VALUES ([4])) t(xs);
+----
+1
+
+statement error
+SELECT (SELECT 1 FROM (VALUES ([4])) t(xs) WHERE max(xs.list_transform(i -> i + 1)[1]) = 5)
+FROM test;
+----
+Binder Error: WHERE clause cannot contain aggregates!
+
+# A lambda parameter used as a dot receiver shadows the outer column of the same name.
+query I
+SELECT (SELECT max(list_transform([[4]], xs -> xs.list_transform(i -> i + 1)[1])[1]))
+FROM test, (VALUES ([0])) t(xs);
+----
+5
+5
+5
+
+# Qualification also keeps a dot receiver lexical when the column is local.
+query I
+SELECT list_transform([[4]], xs -> xs.list_transform(i -> i + 1)[1])
+FROM (VALUES ([0])) t(xs);
+----
+[5]
+
+# An unexpanded macro can discard its dot receiver.
+statement ok
+CREATE MACRO drop_receiver(x) AS 5;
+
+statement error
+SELECT (SELECT 1 WHERE max(xs.drop_receiver()) = 5)
+FROM test, (VALUES ([0])) t(xs);
 ----
 Binder Error: WHERE clause cannot contain aggregates!

@@ -224,23 +224,22 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			break;
 		}
-		FunctionExpression lookup(function.GetQualifiedName(), vector<FunctionArgument>());
-		lookup.SetQueryLocation(function.GetQueryLocation());
-		auto entry = qualifier.QualifyFunction(lookup);
+		auto resolution = qualifier.ResolveFunction(function, lambda_params);
+		auto entry = resolution.entry;
 		optional_idx lambda_index;
 		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
 			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
-			if (scalar.functions.functions.front()->GetBindLambdaCallback()) {
-				const idx_t slot = ExpressionBinder::GetLambdaArgumentIndex(scalar.name);
-				if (slot >= lookup.GetArguments().size()) {
-					lambda_index = slot - lookup.GetArguments().size();
-				}
+			if (resolution.receiver) {
+				resolution.Apply(function);
+			}
+			if (function.IsLambdaFunction()) {
+				lambda_index = ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function);
 			}
 		}
 		// Macro arguments retain existing ownership handling; selected bodies are not inspected here.
 		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
 		optional_ptr<ParsedExpression> lambda_expr;
-		if (lambda_index.IsValid() && lambda_index.GetIndex() < function.GetArguments().size()) {
+		if (lambda_index.IsValid()) {
 			lambda_expr = *function.GetArgumentsMutable()[lambda_index.GetIndex()].GetExpressionMutable();
 		}
 		ParsedExpressionIterator::EnumerateChildren(function, [&](ParsedExpression &child) {

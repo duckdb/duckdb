@@ -655,10 +655,6 @@ void TryLegacyNamedLambdaCall(ClientContext &context, Binder &binder, const Scal
 
 } // namespace
 
-idx_t ExpressionBinder::GetLambdaArgumentIndex(const Identifier &function_name) {
-	return function_name == "invoke" ? 0 : 1;
-}
-
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function) {
 	ErrorData error;
