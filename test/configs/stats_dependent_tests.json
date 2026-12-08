@@ -12,6 +12,7 @@
         "test/optimizer/statistics/statistics_all_null_operand.test",
         "test/optimizer/joins/always_true_scan_filter_estimate.test",
         "test/optimizer/joins/unnest_select_cardinality.test",
+        "test/sql/optimizer/statistics/unnest_cardinality_bounds.test",
         "test/optimizer/fixed_key_domain_plan.test",
         "test/optimizer/fixed_key_domain_replacement_plan.test",
         "test/optimizer/runtime_key_domain_plan.test",

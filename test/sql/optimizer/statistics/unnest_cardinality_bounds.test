@@ -1,0 +1,87 @@
+# name: test/sql/optimizer/statistics/unnest_cardinality_bounds.test
+# description: Remove redundant UNNEST limits only from proven row bounds
+# group: [statistics]
+
+statement ok
+SET explain_output='physical_only';
+
+# Three rows with two elements each fit below LIMIT 7.
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i) LIMIT 7;
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i) LIMIT 4;
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+# Each column has a different long row, so the largest column total cannot bound the output.
+query I
+WITH t(a, b) AS (VALUES ([1, 2, 3], []::INTEGER[]), ([]::INTEGER[], [4, 5, 6]))
+SELECT count(*) FROM (SELECT unnest(a), unnest(b) FROM t LIMIT 4) u;
+----
+4
+
+# A second list with unknown width can expand beyond the first list.
+query I
+SELECT count(*) FROM (
+    SELECT unnest([i]), unnest(CASE WHEN i > 0 THEN range(i + 1) ELSE []::BIGINT[] END)
+    FROM range(4) t(i) LIMIT 6
+) u;
+----
+6
+
+# A nullable fixed-length array supplies an upper width, including when some rows are NULL.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(CASE WHEN i <> 1 THEN [i, i]::BIGINT[2] END) FROM range(4) t(i) LIMIT 9;
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query I
+SELECT count(*) FROM (
+    SELECT unnest(CASE WHEN i <> 1 THEN [i, i]::BIGINT[2] END) FROM range(4) t(i) LIMIT 5
+) u;
+----
+5
+
+# The empty binding may elide the limit, but the long binding requires it again.
+statement ok
+PREPARE capped_select AS SELECT count(*) FROM (SELECT unnest($1::INTEGER[]) LIMIT 3) u;
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped_select([]);
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped_select([1, 2, 3, 4, 5]);
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query I
+EXECUTE capped_select([1, 2, 3, 4, 5]);
+----
+3
+
+query I
+EXECUTE capped_select(NULL);
+----
+0
+
+query I
+EXECUTE capped_select([NULL]);
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped_select([]);
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+# A redundant LIMIT is also kept when the list expression is volatile.
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([random()]) LIMIT 2;
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
