@@ -121,6 +121,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	filter_prune = function.filter_prune;
 	sampling_pushdown = function.sampling_pushdown;
 	late_materialization = function.late_materialization;
+	prefer_sequential_union_scans = function.prefer_sequential_union_scans;
 	function_info = function.function_info;
 	BaseTableFunction::return_type = function.return_type;
 	call_return_type = function.call_return_type;
@@ -182,7 +183,8 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       deserialize == rhs.deserialize && verify_serialization == rhs.verify_serialization &&
 	       projection_pushdown == rhs.projection_pushdown && filter_pushdown == rhs.filter_pushdown &&
 	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
-	       late_materialization == rhs.late_materialization && return_type == rhs.return_type &&
+	       late_materialization == rhs.late_materialization &&
+	       prefer_sequential_union_scans == rhs.prefer_sequential_union_scans && return_type == rhs.return_type &&
 	       global_initialization == rhs.global_initialization;
 }
 

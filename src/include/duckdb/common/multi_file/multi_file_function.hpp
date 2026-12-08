@@ -113,6 +113,7 @@ public:
 		table_scan_progress = MultiFileProgress;
 		get_partition_data = MultiFileGetPartitionData;
 		get_bind_info = MultiFileGetBindInfo;
+		prefer_sequential_union_scans = true;
 		projection_pushdown = true;
 		pushdown_complex_filter = MultiFileComplexFilterPushdown;
 		get_partition_info = MultiFileGetPartitionInfo;

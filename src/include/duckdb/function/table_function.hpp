@@ -578,6 +578,8 @@ public:
 	bool sampling_pushdown;
 	//! Whether or not the table function supports late materialization
 	bool late_materialization;
+	//! Independent scans retain reader buffers and benefit from running one at a time into a hash aggregate.
+	bool prefer_sequential_union_scans = false;
 	TableFunctionReturnType return_type;
 	//! The return type used when this function is invoked through a CALL statement
 	//! By default a CALL returns a query result - functions that only have side effects can use NOTHING instead

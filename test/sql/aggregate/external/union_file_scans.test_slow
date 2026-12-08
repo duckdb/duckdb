@@ -1,0 +1,32 @@
+# name: test/sql/aggregate/external/union_file_scans.test_slow
+# description: A grouped union of independent CSV scans fits under a memory limit
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET threads=2;
+
+statement ok
+COPY (SELECT md5(i::VARCHAR) AS k FROM range(200000) t(i)) TO '{TEST_DIR}/grouped_union.csv' (HEADER);
+
+statement ok
+CREATE VIEW file_keys AS
+SELECT k FROM read_csv('{TEST_DIR}/grouped_union.csv', header=true, auto_detect=false,
+                       columns={'k':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
+
+statement ok
+SET memory_limit='64MB';
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM (
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input
+    GROUP BY k HAVING count(*)=8
+) groups;
+----
+200000

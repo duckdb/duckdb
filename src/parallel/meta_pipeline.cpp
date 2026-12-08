@@ -1,6 +1,7 @@
 #include "duckdb/parallel/meta_pipeline.hpp"
 
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 
 namespace duckdb {
 
@@ -94,6 +95,26 @@ void MetaPipeline::Build(PhysicalOperator &op) {
 	D_ASSERT(pipelines.size() == 1);
 	D_ASSERT(children.empty());
 	op.BuildPipelines(*pipelines.back(), *this);
+	if (!sink || sink->type != PhysicalOperatorType::HASH_GROUP_BY || pipelines.size() < 2 || recursive_cte ||
+	    !children.empty()) {
+		return;
+	}
+
+	// Independent file scans can keep both reader buffers and local hash tables live across branches.
+	// Prefer finishing one scan before starting the next. Other sources can still run in parallel.
+	optional_ptr<Pipeline> previous_scan;
+	for (auto &pipeline : pipelines) {
+		auto source = pipeline->GetSource();
+		if (!source || source->type != PhysicalOperatorType::TABLE_SCAN ||
+		    !source->Cast<PhysicalTableScan>().function.prefer_sequential_union_scans ||
+		    !pipeline->GetIntraDependencies().empty()) {
+			continue;
+		}
+		if (previous_scan) {
+			AddOptionalDependency(*pipeline, *previous_scan);
+		}
+		previous_scan = pipeline.get();
+	}
 }
 
 void MetaPipeline::Ready() const {
