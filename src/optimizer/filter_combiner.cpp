@@ -544,11 +544,43 @@ static bool TryGetProjectionIndex(const Expression &expr, ProjectionIndex &resul
 	}
 }
 
-static void ReplaceWithBoundReference(unique_ptr<Expression> &root_expr);
+static void BindFilterToColumn(unique_ptr<Expression> &expr, optional_ptr<const LogicalType> column_type) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		if (column_type) {
+			throw InternalException("Optional filter predicate contains a logical column reference");
+		}
+		expr = make_uniq<BoundReferenceExpression>(expr->GetAlias(), expr->GetReturnType(), 0ULL);
+		return;
+	}
+	if (column_type && ExpressionFilter::IsRootOptionalExpression(*expr)) {
+		auto &function = expr->Cast<BoundFunctionExpression>();
+		auto &arguments = function.GetChildren();
+		if (arguments.size() != 1 || !ExpressionFilter::IsSimpleFilterColumnRef(*arguments[0])) {
+			// An inlined projection belongs in the pruning predicate applied to the scan column.
+			auto predicate = ExpandOptionalFilterExpression(function);
+			BindFilterToColumn(predicate, column_type);
+			const auto alias = function.GetAlias();
+			const auto location = function.GetQueryLocation();
+			if (function.Function().GetName() == OptionalFilterScalarFun::NAME) {
+				expr = CreateOptionalFilterExpression(std::move(predicate), *column_type);
+			} else {
+				auto &data = function.BindInfo()->Cast<SelectivityOptionalFilterFunctionData>();
+				expr = CreateSelectivityOptionalFilterExpression(std::move(predicate), *column_type,
+				                                                 data.selectivity_threshold, data.n_vectors_to_check);
+			}
+			expr->SetAlias(alias);
+			expr->SetQueryLocation(location);
+			return;
+		}
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { BindFilterToColumn(child, column_type); });
+}
 
-static unique_ptr<Expression> CreateFilterTargetExpression(const Expression &expr) {
+static unique_ptr<Expression> CreateFilterTargetExpression(const Expression &expr,
+                                                           optional_ptr<const LogicalType> column_type = nullptr) {
 	auto result = expr.Copy();
-	ReplaceWithBoundReference(result);
+	BindFilterToColumn(result, column_type);
 	return result;
 }
 
@@ -699,13 +731,6 @@ FilterPushdownResult FilterCombiner::TryPushdownConstantFilter(TableFilterSet &t
 	return FilterPushdownResult::PUSHED_DOWN_FULLY;
 }
 
-void ReplaceWithBoundReference(unique_ptr<Expression> &root_expr) {
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    root_expr, [&](BoundColumnRefExpression &col_ref, unique_ptr<Expression> &expr) {
-		    expr = make_uniq<BoundReferenceExpression>(col_ref.GetAlias(), col_ref.GetReturnType(), 0ULL);
-	    });
-}
-
 static unique_ptr<ExpressionFilter> TryCreateMultiColumnPruningFilter(LogicalGet &get, const Expression &expr,
                                                                       const vector<ColumnBinding> &bindings) {
 	vector<ColumnBinding> distinct_bindings;
@@ -735,27 +760,25 @@ static unique_ptr<ExpressionFilter> TryCreateMultiColumnPruningFilter(LogicalGet
 		column_indexes.emplace_back(binding.column_index);
 	}
 
-	auto filter_expr = expr.Copy();
 	bool valid = true;
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    filter_expr, [&](BoundColumnRefExpression &column_ref, unique_ptr<Expression> &child) {
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+	    expr, [&](const BoundColumnRefExpression &column_ref) {
 		    const auto entry = binding_indexes.find(column_ref.Binding());
 		    if (entry == binding_indexes.end() || column_ref.Depth() ||
 		        column_ref.GetReturnType() !=
 		            get.GetColumnType(get.GetColumnIndex(column_ref.Binding().column_index))) {
 			    valid = false;
-			    return;
 		    }
-		    child =
-		        make_uniq<BoundReferenceExpression>(column_ref.GetAlias(), column_ref.GetReturnType(), entry->second);
 	    });
 	if (!valid) {
 		return nullptr;
 	}
-	// Remove query-specific metadata so equivalent filters serialize identically for common-subplan matching.
-	ExpressionIterator::EnumerateExpression(filter_expr, [](Expression &expr) {
-		expr.ClearAlias();
-		expr.SetQueryLocation(optional_idx());
+	auto filter_expr = ExpressionFilter::ToScanExpression(
+	    expr.Copy(), get, array_ptr<const ProjectionIndex>(column_indexes.data(), column_indexes.size()));
+	// Keep private hint metadata independent of query positions for common-subplan signatures.
+	ExpressionIterator::EnumerateExpression(filter_expr, [](Expression &expression) {
+		expression.ClearAlias();
+		expression.SetQueryLocation(optional_idx());
 	});
 	return ExpressionFilter::CreateOptionalFilter(std::move(filter_expr), std::move(column_indexes));
 }
@@ -789,13 +812,15 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 		}
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	if (!get.function.pushdown_expression(context, get, expr)) {
+	const auto column = bindings[0].column_index;
+	auto scan_inputs = array_ptr<const ProjectionIndex>(&column, 1);
+	if (!get.CanPushdownExpression(context, expr, scan_inputs)) {
 		// the scan does not support pushing down THIS expression
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 	// replace the BoundColumnRefExpression with a BoundReference
-	auto filter_expr = expr.Copy();
-	ReplaceWithBoundReference(filter_expr);
+	auto filter_expr = ExpressionFilter::ToScanExpression(expr.Copy(), get, scan_inputs);
+	BindFilterToColumn(filter_expr, get.GetColumnType(get.GetColumnIndex(column)));
 
 	// push the expression filter
 	auto expr_filter = make_uniq<ExpressionFilter>(std::move(filter_expr));

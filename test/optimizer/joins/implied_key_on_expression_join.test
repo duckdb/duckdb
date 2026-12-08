@@ -1,5 +1,5 @@
 # name: test/optimizer/joins/implied_key_on_expression_join.test
-# description: Pulling up hidden join keys exposes transitive group equalities for rank joins
+# description: Rank joins retain implied group equalities
 # group: [joins]
 
 foreach group_type BIGINT VARCHAR
@@ -44,6 +44,12 @@ query II
 EXPLAIN (FORMAT JSON) FROM ranked_neighbors;
 ----
 physical_plan	<REGEX>:(.*"Conditions":\s*\[[^\]]*(\brn\b[^\]]*grp = grp|grp = grp[^\]]*\brn\b)[^\]]*\]){2}.*
+
+# Equivalent rank branches share their window computation.
+query II
+EXPLAIN (FORMAT JSON) FROM ranked_neighbors;
+----
+physical_plan	<!REGEX>:.*"name": "WINDOW".*"name": "WINDOW".*
 
 statement ok
 CREATE OR REPLACE VIEW ranked_neighbors AS
@@ -127,3 +133,37 @@ JOIN (VALUES (9007199254740993::BIGINT, 1)) b(g, r) ON a.r = b.r + 1
 JOIN (VALUES (9007199254740992::DOUBLE)) c(g) ON a.g::DOUBLE = c.g AND b.g::DOUBLE = c.g;
 ----
 1
+
+# Cast-normalized statistics bindings are not a proof of executable equality.
+statement ok
+CREATE TYPE enum_key AS ENUM ('1', '01');
+
+statement ok
+CREATE TABLE enum_lhs AS SELECT g::enum_key AS g, 2 AS r FROM (VALUES ('1'), ('01')) t(g);
+
+statement ok
+CREATE TABLE enum_rhs AS SELECT g::enum_key AS g, 1 AS r FROM (VALUES ('1'), ('01')) t(g);
+
+query I
+SELECT count(*)
+FROM enum_lhs a JOIN enum_rhs b ON a.r = b.r + 1
+JOIN range(10000) c(g) ON a.g::INTEGER = c.g AND b.g::INTEGER = c.g;
+----
+4
+
+# An enclosing equality must not enter a join with a volatile condition.
+statement ok
+CREATE SEQUENCE rank_join_calls;
+
+query I
+SELECT count(*)
+FROM (VALUES (1, 2), (2, 2)) a(g, r)
+JOIN (VALUES (1, 1), (2, 1)) b(g, r) ON a.r = b.r + 1 AND nextval('rank_join_calls') > 0
+JOIN (VALUES (1), (2)) c(g) ON a.g = c.g AND b.g = c.g;
+----
+2
+
+query I
+SELECT currval('rank_join_calls');
+----
+4

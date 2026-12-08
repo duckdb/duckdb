@@ -27,6 +27,11 @@ DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v2_context_han
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_context_interrupt_check(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(context);
+	return WithErrorHandler(err, [&]() { Convert(context)->context.FastInterruptCheck(); });
+}
+
 DUCKDB_V2_ERROR duckdb_v2_connection_destroy(duckdb_v2_connection_handle *conn) {
 	return WithErrorHandler(nullptr, [&]() {
 		if (!conn) {

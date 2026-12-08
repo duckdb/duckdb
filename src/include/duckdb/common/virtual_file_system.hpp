@@ -19,6 +19,14 @@ class DatabaseInstance;
 class ClientContext;
 class Context;
 
+struct RegisteredFileSystem {
+	string name;
+	//! Extension that registered the file system through its loader, else empty
+	string extension_name;
+	//! True for the default file system, which exists without being registered
+	bool internal;
+};
+
 //! The root of the file systems of a database: it picks the file system that handles a path from the registered
 //! protocol handlers, applies compression and pipes on top, and holds the registry of the file systems and their
 //! compression. It is not a BaseFileSystem itself: the files it opens belong to the file system that handled them.
@@ -42,13 +50,17 @@ public:
 	DUCKDB_API BaseFileSystem &FindFileSystem(const string &path);
 	DUCKDB_API BaseFileSystem &FindFileSystem(Context &context, const string &path);
 
-	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs);
+	//! Registers a sub-file-system. ExtensionLoader::RegisterFileSystem passes its extension's name as
+	//! extension_name, attributing the file system to that extension.
+	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name = string());
 	DUCKDB_API void RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs);
 	//! The compression type a user named: a built-in one or one a registered file system handles. Throws otherwise.
 	DUCKDB_API FileCompressionType ParseCompression(const string &compression);
 	DUCKDB_API void UnregisterSubSystem(const string &name);
 	DUCKDB_API unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name);
 	DUCKDB_API vector<string> ListSubSystems();
+	//! The default file system and the registered sub-file-systems, with the extension that registered each one
+	DUCKDB_API vector<RegisteredFileSystem> ListRegisteredSubSystems();
 
 	DUCKDB_API void SetDisabledFileSystems(const vector<string> &names);
 	DUCKDB_API vector<string> GetDisabledFileSystems();

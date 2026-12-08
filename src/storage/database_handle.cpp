@@ -54,7 +54,6 @@ unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(Context &context, AttachedDa
 		// this can only happen in read-only mode - as that is when we set FILE_FLAGS_NULL_IF_NOT_EXISTS
 		throw IOException("Cannot open database \"%s\" in read-only mode: database does not exist", path);
 	}
-
 	auto result = make_uniq<DatabaseHandle>(std::move(file_handle));
 	// Adopt the prefetched header bytes (if any) to serve the initial header reads from memory.
 	if (options.prefetched.HasHeader()) {
