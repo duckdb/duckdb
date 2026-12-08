@@ -39,7 +39,8 @@
         "id": 105,
         "name": "query_node",
         "type": "QueryNode*",
-        "version": "v2.0.0"
+        "version": "v2.0.0",
+        "serialize_property": "GetQueryNodeForSerialization(serializer)"
       }
     ],
     "constructor": [

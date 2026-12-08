@@ -244,7 +244,7 @@ SELECT "Branch Col", n FROM t;
 ----
 0	3
 
-# trampoline CTEs cannot be stored in pre-v2.0.0 storage formats
+# trampoline CTEs cannot be stored in pre-v2.1.0 storage formats
 statement ok
 ATTACH '{TEST_DIR}/trampoline_old_storage.db' AS old_db (STORAGE_VERSION 'v1.0.0');
 
@@ -254,7 +254,7 @@ CREATE VIEW old_db.v AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
     BRANCH 1: (SELECT CASE WHEN n < 2 THEN 1 ELSE 0 END, n + 1 FROM t)
 ) SELECT n FROM t;
 ----
-<REGEX>:.*Trampoline CTEs require storage version v2\.0\.0 or higher.*
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported for storage versions v2\.1\.0 and higher.*
 
 statement ok
 DETACH old_db;

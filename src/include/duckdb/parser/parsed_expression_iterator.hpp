@@ -36,6 +36,12 @@ public:
 	EnumerateAllQueryNodeChildren(QueryNode &node,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
 
+	//! Also visit the query node and every query node nested in it outside of subquery expressions (set operation
+	//! children, CTE definitions, subquery table references)
+	static void EnumerateQueryNodes(QueryNode &node,
+	                                const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                                const std::function<void(QueryNode &node)> &node_callback);
+
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,
 	                            const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);

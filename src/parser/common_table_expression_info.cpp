@@ -41,10 +41,14 @@ CTEMaterialize CommonTableExpressionInfo::GetMaterializedForSerialization(Serial
 	return CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 }
 
+static void ThrowTrampolineSerialization() {
+	throw SerializationException("Trampoline CTEs require storage version v2.1.0 or higher and cannot be "
+	                             "serialized to older storage formats");
+}
+
 unique_ptr<SelectStatement> CommonTableExpressionInfo::GetQueryForSerialization(Serializer &serializer) const {
 	if (query_node && query_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
-		throw SerializationException("Trampoline CTEs require storage version v2.0.0 or higher and cannot be "
-		                             "serialized to older storage formats");
+		ThrowTrampolineSerialization();
 	}
 	if (!query_node ||
 	    (query_node->type != QueryNodeType::SELECT_NODE && query_node->type != QueryNodeType::SET_OPERATION_NODE &&
@@ -55,6 +59,15 @@ unique_ptr<SelectStatement> CommonTableExpressionInfo::GetQueryForSerialization(
 	auto select = make_uniq<SelectStatement>();
 	select->node = query_node->Copy();
 	return select;
+}
+
+const unique_ptr<QueryNode> &CommonTableExpressionInfo::GetQueryNodeForSerialization(Serializer &serializer) const {
+	// v2.0 readers have no trampoline query node type and fail on the whole file
+	if (query_node && query_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE &&
+	    !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		ThrowTrampolineSerialization();
+	}
+	return query_node;
 }
 
 } // namespace duckdb

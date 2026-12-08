@@ -37,6 +37,7 @@ struct CommonTableExpressionInfo {
 
 	CTEMaterialize GetMaterializedForSerialization(Serializer &serializer) const;
 	unique_ptr<SelectStatement> GetQueryForSerialization(Serializer &serializer) const;
+	const unique_ptr<QueryNode> &GetQueryNodeForSerialization(Serializer &serializer) const;
 
 	void Serialize(Serializer &serializer) const;
 	static unique_ptr<CommonTableExpressionInfo> Deserialize(Deserializer &deserializer);

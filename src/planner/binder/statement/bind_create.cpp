@@ -436,6 +436,72 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
+namespace {
+
+bool ContainsTrampolineCTE(QueryNode &node);
+
+bool ContainsTrampolineCTE(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY &&
+	    ContainsTrampolineCTE(*expr.Cast<SubqueryExpression>().Subquery()->node)) {
+		return true;
+	}
+	bool found = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { found = found || ContainsTrampolineCTE(child); });
+	return found;
+}
+
+bool ContainsTrampolineCTE(QueryNode &node) {
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodes(
+	    node, [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsTrampolineCTE(*child); },
+	    [&](QueryNode &child) { found = found || child.type == QueryNodeType::TRAMPOLINE_CTE_NODE; });
+	return found;
+}
+
+bool StoresBelowTrampolineVersion(Catalog &catalog, bool temporary) {
+	auto &attached = catalog.GetAttached();
+	if (temporary || attached.IsTemporary() || !attached.HasStorageManager()) {
+		return false;
+	}
+	auto &storage_manager = attached.GetStorageManager();
+	return !storage_manager.InMemory() && storage_manager.GetStorageVersion() < StorageVersion::V2_1_0;
+}
+
+[[noreturn]] void ThrowTrampolineStorageVersion(const string &object) {
+	string msg = "USING TRAMPOLINE CTEs are only supported for storage versions v2.1.0 and higher.\n";
+	msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or create a TEMP " + object;
+	throw BinderException(msg);
+}
+
+} // namespace
+
+void Binder::CheckTrampolineStorageVersion(Catalog &catalog, bool temporary, QueryNode &node, const string &object) {
+	if (StoresBelowTrampolineVersion(catalog, temporary) && ContainsTrampolineCTE(node)) {
+		ThrowTrampolineStorageVersion(object);
+	}
+}
+
+void Binder::CheckTrampolineStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
+	if (!StoresBelowTrampolineVersion(catalog, info.temporary)) {
+		return;
+	}
+	for (auto &function : info.macros) {
+		bool found = false;
+		if (function->type == MacroType::SCALAR_MACRO) {
+			found = ContainsTrampolineCTE(*function->Cast<ScalarMacroFunction>().expression);
+		} else {
+			found = ContainsTrampolineCTE(*function->Cast<TableMacroFunction>().query_node);
+		}
+		for (auto &default_parameter : function->default_parameters) {
+			found = found || ContainsTrampolineCTE(*default_parameter.second);
+		}
+		if (found) {
+			ThrowTrampolineStorageVersion("macro");
+		}
+	}
+}
+
 SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	//! Set to identify exact matches in macro overloads
 	struct VectorOfLogicalTypeHash {
@@ -483,6 +549,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
+	CheckTrampolineStorageVersion(catalog, base);
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
@@ -782,6 +849,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			// the trigger action is stored
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
 		}
+		if (create_trigger_info.trigger_action) {
+			CheckTrampolineStorageVersion(catalog, create_trigger_info.temporary, *create_trigger_info.trigger_action,
+			                              "trigger");
+		}
 	}
 
 	if (create_trigger_info.timing == TriggerTiming::INSTEAD_OF) {
@@ -988,6 +1059,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
 				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
 			}
+			CheckTrampolineStorageVersion(schema.ParentCatalog(), base.temporary, *base.query->node, "view");
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
 		result.plan = make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_VIEW, std::move(stmt.info), &schema);

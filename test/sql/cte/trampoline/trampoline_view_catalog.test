@@ -3,7 +3,7 @@
 # group: [trampoline]
 
 statement ok
-ATTACH '{TEST_DIR}/trampoline_view_catalog_1.db' AS db1;
+ATTACH '{TEST_DIR}/trampoline_view_catalog_1.db' AS db1 (STORAGE_VERSION 'v2.1.0');
 
 statement ok
 CREATE TABLE db1.src AS SELECT 7 AS n;

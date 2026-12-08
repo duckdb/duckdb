@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_trigger_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/parser/statement/copy_database_statement.hpp"
@@ -38,6 +40,18 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
 			// this path bypasses the CREATE binder, enforce the storage-version gate here
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
+			CheckTrampolineStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
+		} else if (create_info->type == CatalogType::VIEW_ENTRY) {
+			auto &view_info = create_info->Cast<CreateViewInfo>();
+			if (view_info.query) {
+				CheckTrampolineStorageVersion(target_catalog, view_info.temporary, *view_info.query->node, "view");
+			}
+		} else if (create_info->type == CatalogType::TRIGGER_ENTRY) {
+			auto &trigger_info = create_info->Cast<CreateTriggerInfo>();
+			if (trigger_info.trigger_action) {
+				CheckTrampolineStorageVersion(target_catalog, trigger_info.temporary, *trigger_info.trigger_action,
+				                              "trigger");
+			}
 		}
 		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
