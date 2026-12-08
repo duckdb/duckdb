@@ -40,6 +40,12 @@
 			"paths": [
 				"test/extension/capi_v2_cast_index.test"
 			]
+		},
+		{
+			"reason": "Reads a MAP that repeats a key, which the VARIANT round trip of this config does not convert back",
+			"paths": [
+				"test/sql/types/map/map_value_duplicate_key.test"
+			]
 		}
 	]
 }
