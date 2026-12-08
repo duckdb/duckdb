@@ -11,6 +11,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -318,6 +319,31 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 			auto &check = constraint->Cast<BoundCheckConstraint>();
 			// check constraint! check if we need to add any extra columns to the UPDATE clause
 			LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+		}
+	}
+	// the same holds for generated columns: the UPDATE verifies that they can still be computed from the new values
+	if (HasGeneratedColumns()) {
+		auto generated_binder = Binder::CreateBinder(context, &binder);
+		for (auto &col : GetColumns().Logical()) {
+			if (!col.Generated()) {
+				continue;
+			}
+			physical_index_set_t bound_columns;
+			CheckBinder generated_check_binder(*generated_binder, context, name, GetColumns(), bound_columns);
+			generated_check_binder.target_type = col.Type();
+			auto generated_expression = col.GeneratedExpression().Copy();
+			generated_check_binder.Bind(generated_expression);
+			// only when the UPDATE sets one of the columns the generated column reads
+			bool reads_updated_column = false;
+			for (auto &column : update.columns) {
+				if (bound_columns.find(column) != bound_columns.end()) {
+					reads_updated_column = true;
+					break;
+				}
+			}
+			if (reads_updated_column) {
+				LogicalUpdate::BindExtraColumns(*this, get, proj, update, bound_columns);
+			}
 		}
 	}
 	if (update.return_chunk) {
