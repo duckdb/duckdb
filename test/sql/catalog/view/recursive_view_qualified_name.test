@@ -1,0 +1,98 @@
+# name: test/sql/catalog/view/recursive_view_qualified_name.test
+# description: Issue #30048: CREATE RECURSIVE VIEW with a qualified view name
+# group: [view]
+
+load __TEST_DIR__/recursive_view_qualified_name.db
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TABLE t (c INTEGER);
+
+statement ok
+INSERT INTO t VALUES (42);
+
+statement ok
+CREATE RECURSIVE VIEW v (c) AS SELECT c FROM t;
+
+statement ok
+CREATE RECURSIVE VIEW s.v (c) AS SELECT c FROM t;
+
+statement ok
+CREATE RECURSIVE VIEW main.w (c) AS SELECT c FROM t;
+
+statement ok
+CREATE RECURSIVE VIEW s.r (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3;
+
+# a table with the view's name in another schema must not be picked up
+statement ok
+CREATE TABLE x (n INTEGER);
+
+statement ok
+CREATE RECURSIVE VIEW s.x (n) AS SELECT 10 UNION ALL SELECT n + 1 FROM x WHERE n < 11;
+
+query II
+SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL
+----
+main	v
+main	w
+s	r
+s	v
+s	x
+
+query I
+SELECT * FROM s.v
+----
+42
+
+query I
+SELECT * FROM main.w
+----
+42
+
+query I
+SELECT * FROM s.r ORDER BY n
+----
+1
+2
+3
+
+query I
+SELECT * FROM s.x ORDER BY n
+----
+10
+11
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE SCHEMA other.s2;
+
+statement ok
+CREATE RECURSIVE VIEW other.s2.r (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 2;
+
+query I
+SELECT * FROM other.s2.r ORDER BY n
+----
+1
+2
+
+statement ok
+DETACH other;
+
+restart
+
+query I
+SELECT * FROM s.r ORDER BY n
+----
+1
+2
+3
+
+query I
+SELECT * FROM s.x ORDER BY n
+----
+10
+11
