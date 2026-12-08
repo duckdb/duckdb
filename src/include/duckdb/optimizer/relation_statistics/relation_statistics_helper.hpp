@@ -51,6 +51,15 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+//! Row-local evidence for zip-and-pad UNNEST. Total input elements are used only for costing.
+struct UnnestWidth {
+	idx_t minimum;
+	optional_idx maximum;
+
+	optional_idx Exact() const;
+	void ZipWith(const UnnestWidth &other);
+};
+
 class RelationStatisticsHelper {
 public:
 	static constexpr double DEFAULT_SELECTIVITY = 0.2;
@@ -127,6 +136,10 @@ public:
 	static void ApplyCardinality(RelationStats &stats, CardinalityValue output_cardinality);
 	static optional_idx AddCardinalityBounds(optional_idx left, optional_idx right);
 	static optional_idx MultiplyCardinalityBounds(optional_idx left, optional_idx right);
+	static UnnestWidth GetUnnestWidth(const LogicalType &type, optional_ptr<const BaseStatistics> stats);
+	//! Use the bound cast's own statistics rules for an array cast to a list.
+	static unique_ptr<BaseStatistics>
+	DeriveArrayToListStats(Expression &expr, optional_ptr<const BaseStatistics> source_stats, ClientContext &context);
 	static optional_idx JoinCardinalityBound(JoinType type, optional_idx left, optional_idx right);
 	//! Share fallback policy between ordinary statistics and scaled join cardinalities.
 	static CardinalityValue EstimateSemiAntiJoinFallbackCardinality(CardinalityValue preserved_cardinality,

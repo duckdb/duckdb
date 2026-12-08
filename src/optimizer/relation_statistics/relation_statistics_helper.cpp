@@ -348,9 +348,39 @@ bool RelationStatisticsHelper::ExpressionTypesResolved(const Expression &expr) {
 shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression &expr,
                                                                      const RelationColumnStatsLookup &columns,
                                                                      ClientContext &context) {
+	// Keep cardinality-based plan changes away from list expressions with observable evaluation.
+	if (expr.IsVolatile()) {
+		return nullptr;
+	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto column = columns.Find(expr.Cast<BoundColumnRefExpression>().Binding());
 		return column ? column->list_stats : nullptr;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	    expr.GetReturnType().id() == LogicalTypeId::LIST) {
+		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+		auto stats = ListStats::CreateUnknown(expr.GetReturnType());
+		if (value.IsNull()) {
+			stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+		} else {
+			const auto width = ListValue::GetChildren(value).size();
+			ListStats::SetLengthBounds(stats, width, width);
+			stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		}
+		return make_shared_ptr<BaseStatistics>(std::move(stats));
+	}
+	if (expr.GetReturnType().id() == LogicalTypeId::LIST && BoundCastExpression::IsCast(expr)) {
+		auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+		if (child.GetReturnType().id() == LogicalTypeId::ARRAY) {
+			optional_ptr<const BaseStatistics> source_stats;
+			if (child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto column = columns.Find(child.Cast<BoundColumnRefExpression>().Binding());
+				if (column) {
+					source_stats = column->base_stats.get();
+				}
+			}
+			return shared_ptr<BaseStatistics>(DeriveArrayToListStats(expr, source_stats, context).release());
+		}
 	}
 	// callbacks run outside the statistics propagator (expr_ptr is null): keep to LIST-returning functions,
 	// e.g. list_sort forwards its input statistics unchanged
@@ -564,6 +594,55 @@ optional_idx RelationStatisticsHelper::AddCardinalityBounds(optional_idx left, o
 		return {};
 	}
 	return optional_idx(result);
+}
+
+unique_ptr<BaseStatistics>
+RelationStatisticsHelper::DeriveArrayToListStats(Expression &expr, optional_ptr<const BaseStatistics> source_stats,
+                                                 ClientContext &context) {
+	if (expr.GetReturnType().id() != LogicalTypeId::LIST || !BoundCastExpression::IsCast(expr)) {
+		return nullptr;
+	}
+	auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+	auto &type = child.GetReturnType();
+	if (type.id() != LogicalTypeId::ARRAY || ArrayType::IsAnySize(type)) {
+		return nullptr;
+	}
+	auto input = source_stats ? source_stats->Copy() : BaseStatistics::CreateUnknown(type);
+	if (!source_stats && child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		auto &value = child.Cast<BoundConstantExpression>().GetValue();
+		input.Set(value.IsNull() ? StatsInfo::CANNOT_HAVE_VALID_VALUES : StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
+	// A statistics callback may update bind data, so run it on a scratch expression.
+	auto scratch = expr.Copy();
+	return BoundCastExpression::PropagateStatistics(scratch->Cast<BoundFunctionExpression>(), input, context);
+}
+
+UnnestWidth RelationStatisticsHelper::GetUnnestWidth(const LogicalType &type,
+                                                     optional_ptr<const BaseStatistics> stats) {
+	if (type.id() == LogicalTypeId::SQLNULL || (stats && !stats->CanHaveNoNull())) {
+		return {0, optional_idx(0)};
+	}
+	const bool non_null = stats && !stats->CanHaveNull();
+	if (type.id() == LogicalTypeId::ARRAY && !ArrayType::IsAnySize(type)) {
+		const auto length = ArrayType::GetSize(type);
+		return {non_null ? length : 0, optional_idx(length)};
+	}
+	if (stats && stats->GetStatsType() == StatisticsType::LIST_STATS) {
+		const auto minimum = ListStats::MinListLength(*stats);
+		return {non_null && minimum.IsValid() ? minimum.GetIndex() : 0, ListStats::MaxListLength(*stats)};
+	}
+	return {0, {}};
+}
+
+optional_idx UnnestWidth::Exact() const {
+	return maximum == optional_idx(minimum) ? maximum : optional_idx();
+}
+
+void UnnestWidth::ZipWith(const UnnestWidth &other) {
+	minimum = MaxValue(minimum, other.minimum);
+	maximum = maximum.IsValid() && other.maximum.IsValid()
+	              ? optional_idx(MaxValue(maximum.GetIndex(), other.maximum.GetIndex()))
+	              : optional_idx();
 }
 
 optional_idx RelationStatisticsHelper::MultiplyCardinalityBounds(optional_idx left, optional_idx right) {

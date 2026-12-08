@@ -1,0 +1,60 @@
+# name: test/optimizer/joins/unnest_select_cardinality.test
+# description: Estimate the row count of SELECT-list and lateral UNNEST
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(generate_series(1, 6000));
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6000".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(xs) FROM (SELECT generate_series(1, 6000) AS xs);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6000".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6".*
+
+# Side-by-side lists use the largest per-row width.
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([1, 2]), unnest([4, 5, 6]) FROM range(3);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"9".*
+
+# Empty lists preserve a zero estimate even with a projected input column.
+query II
+EXPLAIN (FORMAT JSON) SELECT i, unnest([]::INTEGER[]) FROM range(3) t(i);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(NULL::INTEGER[2]);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
+
+query I
+SELECT count(*) FROM (SELECT unnest([NULL]::INTEGER[])) u;
+----
+1
+
+# WITH ORDINALITY retains the table-in/out operator and exercises child-owned width.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT id, x, n FROM range(3) t(id), LATERAL unnest([id, id]) WITH ORDINALITY u(x, n);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6".*
+
+query III rowsort
+SELECT id, x, n FROM range(3) t(id), LATERAL unnest([id, id]) WITH ORDINALITY u(x, n);
+----
+0	0	1
+0	0	2
+1	1	1
+1	1	2
+2	2	1
+2	2	2
