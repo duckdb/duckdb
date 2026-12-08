@@ -1765,6 +1765,18 @@ TEST_CASE("V2 vcatalog: registration validates the vcatalog", "[capi_v2][vcatalo
 		REQUIRE(RegisterVCatalog(fx.conn, MakeVCatalog(fx.factory, "duckdb", &recorder)) ==
 		        DUCKDB_V2_ERROR_INPUT_INVALID);
 	}
+	SECTION("names ATTACH reads as an extension alias cannot be taken") {
+		const char *aliases[] = {"sqlite", "SQLite3", "postgres", "md", "mysql",
+		                         "odbc",   "http",    "https",    "s3", "uc_catalog"};
+		for (auto alias : aliases) {
+			INFO(alias);
+			REQUIRE(RegisterVCatalog(fx.conn, MakeVCatalog(fx.factory, alias, &recorder)) ==
+			        DUCKDB_V2_ERROR_INPUT_INVALID);
+		}
+		// The extensions they alias are names of their own, and can be taken
+		REQUIRE(RegisterVCatalog(fx.conn, MakeVCatalog(fx.factory, "sqlite_scanner", &recorder)) ==
+		        DUCKDB_V2_ERROR_NONE);
+	}
 	SECTION("registration is not transactional") {
 		REQUIRE(RunSql(fx.conn, "BEGIN") == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(RegisterVCatalog(fx.conn, MakeVCatalog(fx.factory, TYPE_NAME, &recorder)) == DUCKDB_V2_ERROR_NONE);

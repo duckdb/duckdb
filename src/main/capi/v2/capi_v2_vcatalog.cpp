@@ -11,6 +11,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/constraints/check_constraint.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
@@ -1475,6 +1476,11 @@ public:
 		// DuckDB's own storage is selected by this name, so a vcatalog registered under it could never be attached
 		if (StringUtil::CIEquals(definition.name, "duckdb")) {
 			throw InvalidInputException("\"%s\" is the name of DuckDB's own database type.", definition.name);
+		}
+		// ATTACH reads these names as the extension they alias, so a vcatalog registered under one is never used
+		if (!StringUtil::CIEquals(ExtensionHelper::ApplyExtensionAlias(definition.name), definition.name)) {
+			throw InvalidInputException("\"%s\" is an alias of the extension %s, so it cannot name a vcatalog.",
+			                            definition.name, ExtensionHelper::ApplyExtensionAlias(definition.name));
 		}
 		auto &config = DBConfig::GetConfig(target);
 		if (StorageExtension::Find(config, definition.name)) {
