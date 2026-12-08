@@ -520,8 +520,7 @@ void Vector::Shred(Vector &shredded_data, idx_t capacity) {
 	this->buffer = make_buffer<ShreddedVectorBuffer>(shredded_data, count_t(capacity));
 }
 
-// FIXME: This should ideally be const
-void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
+void Vector::Serialize(Serializer &serializer, bool compressed_serialization) const {
 	if (!buffer) {
 		Vector empty(GetType(), idx_t(0));
 		empty.Serialize(serializer, compressed_serialization);
@@ -539,9 +538,9 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 	if (compressed_serialization && GetVectorType() == VectorType::CONSTANT_VECTOR && count >= 1) {
 		serializer.WriteProperty(90, "vector_type", VectorType::CONSTANT_VECTOR);
 		// Resize to 1 so that size() == count == 1 during the recursive call, then restore
-		FlatVector::SetSize(*this, 1);
+		buffer->SetVectorSize(1);
 		Vector::Serialize(serializer, false); // just serialize one value
-		FlatVector::SetSize(*this, count);
+		buffer->SetVectorSize(count);
 		return;
 	}
 	if (buffer->TrySerialize(serializer, logical_type, compressed_serialization)) {
@@ -655,7 +654,7 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 			break;
 		}
 		case PhysicalType::LIST: {
-			auto &child = ListVector::GetChildMutable(*this);
+			auto &child = ListVector::GetChild(*this);
 			auto list_size = ListVector::GetListSize(*this);
 
 			// serialize the list entries in a flat array
@@ -687,7 +686,7 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 			Vector serialized_vector(Vector::Ref(*this));
 			serialized_vector.Flatten();
 
-			auto &child = ArrayVector::GetChildMutable(serialized_vector);
+			auto &child = ArrayVector::GetChild(serialized_vector);
 			auto array_size = ArrayType::GetSize(serialized_vector.GetType());
 			serializer.WriteProperty<uint64_t>(103, "array_size", array_size);
 			serializer.WriteObject(104, "child",

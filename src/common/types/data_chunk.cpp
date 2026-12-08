@@ -339,11 +339,7 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 
 	// write the data
 	serializer.WriteList(102, "columns", column_count, [&](Serializer::List &list, idx_t i) {
-		list.WriteObject([&](Serializer &object) {
-			// Reference the vector to avoid potentially mutating it during serialization
-			auto serialized_vector = Vector::Ref(data[i]);
-			serialized_vector.Serialize(object, compressed_serialization);
-		});
+		list.WriteObject([&](Serializer &object) { data[i].Serialize(object, compressed_serialization); });
 	});
 }
 

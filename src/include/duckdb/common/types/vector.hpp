@@ -166,7 +166,7 @@ public:
 	[[deprecated("Resize has been replaced by Reserve - use Reserve(to_reserve) instead")]] DUCKDB_API void
 	Resize(idx_t current_size, idx_t to_reserve);
 
-	DUCKDB_API void Serialize(Serializer &serializer, bool compressed_serialization = true);
+	DUCKDB_API void Serialize(Serializer &serializer, bool compressed_serialization = true) const;
 	DUCKDB_API void Deserialize(Deserializer &deserializer, idx_t count);
 
 	//! Returns the uncompressed size of the data stored within this vector

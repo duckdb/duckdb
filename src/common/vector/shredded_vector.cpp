@@ -52,10 +52,8 @@ bool ShreddedVectorBuffer::TrySerialize(Serializer &serializer, const LogicalTyp
 	}
 	serializer.WriteProperty(90, "vector_type", VectorType::SHREDDED_VECTOR);
 	serializer.WriteProperty(91, "shredded_type", shredded_data->GetType());
-	serializer.WriteObject(92, "shredded_data", [&](Serializer &object) {
-		auto serialized_vector = Vector::Ref(*shredded_data);
-		serialized_vector.Serialize(object, compressed_serialization);
-	});
+	serializer.WriteObject(92, "shredded_data",
+	                       [&](Serializer &object) { shredded_data->Serialize(object, compressed_serialization); });
 	return true;
 }
 
