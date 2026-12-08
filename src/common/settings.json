@@ -1743,7 +1743,7 @@
         "name": "threads",
         "description": "The number of total background threads used by the system.",
         "type": "BIGINT",
-        "scope": "global",
+        "scope": "global_local",
         "aliases": [
             "worker_threads"
         ],
