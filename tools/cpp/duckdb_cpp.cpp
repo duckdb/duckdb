@@ -8164,11 +8164,11 @@ auto BorrowString(GETTER getter, ARGS... args) -> std::string_view {
 	return data ? std::string_view(data, length) : std::string_view();
 }
 
-// The transaction state of the transaction a callback runs in, through the getter of its info handle.
-template <class INFO, class GETTER>
-auto GetTransactionState(GETTER getter, void *info) -> void * {
+// The transaction object of the implementation, kept in the state of the transaction a callback runs in.
+auto GetTransactionObject(void *transaction) -> void * {
 	void *state = nullptr;
-	CheckedAPICall(getter, static_cast<INFO>(info), &state);
+	CheckedAPICall(duckdb_v2_vcatalog_transaction_get_state,
+	               static_cast<duckdb_v2_vcatalog_transaction_handle>(transaction), &state);
 	return state;
 }
 
@@ -8225,57 +8225,43 @@ struct VirtualCatalogAccess {
 		CheckedAPICall(duckdb_v2_vcatalog_schema_get_state, schema, &state);
 		return *static_cast<VirtualSchemaEntry *>(state);
 	}
-	static auto GetTable(duckdb_v2_vcatalog_table_handle table) -> VirtualTableEntry & {
+	static auto GetTable(duckdb_v2_vcatalog_entry_handle table) -> VirtualTableEntry & {
 		void *state = nullptr;
-		CheckedAPICall(duckdb_v2_vcatalog_table_get_state, table, &state);
+		CheckedAPICall(duckdb_v2_vcatalog_entry_get_state, table, &state);
 		return *static_cast<VirtualTableEntry *>(state);
 	}
-	static auto GetView(duckdb_v2_vcatalog_view_handle view) -> VirtualViewEntry & {
+	static auto GetView(duckdb_v2_vcatalog_entry_handle view) -> VirtualViewEntry & {
 		void *state = nullptr;
-		CheckedAPICall(duckdb_v2_vcatalog_view_get_state, view, &state);
+		CheckedAPICall(duckdb_v2_vcatalog_entry_get_state, view, &state);
 		return *static_cast<VirtualViewEntry *>(state);
 	}
 
 	static auto SchemaHandle(const VirtualSchemaEntry &schema) -> duckdb_v2_vcatalog_schema_handle {
 		return static_cast<duckdb_v2_vcatalog_schema_handle>(schema.entry);
 	}
-	static auto TableHandle(const VirtualTableEntry &table) -> duckdb_v2_vcatalog_table_handle {
-		return static_cast<duckdb_v2_vcatalog_table_handle>(table.entry);
+	static auto TableHandle(const VirtualTableEntry &table) -> duckdb_v2_vcatalog_entry_handle {
+		return static_cast<duckdb_v2_vcatalog_entry_handle>(table.entry);
 	}
-	static auto ViewHandle(const VirtualViewEntry &view) -> duckdb_v2_vcatalog_view_handle {
-		return static_cast<duckdb_v2_vcatalog_view_handle>(view.entry);
+	static auto ViewHandle(const VirtualViewEntry &view) -> duckdb_v2_vcatalog_entry_handle {
+		return static_cast<duckdb_v2_vcatalog_entry_handle>(view.entry);
 	}
 
 	// Reports the table or view a schema found.
 	static void SetFound(duckdb_v2_vcatalog_table_find_info_handle info, VirtualCatalogEntry &entry) {
-		switch (entry.kind) {
-		case VirtualCatalogEntry::Kind::TABLE:
-			CheckedAPICall(duckdb_v2_vcatalog_table_find_set_table, info,
-			               static_cast<duckdb_v2_vcatalog_table_handle>(entry.entry));
-			break;
-		case VirtualCatalogEntry::Kind::VIEW:
-			CheckedAPICall(duckdb_v2_vcatalog_table_find_set_view, info,
-			               static_cast<duckdb_v2_vcatalog_view_handle>(entry.entry));
-			break;
-		default:
+		if (entry.kind != VirtualCatalogEntry::Kind::TABLE && entry.kind != VirtualCatalogEntry::Kind::VIEW) {
 			throw InvalidInputException("FindTable must return a table or a view");
 		}
+		CheckedAPICall(duckdb_v2_vcatalog_table_find_set_entry, info,
+		               static_cast<duckdb_v2_vcatalog_entry_handle>(entry.entry));
 	}
 
 	// Adds a table or view to the listing of a schema.
 	static void AddToList(duckdb_v2_vcatalog_table_list_info_handle info, VirtualCatalogEntry &entry) {
-		switch (entry.kind) {
-		case VirtualCatalogEntry::Kind::TABLE:
-			CheckedAPICall(duckdb_v2_vcatalog_table_list_add_table, info,
-			               static_cast<duckdb_v2_vcatalog_table_handle>(entry.entry));
-			break;
-		case VirtualCatalogEntry::Kind::VIEW:
-			CheckedAPICall(duckdb_v2_vcatalog_table_list_add_view, info,
-			               static_cast<duckdb_v2_vcatalog_view_handle>(entry.entry));
-			break;
-		default:
+		if (entry.kind != VirtualCatalogEntry::Kind::TABLE && entry.kind != VirtualCatalogEntry::Kind::VIEW) {
 			throw InvalidInputException("TableListInput::Add takes a table or a view");
 		}
+		CheckedAPICall(duckdb_v2_vcatalog_table_list_add_entry, info,
+		               static_cast<duckdb_v2_vcatalog_entry_handle>(entry.entry));
 	}
 
 	static void Attach(duckdb_v2_vcatalog_attach_info_handle info, duckdb_v2_vcatalog_database_handle database,
@@ -8309,22 +8295,20 @@ struct VirtualCatalogAccess {
 		});
 	}
 
-	static void Commit(duckdb_v2_vcatalog_transaction_commit_info_handle info, duckdb_v2_vcatalog_database_handle,
+	static void Commit(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_database_handle,
 	                   duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			void *state = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_transaction_commit_get_transaction_state, info, &state);
+			auto state = GetTransactionObject(transaction);
 			if (state) {
 				static_cast<VirtualCatalogTransaction *>(state)->Commit();
 			}
 		});
 	}
 
-	static void Rollback(duckdb_v2_vcatalog_transaction_rollback_info_handle info, duckdb_v2_vcatalog_database_handle,
+	static void Rollback(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_database_handle,
 	                     duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			void *state = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_transaction_rollback_get_transaction_state, info, &state);
+			auto state = GetTransactionObject(transaction);
 			if (state) {
 				static_cast<VirtualCatalogTransaction *>(state)->Rollback();
 			}
@@ -8332,9 +8316,10 @@ struct VirtualCatalogAccess {
 	}
 
 	static void SchemaFind(duckdb_v2_vcatalog_schema_find_info_handle info, duckdb_v2_vcatalog_database_handle database,
-	                       duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	                       duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+	                       duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			VirtualDatabase::SchemaFindInput input(info, context);
+			VirtualDatabase::SchemaFindInput input(info, transaction, context);
 			auto schema = GetDatabase(database).FindSchema(input);
 			if (schema) {
 				CheckedAPICall(duckdb_v2_vcatalog_schema_find_set_schema, info, SchemaHandle(*schema));
@@ -8343,20 +8328,19 @@ struct VirtualCatalogAccess {
 	}
 
 	static void SchemaList(duckdb_v2_vcatalog_schema_list_info_handle info, duckdb_v2_vcatalog_database_handle database,
-	                       duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	                       duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+	                       duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			VirtualDatabase::SchemaListInput input(info, context);
+			VirtualDatabase::SchemaListInput input(info, transaction, context);
 			GetDatabase(database).ListSchemas(input);
 		});
 	}
 
 	static void TableFind(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalog_database_handle,
+	                      duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
 	                      duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_schema_handle schema = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_table_find_get_schema, info, &schema);
-
-			VirtualSchemaEntry::TableFindInput input(info, context);
+			VirtualSchemaEntry::TableFindInput input(info, transaction, context);
 			auto entry = GetSchema(schema).FindTable(input);
 			if (entry) {
 				SetFound(info, *entry);
@@ -8365,61 +8349,51 @@ struct VirtualCatalogAccess {
 	}
 
 	static void TableList(duckdb_v2_vcatalog_table_list_info_handle info, duckdb_v2_vcatalog_database_handle,
+	                      duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
 	                      duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_schema_handle schema = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_table_list_get_schema, info, &schema);
-
-			VirtualSchemaEntry::TableListInput input(info, context);
+			VirtualSchemaEntry::TableListInput input(info, transaction, context);
 			GetSchema(schema).ListTables(input);
 		});
 	}
 
 	static void SchemaCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 	                         duckdb_v2_vcatalog_schema_create_info_handle schema_info,
-	                         duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
+	                         duckdb_v2_vcatalog_database_handle database,
+	                         duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
 	                         duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			VirtualDatabase::SchemaCreateInput input(info, context);
+			VirtualDatabase::SchemaCreateInput input(info, transaction, context);
 			auto &schema = GetDatabase(database).CreateSchema(input);
 			CheckedAPICall(duckdb_v2_vcatalog_schema_create_set_schema, schema_info, SchemaHandle(schema));
 		});
 	}
 
-	static void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info,
-	                       duckdb_v2_vcatalog_schema_drop_info_handle schema_info,
-	                       duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
-	                       duckdb_v2_error_info_handle *err) {
+	static void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle database,
+	                       duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
+	                       duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_schema_handle schema = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_schema_drop_get_schema, schema_info, &schema);
-
-			VirtualDatabase::SchemaDropInput input(info, context);
+			VirtualDatabase::SchemaDropInput input(info, transaction, context);
 			GetDatabase(database).DropSchema(GetSchema(schema), input);
 		});
 	}
 
 	static void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 	                        duckdb_v2_vcatalog_table_create_info_handle table_info, duckdb_v2_vcatalog_database_handle,
+	                        duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
 	                        duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_schema_handle schema = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_table_create_get_schema, table_info, &schema);
-
-			VirtualSchemaEntry::TableCreateInput input(info, table_info, context);
+			VirtualSchemaEntry::TableCreateInput input(info, table_info, transaction, context);
 			auto &table = GetSchema(schema).CreateTable(input);
-			CheckedAPICall(duckdb_v2_vcatalog_table_create_set_table, table_info, TableHandle(table));
+			CheckedAPICall(duckdb_v2_vcatalog_table_create_set_entry, table_info, TableHandle(table));
 		});
 	}
 
-	static void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info,
-	                      duckdb_v2_vcatalog_table_drop_info_handle table_info, duckdb_v2_vcatalog_database_handle,
+	static void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle,
+	                      duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle table,
 	                      duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_table_handle table = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_table_drop_get_table, table_info, &table);
-
-			VirtualSchemaEntry::TableDropInput input(info, context);
+			VirtualSchemaEntry::TableDropInput input(info, transaction, context);
 			auto &entry = GetTable(table);
 			entry.GetSchema().DropTable(entry, input);
 		});
@@ -8427,37 +8401,30 @@ struct VirtualCatalogAccess {
 
 	static void ViewCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 	                       duckdb_v2_vcatalog_view_create_info_handle view_info, duckdb_v2_vcatalog_database_handle,
+	                       duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
 	                       duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_schema_handle schema = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_view_create_get_schema, view_info, &schema);
-
-			VirtualSchemaEntry::ViewCreateInput input(info, view_info, context);
+			VirtualSchemaEntry::ViewCreateInput input(info, view_info, transaction, context);
 			auto &view = GetSchema(schema).CreateView(input);
-			CheckedAPICall(duckdb_v2_vcatalog_view_create_set_view, view_info, ViewHandle(view));
+			CheckedAPICall(duckdb_v2_vcatalog_view_create_set_entry, view_info, ViewHandle(view));
 		});
 	}
 
-	static void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info,
-	                     duckdb_v2_vcatalog_view_drop_info_handle view_info, duckdb_v2_vcatalog_database_handle,
+	static void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle,
+	                     duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle view,
 	                     duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_view_handle view = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_view_drop_get_view, view_info, &view);
-
-			VirtualSchemaEntry::ViewDropInput input(info, context);
+			VirtualSchemaEntry::ViewDropInput input(info, transaction, context);
 			auto &entry = GetView(view);
 			entry.GetSchema().DropView(entry, input);
 		});
 	}
 
 	static void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vcatalog_database_handle,
+	                     duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle table,
 	                     duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		WithExceptionGuard(err, [&]() {
-			duckdb_v2_vcatalog_table_handle table = nullptr;
-			CheckedAPICall(duckdb_v2_vcatalog_table_scan_bind_get_table, info, &table);
-
-			VirtualTableEntry::ScanBindInput input(info, context);
+			VirtualTableEntry::ScanBindInput input(info, transaction, context);
 			GetTable(table).BindScan(input);
 		});
 	}
@@ -8573,8 +8540,8 @@ auto VirtualCatalog::AttachInput::GetContext() -> Context & {
 
 // --- Inputs ---
 
-detail::VirtualCatalogInput::VirtualCatalogInput(void *transaction, void *context)
-    : transaction(transaction), context(detail::HandleFactory::Make<Context>(context)) {
+detail::VirtualCatalogInput::VirtualCatalogInput(void *transaction_handle, void *context)
+    : transaction(GetTransactionObject(transaction_handle)), context(detail::HandleFactory::Make<Context>(context)) {
 }
 
 auto detail::VirtualCatalogInput::GetTransaction() const -> VirtualCatalogTransaction & {
@@ -8585,11 +8552,8 @@ auto detail::VirtualCatalogInput::GetContext() -> Context & {
 	return context;
 }
 
-VirtualCatalogCreateInput::VirtualCatalogCreateInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_entry_create_info_handle>(
-                              duckdb_v2_vcatalog_entry_create_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualCatalogCreateInput::VirtualCatalogCreateInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 auto VirtualCatalogCreateInput::GetName() const -> std::string_view {
@@ -8597,11 +8561,8 @@ auto VirtualCatalogCreateInput::GetName() const -> std::string_view {
 	                    static_cast<duckdb_v2_vcatalog_entry_create_info_handle>(info));
 }
 
-VirtualCatalogDropInput::VirtualCatalogDropInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_entry_drop_info_handle>(
-                              duckdb_v2_vcatalog_entry_drop_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualCatalogDropInput::VirtualCatalogDropInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 auto VirtualCatalogDropInput::IsCascade() const -> bool {
@@ -8624,6 +8585,13 @@ auto VirtualDatabase::DropSchema(VirtualSchemaEntry &, SchemaDropInput &) -> voi
 	ThrowNotSupported("Dropping schemas");
 }
 
+auto VirtualDatabase::BeginTransactionInput::IsAutoCommit() const -> bool {
+	bool auto_commit = false;
+	CheckedAPICall(duckdb_v2_vcatalog_transaction_begin_is_auto_commit,
+	               static_cast<duckdb_v2_vcatalog_transaction_begin_info_handle>(info), &auto_commit);
+	return auto_commit;
+}
+
 auto VirtualDatabase::BeginTransactionInput::IsReadOnly() const -> bool {
 	bool read_only = false;
 	CheckedAPICall(duckdb_v2_vcatalog_transaction_begin_is_read_only,
@@ -8631,11 +8599,8 @@ auto VirtualDatabase::BeginTransactionInput::IsReadOnly() const -> bool {
 	return read_only;
 }
 
-VirtualDatabase::SchemaFindInput::SchemaFindInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_schema_find_info_handle>(
-                              duckdb_v2_vcatalog_schema_find_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualDatabase::SchemaFindInput::SchemaFindInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 auto VirtualDatabase::SchemaFindInput::GetName() const -> std::string_view {
@@ -8643,11 +8608,8 @@ auto VirtualDatabase::SchemaFindInput::GetName() const -> std::string_view {
 	                    static_cast<duckdb_v2_vcatalog_schema_find_info_handle>(info));
 }
 
-VirtualDatabase::SchemaListInput::SchemaListInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_schema_list_info_handle>(
-                              duckdb_v2_vcatalog_schema_list_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualDatabase::SchemaListInput::SchemaListInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 auto VirtualDatabase::SchemaListInput::Add(VirtualSchemaEntry &schema) -> void {
@@ -8665,14 +8627,10 @@ VirtualCatalogEntry::~VirtualCatalogEntry() {
 		duckdb_v2_vcatalog_schema_destroy(&_h);
 		break;
 	}
-	case Kind::TABLE: {
-		auto _h = static_cast<duckdb_v2_vcatalog_table_handle>(entry);
-		duckdb_v2_vcatalog_table_destroy(&_h);
-		break;
-	}
+	case Kind::TABLE:
 	case Kind::VIEW: {
-		auto _h = static_cast<duckdb_v2_vcatalog_view_handle>(entry);
-		duckdb_v2_vcatalog_view_destroy(&_h);
+		auto _h = static_cast<duckdb_v2_vcatalog_entry_handle>(entry);
+		duckdb_v2_vcatalog_entry_destroy(&_h);
 		break;
 	}
 	}
@@ -8682,10 +8640,8 @@ auto VirtualCatalogEntry::GetName() const -> std::string_view {
 	switch (kind) {
 	case Kind::SCHEMA:
 		return BorrowString(duckdb_v2_vcatalog_schema_get_name, static_cast<duckdb_v2_vcatalog_schema_handle>(entry));
-	case Kind::TABLE:
-		return BorrowString(duckdb_v2_vcatalog_table_get_name, static_cast<duckdb_v2_vcatalog_table_handle>(entry));
 	default:
-		return BorrowString(duckdb_v2_vcatalog_view_get_name, static_cast<duckdb_v2_vcatalog_view_handle>(entry));
+		return BorrowString(duckdb_v2_vcatalog_entry_get_name, static_cast<duckdb_v2_vcatalog_entry_handle>(entry));
 	}
 }
 
@@ -8700,7 +8656,8 @@ VirtualSchemaEntry::VirtualSchemaEntry(VirtualDatabase &database_p, std::string_
 	CheckedAPICall(duckdb_v2_vcatalog_schema_builder_set_state, builder.handle, &state);
 
 	duckdb_v2_vcatalog_schema_handle schema = nullptr;
-	CheckedAPICall(duckdb_v2_vcatalog_schema_builder_build, builder.handle, &schema);
+	// Consumes the builder, also when it fails.
+	CheckedAPICall(duckdb_v2_vcatalog_schema_builder_build, &builder.handle, &schema);
 	entry = schema;
 }
 
@@ -8720,11 +8677,8 @@ auto VirtualSchemaEntry::DropView(VirtualViewEntry &, ViewDropInput &) -> void {
 	ThrowNotSupported("Dropping views");
 }
 
-VirtualSchemaEntry::TableFindInput::TableFindInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_table_find_info_handle>(
-                              duckdb_v2_vcatalog_table_find_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualSchemaEntry::TableFindInput::TableFindInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 auto VirtualSchemaEntry::TableFindInput::GetName() const -> std::string_view {
@@ -8732,11 +8686,15 @@ auto VirtualSchemaEntry::TableFindInput::GetName() const -> std::string_view {
 	                    static_cast<duckdb_v2_vcatalog_table_find_info_handle>(info));
 }
 
-VirtualSchemaEntry::TableListInput::TableListInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_table_list_info_handle>(
-                              duckdb_v2_vcatalog_table_list_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualSchemaEntry::TableListInput::TableListInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
+}
+
+auto VirtualSchemaEntry::TableListInput::GetKind() const -> Kind {
+	DUCKDB_V2_VCATALOG_ENTRY_KIND kind = DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE;
+	CheckedAPICall(duckdb_v2_vcatalog_table_list_get_kind, static_cast<duckdb_v2_vcatalog_table_list_info_handle>(info),
+	               &kind);
+	return kind == DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE ? Kind::TABLE : Kind::VIEW;
 }
 
 auto VirtualSchemaEntry::TableListInput::Add(VirtualCatalogEntry &entry) -> void {
@@ -8813,9 +8771,23 @@ auto VirtualSchemaEntry::ViewCreateInput::GetColumnAlias(idx_t index) const -> s
 
 // --- Tables ---
 
-VirtualScanFunction::VirtualScanFunction(TableFunction function_p) : function(std::move(function_p)) {
-	// Moves the callbacks of the function into its C handle, which every table copies from.
+VirtualScanFunction::VirtualScanFunction(VirtualDatabase &database, TableFunction function) : scan(nullptr) {
+	// Moves the callbacks of the function into its C handle, which the scan is built from.
 	function.PrepareRegistration();
+	duckdb_v2_vcatalog_scan_handle handle = nullptr;
+	CheckedAPICall(duckdb_v2_vcatalog_scan_create, static_cast<duckdb_v2_vcatalog_database_handle>(database.database),
+	               function.handle(), &handle);
+	scan = handle;
+	CheckedAPICall(duckdb_v2_vcatalog_scan_set_bind_callback, handle, detail::VirtualCatalogAccess::ScanBind);
+}
+
+VirtualScanFunction::VirtualScanFunction(VirtualScanFunction &&other) noexcept : scan(other.scan) {
+	other.scan = nullptr;
+}
+
+VirtualScanFunction::~VirtualScanFunction() {
+	auto _h = static_cast<duckdb_v2_vcatalog_scan_handle>(scan);
+	duckdb_v2_vcatalog_scan_destroy(&_h);
 }
 
 VirtualTableEntry::VirtualTableEntry(VirtualSchemaEntry &schema_p, const VirtualTableInfo &info)
@@ -8835,39 +8807,54 @@ VirtualTableEntry::VirtualTableEntry(VirtualSchemaEntry &schema_p, const Virtual
 	// The entry refers back to this object, which outlives it: no destructor.
 	duckdb_v2_opaque state {this, nullptr, nullptr};
 	CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_state, builder.handle, &state);
+	for (auto &column_default : info.column_defaults) {
+		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_column_default, builder.handle, column_default.first,
+		               column_default.second.data(), column_default.second.size());
+	}
+	for (auto &constraint : info.constraints) {
+		CheckedAPICall(duckdb_v2_vcatalog_table_builder_add_constraint, builder.handle, constraint.data(),
+		               constraint.size());
+	}
+	if (info.comment) {
+		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_comment, builder.handle, info.comment->data(),
+		               info.comment->size());
+	}
+	for (auto &column_comment : info.column_comments) {
+		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_column_comment, builder.handle, column_comment.first,
+		               column_comment.second.data(), column_comment.second.size());
+	}
 	if (info.scan_function) {
-		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_scan_function, builder.handle,
-		               info.scan_function->function.handle());
-		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_scan_bind_callback, builder.handle,
-		               detail::VirtualCatalogAccess::ScanBind);
+		CheckedAPICall(duckdb_v2_vcatalog_table_builder_set_scan, builder.handle,
+		               static_cast<duckdb_v2_vcatalog_scan_handle>(info.scan_function->scan));
 	}
 
-	duckdb_v2_vcatalog_table_handle table = nullptr;
-	CheckedAPICall(duckdb_v2_vcatalog_table_builder_build, builder.handle, &table);
+	duckdb_v2_vcatalog_entry_handle table = nullptr;
+	// Consumes the builder, also when it fails.
+	CheckedAPICall(duckdb_v2_vcatalog_table_builder_build, &builder.handle, &table);
 	entry = table;
 }
 
 auto VirtualTableEntry::GetColumnCount() const -> idx_t {
 	idx_t count = 0;
-	CheckedAPICall(duckdb_v2_vcatalog_table_get_column_count, detail::VirtualCatalogAccess::TableHandle(*this), &count);
+	CheckedAPICall(duckdb_v2_vcatalog_entry_get_column_count, detail::VirtualCatalogAccess::TableHandle(*this), &count);
 	return count;
 }
 
 auto VirtualTableEntry::GetColumnName(idx_t index) const -> std::string_view {
-	return BorrowString(duckdb_v2_vcatalog_table_get_column_name, detail::VirtualCatalogAccess::TableHandle(*this),
+	return BorrowString(duckdb_v2_vcatalog_entry_get_column_name, detail::VirtualCatalogAccess::TableHandle(*this),
 	                    index);
 }
 
 auto VirtualTableEntry::GetColumnType(idx_t index) const -> LogicalType {
 	duckdb_v2_logical_type_handle type = nullptr;
-	CheckedAPICall(duckdb_v2_vcatalog_table_get_column_type, detail::VirtualCatalogAccess::TableHandle(*this), index,
+	CheckedAPICall(duckdb_v2_vcatalog_entry_get_column_type, detail::VirtualCatalogAccess::TableHandle(*this), index,
 	               &type);
 	return detail::HandleFactory::Make<LogicalType>(type);
 }
 
 auto VirtualTableEntry::IsColumnNotNull(idx_t index) const -> bool {
 	bool not_null = false;
-	CheckedAPICall(duckdb_v2_vcatalog_table_is_column_not_null, detail::VirtualCatalogAccess::TableHandle(*this), index,
+	CheckedAPICall(duckdb_v2_vcatalog_entry_is_column_not_null, detail::VirtualCatalogAccess::TableHandle(*this), index,
 	               &not_null);
 	return not_null;
 }
@@ -8875,11 +8862,8 @@ auto VirtualTableEntry::IsColumnNotNull(idx_t index) const -> bool {
 auto VirtualTableEntry::BindScan(ScanBindInput &) -> void {
 }
 
-VirtualTableEntry::ScanBindInput::ScanBindInput(void *info, void *context)
-    : VirtualCatalogInput(GetTransactionState<duckdb_v2_vcatalog_table_scan_bind_info_handle>(
-                              duckdb_v2_vcatalog_table_scan_bind_get_transaction_state, info),
-                          context),
-      info(info) {
+VirtualTableEntry::ScanBindInput::ScanBindInput(void *info, void *transaction, void *context)
+    : VirtualCatalogInput(transaction, context), info(info) {
 }
 
 void VirtualTableEntry::ScanBindInput::SetBindDataInternal(void *data, bool (*equals)(void *a, void *b),
@@ -8924,8 +8908,14 @@ VirtualViewEntry::VirtualViewEntry(VirtualSchemaEntry &schema_p, const VirtualVi
 	duckdb_v2_opaque state {this, nullptr, nullptr};
 	CheckedAPICall(duckdb_v2_vcatalog_view_builder_set_state, builder.handle, &state);
 
-	duckdb_v2_vcatalog_view_handle view = nullptr;
-	CheckedAPICall(duckdb_v2_vcatalog_view_builder_build, builder.handle, &view);
+	if (info.comment) {
+		CheckedAPICall(duckdb_v2_vcatalog_view_builder_set_comment, builder.handle, info.comment->data(),
+		               info.comment->size());
+	}
+
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
+	// Consumes the builder, also when it fails.
+	CheckedAPICall(duckdb_v2_vcatalog_view_builder_build, &builder.handle, &view);
 	entry = view;
 }
 

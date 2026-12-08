@@ -42,6 +42,9 @@ struct MemObserved {
 	int rollbacks = 0;
 	int read_only_begins = 0;
 	int lookups_in_transaction = 0;
+	int auto_commit_begins = 0;
+	int table_lists = 0;
+	int view_lists = 0;
 
 	std::vector<std::string> created_columns;
 	std::vector<std::string> built_columns;
@@ -169,11 +172,17 @@ public:
 	}
 
 	void ListTables(TableListInput &input) override {
-		for (auto &table : tables) {
-			input.Add(*table.second);
-		}
-		for (auto &view : views) {
-			input.Add(*view.second);
+		// Tables and views are listed in separate calls: only the kind asked for is built into the listing.
+		if (input.GetKind() == TableListInput::Kind::TABLE) {
+			observed.table_lists++;
+			for (auto &table : tables) {
+				input.Add(*table.second);
+			}
+		} else {
+			observed.view_lists++;
+			for (auto &view : views) {
+				input.Add(*view.second);
+			}
 		}
 	}
 
@@ -190,7 +199,7 @@ public:
 class MemDatabase final : public VirtualDatabase {
 public:
 	explicit MemDatabase(VirtualCatalog::AttachInput &input)
-	    : VirtualDatabase(input), scan(MakeScan(input.GetContext().GetFactory())) {
+	    : VirtualDatabase(input), scan(*this, MakeScan(input.GetContext().GetFactory())) {
 		observed.attached_name = std::string(input.GetName());
 		observed.attached_path = std::string(input.GetPath());
 		observed.attached_read_only = input.IsReadOnly();
@@ -215,6 +224,8 @@ public:
 
 		VirtualTableInfo numbers("numbers");
 		numbers.AddColumn("value", factory.ParseType("BIGINT")).SetScanFunction(scan);
+		numbers.SetColumnDefault(0, "5").AddConstraint("PRIMARY KEY (value)");
+		numbers.SetComment("some numbers").SetColumnComment(0, "the value");
 		main->tables["numbers"] = std::make_unique<MemTable>(*main, numbers, 10, rows);
 
 		VirtualTableInfo pairs("pairs");
@@ -228,6 +239,7 @@ public:
 		main->tables["opaque"] = std::make_unique<MemTable>(*main, opaque, 0, 0);
 
 		VirtualViewInfo doubled("doubled", "SELECT value * 2 AS twice FROM numbers");
+		doubled.SetComment("twice the numbers");
 		main->views["doubled"] = std::make_unique<VirtualViewEntry>(*main, doubled);
 
 		auto renamed = VirtualViewInfo::FromSQL("CREATE VIEW renamed (first) AS SELECT a FROM pairs");
@@ -242,16 +254,19 @@ public:
 		observed.live_databases--;
 	}
 
-	static VirtualScanFunction MakeScan(Factory &factory) {
+	static TableFunction MakeScan(Factory &factory) {
 		auto function = TableFunction::Create(factory);
 		function.SetInitGlobalCallback(MemScanInitGlobal).SetExecCallback(MemScanExec);
-		return VirtualScanFunction(std::move(function));
+		return function;
 	}
 
 	std::unique_ptr<VirtualCatalogTransaction> BeginTransaction(BeginTransactionInput &input) override {
 		observed.begins++;
 		if (input.IsReadOnly()) {
 			observed.read_only_begins++;
+		}
+		if (input.IsAutoCommit()) {
+			observed.auto_commit_begins++;
 		}
 		return std::make_unique<MemTransaction>();
 	}
@@ -454,7 +469,7 @@ TEST_CASE("Stable C++API: virtual catalog attaches and scans", "[cpp_api][cpp_ap
 
 	SECTION("a table without a scan function cannot be read") {
 		REQUIRE_THROWS_WITH(conn.Execute("SELECT * FROM mem.main.opaque").Drain(),
-		                    Catch::Matchers::Contains("has no scan function"));
+		                    Catch::Matchers::Contains("has no scan"));
 	}
 
 	SECTION("what a function throws is the error of the statement") {
@@ -539,6 +554,15 @@ TEST_CASE("Stable C++API: virtual catalog transactions", "[cpp_api][cpp_api_vcat
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM mem.numbers") == 3);
 	conn.Execute("COMMIT").Drain();
 	REQUIRE(observed.read_only_begins == read_only + 1);
+
+	// A statement outside BEGIN commits automatically, an explicit transaction does not.
+	auto auto_commit = observed.auto_commit_begins;
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM mem.numbers") == 3);
+	REQUIRE(observed.auto_commit_begins == auto_commit + 1);
+	conn.Execute("BEGIN").Drain();
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM mem.numbers") == 3);
+	conn.Execute("COMMIT").Drain();
+	REQUIRE(observed.auto_commit_begins == auto_commit + 1);
 }
 
 TEST_CASE("Stable C++API: virtual catalog DDL", "[cpp_api][cpp_api_vcatalog]") {
@@ -624,7 +648,7 @@ TEST_CASE("Stable C++API: virtual catalog defaults", "[cpp_api][cpp_api_vcatalog
 	REQUIRE_THROWS_WITH(conn.Execute("DROP TABLE bare.main.plain").Drain(),
 	                    Catch::Matchers::Contains("Dropping tables is not supported"));
 	REQUIRE_THROWS_WITH(conn.Execute("SELECT * FROM bare.main.plain").Drain(),
-	                    Catch::Matchers::Contains("has no scan function"));
+	                    Catch::Matchers::Contains("has no scan"));
 }
 
 TEST_CASE("Stable C++API: virtual catalog objects cast to the class of the implementation",
@@ -634,4 +658,40 @@ TEST_CASE("Stable C++API: virtual catalog objects cast to the class of the imple
 	REQUIRE(&base.Cast<BareTransaction>() == &transaction);
 	const VirtualCatalogTransaction &const_base = transaction;
 	REQUIRE(&const_base.Cast<BareTransaction>() == &transaction);
+}
+
+TEST_CASE("Stable C++API: virtual catalog lists tables and views by kind", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	// Only the tables are built for duckdb_tables(), only the views for duckdb_views().
+	auto tables = observed.table_lists;
+	auto views = observed.view_lists;
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem'") == 3);
+	REQUIRE(observed.table_lists == tables + 1);
+	REQUIRE(observed.view_lists == views);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem'") == 2);
+	REQUIRE(observed.view_lists == views + 1);
+}
+
+TEST_CASE("Stable C++API: virtual catalog tables carry defaults, constraints and comments",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	REQUIRE(QueryBigint(
+	            conn,
+	            "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem' AND comment = 'some numbers'") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_columns() WHERE database_name = 'mem' AND column_name = "
+	                          "'value' AND comment = 'the value' AND column_default = '5'") == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'mem' AND "
+	                          "constraint_type = 'PRIMARY KEY'") == 1);
+	REQUIRE(QueryBigint(
+	            conn,
+	            "SELECT count(*) FROM duckdb_views() WHERE database_name = 'mem' AND comment = 'twice the numbers'") ==
+	        1);
 }

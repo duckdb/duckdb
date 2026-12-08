@@ -8031,7 +8031,7 @@ public:
 	auto GetName() const -> std::string_view;
 
 protected:
-	VirtualCatalogCreateInput(void *info, void *context);
+	VirtualCatalogCreateInput(void *info, void *transaction, void *context);
 
 private:
 	void *info;
@@ -8044,7 +8044,7 @@ public:
 	auto IsCascade() const -> bool;
 
 protected:
-	VirtualCatalogDropInput(void *info, void *context);
+	VirtualCatalogDropInput(void *info, void *transaction, void *context);
 
 private:
 	void *info;
@@ -8165,6 +8165,7 @@ public:
 class VirtualDatabase : public detail::VirtualCatalogObject {
 	friend struct detail::VirtualCatalogAccess;
 	friend class VirtualSchemaEntry;
+	friend class VirtualScanFunction;
 
 public:
 	class BeginTransactionInput;
@@ -8204,6 +8205,9 @@ public:
 	public:
 		/// Whether the transaction is read-only: the database is, or the transaction was started that way.
 		auto IsReadOnly() const -> bool;
+		/// Whether the transaction commits right after the statement that began it, rather than one the user began
+		/// explicitly.
+		auto IsAutoCommit() const -> bool;
 
 	private:
 		explicit BeginTransactionInput(void *info) : info(info) {
@@ -8221,7 +8225,7 @@ public:
 		auto GetName() const -> std::string_view;
 
 	private:
-		SchemaFindInput(void *info, void *context);
+		SchemaFindInput(void *info, void *transaction, void *context);
 
 		void *info;
 	};
@@ -8235,7 +8239,7 @@ public:
 		auto Add(VirtualSchemaEntry &schema) -> void;
 
 	private:
-		SchemaListInput(void *info, void *context);
+		SchemaListInput(void *info, void *transaction, void *context);
 
 		void *info;
 	};
@@ -8245,7 +8249,8 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	private:
-		SchemaCreateInput(void *info, void *context) : VirtualCatalogCreateInput(info, context) {
+		SchemaCreateInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context) {
 		}
 	};
 
@@ -8254,7 +8259,8 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	private:
-		SchemaDropInput(void *info, void *context) : VirtualCatalogDropInput(info, context) {
+		SchemaDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
 		}
 	};
 };
@@ -8338,7 +8344,7 @@ public:
 		auto GetName() const -> std::string_view;
 
 	private:
-		TableFindInput(void *info, void *context);
+		TableFindInput(void *info, void *transaction, void *context);
 
 		void *info;
 	};
@@ -8348,12 +8354,19 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	public:
+		/// The kind of entry DuckDB lists: it lists tables and views in separate calls. Entries of the other kind
+		/// need not be built, and are skipped if added.
+		enum class Kind : uint8_t { TABLE, VIEW };
+
+		/// Which kind of entry is listed.
+		auto GetKind() const -> Kind;
+
 		/// Adds a table or a view of this schema to the listing. An entry added twice is listed once.
 		/// @throws InvalidInputException When the entry is neither a table nor a view.
 		auto Add(VirtualCatalogEntry &entry) -> void;
 
 	private:
-		TableListInput(void *info, void *context);
+		TableListInput(void *info, void *transaction, void *context);
 
 		void *info;
 	};
@@ -8381,8 +8394,8 @@ public:
 		auto GetConstraint(idx_t index) const -> std::string_view;
 
 	private:
-		TableCreateInput(void *info, void *table_info, void *context)
-		    : VirtualCatalogCreateInput(info, context), table_info(table_info) {
+		TableCreateInput(void *info, void *table_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), table_info(table_info) {
 		}
 
 		void *table_info;
@@ -8402,8 +8415,8 @@ public:
 		auto GetColumnAlias(idx_t index) const -> std::string_view;
 
 	private:
-		ViewCreateInput(void *info, void *view_info, void *context)
-		    : VirtualCatalogCreateInput(info, context), view_info(view_info) {
+		ViewCreateInput(void *info, void *view_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), view_info(view_info) {
 		}
 
 		void *view_info;
@@ -8414,7 +8427,8 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	private:
-		TableDropInput(void *info, void *context) : VirtualCatalogDropInput(info, context) {
+		TableDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
 		}
 	};
 
@@ -8423,24 +8437,32 @@ public:
 		friend struct detail::VirtualCatalogAccess;
 
 	private:
-		ViewDropInput(void *info, void *context) : VirtualCatalogDropInput(info, context) {
+		ViewDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
 		}
 	};
 };
 
-/// The table function the tables of a virtual catalog are read with. Build it once from a `TableFunction` with an
-/// exec callback and no parameters, and use it for any number of tables. Its init, exec and other callbacks run as
-/// for any table function; its bind callback is never called: `VirtualTableEntry::BindScan` binds the scan instead,
-/// and the bind data set there is what the callbacks read with `GetBindData<T>`. User data set on the function is
-/// consumed here.
+/// How the tables of a database of a virtual catalog are read: a `TableFunction` with an exec callback and no
+/// parameters, built once for the database and shared by any number of tables. Its init, exec and other callbacks run
+/// as for any table function; its bind callback is never called: `VirtualTableEntry::BindScan` binds the scan
+/// instead, and the bind data set there is what the callbacks read with `GetBindData<T>`. User data set on the
+/// function is consumed here.
 class VirtualScanFunction {
 	friend class VirtualTableEntry;
 
 public:
-	explicit VirtualScanFunction(TableFunction function);
+	/// Builds the scan for the tables of `database`.
+	/// @throws InvalidInputException When the function has no exec callback or has parameters.
+	VirtualScanFunction(VirtualDatabase &database, TableFunction function);
+	VirtualScanFunction(VirtualScanFunction &&other) noexcept;
+	VirtualScanFunction(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(VirtualScanFunction &&) = delete;
+	~VirtualScanFunction();
 
 private:
-	TableFunction function;
+	void *scan;
 };
 
 /// What a table is built from: its name, its columns, and the function it is read with.
@@ -8465,8 +8487,33 @@ public:
 		return *this;
 	}
 
-	/// Sets the function the table is read with. Borrowed until the table is built. A table without one cannot be
-	/// read.
+	/// Declares a column's default, as the SQL of an expression in DuckDB's dialect, e.g. `5`. This is the form
+	/// `TableCreateInput::GetColumnDefault` hands out.
+	auto SetColumnDefault(idx_t index, std::string sql) & -> VirtualTableInfo & {
+		column_defaults.emplace_back(index, std::move(sql));
+		return *this;
+	}
+
+	/// Adds a table constraint as SQL in DuckDB's dialect, e.g. `PRIMARY KEY (id)`. This is the form
+	/// `TableCreateInput::GetConstraint` hands out.
+	auto AddConstraint(std::string sql) & -> VirtualTableInfo & {
+		constraints.push_back(std::move(sql));
+		return *this;
+	}
+
+	/// Sets the comment of the table.
+	auto SetComment(std::string text) & -> VirtualTableInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
+	/// Sets the comment of the column at `index`.
+	auto SetColumnComment(idx_t index, std::string text) & -> VirtualTableInfo & {
+		column_comments.emplace_back(index, std::move(text));
+		return *this;
+	}
+
+	/// Sets how the table is read. Borrowed until the table is built. A table without one cannot be read.
 	auto SetScanFunction(const VirtualScanFunction &function) & -> VirtualTableInfo & {
 		scan_function = &function;
 		return *this;
@@ -8477,6 +8524,10 @@ private:
 	std::vector<std::string> column_names;
 	std::vector<LogicalType> column_types;
 	std::vector<idx_t> not_null_columns;
+	std::vector<std::pair<idx_t, std::string>> column_defaults;
+	std::vector<std::string> constraints;
+	std::optional<std::string> comment;
+	std::vector<std::pair<idx_t, std::string>> column_comments;
 	const VirtualScanFunction *scan_function = nullptr;
 };
 
@@ -8540,7 +8591,7 @@ public:
 		auto SetOrderPreservation(OrderPreservation order) -> void;
 
 	private:
-		ScanBindInput(void *info, void *context);
+		ScanBindInput(void *info, void *transaction, void *context);
 
 		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
 
@@ -8573,6 +8624,12 @@ public:
 		return *this;
 	}
 
+	/// Sets the comment of the view.
+	auto SetComment(std::string text) & -> VirtualViewInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
 private:
 	VirtualViewInfo() : is_create_statement(false) {
 	}
@@ -8581,6 +8638,7 @@ private:
 	std::string sql;
 	bool is_create_statement;
 	std::vector<std::string> column_aliases;
+	std::optional<std::string> comment;
 };
 
 /// A view of a schema of a virtual catalog. DuckDB binds its query when the view is used, resolving unqualified
