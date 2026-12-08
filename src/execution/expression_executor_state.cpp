@@ -41,7 +41,8 @@ ClientContext &ExpressionState::GetContext() {
 	return root.executor->GetContext();
 }
 
-ExpressionState::ExpressionState(const Expression &expr, ExpressionExecutorState &root) : expr(expr), root(root) {
+ExpressionState::ExpressionState(const Expression &expr, ExpressionExecutorState &root)
+    : expr(expr), root(root), is_foldable(expr.IsFoldable()) {
 }
 
 ExpressionExecutorState::ExpressionExecutorState() {
