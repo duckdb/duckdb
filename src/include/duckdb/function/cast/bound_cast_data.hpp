@@ -12,35 +12,22 @@
 
 namespace duckdb {
 
-struct ListBoundCastData : public BoundCastData {
-	explicit ListBoundCastData(BoundCastInfo child_cast) : child_cast_info(std::move(child_cast)) {
-	}
+//! LIST -> LIST/ARRAY casts - the child cast casts the list elements
+struct ListBoundCastData {
+	static constexpr idx_t ELEMENT_CAST = 0;
 
-	BoundCastInfo child_cast_info;
-	static unique_ptr<BoundCastData> BindListToListCast(BindCastInput &input, const LogicalType &source,
-	                                                    const LogicalType &target);
-	static unique_ptr<FunctionLocalState> InitListLocalState(CastLocalStateParameters &parameters);
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<ListBoundCastData>(child_cast_info.Copy());
-	}
+	//! Binds the cast with the given function, and its element cast
+	static BoundCastInfo BindListToListCast(BindCastInput &input, const LogicalType &source, const LogicalType &target,
+	                                        cast_function_t function);
 };
 
-struct ArrayBoundCastData : public BoundCastData {
-	explicit ArrayBoundCastData(BoundCastInfo child_cast) : child_cast_info(std::move(child_cast)) {
-	}
+//! ARRAY -> ARRAY/LIST casts - the child cast casts the array elements
+struct ArrayBoundCastData {
+	static constexpr idx_t ELEMENT_CAST = 0;
 
-	BoundCastInfo child_cast_info;
-
-	static unique_ptr<BoundCastData> BindArrayToArrayCast(BindCastInput &input, const LogicalType &source,
-	                                                      const LogicalType &target);
-	static unique_ptr<FunctionLocalState> InitArrayLocalState(CastLocalStateParameters &parameters);
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<ArrayBoundCastData>(child_cast_info.Copy());
-	}
+	//! Binds the cast with the given function, and its element cast
+	static BoundCastInfo BindArrayToArrayCast(BindCastInput &input, const LogicalType &source,
+	                                          const LogicalType &target, cast_function_t function);
 };
 
 struct ListCast {
@@ -61,24 +48,21 @@ struct StructCastFieldMapping {
 	vector<idx_t> target_null_indexes;
 };
 
+//! STRUCT -> STRUCT casts - child cast i casts source field source_indexes[i] to target field target_indexes[i]
 struct StructBoundCastData : public BoundCastData {
-	StructBoundCastData(vector<BoundCastInfo> child_casts, LogicalType target_p, vector<idx_t> source_indexes_p,
-	                    vector<idx_t> target_indexes_p, vector<idx_t> target_null_indexes_p)
-	    : child_cast_info(std::move(child_casts)), target(std::move(target_p)),
-	      source_indexes(std::move(source_indexes_p)), target_indexes(std::move(target_indexes_p)),
-	      target_null_indexes(std::move(target_null_indexes_p)) {
-		D_ASSERT(child_cast_info.size() == source_indexes.size());
+	StructBoundCastData(LogicalType target_p, vector<idx_t> source_indexes_p, vector<idx_t> target_indexes_p,
+	                    vector<idx_t> target_null_indexes_p)
+	    : target(std::move(target_p)), source_indexes(std::move(source_indexes_p)),
+	      target_indexes(std::move(target_indexes_p)), target_null_indexes(std::move(target_null_indexes_p)) {
 		D_ASSERT(source_indexes.size() == target_indexes.size());
 	}
-	StructBoundCastData(vector<BoundCastInfo> child_casts, LogicalType target_p)
-	    : child_cast_info(std::move(child_casts)), target(std::move(target_p)) {
-		for (idx_t i = 0; i < child_cast_info.size(); i++) {
+	explicit StructBoundCastData(LogicalType target_p, idx_t child_count) : target(std::move(target_p)) {
+		for (idx_t i = 0; i < child_count; i++) {
 			source_indexes.push_back(i);
 			target_indexes.push_back(i);
 		}
 	}
 
-	vector<BoundCastInfo> child_cast_info;
 	LogicalType target;
 	vector<idx_t> source_indexes;
 	vector<idx_t> target_indexes;
@@ -86,85 +70,40 @@ struct StructBoundCastData : public BoundCastData {
 
 	//! Computes the field pairing of a STRUCT -> STRUCT cast without binding the child casts
 	static StructCastFieldMapping GetFieldMapping(const LogicalType &source, const LogicalType &target);
-	static unique_ptr<BoundCastData> BindStructToStructCast(BindCastInput &input, const LogicalType &source,
-	                                                        const LogicalType &target);
-	static unique_ptr<FunctionLocalState> InitStructCastLocalState(CastLocalStateParameters &parameters);
+	//! Binds the cast with the given function, and the casts of the matched fields
+	static BoundCastInfo BindStructToStructCast(BindCastInput &input, const LogicalType &source,
+	                                            const LogicalType &target, cast_function_t function);
 	//! The shared (positional/by-name) value cast - used by both the STRUCT and TUPLE cast switches
 	static bool StructToStructCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 
 public:
 	unique_ptr<BoundCastData> Copy() const override {
-		vector<BoundCastInfo> copy_info;
-		for (auto &info : child_cast_info) {
-			copy_info.push_back(info.Copy());
-		}
-		return make_uniq<StructBoundCastData>(std::move(copy_info), target, source_indexes, target_indexes,
-		                                      target_null_indexes);
+		return make_uniq<StructBoundCastData>(target, source_indexes, target_indexes, target_null_indexes);
 	}
 };
 
-struct StructCastLocalState : public FunctionLocalState {
-public:
-	vector<unique_ptr<FunctionLocalState>> local_states;
+//! MAP -> MAP casts - the child casts cast the keys and the values
+struct MapBoundCastData {
+	static constexpr idx_t KEY_CAST = 0;
+	static constexpr idx_t VALUE_CAST = 1;
+
+	//! Binds the cast with the given function, and its key and value casts
+	static BoundCastInfo BindMapToMapCast(BindCastInput &input, const LogicalType &source, const LogicalType &target,
+	                                      cast_function_t function);
 };
 
-struct MapBoundCastData : public BoundCastData {
-	MapBoundCastData(BoundCastInfo key_cast, BoundCastInfo value_cast)
-	    : key_cast(std::move(key_cast)), value_cast(std::move(value_cast)) {
+//! STRUCT -> MAP casts - the child casts cast the field names to keys, and the values of each field
+struct StructToMapBoundCastData {
+	static constexpr idx_t KEY_CAST = 0;
+	static idx_t ValueCast(idx_t field_idx) {
+		return field_idx + 1;
 	}
-
-	BoundCastInfo key_cast;
-	BoundCastInfo value_cast;
-
-	static unique_ptr<BoundCastData> BindMapToMapCast(BindCastInput &input, const LogicalType &source,
-	                                                  const LogicalType &target);
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<MapBoundCastData>(key_cast.Copy(), value_cast.Copy());
-	}
-};
-
-struct MapCastLocalState : public FunctionLocalState {
-public:
-	unique_ptr<FunctionLocalState> key_state;
-	unique_ptr<FunctionLocalState> value_state;
-};
-
-struct StructToMapBoundCastData : public BoundCastData {
-	StructToMapBoundCastData(BoundCastInfo key_cast, vector<BoundCastInfo> value_casts)
-	    : key_cast(std::move(key_cast)), value_casts(std::move(value_casts)) {
-	}
-
-	BoundCastInfo key_cast;
-	vector<BoundCastInfo> value_casts;
-
-	static unique_ptr<BoundCastData> BindStructToMapCast(BindCastInput &input, const LogicalType &source,
-	                                                     const LogicalType &target);
-	static unique_ptr<FunctionLocalState> InitStructToMapCastLocalState(CastLocalStateParameters &parameters);
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		vector<BoundCastInfo> copy_value_casts;
-		for (auto &value_cast : value_casts) {
-			copy_value_casts.push_back(value_cast.Copy());
-		}
-		return make_uniq<StructToMapBoundCastData>(key_cast.Copy(), std::move(copy_value_casts));
-	}
-};
-
-struct StructToMapCastLocalState : public FunctionLocalState {
-public:
-	unique_ptr<FunctionLocalState> key_state;
-	vector<unique_ptr<FunctionLocalState>> value_states;
 };
 
 struct StructToUnionCast {
 public:
 	static bool AllowImplicitCastFromStruct(const LogicalType &source, const LogicalType &target);
 	static bool Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
-	static unique_ptr<BoundCastData> BindData(BindCastInput &input, const LogicalType &source,
-	                                          const LogicalType &target);
 	static BoundCastInfo Bind(BindCastInput &input, const LogicalType &source, const LogicalType &target);
 };
 
