@@ -139,7 +139,7 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	// Walk the complete flag list first: an open carrying a flag this file system does not know is refused.
 	fs.last_open_flags.assign(flags, flags + flag_count);
 	for (idx_t i = 0; i < flag_count; i++) {
-		if (flags[i] > DUCKDB_V2_FILE_FLAG_EXCLUSIVE_LOCK) {
+		if (flags[i] > DUCKDB_V2_FILE_FLAG_PRIVATE) {
 			VfsFail(err, DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED, "mem: unknown file flag");
 			return;
 		}
@@ -1476,6 +1476,14 @@ TEST_CASE("V2 virtual file system: the open callback sees flags and attached val
 	                   {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE},
 	                   &handle, &err) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(ErrorTextOf(&err).find("already exists") != std::string::npos);
+
+	// A private file is reported as such, so that an overlay can pass it on.
+	handle = VfsOpen(fs, "mem://private.txt",
+	                 {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_PRIVATE});
+	REQUIRE(mem.last_open_flags == std::vector<DUCKDB_V2_FILE_FLAG> {DUCKDB_V2_FILE_FLAG_WRITE,
+	                                                                 DUCKDB_V2_FILE_FLAG_CREATE,
+	                                                                 DUCKDB_V2_FILE_FLAG_PRIVATE});
+	duckdb_v2_file_destroy(&handle);
 }
 
 TEST_CASE("V2 virtual file system: user data outlives the builder and dies with the database", "[capi_v2][vfs]") {

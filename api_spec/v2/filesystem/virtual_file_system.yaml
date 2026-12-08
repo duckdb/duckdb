@@ -271,7 +271,8 @@ callbacks:
           `FILE_FLAG_CREATE_NEW`, `FILE_FLAG_EXCLUSIVE_CREATE` and `FILE_FLAG_APPEND` how a written file is to be
           created, `FILE_FLAG_PARALLEL_ACCESS` that the file will be read and written at explicit offsets from
           several threads at once, and `FILE_FLAG_SHARED_LOCK` or `FILE_FLAG_EXCLUSIVE_LOCK` that the engine wants
-          the file locked for as long as it is open, which a file system that can lock should honour.
+          the file locked for as long as it is open, which a file system that can lock should honour, and
+          `FILE_FLAG_PRIVATE` that a file it creates is to be readable and writable by its owner only.
       flag_count:
         type: idx
         description: The number of flags.

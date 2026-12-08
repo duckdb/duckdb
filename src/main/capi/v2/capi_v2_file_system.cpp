@@ -51,6 +51,9 @@ static void ApplyFileFlag(FileOpenFlags &flags, DUCKDB_V2_FILE_FLAG flag) {
 	case DUCKDB_V2_FILE_FLAG_EXTERNAL_FILE_CACHE:
 		flags.SetCachingMode(CachingMode::ALWAYS_CACHE);
 		break;
+	case DUCKDB_V2_FILE_FLAG_PRIVATE:
+		flags |= FileOpenFlags::FILE_FLAGS_PRIVATE;
+		break;
 	default:
 		// Includes FILE_FLAG_INVALID, which names no behaviour.
 		throw InvalidInputException("'%d' is not a file flag.", static_cast<int>(flag));

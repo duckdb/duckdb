@@ -516,6 +516,27 @@ TEST_CASE("V2 file system: metadata value null arguments and reserved names", "[
 	duckdb_v2_file_metadata_destroy(&metadata);
 }
 
+TEST_CASE("V2 file system: PRIVATE creates a file only its owner can access", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_private.bin");
+	std::remove(path.c_str());
+
+	auto handle =
+	    FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_PRIVATE});
+	FsWrite(handle, "secret");
+	duckdb_v2_file_destroy(&handle);
+#ifndef _WIN32
+	auto permissions = std::filesystem::status(path).permissions();
+	REQUIRE((permissions & std::filesystem::perms::all) ==
+	        (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+	// Its permissions could not be set on a file that exists, so that is refused.
+	REQUIRE(FsTryOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_PRIVATE},
+	                  &handle) != DUCKDB_V2_ERROR_NONE);
+#endif
+	std::remove(path.c_str());
+}
+
 TEST_CASE("V2 file system: owned metadata and listings are read through views", "[capi_v2][file_system]") {
 	EnvFixture fx;
 

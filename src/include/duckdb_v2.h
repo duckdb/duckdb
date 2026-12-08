@@ -3509,6 +3509,13 @@ typedef enum DUCKDB_V2_FILE_FLAG {
 	 * `FILE_FLAG_SHARED_LOCK`; a file system that cannot lock is trusted to be the only writer.
 	 */
 	DUCKDB_V2_FILE_FLAG_EXCLUSIVE_LOCK = 10,
+
+	/*!
+	 * Create the file readable and writable by its owner only, as with mode 0600 on POSIX, and fail if it already
+	 * exists, since its permissions could then not be set. This is how the engine creates its persistent secret files.
+	 * A file system without permissions may ignore it; one that forwards to another passes it on.
+	 */
+	DUCKDB_V2_FILE_FLAG_PRIVATE = 11,
 	DUCKDB_V2_FILE_FLAG_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FILE_FLAG;
 

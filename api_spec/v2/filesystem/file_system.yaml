@@ -64,6 +64,13 @@ enums:
           Hold an exclusive lock on the file for as long as it is open: no other holder, shared or exclusive,
           may open it. This is how the engine opens a database for writing, and every file it writes. Advisory,
           like `FILE_FLAG_SHARED_LOCK`; a file system that cannot lock is trusted to be the only writer.
+      FILE_FLAG_PRIVATE:
+        value: 11
+        description: |
+          Create the file readable and writable by its owner only, as with mode 0600 on POSIX, and fail if it
+          already exists, since its permissions could then not be set. This is how the engine creates its
+          persistent secret files. A file system without permissions may ignore it; one that forwards to another
+          passes it on.
 
   FILE_TYPE:
     description: |

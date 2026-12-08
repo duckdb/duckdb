@@ -7475,6 +7475,9 @@ enum class FileFlags : uint8_t {
 	/// it. Advisory, like `SHARED_LOCK`; a file system that cannot lock is trusted to be the only writer. Unstable
 	/// API.
 	EXCLUSIVE_LOCK = 10,
+	/// Create the file readable and writable by its owner only, and fail if it already exists. A file system without
+	/// permissions may ignore it. Unstable API.
+	PRIVATE = 11,
 };
 
 /// What a path refers to, as a stat or a listing reports it. Unstable API.
