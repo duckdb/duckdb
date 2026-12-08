@@ -916,7 +916,8 @@ public:
 		//! On the heap, so the view handed out for an entry stays valid while more entries are added.
 		unique_ptr<CV2FileMetadata> metadata;
 	};
-	vector<Entry> entries;
+	//! A deque, so that the paths handed out stay valid too: growing it moves no entry.
+	std::deque<Entry> entries;
 
 	void Add(string path, CV2FileMetadata metadata) {
 		entries.push_back({std::move(path), make_uniq<CV2FileMetadata>(std::move(metadata))});

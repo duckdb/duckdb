@@ -566,8 +566,12 @@ TEST_CASE("V2 file system: owned metadata and listings are read through views", 
 	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(!known);
 
-	// An entry's view stays valid while more entries are added.
+	// An entry's view and its borrowed path stay valid while more entries are added.
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 0, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *path = nullptr;
+	idx_t path_length = 0;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(listing_view, 0, &path, &path_length, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
 	for (idx_t i = 0; i < 100; i++) {
 		auto name = "more_" + std::to_string(i);
 		REQUIRE(duckdb_v2_file_listing_add_entry(listing, name.data(), name.size(), DUCKDB_V2_FILE_TYPE_REGULAR,
@@ -575,6 +579,11 @@ TEST_CASE("V2 file system: owned metadata and listings are read through views", 
 	}
 	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(size == 7);
+	const char *path_after = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(listing_view, 0, &path_after, &path_length, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(path_after == path);
+	REQUIRE(std::string(path, path_length) == "a.bin");
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(listing_view, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(count == 103);
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 103, &entry, nullptr) ==
