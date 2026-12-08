@@ -1,4 +1,4 @@
-# name: test/sql/tpch/tpch_rf.test
+# name: test/sql/tpch/test_tpch_refresh_functions.test
 # description: tpch_rf1_inserts and tpch_rf2_deletes generate the TPC-H refresh sets: the rows RF1 inserts and the order keys RF2 deletes
 # group: [tpch]
 
