@@ -5194,6 +5194,44 @@ TEST_CASE("Disconnected fallback supports retain separate confidence bounds", "[
 	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(expected));
 }
 
+TEST_CASE("Mixed fallback factors preserve repeated scalar rank", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<RelationStats> stats;
+	auto binding = [](idx_t relation, idx_t column) {
+		return ColumnBinding(TableIndex(relation), ProjectionIndex(column));
+	};
+	for (idx_t i = 0; i < 2; i++) {
+		stats.push_back(
+		    CreateStats({binding(i, 0), binding(i, 1), binding(i, 2), binding(i, 3)}, {64, 64, 16, 16}, 64));
+		for (idx_t column = 0; column < 2; column++) {
+			stats.back().columns[column].current_domain.source = DistinctCountSource::CARDINALITY;
+			stats.back().columns[column].total_domain.source = DistinctCountSource::CARDINALITY;
+		}
+	}
+	auto &left = sets.GetJoinRelation(RelationIndex(0));
+	auto &right = sets.GetJoinRelation(RelationIndex(1));
+	auto &pair = sets.Union(left, right);
+	for (auto columns : {make_pair(0, 0), make_pair(1, 0), make_pair(2, 2), make_pair(3, 3)}) {
+		auto lhs = binding(0, columns.first);
+		auto rhs = binding(1, columns.second);
+		auto filter =
+		    make_uniq<FilterInfo>(CreateJoinComparison(lhs, rhs, ExpressionType::COMPARE_EQUAL), pair, filters.size());
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = lhs;
+		filter->right_binding = rhs;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, lhs, rhs);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(stats);
+	// The fallback bound retains the same-input rank; observed domains remain scalar on both sides of the ratio.
+	REQUIRE(estimator.EstimateCardinality(pair).GetDouble() == Approx(1.0 / 256));
+}
+
 TEST_CASE("Expression equality accounting recognizes only available identical operands",
           "[optimizer][relation_statistics]") {
 	DuckDB db;

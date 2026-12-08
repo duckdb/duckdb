@@ -192,8 +192,8 @@ void EqualitySelectivity::ConnectTerm(EqualitySelectivityFactor &factor, Connect
 		auto component_domain = MinValue(component_domains[left], component_domains[right]);
 		if (!weighted.domain.HasSameRepresentation(component_domain)) {
 			factor.scalar_adjustment *= weighted.domain / component_domain;
-			if (GetFallbackSupport(term.equality_class).IsValid()) {
-				factor.fallback_adjustment *= weighted.domain / component_domain;
+			if (!GetFallbackSupport(term.equality_class).IsValid()) {
+				factor.supported_adjustment *= weighted.domain / component_domain;
 			}
 		}
 		component_domains[accounted.GetGroup(left)] = MaxValue(component_domains[left], component_domains[right]);

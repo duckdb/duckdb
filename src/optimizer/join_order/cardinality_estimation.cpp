@@ -538,6 +538,8 @@ public:
 	CardinalityValue GetFallbackCorrection();
 
 private:
+	enum class DomainCombination { SCALAR, JOINT };
+
 	struct DomainCap {
 		CardinalityValue largest_domain;
 		optional<CardinalityValue> cap;
@@ -548,7 +550,8 @@ private:
 	CardinalityValue GetUniqueKeyDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	optional<CardinalityValue> GetDomainCap(const vector<EqualitySelectivityTerm> &terms, CardinalityValue largest);
-	CardinalityValue EstimateFactor(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
+	CardinalityValue EstimateFactor(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor,
+	                                DomainCombination combination);
 
 private:
 	CardinalityEstimation &estimation;
@@ -665,19 +668,17 @@ CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_p
 }
 
 CardinalityValue CardinalityEstimation::EqualityEstimates::EstimateFactor(JoinRelationSet &join_pair,
-                                                                          const EqualitySelectivityFactor &factor) {
+                                                                          const EqualitySelectivityFactor &factor,
+                                                                          DomainCombination combination) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
-	unordered_set<idx_t> coordinates;
 	for (auto &term : factor.terms) {
 		domain *= term.domain;
-		coordinates.insert(term.equality_class);
 	}
 	for (auto &term : factor.implied) {
 		implied_domain *= term.domain;
 	}
-	// Multiple bindings in one coordinate retain scalar rank on both sides of the quotient.
-	if (coordinates.size() == factor.terms.size()) {
+	if (combination == DomainCombination::JOINT) {
 		domain = GetJointDomain(join_pair, factor.terms);
 		implied_domain = GetJointDomain(join_pair, factor.implied);
 	}
@@ -686,7 +687,13 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::EstimateFactor(JoinRe
 
 CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRelationSet &join_pair,
                                                                           const EqualitySelectivityFactor &factor) {
-	auto result = EstimateFactor(join_pair, factor);
+	unordered_set<idx_t> coordinates;
+	for (auto &term : factor.terms) {
+		coordinates.insert(term.equality_class);
+	}
+	// Preserve the full factor's scalar rank when isolating its supported contribution.
+	auto combination = coordinates.size() == factor.terms.size() ? DomainCombination::JOINT : DomainCombination::SCALAR;
+	auto result = EstimateFactor(join_pair, factor, combination);
 	if (equalities.GetFallbackSupports().empty()) {
 		return result;
 	}
@@ -702,17 +709,21 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRe
 		}
 	}
 	if (support.IsValid()) {
+		if (supported.terms.empty()) {
+			fallback_selectivities[support.GetIndex()] *= result;
+			return result;
+		}
 		for (auto &term : factor.implied) {
 			if (!equalities.GetFallbackSupport(term.equality_class).IsValid()) {
 				supported.implied.push_back(term);
 			}
 		}
 		// A mixed factor can establish a key using both observed and fallback coordinates.
-		if (!supported.terms.empty() && GetUniqueKeyDomain(join_pair, factor.terms) > 0) {
+		if (GetUniqueKeyDomain(join_pair, factor.terms) > 0) {
 			return result;
 		}
-		supported.scalar_adjustment = factor.scalar_adjustment / factor.fallback_adjustment;
-		auto supported_selectivity = EstimateFactor(join_pair, supported);
+		supported.scalar_adjustment = factor.supported_adjustment;
+		auto supported_selectivity = EstimateFactor(join_pair, supported, combination);
 		if (!supported_selectivity.IsZero()) {
 			// Bound only the conditional contribution of fallback coordinates.
 			fallback_selectivities[support.GetIndex()] *= MinValue(CardinalityValue(1), result / supported_selectivity);

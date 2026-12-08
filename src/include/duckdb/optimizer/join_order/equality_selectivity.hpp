@@ -26,7 +26,8 @@ struct EqualitySelectivityFactor {
 	vector<EqualitySelectivityTerm> implied;
 	//! Keep local joint-domain evidence independent of previously connected fallback values.
 	CardinalityValue scalar_adjustment = 1;
-	CardinalityValue fallback_adjustment = 1;
+	//! The portion contributed by coordinates with observed domains.
+	CardinalityValue supported_adjustment = 1;
 };
 
 struct EqualitySelectivityInput {
