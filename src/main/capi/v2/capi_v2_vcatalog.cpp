@@ -431,6 +431,8 @@ class CV2VCatalogSchemaBuilder {
 public:
 	CV2VCatalogSchemaBuilder(CV2VirtualCatalog &catalog, const Identifier &name) : catalog(catalog) {
 		info.SetSchema(name);
+		// As DuckDB's own main schema, which EXPORT DATABASE leaves to the database it imports into
+		info.internal = StringUtil::CIEquals(name.GetIdentifierName(), DEFAULT_SCHEMA);
 	}
 
 	unique_ptr<CV2VCatalogSchema> Build() {

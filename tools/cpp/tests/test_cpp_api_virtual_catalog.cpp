@@ -978,6 +978,64 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys DuckDB cannot order refus
 	}
 }
 
+TEST_CASE("Stable C++API: virtual catalog tables with constraints round-trip through EXPORT and COPY",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	struct RoundTrip {
+		const char *constraint;
+		//! A row the copied constraint refuses, and the error refusing it
+		const char *refused_row;
+		const char *error;
+	};
+	const RoundTrip round_trips[] = {{"PRIMARY KEY (value)", "1", "violates primary key constraint"},
+	                                 {"UNIQUE (value)", "2", "violates unique constraint"},
+	                                 {"CHECK (value > 0)", "0", "CHECK constraint failed"}};
+	for (auto &round_trip : round_trips) {
+		INFO(round_trip.constraint);
+		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + round_trip.constraint + "')")
+		    .Drain();
+		// Its main schema is internal, as DuckDB's own: EXPORT leaves it to the database imported into.
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'v' AND "
+		                          "schema_name = 'main' AND internal") == 1);
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'v' AND "
+		                          "schema_name = 's2' AND NOT internal") == 1);
+
+		auto dir = duckdb::TestCreatePath("vcatalog_constraint_export");
+		conn.Execute("EXPORT DATABASE v TO '" + dir + "'").Drain();
+		auto imported = Instance(":memory:");
+		auto import_conn = imported.Connect();
+		import_conn.Execute("IMPORT DATABASE '" + dir + "'").Drain();
+
+		conn.Execute("ATTACH ':memory:' AS target").Drain();
+		conn.Execute("COPY FROM DATABASE v TO target").Drain();
+
+		struct Copy {
+			Connection &conn;
+			std::string database;
+		};
+		Copy copies[] = {{import_conn, "memory"}, {conn, "target"}};
+		for (auto &copy : copies) {
+			INFO(copy.database);
+			auto prefix = copy.database + ".";
+			REQUIRE(QueryBigint(copy.conn, "SELECT sum(value)::BIGINT FROM " + prefix + "main.t") == 3);
+			REQUIRE(QueryBigint(copy.conn, "SELECT sum(id)::BIGINT FROM " + prefix + "s2.other") == 3);
+			REQUIRE(QueryBigint(copy.conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = '" +
+			                                   copy.database +
+			                                   "' AND table_name = 't' AND constraint_type <> 'NOT NULL'") == 1);
+			// The copied constraint is enforced.
+			REQUIRE_THROWS_WITH(
+			    copy.conn.Execute("INSERT INTO " + prefix + "main.t VALUES (" + round_trip.refused_row + ")").Drain(),
+			    Catch::Matchers::Contains(round_trip.error));
+		}
+		conn.Execute("DETACH target").Drain();
+		conn.Execute("DETACH v").Drain();
+	}
+}
+
 TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABLE refuses them",
           "[cpp_api][cpp_api_vcatalog]") {
 	auto db = Instance(":memory:");
