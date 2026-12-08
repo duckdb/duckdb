@@ -154,10 +154,22 @@ EXPLAIN (FORMAT JSON) SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE
 ----
 physical_plan	<REGEX>:(?s).*"name": "FILTER".*"name": "SEQ_SCAN".*CASE.*CAST.*
 
-query T
+# The optimizer moves the guard ahead of the throwing cast even when the cast is written first.
+statement ok con1
+SET debug_disable_optimizer=false;
+
+query T con1
 SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
 ----
 1
+
+statement ok con1
+SET debug_disable_optimizer=true;
+
+statement error con1
+SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
+----
+Could not convert string 'bad' to INT32
 
 # atan2 preserves the sign of zero even though the two constants compare equal.
 statement ok
