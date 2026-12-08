@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
+      "paths": [
+        "test/parquet/selected_dlba_validation.test"
+      ]
+    },
+    {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
         "test/optimizer/pushdown/pushdown_constant_row_plan.test"
@@ -148,6 +154,12 @@
       "reason": "Fetching only the selected rows requires filter pushdown from optimizer.",
       "paths": [
         "test/sql/storage/overflow_strings/blob_row_fetch.test"
+      ]
+    },
+    {
+      "reason": "Checks optimized DISTINCT LIST plans and collation-aware list lengths produced by the aggregate rewrites.",
+      "paths": [
+        "test/sql/aggregate/distinct/rewrite/distinct_list_length_optimized.test"
       ]
     },
     {
