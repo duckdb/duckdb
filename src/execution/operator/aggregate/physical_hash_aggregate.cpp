@@ -7,6 +7,7 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/parallel/pipeline.hpp"
@@ -221,9 +222,11 @@ public:
 
 	void Reset(ClientContext &context) override {
 		// The recursive runtime announces how many workers the next iteration schedules at most
+		// a local 'threads' value caps this connection's hash table sizing; the pool is the ceiling
 		const auto scheduled_workers = reschedule_worker_limit.IsValid()
 		                                   ? reschedule_worker_limit.GetIndex()
-		                                   : TaskScheduler::GetScheduler(context).NumberOfThreads();
+		                                   : MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(),
+		                                                     Settings::Get<ThreadsSetting>(context));
 		ForEachRadixTable([&](const RadixPartitionedHashTable &table, GlobalSinkState &table_state) {
 			table.ResetGlobalSinkState(context, table_state, scheduled_workers);
 		});
