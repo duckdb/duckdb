@@ -104,11 +104,19 @@ static optional_idx UnsignedRangeCount(const BaseStatistics &stats) {
 	return optional_idx(span + 1);
 }
 
+static bool SupportsNumericStatsDistinctCount(PhysicalType type) {
+	return type == PhysicalType::BOOL || (TypeIsIntegral(type) && GetTypeIdSize(type) <= sizeof(uint64_t));
+}
+
 optional_idx RelationStatisticsHelper::NumericStatsDistinctCount(const BaseStatistics &stats) {
 	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
 		return optional_idx();
 	}
-	switch (stats.GetType().InternalType()) {
+	auto physical_type = stats.GetType().InternalType();
+	if (!SupportsNumericStatsDistinctCount(physical_type)) {
+		return optional_idx();
+	}
+	switch (physical_type) {
 	case PhysicalType::BOOL:
 		return optional_idx(
 		    NumericStats::Min(stats).GetValueUnsafe<bool>() == NumericStats::Max(stats).GetValueUnsafe<bool>() ? 1 : 2);
@@ -271,10 +279,7 @@ static bool IsMultiColumnExpression(const Expression &expression) {
 //! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
 static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
                                            ClientContext &context) {
-	// NumericStatsDistinctCount supports BOOLEAN and integers up to 64 bits.
-	auto physical_type = expression.GetReturnType().InternalType();
-	if (physical_type != PhysicalType::BOOL &&
-	    (!TypeIsIntegral(physical_type) || GetTypeIdSize(physical_type) > sizeof(uint64_t))) {
+	if (!SupportsNumericStatsDistinctCount(expression.GetReturnType().InternalType())) {
 		return optional_idx();
 	}
 	if (expression.IsVolatile()) {

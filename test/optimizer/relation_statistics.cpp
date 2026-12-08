@@ -34,6 +34,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -2230,8 +2231,9 @@ TEST_CASE("Projection domains avoid copying expressions with unsupported result 
 	NumericStats::SetMax(base_stats, Value::INTEGER(3));
 	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
 
-	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::FLOAT,    LogicalType::DOUBLE,
-	                           LogicalType::HUGEINT, LogicalType::UHUGEINT, LogicalType::DECIMAL(38, 2)};
+	vector<LogicalType> types {LogicalType::VARCHAR,       LogicalType::FLOAT,    LogicalType::DOUBLE,
+	                           LogicalType::HUGEINT,       LogicalType::UHUGEINT, LogicalType::DECIMAL(19, 2),
+	                           LogicalType::DECIMAL(38, 2)};
 	for (auto &type : types) {
 		CAPTURE(type.ToString());
 		idx_t copies = 0;
@@ -2248,7 +2250,8 @@ TEST_CASE("Projection domains avoid copying expressions with unsupported result 
 	}
 }
 
-TEST_CASE("Projection domains still derive integer and narrow decimal ranges", "[optimizer][relation_statistics]") {
+TEST_CASE("Projection domains still derive boolean, integer and narrow decimal ranges",
+          "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
 	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
@@ -2258,21 +2261,29 @@ TEST_CASE("Projection domains still derive integer and narrow decimal ranges", "
 	NumericStats::SetMax(base_stats, Value::INTEGER(3));
 	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
 
-	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::UTINYINT, LogicalType::DECIMAL(9, 2)};
+	vector<LogicalType> types {LogicalType::BOOLEAN,  LogicalType::BIGINT,        LogicalType::UBIGINT,
+	                           LogicalType::UTINYINT, LogicalType::DECIMAL(9, 2), LogicalType::DECIMAL(18, 2)};
 	for (auto &type : types) {
 		CAPTURE(type.ToString());
-		idx_t copies = 0;
+		auto column = make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input);
 		vector<unique_ptr<Expression>> expressions;
-		expressions.push_back(BoundCastExpression::AddCastToType(
-		    *connection.context, make_uniq<DomainCopyCountingColumn>(LogicalType::INTEGER, input, copies), type));
-		copies = 0;
+		idx_t expected;
+		if (type.id() == LogicalTypeId::BOOLEAN) {
+			auto condition = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(column),
+			                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+			expressions.push_back(make_uniq<BoundCaseExpression>(
+			    std::move(condition), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+			expected = 2;
+		} else {
+			expressions.push_back(BoundCastExpression::AddCastToType(*connection.context, std::move(column), type));
+			expected = type.id() == LogicalTypeId::DECIMAL ? 201 : 3;
+		}
 		LogicalProjection projection(TableIndex(20), std::move(expressions));
 		auto projected = RelationStatisticsHelper::ExtractProjectionStats(projection, child_stats, *connection.context);
 		REQUIRE(projected);
-		idx_t expected = type.id() == LogicalTypeId::DECIMAL ? 201 : 3;
 		REQUIRE(projected->columns[0].total_domain.distinct_count == expected);
 		REQUIRE(projected->columns[0].current_domain.distinct_count == expected);
-		REQUIRE(copies > 0);
 	}
 }
 
