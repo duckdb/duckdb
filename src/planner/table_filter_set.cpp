@@ -539,11 +539,6 @@ void TableFilterSet::Verify(const LogicalGet &get) const {
 	});
 }
 
-static bool CanDeduplicateFilters(const ExpressionFilter &left, const ExpressionFilter &right) {
-	// Expression equality does not preserve evaluation order or an adaptive filter's independent state.
-	return left.Equals(right) && left.CanReorder() && right.CanReorder();
-}
-
 void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	if (!filter) {
 		throw InternalException("Cannot push a null table filter");
@@ -551,11 +546,6 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::PushFilter");
 	if (filter->column_indexes.size() != 1) {
 		VerifyMultiColumnFilter(expression_filter);
-		for (auto existing : GetMultiColumnFilters()) {
-			if (CanDeduplicateFilters(existing->Cast<ExpressionFilter>(), expression_filter)) {
-				return;
-			}
-		}
 		filters.push_back(std::move(filter));
 		return;
 	}
@@ -571,21 +561,6 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 		filter = make_uniq<ExpressionFilter>(std::move(conjunction), std::move(filter->column_indexes));
 	}
 	SetColumnFilter(index, std::move(filter));
-}
-
-void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
-	if (!filter || filter->column_indexes.size() < 2) {
-		throw InternalException("Multi-column filter must reference at least two columns");
-	}
-	PushFilter(std::move(filter));
-}
-
-void TableFilterSet::AppendMultiColumnFilter(unique_ptr<TableFilter> filter) {
-	if (!filter) {
-		throw InternalException("Cannot append a null multi-column filter");
-	}
-	VerifyMultiColumnFilter(ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::AppendMultiColumnFilter"));
-	filters.push_back(std::move(filter));
 }
 
 void TableFilterSet::VisitFilters(
@@ -699,7 +674,7 @@ TableFilterSet SerializedTableFilters::TakeFilters() {
 			result.filters.push_back(std::move(filter));
 			result.column_filter_count++;
 		} else {
-			result.AppendMultiColumnFilter(std::move(filter));
+			result.PushFilter(std::move(filter));
 		}
 	}
 	for (auto &entry : legacy_column_filters) {
@@ -716,12 +691,15 @@ TableFilterSet SerializedTableFilters::TakeFilters() {
 		if (!expression_filter.expr) {
 			throw SerializationException("Missing expression in serialized multi-column filter");
 		}
+		if (filter->GetColumnIndexes().size() < 2) {
+			throw SerializationException("Serialized multi-column filter must reference at least two columns");
+		}
 		// Older plans store raw pruning predicates.
 		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
 			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
 			                                                expression_filter.GetColumnIndexes());
 		}
-		result.PushMultiColumnFilter(std::move(filter));
+		result.PushFilter(std::move(filter));
 	}
 	legacy_column_filters.clear();
 	legacy_mapped_filters.clear();
@@ -735,11 +713,7 @@ void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(Projection
 		for (auto &column : filter->column_indexes) {
 			column = remap(column);
 		}
-		if (filter->column_indexes.size() == 1) {
-			result.PushFilter(std::move(filter));
-		} else {
-			result.AppendMultiColumnFilter(std::move(filter));
-		}
+		result.PushFilter(std::move(filter));
 	}
 	*this = std::move(result);
 }

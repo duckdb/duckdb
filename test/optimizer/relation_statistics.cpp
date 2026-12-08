@@ -2872,7 +2872,7 @@ TEST_CASE("Mapped row filters estimate the rows retained by unary scan filters",
 	auto expected = RelationStatisticsHelper::ConditionFilterStats(unary, residual, bindings);
 	REQUIRE(expected.cardinality == 40);
 
-	scan->table_filters.PushMultiColumnFilter(std::move(filter));
+	scan->table_filters.PushFilter(std::move(filter));
 	auto pushed = RelationStatisticsHelper::ExtractGetStats(*scan, *connection.context, 1000);
 	scan->SetEstimatedCardinality(pushed.GetCardinalityForPlan());
 	REQUIRE(pushed.cardinality == expected.cardinality);

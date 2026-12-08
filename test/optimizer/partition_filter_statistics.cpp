@@ -184,7 +184,7 @@ TEST_CASE("Partition filter statistics validate value types independently of col
 
 TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(
+	filters.PushFilter(
 	    ExpressionFilter::CreateOptionalFilter(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
 	                                           vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
 	REQUIRE(filters.HasFilters());
@@ -210,9 +210,8 @@ TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][p
 	filters.ClearFilters();
 	REQUIRE_FALSE(filters.HasFilters());
 	REQUIRE(copy->HasFilters());
-	filters.PushMultiColumnFilter(
-	    make_uniq<ExpressionFilter>(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
-	                                vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	filters.PushFilter(make_uniq<ExpressionFilter>(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
+	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	REQUIRE(filters.HasFilters());
 	all_entries = 0;
 	filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> inputs) {

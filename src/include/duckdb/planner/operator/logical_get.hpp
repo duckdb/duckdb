@@ -54,7 +54,7 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
-	//! Join-order estimate before mapped filters, used to size earlier runtime filters.
+	//! Estimated rows after single-column filters, used to decide whether and when to apply runtime filters.
 	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;

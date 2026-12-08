@@ -123,17 +123,17 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionExecutor::EvaluateScalar(*con.context, *row_expression).GetValue<bool>());
 
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
-	    std::move(optional), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+	filters.PushFilter(make_uniq<ExpressionFilter>(std::move(optional),
+	                                               vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
 	// Repeated actual inputs must preserve the wrapper layout and explicit unused dependencies across serialization.
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
-	    std::move(repeated), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	filters.PushFilter(make_uniq<ExpressionFilter>(std::move(repeated),
+	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	// Unary optional construction can reuse one argument multiple times inside its predicate.
 	auto reused = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
 	                                                make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                                make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL));
 	TableFilterSet reused_filter;
-	reused_filter.PushMultiColumnFilter(
+	reused_filter.PushFilter(
 	    make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(reused), LogicalType::INTEGER),
 	                                vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	bound_parameter_map_t parameters;
@@ -157,7 +157,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	malformed->expr->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL);
 	REQUIRE_THROWS_MATCHES(
-	    filters.PushMultiColumnFilter(std::move(malformed)), std::exception,
+	    filters.PushFilter(std::move(malformed)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("reference does not match its scan inputs")));
 #endif
 	auto copy = roundtrip(filters);
@@ -200,7 +200,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 		TableFilterSet empty_filters;
 		auto empty =
 		    has_input ? CreateOptionalFilterExpression(nullptr, LogicalType::INTEGER) : optional_expression(nullptr);
-		empty_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+		empty_filters.PushFilter(make_uniq<ExpressionFilter>(
 		    std::move(empty), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
 		auto empty_copy = roundtrip(empty_filters);
 		REQUIRE(empty_filters.Equals(empty_copy));
@@ -238,7 +238,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(filters.Equals(copy));
 	// Reusing the scan with new hints must not retain a predicate from its previous initialization.
 	TableFilterSet replacement;
-	replacement.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	replacement.PushFilter(make_uniq<ExpressionFilter>(
 	    reordered->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	scan_state.Initialize(scan_columns, *con.context, replacement);
 	auto &replaced = scan_filters.GetPruningFilters();
@@ -304,7 +304,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 		auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
 		                                                   make_uniq<BoundReferenceExpression>(type, 0ULL),
 		                                                   make_uniq<BoundConstantExpression>(std::move(value)));
-		get.table_filters.PushMultiColumnFilter(ExpressionFilter::CreateOptionalFilter(
+		get.table_filters.PushFilter(ExpressionFilter::CreateOptionalFilter(
 		    std::move(predicate), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 		PhysicalPlanGenerator generator(*con.context);
 		return generator.Plan(std::move(planner.plan));
@@ -323,7 +323,7 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 	Connection con(db);
 	con.BeginTransaction();
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
@@ -412,7 +412,7 @@ TEST_CASE("Mapped filter selections keep emitted chunks stable across reader reu
 	DuckDB db;
 	Connection con(db);
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
@@ -457,7 +457,7 @@ TEST_CASE("Pooled mapped filter readers release input buffers before reuse", "[s
 	Connection con(db);
 	con.BeginTransaction();
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0ULL),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 1ULL)),
@@ -521,7 +521,7 @@ TEST_CASE("Committed mapped scans filter the sampled row domain", "[storage][fil
 	auto &collection = *table.GetStorage().GetRowGroupCollection();
 	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
@@ -581,7 +581,7 @@ TEST_CASE("Sampled scan output retains its selection across the next vector",
 	auto &collection = *table.GetStorage().GetRowGroupCollection();
 	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
@@ -803,8 +803,7 @@ TEST_CASE("Stored hint layouts survive unrelated projection changes", "[optimize
 	                                                    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL),
 	                                                    make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
 	vector<ProjectionIndex> inputs {ProjectionIndex(1), a, a};
-	get.table_filters.PushMultiColumnFilter(
-	    ExpressionFilter::CreateOptionalFilter(std::move(expression), std::move(inputs)));
+	get.table_filters.PushFilter(ExpressionFilter::CreateOptionalFilter(std::move(expression), std::move(inputs)));
 	get.table_filters.PushFilter(
 	    a, ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::BIGINT(2)));
 	optional_ptr<const Expression> mapped =
@@ -858,7 +857,7 @@ TEST_CASE("Stored required scan layouts survive unrelated projection changes", "
 	                                                    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL),
 	                                                    make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
 	vector<ProjectionIndex> inputs {ProjectionIndex(1), a, a};
-	get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(std::move(expression), std::move(inputs)));
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(std::move(expression), std::move(inputs)));
 	get.table_filters.PushFilter(
 	    a, ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::BIGINT(2)));
 	optional_ptr<const Expression> mapped =
@@ -1470,8 +1469,7 @@ TEST_CASE("Repeated multi-column pushdown retains projection mappings and its re
 	vector<ProjectionIndex> hint_inputs {ProjectionIndex(1), ProjectionIndex(0)};
 	auto hint = ExpressionFilter::ToScanExpression(
 	    comparison->Copy(), scan, array_ptr<const ProjectionIndex>(hint_inputs.data(), hint_inputs.size()));
-	scan.table_filters.PushMultiColumnFilter(
-	    ExpressionFilter::CreateOptionalFilter(std::move(hint), std::move(hint_inputs)));
+	scan.table_filters.PushFilter(ExpressionFilter::CreateOptionalFilter(std::move(hint), std::move(hint_inputs)));
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
 	plan = PushRepeatedScanFilter(optimizer, std::move(plan), std::move(comparison));
@@ -1773,7 +1771,7 @@ TEST_CASE("Mapped hints cannot prune past throwing unary scan filters", "[storag
 	                                                  make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
 	REQUIRE(fallible->CanThrow());
 	filters.PushFilter(ProjectionIndex(1), make_uniq<ExpressionFilter>(std::move(fallible)));
-	filters.PushMultiColumnFilter(std::move(rejecting));
+	filters.PushFilter(std::move(rejecting));
 	auto scan = [&]() {
 		TableScanState reader;
 		reader.Initialize(columns, *con.context, &filters);
@@ -1821,16 +1819,16 @@ TEST_CASE("Mapped group pruning preserves required scan evaluation order", "[sto
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(cast), std::move(right));
 	REQUIRE(fallible->CanThrow());
 	if (order == 1) {
-		filters.PushMultiColumnFilter(std::move(rejecting));
+		filters.PushFilter(std::move(rejecting));
 	}
 	if (order == 2) {
 		filters.PushFilter(ProjectionIndex(1), make_uniq<ExpressionFilter>(std::move(fallible)));
 	} else {
-		filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+		filters.PushFilter(make_uniq<ExpressionFilter>(
 		    std::move(fallible), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
 	}
 	if (order != 1) {
-		filters.PushMultiColumnFilter(std::move(rejecting));
+		filters.PushFilter(std::move(rejecting));
 	}
 	auto scan = [&]() {
 		TableScanState reader;
@@ -1892,17 +1890,16 @@ TEST_CASE("Unrelated extract pushdown preserves an admitted mapped filter order"
 		if (!reject_first) {
 			expression->GetChildrenMutable().push_back(std::move(rejecting));
 		}
-		get.table_filters.PushMultiColumnFilter(
+		get.table_filters.PushFilter(
 		    make_uniq<ExpressionFilter>(std::move(expression), vector<ProjectionIndex> {b, a, c}));
 	} else {
 		if (reject_first) {
-			get.table_filters.PushMultiColumnFilter(
+			get.table_filters.PushFilter(
 			    make_uniq<ExpressionFilter>(std::move(rejecting), vector<ProjectionIndex> {a, c}));
 		}
-		get.table_filters.PushMultiColumnFilter(
-		    make_uniq<ExpressionFilter>(std::move(fallible), vector<ProjectionIndex> {b, a}));
+		get.table_filters.PushFilter(make_uniq<ExpressionFilter>(std::move(fallible), vector<ProjectionIndex> {b, a}));
 		if (!reject_first) {
-			get.table_filters.PushMultiColumnFilter(
+			get.table_filters.PushFilter(
 			    make_uniq<ExpressionFilter>(std::move(rejecting), vector<ProjectionIndex> {a, c}));
 		}
 	}
@@ -1959,7 +1956,7 @@ TEST_CASE("Mapped adaptive row filters remain visible in scan plans", "[optimize
 	auto expression =
 	    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate->expr), LogicalType::INTEGER, 0.0f, 8)
 	             : CreateOptionalFilterExpression(std::move(predicate->expr), LogicalType::INTEGER);
-	get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    std::move(expression), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	auto logical_filters = get.ParamsToString()["Filters"];
 	REQUIRE(logical_filters.empty() == !adaptive);

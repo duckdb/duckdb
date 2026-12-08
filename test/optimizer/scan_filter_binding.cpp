@@ -113,7 +113,7 @@ TEST_CASE("Optional predicates validate their private argument domain",
 		expression = CreateOptionalFilterExpression(std::move(expression), LogicalType::INTEGER);
 	}
 	if (mapped) {
-		get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+		get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 		    std::move(expression), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	} else {
 		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(expression)));
@@ -410,7 +410,7 @@ TEST_CASE("Scan filter retention and replacement preserve untouched ownership", 
 	TableFilterSet filters;
 	filters.PushFilter(ProjectionIndex(0),
 	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
-	filters.PushMultiColumnFilter(MakeBindingHint());
+	filters.PushFilter(MakeBindingHint());
 	const auto &unary = filters.GetFilterByColumnIndex(ProjectionIndex(0));
 	const auto &hint = *filters.GetMultiColumnFilters()[0];
 	idx_t visited = 0;
@@ -532,7 +532,7 @@ TEST_CASE("Unified scan filters preserve the legacy serialized representation", 
 	TableFilterSet filters;
 	filters.PushFilter(ProjectionIndex(2),
 	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
-	filters.PushMultiColumnFilter(MakeBindingHint());
+	filters.PushFilter(MakeBindingHint());
 	struct LegacyFilterSet {
 		map<ProjectionIndex, unique_ptr<TableFilter>> filters;
 		vector<unique_ptr<TableFilter>> multi_column_filters;
@@ -731,11 +731,11 @@ TEST_CASE("Mapped insertion and replacement retain supported predicate shapes", 
 	vector<ProjectionIndex> columns {ProjectionIndex(1), ProjectionIndex(0)};
 	ExpressionFilter expected(make_predicate(), columns);
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(make_predicate(), columns));
+	filters.PushFilter(make_uniq<ExpressionFilter>(make_predicate(), columns));
 	REQUIRE(filters.GetMultiColumnFilters().size() == 1);
 	REQUIRE(filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().Equals(expected));
 	filters.ClearFilters();
-	filters.PushMultiColumnFilter(MakeBindingHint());
+	filters.PushFilter(MakeBindingHint());
 	reference_map_t<const ExpressionFilter, unique_ptr<ExpressionFilter>> replacements;
 	replacements.emplace(filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>(),
 	                     make_uniq<ExpressionFilter>(make_predicate(), columns));
@@ -844,8 +844,7 @@ TEST_CASE("Unary filters and mapped hints validate scan inputs before consumptio
 	                                                   make_uniq<BoundConstantExpression>(std::move(value)));
 	if (mapped) {
 		vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(invalid == "range" ? 2 : 1)};
-		get.table_filters.PushMultiColumnFilter(
-		    ExpressionFilter::CreateOptionalFilter(std::move(predicate), std::move(columns)));
+		get.table_filters.PushFilter(ExpressionFilter::CreateOptionalFilter(std::move(predicate), std::move(columns)));
 	} else {
 		get.table_filters.PushFilter(ProjectionIndex(invalid == "range" ? 2 : 0),
 		                             make_uniq<ExpressionFilter>(std::move(predicate)));

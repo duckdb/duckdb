@@ -438,7 +438,7 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			REQUIRE(donor_get.table_filters.HasMultiColumnFilters());
 			for (const auto &entry : donor_get.table_filters.GetMultiColumnFilters()) {
 				const auto &filter = entry->Cast<ExpressionFilter>();
-				get.table_filters.PushMultiColumnFilter(
+				get.table_filters.PushFilter(
 				    ExpressionFilter::CreateOptionalFilter(filter.expr->Copy(), filter.GetColumnIndexes()));
 			}
 			if (binary) {
@@ -501,7 +501,7 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
 		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
 		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
-		adaptive_get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+		adaptive_get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 		    std::move(adaptive), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 		if (binary) {
 			adaptive_plan = adaptive_plan->Copy(*connection.context);
@@ -536,7 +536,7 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		auto &donor_get = FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 		for (const auto &entry : donor_get.table_filters.GetMultiColumnFilters()) {
 			const auto &filter = entry->Cast<ExpressionFilter>();
-			get.table_filters.PushMultiColumnFilter(
+			get.table_filters.PushFilter(
 			    ExpressionFilter::CreateOptionalFilter(filter.expr->Copy(), filter.GetColumnIndexes()));
 		}
 		auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
@@ -573,7 +573,7 @@ TEST_CASE("Table SQL export preserves raw mapped comparisons over collated colum
 		auto input_view = array_ptr<const ProjectionIndex>(inputs.data(), inputs.size());
 		auto logical_predicate = filter->ToExpression(get, input_view);
 		REQUIRE(get.BindPushdownExpression(*connection.context, *logical_predicate));
-		get.table_filters.PushMultiColumnFilter(std::move(filter));
+		get.table_filters.PushFilter(std::move(filter));
 		if (binary) {
 			plan = plan->Copy(*connection.context);
 			plan->ResolveOperatorTypes();

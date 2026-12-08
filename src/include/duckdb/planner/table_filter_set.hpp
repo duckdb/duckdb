@@ -83,7 +83,6 @@ public:
 	//! Arbitrary row predicates use LogicalGet::BindPushdownExpression.
 	void PushFilter(unique_ptr<TableFilter> filter);
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
-	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
 	//! Simplify each column's filter; return UNSATISFIABLE if a contradiction is found.
 	//! A contradictory filter is left unchanged.
 	FilterResult Finalize();
@@ -242,8 +241,6 @@ private:
 	unique_ptr<TableFilterSet> CopyInternal(bool preserve_verification_stats) const;
 	idx_t FindColumnFilter(ProjectionIndex column) const;
 	void SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter);
-	//! Keep equal filters separate when restoring or remapping them.
-	void AppendMultiColumnFilter(unique_ptr<TableFilter> filter);
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetLegacyColumnFiltersForSerialization() const;
 	vector<optional_ptr<const TableFilter>> GetLegacyMappedFiltersForSerialization() const;
 

@@ -158,3 +158,22 @@ query T
 SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
 ----
 1
+
+# atan2 preserves the sign of zero even though the two constants compare equal.
+statement ok
+CREATE TABLE signed_zeros(a DOUBLE, b DOUBLE);
+
+statement ok
+INSERT INTO signed_zeros VALUES (1, NULL), (NULL, 2);
+
+query I
+SELECT count(*) FROM signed_zeros
+WHERE signbit(atan2('-0.0'::DOUBLE, coalesce(a, b))) AND signbit(atan2('0.0'::DOUBLE, coalesce(a, b)));
+----
+0
+
+query I
+SELECT count(*) FROM signed_zeros
+WHERE signbit(atan2('0.0'::DOUBLE, coalesce(a, b))) AND signbit(atan2('-0.0'::DOUBLE, coalesce(a, b)));
+----
+0

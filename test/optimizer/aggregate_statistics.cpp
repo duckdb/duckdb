@@ -50,12 +50,12 @@ TEST_CASE("Mapped adaptive predicates preserve errors across sibling proofs", "[
 	    BoundCastExpression::AddCastToType(
 	        *con.context, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL), LogicalType::VARCHAR));
 	REQUIRE(adaptive->CanThrow());
-	get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    std::move(adaptive), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
 	auto impossible = BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
-	get.table_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    std::move(impossible), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(2)}));
 	root->ResolveOperatorTypes();
 	if (copied) {
@@ -110,7 +110,7 @@ TEST_CASE("Metadata aggregates preserve active mapped adaptive filters", "[optim
 			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
 			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
 			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
-			get.table_filters.PushMultiColumnFilter(
+			get.table_filters.PushFilter(
 			    make_uniq<ExpressionFilter>(std::move(adaptive), vector<ProjectionIndex> {input, unused}));
 			if (copied) {
 				planner.plan = planner.plan->Copy(*con.context);
