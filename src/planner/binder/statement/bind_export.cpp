@@ -126,7 +126,7 @@ static unique_ptr<QueryNode> CreateSelectStatement(CopyStatement &stmt, child_li
 	auto statement = make_uniq<SelectNode>();
 	statement->from_table = std::move(ref);
 
-	vector<unique_ptr<ParsedExpression>> expressions;
+	auto expressions = vector<unique_ptr<ParsedExpression>>::WithCapacity(select_list.size());
 	for (auto &col : select_list) {
 		auto expression = make_uniq_base<ParsedExpression, ColumnRefExpression>(col.first);
 		expressions.push_back(std::move(expression));

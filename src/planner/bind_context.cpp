@@ -226,11 +226,12 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const BindingAli
                                                                 ColumnBindType bind_type) {
 	ErrorData error;
 	// emit the full (possibly nested) schema path so the produced reference is unambiguous
-	vector<Identifier> names;
+	auto schema_path = table_alias.GetSchemaPath();
+	auto names = vector<Identifier>::WithCapacity(schema_path.size() + 2 + !table_alias.GetCatalog().empty());
 	if (!table_alias.GetCatalog().empty()) {
 		names.push_back(table_alias.GetCatalog());
 	}
-	for (auto &schema : table_alias.GetSchemaPath()) {
+	for (auto &schema : schema_path) {
 		names.push_back(schema);
 	}
 	names.push_back(table_alias.GetAlias());
@@ -267,7 +268,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
                                                                 const Identifier &column_name,
                                                                 ColumnBindType bind_type) {
 	ErrorData error;
-	vector<Identifier> names;
+	auto names = vector<Identifier>::WithCapacity(2 + !catalog_name.empty() + !schema_name.empty());
 	if (!catalog_name.empty()) {
 		names.push_back(catalog_name);
 	}
@@ -332,7 +333,7 @@ vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, E
 	}
 	if (matching_bindings.empty()) {
 		// alias not found in this BindContext
-		vector<string> candidates;
+		auto candidates = vector<string>::WithCapacity(bindings_list.size());
 		for (auto &binding : bindings_list) {
 			candidates.push_back(GetCandidateAlias(alias, binding->GetBindingAlias()));
 		}
@@ -778,11 +779,11 @@ static Identifier AddColumnNameToBinding(const Identifier &base_name, identifier
 
 vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
                                                  const vector<Identifier> &column_aliases) {
-	vector<Identifier> result;
 	if (column_aliases.size() > names.size()) {
 		throw BinderException("table %s has %lld columns available but %lld columns specified", table_name,
 		                      names.size(), column_aliases.size());
 	}
+	auto result = vector<Identifier>::WithCapacity(names.size());
 	identifier_set_t current_names;
 	// use any provided column aliases first
 	for (idx_t i = 0; i < column_aliases.size(); i++) {
@@ -868,7 +869,7 @@ void BindContext::AddContext(BindContext other) {
 }
 
 vector<BindingAlias> BindContext::GetBindingAliases() {
-	vector<BindingAlias> result;
+	auto result = vector<BindingAlias>::WithCapacity(bindings_list.size());
 	for (auto &binding : bindings_list) {
 		result.push_back(binding->GetBindingAlias());
 	}

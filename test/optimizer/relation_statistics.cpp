@@ -3709,6 +3709,22 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 }
 
+TEST_CASE("Grouping cardinality callers share join input bounds", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto input = PlanStatisticsQuery(connection, "SELECT d.k,d.j FROM (VALUES (1,11),(2,12),(3,13),(4,14)) d(k,j) "
+	                                             "CROSS JOIN range(100) f(i)");
+	RelationStatsExtractor extractor(*connection.context);
+	auto stats = extractor.Extract(*input);
+	REQUIRE(stats);
+	REQUIRE(stats->cardinality == 400);
+	// Costing callers have no aggregate operator to apply additional grouping refinements.
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {0, 1}, extractor) == 4);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {1, 0}, extractor) == 4);
+	connection.Rollback();
+}
+
 TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
@@ -5005,25 +5021,105 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 	ColumnBindingLayout default_layout(analysis.Bindings(filter));
 	REQUIRE(default_layout.GetPosition(binding) == 1);
 	ColumnBindingLayoutCache layouts(ColumnBindingLayout::DuplicatePosition::FIRST);
+	REQUIRE(layouts.GetColumnCount(filter) == 2);
 	REQUIRE(layouts.Get(filter)->GetPosition(binding) == 0);
+	REQUIRE(layouts.GetColumnCount(filter) == layouts.Get(filter)->bindings.size());
 	BoundColumnRefExpression direct(LogicalType::INTEGER, binding);
 	BoundColumnRefExpression correlated(LogicalType::INTEGER, binding, 1);
 	BoundReferenceExpression positional(LogicalType::INTEGER, 0);
 	REQUIRE(layouts.Get(filter)->GetDirectColumnPosition(direct).GetIndex() == 0);
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(correlated).IsValid());
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(positional).IsValid());
+	filter.projection_map.resize(1);
+	layouts.Invalidate(filter);
+	REQUIRE(layouts.Get(filter)->bindings.size() == 1);
+	REQUIRE(layouts.GetColumnCount(filter) == 1);
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(direct.Copy());
 	expressions.push_back(direct.Copy());
 	LogicalProjection projection(TableIndex(30), std::move(expressions));
 	REQUIRE(layouts.Get(projection)->bindings.size() == 2);
+	REQUIRE(layouts.GetColumnCount(projection) == 2);
 	projection.expressions.resize(1);
 	layouts.Invalidate(projection);
+	REQUIRE(layouts.GetColumnCount(projection) == 1);
 	REQUIRE(layouts.Get(projection)->bindings.size() == 1);
 	LogicalCrossProduct join(make_uniq<LogicalDummyScan>(TableIndex(20)), make_uniq<LogicalDummyScan>(TableIndex(21)));
+	REQUIRE(layouts.GetColumnCount(join) == 2);
 	auto joined_layout = layouts.Get(join);
+	REQUIRE(layouts.GetColumnCount(join) == joined_layout->bindings.size());
 	// Composed join outputs must not retain every growing prefix of a wide region.
 	REQUIRE(joined_layout.use_count() == 1);
+
+	class CountingScan : public LogicalDummyScan {
+	public:
+		CountingScan(TableIndex table, idx_t &calls) : LogicalDummyScan(table), calls(calls) {
+		}
+
+		vector<ColumnBinding> GetColumnBindings() override {
+			calls++;
+			return GenerateColumnBindings(table_index, types.size());
+		}
+
+	private:
+		idx_t &calls;
+	};
+	struct JoinLayoutCase {
+		JoinType type;
+		idx_t left_reads;
+		idx_t right_reads;
+		idx_t columns;
+	};
+	for (auto test : {JoinLayoutCase {JoinType::INNER, 1, 1, 5}, JoinLayoutCase {JoinType::LEFT, 1, 1, 5},
+	                  JoinLayoutCase {JoinType::RIGHT, 1, 1, 5}, JoinLayoutCase {JoinType::OUTER, 1, 1, 5},
+	                  JoinLayoutCase {JoinType::SINGLE, 1, 1, 5}, JoinLayoutCase {JoinType::SEMI, 1, 0, 2},
+	                  JoinLayoutCase {JoinType::ANTI, 1, 0, 2}, JoinLayoutCase {JoinType::MARK, 1, 0, 3},
+	                  JoinLayoutCase {JoinType::RIGHT_SEMI, 0, 1, 3}, JoinLayoutCase {JoinType::RIGHT_ANTI, 0, 1, 3}}) {
+		idx_t left_reads = 0, right_reads = 0;
+		LogicalComparisonJoin comparison(test.type);
+		comparison.children.push_back(make_uniq<CountingScan>(TableIndex(40), left_reads));
+		comparison.children.push_back(make_uniq<CountingScan>(TableIndex(41), right_reads));
+		comparison.children[0]->types = {LogicalType::INTEGER, LogicalType::VARCHAR};
+		comparison.children[1]->types = {LogicalType::BOOLEAN, LogicalType::BIGINT};
+		comparison.left_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+		comparison.right_projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1)};
+		comparison.mark_index = TableIndex(42);
+		vector<ColumnBinding> expected_bindings;
+		vector<LogicalType> expected_types;
+		if (test.left_reads) {
+			expected_bindings = {{TableIndex(40), ProjectionIndex(1)}, {TableIndex(40), ProjectionIndex(0)}};
+			expected_types = {LogicalType::VARCHAR, LogicalType::INTEGER};
+		}
+		if (test.right_reads) {
+			for (auto index : {1, 0, 1}) {
+				expected_bindings.emplace_back(TableIndex(41), ProjectionIndex(index));
+			}
+			expected_types.insert(expected_types.end(),
+			                      {LogicalType::BIGINT, LogicalType::BOOLEAN, LogicalType::BIGINT});
+		}
+		if (test.type == JoinType::MARK) {
+			expected_bindings.emplace_back(TableIndex(42), ProjectionIndex(0));
+			expected_types.push_back(LogicalType::BOOLEAN);
+		}
+		ColumnBindingLayoutCache counts(ColumnBindingLayout::DuplicatePosition::FIRST);
+		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
+		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
+		REQUIRE(left_reads == 0);
+		REQUIRE(right_reads == 0);
+		REQUIRE(comparison.GetColumnBindings() == expected_bindings);
+		REQUIRE(left_reads == test.left_reads);
+		REQUIRE(right_reads == test.right_reads);
+		comparison.ResolveOperatorTypesFromChildren();
+		REQUIRE(comparison.types == expected_types);
+		comparison.left_projection_map.clear();
+		comparison.right_projection_map.clear();
+		counts.Invalidate(comparison);
+		REQUIRE(counts.GetColumnCount(comparison) ==
+		        2 * (test.left_reads + test.right_reads) + (test.type == JoinType::MARK ? 1 : 0));
+		REQUIRE(left_reads == 2 * test.left_reads);
+		REQUIRE(right_reads == 2 * test.right_reads);
+		REQUIRE(counts.GetColumnCount(comparison) == comparison.GetColumnBindings().size());
+	}
 }
 
 TEST_CASE("Domain scan discovery shares source estimates for converging keys", "[optimizer][relation_statistics]") {

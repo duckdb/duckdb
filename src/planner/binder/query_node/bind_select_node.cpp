@@ -137,6 +137,7 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 			bound_distinct->distinct_type =
 			    distinct.distinct_on_targets.empty() ? DistinctType::DISTINCT : DistinctType::DISTINCT_ON;
 			if (distinct.distinct_on_targets.empty()) {
+				distinct.distinct_on_targets.reserve(result.names.size());
 				for (idx_t i = 0; i < result.names.size(); i++) {
 					distinct.distinct_on_targets.push_back(ConstantExpression::Integer(NumericCast<int64_t>(1 + i)));
 				}
@@ -224,7 +225,8 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 					can_replace = false;
 				}
 				if (can_replace) {
-					vector<unique_ptr<ParsedExpression>> sort_key_parameters;
+					auto sort_key_parameters =
+					    vector<unique_ptr<ParsedExpression>>::WithCapacity(2 * order.orders.size());
 					for (auto &order_node : order.orders) {
 						sort_key_parameters.push_back(std::move(order_node.expression));
 						auto type = config.ResolveOrder(context, order_node.type);
@@ -781,7 +783,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 
 	// push the GROUP BY ALL expressions into the group set
-	vector<std::pair<idx_t, ProjectionIndex>> group_by_all_groups;
+	auto group_by_all_groups = vector<std::pair<idx_t, ProjectionIndex>>::WithCapacity(group_by_all_indexes.size());
 	for (auto &group_by_all_index : group_by_all_indexes) {
 		auto &expr = result.select_list[group_by_all_index];
 		auto return_type = expr->GetReturnType();

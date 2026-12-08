@@ -34,7 +34,7 @@ static unique_ptr<Expression> BindStructExtract(ClientContext &context, vector<u
 static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                        const LogicalType &child_type, const vector<string> &key_path,
                                                        bool keep_parent_names) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value(key_path.back())));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
@@ -53,7 +53,7 @@ static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, u
 
 static unique_ptr<Expression> CreateBoundStructExtractIndex(ClientContext &context, unique_ptr<Expression> expr,
                                                             const LogicalType &child_type, idx_t key) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(key))));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);

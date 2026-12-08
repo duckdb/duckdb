@@ -8,6 +8,9 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/common/atomic.hpp"
+
+#include <thread>
 
 using namespace duckdb;
 
@@ -225,6 +228,29 @@ TEST_CASE("Test thread context logger", "[logging][.]") {
 	auto res = con.Query("SELECT scope, message, from duckdb_logs where starts_with(message, 'thread_logger')");
 	REQUIRE(CHECK_COLUMN(res, 0, {"THREAD"}));
 	REQUIRE(CHECK_COLUMN(res, 1, {"thread_logger"}));
+}
+
+TEST_CASE("Test copying the connection logger while statements replace it", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	atomic<bool> finished {false};
+	atomic<idx_t> copies {0};
+	std::thread reader([&]() {
+		while (!finished) {
+			auto logger = con.context->GetContext().GetLoggerPtr();
+			logger->ShouldLog("QueryLog", LogLevel::LOG_INFO);
+			copies++;
+		}
+	});
+
+	bool success = true;
+	for (idx_t i = 0; i < 5000 || copies < 5000; i++) {
+		success = success && !con.Query("SELECT 42")->HasError();
+	}
+	finished = true;
+	reader.join();
+	REQUIRE(success);
 }
 
 // Testing pluggable log sink

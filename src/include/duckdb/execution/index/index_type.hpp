@@ -208,7 +208,7 @@ public:
 	index_create_function_t create_instance = nullptr; // function to create an instance of the index
 
 	//! Extension that registered the index type through its loader, else empty
-	string registered_by;
+	string extension_name;
 	//! True for the index types DuckDB provides (ART)
 	bool internal = false;
 };

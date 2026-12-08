@@ -145,7 +145,7 @@ static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) 
 			}
 		}
 	}
-	vector<Identifier> names;
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t physical_index = 0;
 	for (auto &column : table.GetColumns().Physical()) {
 		(void)column;
@@ -475,9 +475,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
 	// because our RETURNING * child materialises every logical column in order.
 	auto returning_binder_owner = Binder::CreateBinder(context);
-	vector<Identifier> col_names;
-	vector<LogicalType> col_types;
-	vector<ColumnIndex> bound_columns;
+	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	idx_t logical_count = 0;
 	for (auto &col : table.GetColumns().Logical()) {
 		col_names.push_back(col.Name());
@@ -495,7 +495,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		throw BinderException("RETURNING list is empty!");
 	}
 	BoundStatement result;
-	vector<unique_ptr<Expression>> proj_exprs;
+	result.names.reserve(expanded_returning.size());
+	result.types.reserve(expanded_returning.size());
+	auto proj_exprs = vector<unique_ptr<Expression>>::WithCapacity(expanded_returning.size());
 	for (auto &returning_expr : expanded_returning) {
 		VerifyNotExcluded(*returning_expr);
 		LogicalType result_type;
@@ -644,8 +646,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	auto cte_table_idx = base_mat_cte.table_index;
 
 	// proj_idx is the binding source for NEW.col (INSERT) / OLD.col (DELETE) refs in trigger bodies.
-	vector<Identifier> col_names;
-	vector<LogicalType> col_types;
+	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
+	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	for (auto &col : table.GetColumns().Physical()) {
 		col_names.push_back(col.GetName());
 		col_types.push_back(col.GetType());
@@ -656,7 +658,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	cte_ref->ResolveOperatorTypes();
 
 	auto proj_idx = GenerateTableIndex(); // the table_index for NEW/OLD bindings
-	vector<unique_ptr<Expression>> proj_exprs;
+	auto proj_exprs = vector<unique_ptr<Expression>>::WithCapacity(col_types.size());
 	for (idx_t i = 0; i < col_types.size(); i++) {
 		proj_exprs.push_back(make_uniq<BoundColumnRefExpression>(col_names[i], col_types[i],
 		                                                         ColumnBinding(cte_ref_idx, ProjectionIndex(i))));
