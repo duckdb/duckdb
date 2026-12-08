@@ -1,0 +1,250 @@
+# name: test/sql/function/generic/constant_or_null_nested.test
+# description: constant_or_null with a STRUCT or UNION constant: the fields of a NULL row are NULL as well
+# group: [generic]
+
+statement ok
+CREATE TABLE t (x INTEGER, y INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10), (NULL, 20), (3, NULL), (4, 40);
+
+# the call is NULL where an argument is
+query II
+SELECT x, constant_or_null({'a': 42}, x) IS NULL FROM t ORDER BY y NULLS LAST
+----
+1	false
+NULL	true
+4	false
+3	false
+
+query IT
+SELECT x, constant_or_null({'a': 42}, x) FROM t ORDER BY y NULLS LAST
+----
+1	{'a': 42}
+NULL	NULL
+4	{'a': 42}
+3	{'a': 42}
+
+# a field of the NULL struct is NULL
+query II
+SELECT x, struct_extract(constant_or_null({'a': 42}, x), 'a') FROM t ORDER BY y NULLS LAST
+----
+1	42
+NULL	NULL
+4	42
+3	42
+
+# the same question as a CASE
+query II
+SELECT x, struct_extract(CASE WHEN x IS NULL THEN NULL ELSE {'a': 42} END, 'a') FROM t ORDER BY y NULLS LAST
+----
+1	42
+NULL	NULL
+4	42
+3	42
+
+# several arguments
+query III
+SELECT x, y, constant_or_null({'a': 42}, x, y).a FROM t ORDER BY y NULLS LAST
+----
+1	10	42
+NULL	20	NULL
+4	40	42
+3	NULL	NULL
+
+# an argument without a NULL, and one that is NULL in every row
+query II
+SELECT x, constant_or_null({'a': 42}, coalesce(x, 0)).a FROM t ORDER BY y NULLS LAST
+----
+1	42
+NULL	42
+4	42
+3	42
+
+query III
+SELECT x, constant_or_null({'a': 42}, nullif(x, x)).a, constant_or_null({'a': 42}, nullif(x, x)) IS NULL FROM t ORDER BY y NULLS LAST
+----
+1	NULL	true
+NULL	NULL	true
+4	NULL	true
+3	NULL	true
+
+# a constant argument: not NULL and NULL
+query II
+SELECT x, constant_or_null({'a': 42}, x, 5).a FROM t ORDER BY y NULLS LAST
+----
+1	42
+NULL	NULL
+4	42
+3	42
+
+query II
+SELECT x, constant_or_null({'a': 42}, x, n).a FROM t, (SELECT NULL::INTEGER AS n) s ORDER BY y NULLS LAST
+----
+1	NULL
+NULL	NULL
+4	NULL
+3	NULL
+
+query I
+SELECT struct_extract(constant_or_null({'a': 42}, NULL::INTEGER), 'a')
+----
+NULL
+
+# an argument that arrives filtered, and one padded by an outer join
+query II
+SELECT x, constant_or_null({'a': 42}, x).a FROM t WHERE x IS NULL OR x > 1 ORDER BY y NULLS LAST
+----
+NULL	NULL
+4	42
+3	42
+
+query II
+SELECT l.y, constant_or_null({'a': 42}, r.x).a FROM t l LEFT JOIN t r ON l.x = r.x AND r.x > 1 ORDER BY l.y NULLS LAST
+----
+10	NULL
+20	NULL
+40	42
+NULL	42
+
+# nested fields
+query IIT
+SELECT x, constant_or_null({'a': {'b': 1}}, x).a.b, constant_or_null({'a': {'b': 1}}, x).a FROM t ORDER BY y NULLS LAST
+----
+1	1	{'b': 1}
+NULL	NULL	NULL
+4	1	{'b': 1}
+3	1	{'b': 1}
+
+query ITT
+SELECT x, constant_or_null({'a': 'a string that is not inlined', 'b': [1, 2]}, x).a, constant_or_null({'a': 'a string that is not inlined', 'b': [1, 2]}, x).b FROM t ORDER BY y NULLS LAST
+----
+1	a string that is not inlined	[1, 2]
+NULL	NULL	NULL
+4	a string that is not inlined	[1, 2]
+3	a string that is not inlined	[1, 2]
+
+# a UNION constant: tag, member and text
+query ITIT
+SELECT x, union_tag(constant_or_null(union_value(u := 5), x)), constant_or_null(union_value(u := 5), x).u, constant_or_null(union_value(u := 5), x)::VARCHAR FROM t ORDER BY y NULLS LAST
+----
+1	u	5	5
+NULL	NULL	NULL	NULL
+4	u	5	5
+3	u	5	5
+
+# ARRAY constants: plain, inside a STRUCT, of STRUCTs
+query IIT
+SELECT x, constant_or_null([1, 2]::INTEGER[2], x)[1], constant_or_null([1, 2]::INTEGER[2], x) FROM t ORDER BY y NULLS LAST
+----
+1	1	[1, 2]
+NULL	NULL	NULL
+4	1	[1, 2]
+3	1	[1, 2]
+
+query IIT
+SELECT x, constant_or_null({'a': [1, 2]::INTEGER[2]}, x).a[2], constant_or_null({'a': [1, 2]::INTEGER[2]}, x).a FROM t ORDER BY y NULLS LAST
+----
+1	2	[1, 2]
+NULL	NULL	NULL
+4	2	[1, 2]
+3	2	[1, 2]
+
+query IIT
+SELECT x, constant_or_null([{'a': 1}, {'a': 2}]::STRUCT(a INTEGER)[2], x)[2].a, constant_or_null([{'a': 1}, {'a': 2}]::STRUCT(a INTEGER)[2], x) FROM t ORDER BY y NULLS LAST
+----
+1	2	[{'a': 1}, {'a': 2}]
+NULL	NULL	NULL
+4	2	[{'a': 1}, {'a': 2}]
+3	2	[{'a': 1}, {'a': 2}]
+
+query IIT
+SELECT x, constant_or_null({'s': [{'a': 1}, {'a': 2}]::STRUCT(a INTEGER)[2]}, x).s[1].a, constant_or_null({'s': [{'a': 1}, {'a': 2}]::STRUCT(a INTEGER)[2]}, x).s FROM t ORDER BY y NULLS LAST
+----
+1	1	[{'a': 1}, {'a': 2}]
+NULL	NULL	NULL
+4	1	[{'a': 1}, {'a': 2}]
+3	1	[{'a': 1}, {'a': 2}]
+
+# LIST and MAP constants
+query IIIT
+SELECT x, constant_or_null([1, 2], x)[1], len(constant_or_null([1, 2], x)), constant_or_null([{'a': 1}], x)[1] FROM t ORDER BY y NULLS LAST
+----
+1	1	2	{'a': 1}
+NULL	NULL	NULL	NULL
+4	1	2	{'a': 1}
+3	1	2	{'a': 1}
+
+query II
+SELECT x, unnest(constant_or_null([{'a': 1}, {'a': 2}], x)).a FROM t ORDER BY y NULLS LAST, 2
+----
+1	1
+1	2
+4	1
+4	2
+3	1
+3	2
+
+query IIT
+SELECT x, constant_or_null(MAP {'k': 7}, x)['k'], map_keys(constant_or_null(MAP {'k': 7}, x)) FROM t ORDER BY y NULLS LAST
+----
+1	7	[k]
+NULL	NULL	NULL
+4	7	[k]
+3	7	[k]
+
+# the NULL row is one NULL among the others
+query TI
+SELECT s, count(*) FROM (SELECT constant_or_null({'a': 42}, x) AS s FROM t UNION ALL SELECT NULL) GROUP BY s ORDER BY 2
+----
+NULL	2
+{'a': 42}	3
+
+query T
+SELECT DISTINCT s FROM (SELECT constant_or_null({'a': 42}, x) AS s FROM t UNION ALL SELECT NULL) ORDER BY 1
+----
+{'a': 42}
+NULL
+
+query II
+SELECT x, hash(constant_or_null({'a': 42}, x)) = hash(NULL::STRUCT(a INTEGER)) FROM t ORDER BY y NULLS LAST
+----
+1	false
+NULL	true
+4	false
+3	false
+
+query I
+SELECT count(*) FROM (SELECT constant_or_null({'a': 42}, x) AS s FROM t) l JOIN (SELECT NULL::STRUCT(a INTEGER) AS s) r ON l.s IS NOT DISTINCT FROM r.s
+----
+1
+
+# other readers of the fields
+query ITI
+SELECT x, struct_insert(constant_or_null({'a': 42}, x), b := 1), struct_pack(q := constant_or_null({'a': 42}, x)).q.a FROM t ORDER BY y NULLS LAST
+----
+1	{'a': 42, 'b': 1}	42
+NULL	{'a': NULL, 'b': 1}	NULL
+4	{'a': 42, 'b': 1}	42
+3	{'a': 42, 'b': 1}	42
+
+# stored and read back
+statement ok
+CREATE TABLE o AS SELECT x, y, constant_or_null({'a': 42}, x) AS s FROM t;
+
+query ITII
+SELECT x, s, s.a, s IS NULL FROM o ORDER BY y NULLS LAST
+----
+1	{'a': 42}	42	false
+NULL	NULL	NULL	true
+4	{'a': 42}	42	false
+3	{'a': 42}	42	false
+
+# constants that are not nested are as before
+query IIT
+SELECT x, constant_or_null(42, x), constant_or_null('a string that is not inlined', x) FROM t ORDER BY y NULLS LAST
+----
+1	42	a string that is not inlined
+NULL	NULL	NULL
+4	42	a string that is not inlined
+3	42	a string that is not inlined
