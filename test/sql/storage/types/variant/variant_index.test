@@ -3,13 +3,8 @@
 
 load {TEST_DIR}/variant_index.db readwrite v1.5.0
 
-statement error
+statement ok
 CREATE TABLE tbl(col VARIANT UNIQUE, b INTEGER)
-----
-Invalid type Error: Invalid Type [VARIANT]: Invalid type for index key.
-
-# See FIXME in art.cpp:ART::ART to support nested types
-mode skip instable
 
 statement ok
 INSERT into tbl select {'a': i, 'b': i % 5} col, i from range(1000) t(i)
@@ -17,3 +12,24 @@ INSERT into tbl select {'a': i, 'b': i % 5} col, i from range(1000) t(i)
 query I
 select b from tbl where col == {'b': 2, 'a': 2}
 ----
+2
+
+statement error
+INSERT INTO tbl VALUES ({'a': 2, 'b': 2}, 2000)
+----
+Constraint Error: Duplicate key
+
+restart
+
+query I
+select b from tbl where col == {'b': 2, 'a': 2}
+----
+2
+
+statement error
+INSERT INTO tbl VALUES ({'a': 2, 'b': 2}, 2000)
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO tbl VALUES ({'a': 2, 'b': 3}, 2000)
