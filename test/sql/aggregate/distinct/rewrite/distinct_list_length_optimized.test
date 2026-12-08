@@ -84,6 +84,22 @@ FROM (SELECT items AS a, items AS b
 ----
 physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
 
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(a) + len(b), length(a), length(b)
+FROM (SELECT ks AS a, gs AS b
+      FROM (SELECT list(DISTINCT k) AS ks, list(DISTINCT g) AS gs FROM grouped_keys
+            HAVING len(ks) > 1 AND len(gs) > 1) agg) aliases;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT n))
+FROM (SELECT len(list(DISTINCT k)) AS n FROM grouped_keys GROUP BY g) agg;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
 # HAVING can read the list elements; inspect it before changing the aggregate output.
 query II
 EXPLAIN (FORMAT JSON)

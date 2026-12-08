@@ -70,16 +70,26 @@ public:
 struct AnalyzedAggregateRewrite {
 	virtual ~AnalyzedAggregateRewrite() = default;
 
+	struct ConsumerReplacement {
+		ConsumerReplacement(unique_ptr<Expression> &target, unique_ptr<Expression> replacement)
+		    : target(target), replacement(std::move(replacement)) {
+		}
+
+		reference<unique_ptr<Expression>> target;
+		unique_ptr<Expression> replacement;
+	};
+
 	//! The aggregate that replaces the original aggregate
 	unique_ptr<Expression> aggregate;
 	//! The helper aggregates of the rewrite. A helper that equals an aggregate of the operator re-uses that aggregate
 	vector<unique_ptr<Expression>> helpers;
+	//! Prepared consumer edits, applied together with the aggregate replacement.
+	vector<ConsumerReplacement> consumer_replacements;
 
-	//! Whether a projection computes the result of the original aggregate: without one, the rewritten aggregate is
-	//! the result
+	//! Whether a projection computes the rewritten output; otherwise the replacement aggregate is the output.
 	virtual bool HasProjection() const = 0;
-	//! The result of the original aggregate, computed from the rewritten aggregate and the helpers (in the order of
-	//! `helpers`)
+	//! Compute the output from the replacement aggregate and helpers, in helper order.
+	//! Preserve the original result unless consumer_replacements accounts for every affected use.
 	virtual unique_ptr<Expression> CreateProjectionExpression(Optimizer &optimizer,
 	                                                          unique_ptr<Expression> aggregate_ref,
 	                                                          vector<unique_ptr<Expression>> helper_refs) const = 0;
@@ -116,7 +126,7 @@ public:
 	explicit DistinctListLengthRule(Optimizer &optimizer) : optimizer(optimizer) {
 	}
 
-	void FindLengthConsumers(LogicalOperator &root) {
+	void PrepareRewrites(LogicalOperator &root) {
 		vector<reference<LogicalOperator>> consumers;
 		auto op = &root;
 		while (op->type == LogicalOperatorType::LOGICAL_PROJECTION || op->type == LogicalOperatorType::LOGICAL_FILTER) {
@@ -127,20 +137,26 @@ public:
 			InspectConsumers(op->Cast<LogicalAggregate>(), consumers);
 		}
 		for (auto &child : op->children) {
-			FindLengthConsumers(*child);
+			PrepareRewrites(*child);
 		}
 	}
 
 	bool HasRewrites() const {
-		return !selected.empty();
+		return !rewrites.empty();
 	}
 
 	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, idx_t index) override {
-		// Rebuilding the projection revisits its aggregate child. Consume each selected LIST binding once.
-		if (!selected.erase(ColumnBinding(aggr.aggregate_index, ProjectionIndex(index)))) {
+		auto entry = rewrites.find(ColumnBinding(aggr.aggregate_index, ProjectionIndex(index)));
+		if (entry == rewrites.end()) {
 			return nullptr;
 		}
-		auto &list = aggr.expressions[index]->Cast<BoundAggregateExpression>();
+		auto result = std::move(entry->second);
+		rewrites.erase(entry);
+		return result;
+	}
+
+private:
+	unique_ptr<DistinctListLengthRewrite> PlanRewrite(const BoundAggregateExpression &list) {
 		auto &key = *list.GetChildren()[0];
 		auto &filter = list.GetFilter();
 		FunctionBinder binder(optimizer.context);
@@ -268,23 +284,25 @@ private:
 			if (use.observes_elements || use.lengths.empty()) {
 				continue;
 			}
-			selected.emplace(aggr.aggregate_index, ProjectionIndex(i));
+			auto rewrite = PlanRewrite(aggr.expressions[i]->Cast<BoundAggregateExpression>());
 			for (auto &slot : use.forwarded) {
 				auto &expr = slot.get();
-				expr = expr->Cast<BoundColumnRefExpression>().WithReturnType(LogicalType::BIGINT);
+				rewrite->consumer_replacements.emplace_back(
+				    expr, expr->Cast<BoundColumnRefExpression>().WithReturnType(LogicalType::BIGINT));
 			}
 			for (auto &slot : use.lengths) {
 				auto &expr = slot.get();
 				auto &arg = expr->Cast<BoundFunctionExpression>().GetChildren()[0]->Cast<BoundColumnRefExpression>();
 				auto cardinality = arg.WithReturnType(LogicalType::BIGINT);
 				cardinality->SetAlias(expr->GetAlias());
-				expr = std::move(cardinality);
+				rewrite->consumer_replacements.emplace_back(expr, std::move(cardinality));
 			}
+			rewrites.emplace(ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)), std::move(rewrite));
 		}
 	}
 
 	Optimizer &optimizer;
-	column_binding_set_t selected;
+	column_binding_map_t<unique_ptr<AnalyzedAggregateRewrite>> rewrites;
 };
 
 static unique_ptr<SetTypesMatcher> GetSmallIntegerTypesMatcher() {
@@ -1097,6 +1115,9 @@ private:
 			return false;
 		}
 		auto &analyzed = *rewrite_info.analyzed;
+		for (auto &consumer : analyzed.consumer_replacements) {
+			consumer.target.get() = std::move(consumer.replacement);
+		}
 		aggr.expressions[aggr_idx] = std::move(analyzed.aggregate);
 		for (auto &helper : analyzed.helpers) {
 			idx_t helper_idx;
@@ -1254,7 +1275,7 @@ AggregateFunctionRewriter::~AggregateFunctionRewriter() {
 void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op) {
 	RewriteAggregateCallbacks(optimizer, op);
 	DistinctListLengthRule lengths(optimizer);
-	lengths.FindLengthConsumers(*op);
+	lengths.PrepareRewrites(*op);
 	if (lengths.HasRewrites()) {
 		AggregateFunctionRewriterInternal rewriter(optimizer, lengths);
 		rewriter.Optimize(op);

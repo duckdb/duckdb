@@ -121,6 +121,29 @@ FROM (SELECT items AS a, items AS b FROM (SELECT list(DISTINCT k) AS items FROM 
 ----
 4	[3, 7, 8, NULL]
 
+# Different aggregates can share scalar consumers and pass through the same aliases.
+query III
+SELECT len(a) + len(b), length(a), length(b)
+FROM (SELECT ks AS a, gs AS b
+      FROM (SELECT list(DISTINCT k) AS ks, list(DISTINCT g) AS gs FROM grouped_keys
+            HAVING len(ks) > 1 AND len(gs) > 1) agg) aliases;
+----
+7	4	3
+
+# Retaining one list does not prevent rewriting another.
+query IIT
+SELECT len(a), len(b), list_sort(b)
+FROM (SELECT list(DISTINCT k) AS a, list(DISTINCT g) AS b FROM grouped_keys) agg;
+----
+4	3	[1, 2, NULL]
+
+# The inner and outer aggregate each have length-only consumers.
+query I
+SELECT len(list(DISTINCT n))
+FROM (SELECT len(list(DISTINCT k)) AS n FROM grouped_keys GROUP BY g) agg;
+----
+2
+
 statement ok
 CREATE SEQUENCE arg_calls;
 
