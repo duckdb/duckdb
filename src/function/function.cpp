@@ -801,6 +801,10 @@ Binder &BindFunctionInput::GetBinder() {
 	return *binder;
 }
 
+bool BindFunctionInput::BindsIndexKey() const {
+	return binder && binder->IsBindingIndexKey();
+}
+
 FunctionBinder BindFunctionInput::NestedFunctionBinder() {
 	if (binder) {
 		return FunctionBinder(*binder);
