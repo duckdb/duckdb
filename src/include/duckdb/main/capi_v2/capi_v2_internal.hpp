@@ -916,10 +916,9 @@ public:
 		if (is_known("file_size") && info.TryGetOption("file_size", size)) {
 			result.data.file_size = FileSizeFromCaller(size, "The file size");
 		}
-		// The engine has no typed read for a timestamp option.
-		if (is_known("last_modified")) {
-			result.data.last_modification_time =
-			    info.options.at("last_modified").DefaultCastAs(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
+		timestamp_t last_modified;
+		if (is_known("last_modified") && info.TryGetOption("last_modified", last_modified)) {
+			result.data.last_modification_time = last_modified;
 		}
 		string version_tag;
 		if (is_known("etag") && info.TryGetOption("etag", version_tag)) {
