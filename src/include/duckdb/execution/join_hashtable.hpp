@@ -655,6 +655,8 @@ private:
 	//! Bloom filters indexed by equality key. External joins fill them during Sink, in-memory joins during
 	//! finalize. Shared with thread-local hash tables and published scans, so they can outlive a table reset.
 	vector<shared_ptr<BloomFilter>> bloom_filters;
+	//! Complete ordered equality-tuple filter, shared across all build partitions and workers.
+	shared_ptr<BloomFilter> composite_bloom_filter;
 	//! Which key filters finalize should build from the materialized build side.
 	vector<bool> should_build_bloom_filters;
 	//! Unpublished filter kept from a previous recursive iteration so finalize can reuse its allocation.
@@ -770,7 +772,18 @@ public:
 	}
 	//! Creates the per-key-column bloom filters that an external join with several equality keys fills during
 	//! Sink. They split the memory budget between them
-	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget);
+	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
+	                            bool composite = false);
+	//! Admit a full-sized tuple bitmap without reducing any existing per-key filter.
+	bool TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
+	                                       BloomFilter::Initialization initialization);
+	void SetCompositeBloomFilter(shared_ptr<BloomFilter> filter) {
+		composite_bloom_filter = std::move(filter);
+	}
+	shared_ptr<BloomFilter> GetCompositeBloomFilter() const {
+		return composite_bloom_filter;
+	}
+	bool HasPublishableCompositeBloomFilter() const;
 	void SetBloomFilters(vector<shared_ptr<BloomFilter>> filters) {
 #ifdef DEBUG
 		for (auto &filter : filters) {

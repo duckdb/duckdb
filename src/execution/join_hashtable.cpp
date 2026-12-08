@@ -996,6 +996,9 @@ void JoinHashTable::Build(PartitionedTupleDataAppendState &append_state, DataChu
 	// hash the keys and obtain an entry in the list
 	// note that we only hash the keys used in the equality comparison
 	Hash(keys, build_hash_executor, hash_values);
+	if (composite_bloom_filter) {
+		composite_bloom_filter->InsertHashes(hash_values, *current_sel, added_count);
+	}
 	if (!bloom_filters.empty() && HasSingleEqualityKey()) {
 		// The hash-table hashes already describe this one key.
 		auto &filter = bloom_filters[0];
@@ -1320,6 +1323,9 @@ void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_st
 	if (probe_bloom_filter) {
 		probe_bloom_filter->InsertHashes(hashes_v);
 	}
+	if (composite_bloom_filter && !composite_bloom_filter->IsSealed()) {
+		composite_bloom_filter->InsertHashes(hashes_v);
+	}
 	// a sealed filter was accumulated during Sink and is already complete; only a finalize-built one fills here
 	if (!bloom_filters.empty() && HasSingleEqualityKey()) {
 		auto &filter = bloom_filters[0];
@@ -1443,19 +1449,56 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	probe_filter_type = ProbeFilterType::BF;
 }
 
-void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget) {
+void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
+                                           bool composite) {
 	bloom_filters.clear();
-	if (key_idxs.empty()) {
-		return;
+	composite_bloom_filter.reset();
+	if (!key_idxs.empty()) {
+		bloom_filters.resize(equality_predicate_columns.size());
+		// Preserve the per-key bitmap geometry when a tuple filter cannot fit.
+		const auto key_budget = memory_budget / key_idxs.size();
+		for (auto &key_idx : key_idxs) {
+			auto &filter = bloom_filters[key_idx];
+			filter = make_shared_ptr<BloomFilter>();
+			filter->Initialize(context, build_estimate, key_budget);
+		}
 	}
-	bloom_filters.resize(equality_predicate_columns.size());
-	// The key columns share one bitmap budget.
-	const auto key_budget = memory_budget / key_idxs.size();
-	for (auto &key_idx : key_idxs) {
-		auto &filter = bloom_filters[key_idx];
-		filter = make_shared_ptr<BloomFilter>();
-		filter->Initialize(context, build_estimate, key_budget);
+	if (composite) {
+		TryInitializeCompositeBloomFilter(build_estimate, memory_budget, 0, BloomFilter::Initialization::IMMEDIATE);
 	}
+}
+
+bool JoinHashTable::TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
+                                                      BloomFilter::Initialization initialization) {
+	if (reserved_memory > memory_budget) {
+		return false;
+	}
+	auto remaining = memory_budget - reserved_memory;
+	for (idx_t key_idx = 0; key_idx < equality_predicate_columns.size(); key_idx++) {
+		auto filter = GetBloomFilter(key_idx);
+		auto allocation = filter ? filter->GetAllocationSize() : 0;
+		if (key_idx < should_build_bloom_filters.size() && should_build_bloom_filters[key_idx] &&
+		    (!filter || filter->IsSealed())) {
+			const auto pending =
+			    BloomFilter::GetRequiredAllocationSize(build_count, MinValue(bloom_filter_budget, memory_budget));
+			allocation = MaxValue(allocation, pending);
+		}
+		if (allocation > remaining) {
+			return false;
+		}
+		remaining -= allocation;
+	}
+	const auto allocation = composite_bloom_filter
+	                            ? composite_bloom_filter->GetAllocationSize()
+	                            : BloomFilter::GetRequiredAllocationSize(build_count, NumericLimits<idx_t>::Maximum());
+	if (allocation > remaining) {
+		return false;
+	}
+	if (!composite_bloom_filter) {
+		composite_bloom_filter = make_shared_ptr<BloomFilter>();
+		composite_bloom_filter->Initialize(context, build_count, allocation - 64, initialization);
+	}
+	return !composite_bloom_filter->IsSealed() || composite_bloom_filter->IsUseful();
 }
 
 shared_ptr<BloomFilter> JoinHashTable::GetBloomFilter(idx_t key_idx) const {
@@ -1463,6 +1506,9 @@ shared_ptr<BloomFilter> JoinHashTable::GetBloomFilter(idx_t key_idx) const {
 }
 
 void JoinHashTable::SealBloomFilters() {
+	if (composite_bloom_filter && !composite_bloom_filter->IsSealed()) {
+		composite_bloom_filter->Seal(context);
+	}
 	for (auto &filter : bloom_filters) {
 		if (filter && !filter->IsSealed()) {
 			filter->Seal(context);
@@ -1471,6 +1517,10 @@ void JoinHashTable::SealBloomFilters() {
 	if (probe_bloom_filter && !probe_bloom_filter->IsSealed()) {
 		probe_bloom_filter->Seal(context);
 	}
+}
+
+bool JoinHashTable::HasPublishableCompositeBloomFilter() const {
+	return composite_bloom_filter && composite_bloom_filter->IsSealed() && composite_bloom_filter->IsUseful();
 }
 
 bool JoinHashTable::HasPublishableBloomFilter(idx_t key_idx) const {
@@ -1653,6 +1703,9 @@ void JoinHashTable::InitializePointerTable(idx_t entry_idx_from, idx_t entry_idx
 		if (filter) {
 			filter->InitializeRange(entry_idx_from, entry_idx_to, capacity);
 		}
+	}
+	if (composite_bloom_filter) {
+		composite_bloom_filter->InitializeRange(entry_idx_from, entry_idx_to, capacity);
 	}
 }
 
@@ -3365,6 +3418,7 @@ void JoinHashTable::ResetForNewIterationSinglePartition() {
 	load_factor = DEFAULT_LOAD_FACTOR;
 	bloom_filters.clear();
 	should_build_bloom_filters.clear();
+	composite_bloom_filter.reset();
 	bloom_filter_budget = NumericLimits<idx_t>::Maximum();
 	prefix_range_filters.clear();
 	should_build_prefix_range_filter = false;

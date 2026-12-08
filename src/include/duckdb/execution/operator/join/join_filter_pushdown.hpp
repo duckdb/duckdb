@@ -85,12 +85,19 @@ struct DeferredRuntimeFilterPushdown {
 	idx_t key_idx = 0;
 };
 
+struct DeferredCompositeFilterPushdown {
+	const PhysicalOperator *op = nullptr;
+	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+	unique_ptr<TableFilter> filter;
+};
+
 struct JoinFilterGlobalState {
 	~JoinFilterGlobalState();
 
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
 	vector<DeferredRuntimeFilterPushdown> deferred_runtime_filters;
+	vector<DeferredCompositeFilterPushdown> deferred_composite_filters;
 };
 
 struct JoinFilterLocalState {
@@ -105,6 +112,8 @@ struct JoinFilterPushdownFilter {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	//! The columns for which we should generate filters
 	vector<JoinFilterPushdownColumn> columns;
+	//! Complete tuple proven along one scan path, independent of the per-key target propagation.
+	unique_ptr<TableFilter> composite_filter;
 	//! Target scan estimate for filter costing when intervening operators reduce the probe cardinality.
 	idx_t estimated_scan_cardinality = 0;
 };

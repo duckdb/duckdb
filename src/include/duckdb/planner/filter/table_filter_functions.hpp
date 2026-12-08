@@ -173,6 +173,7 @@ public:
 	}
 
 	static idx_t GetNumberOfSectors(idx_t number_of_rows);
+	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
 	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
@@ -349,6 +350,7 @@ struct SelectivityOptionalFilterFunctionData : public FunctionData {
 struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	using TableFilterBloomFilterFun::GetFunction;
 	static constexpr const char *NAME = TableFilterBloomFilterFun::Name;
+	static ScalarFunction GetFunction(const vector<LogicalType> &input_types);
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);
