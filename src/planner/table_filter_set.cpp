@@ -357,9 +357,15 @@ void TableFilterSet::SetFilterByColumnIndex(ProjectionIndex col_idx, unique_ptr<
 	if (!col_idx.IsValid()) {
 		throw InternalException("Cannot set a filter over an invalid ProjectionIndex");
 	}
-	filter->column_indexes = {col_idx};
-	auto index = FindColumnFilter(col_idx);
-	if (index < column_filter_count && filters[index]->column_indexes[0] == col_idx) {
+	filter->column_indexes.assign(1, col_idx);
+	SetColumnFilter(FindColumnFilter(col_idx), std::move(filter));
+}
+
+void TableFilterSet::SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter) {
+	D_ASSERT(filter && filter->column_indexes.size() == 1);
+	D_ASSERT(index <= column_filter_count);
+	auto column = filter->column_indexes[0];
+	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
 		filters[index] = std::move(filter);
 	} else {
 		filters.insert(filters.begin() + index, std::move(filter));
@@ -420,7 +426,7 @@ void TableFilterSet::PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter>
 	if (!filter || filter->column_indexes.size() > 1) {
 		throw InternalException("Cannot push a multi-column filter as a single-column filter");
 	}
-	filter->column_indexes = {col_idx};
+	filter->column_indexes.assign(1, col_idx);
 	PushFilter(std::move(filter));
 }
 
@@ -550,15 +556,14 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	if (!column.IsValid()) {
 		throw InternalException("Cannot push a filter over an invalid ProjectionIndex");
 	}
-	auto existing = TryGetFilterByColumnIndexMutable(column);
-	if (existing) {
-		auto &current = existing->Cast<ExpressionFilter>();
+	auto index = FindColumnFilter(column);
+	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
+		auto &current = filters[index]->Cast<ExpressionFilter>();
 		auto conjunction = make_uniq<BoundConjunctionExpression>(
 		    ExpressionType::CONJUNCTION_AND, std::move(current.expr), std::move(filter->Cast<ExpressionFilter>().expr));
-		SetFilterByColumnIndex(column, make_uniq<ExpressionFilter>(std::move(conjunction)));
-	} else {
-		SetFilterByColumnIndex(column, std::move(filter));
+		filter = make_uniq<ExpressionFilter>(std::move(conjunction), std::move(filter->column_indexes));
 	}
+	SetColumnFilter(index, std::move(filter));
 }
 
 void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {

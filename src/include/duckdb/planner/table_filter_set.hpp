@@ -198,6 +198,7 @@ private:
 	void LoadSerializedFilters(map<ProjectionIndex, unique_ptr<TableFilter>> column_filters,
 	                           vector<unique_ptr<TableFilter>> mapped_filters);
 	idx_t FindColumnFilter(ProjectionIndex column) const;
+	void SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter);
 	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization() const;
 
 	//! One owner for all predicates. Bindings stay with their predicate through rewrites and moves.
