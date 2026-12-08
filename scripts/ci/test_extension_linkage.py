@@ -210,13 +210,16 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
                 for name in ("shell", "test_loadable_extension"):
                     linked = libraries(name).replace("\\", "/")
-                    self.assertLess(linked.index(test_prebuilt_archive), linked.index("test_helpers"), linked)
+                    prebuilt_position = linked.index(test_prebuilt_archive)
+                    # The local extension wrapper can also link the helpers before the prebuilt archive.
+                    helper_position = linked.find("test_helpers", prebuilt_position)
+                    self.assertGreater(helper_position, prebuilt_position, linked)
                     if (
                         name == "shell"
                         or (name == "test_loadable_extension" and static_build)
                         or sys.platform == "win32"
                     ):
-                        self.assertLess(linked.index("test_helpers"), linked.rindex("duckdb_static"), linked)
+                        self.assertLess(helper_position, linked.rindex("duckdb_static"), linked)
             if sanitized and not thread_sanitizer and (force_assert or force_debug or build_type == "Debug"):
                 for name in ("test_extension", "shell"):
                     compile_flags = " ".join(
