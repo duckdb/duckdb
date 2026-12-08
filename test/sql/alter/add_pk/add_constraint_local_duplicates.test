@@ -1,0 +1,128 @@
+# name: test/sql/alter/add_pk/add_constraint_local_duplicates.test
+# description: Queries while the rows a transaction wrote before it added a key are still unverified
+# group: [add_pk]
+
+statement ok
+CREATE TABLE tbl(i INTEGER, j INTEGER);
+
+statement ok
+CREATE TABLE o(k INTEGER);
+
+statement ok
+INSERT INTO o VALUES (11);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO tbl VALUES (11, 1);
+
+statement ok
+ALTER TABLE tbl ADD PRIMARY KEY (i);
+
+# the rows the transaction wrote before the ALTER are verified at commit: the duplicate is accepted until then
+statement ok
+INSERT INTO tbl VALUES (11, 2);
+
+query II
+SELECT i, j FROM tbl ORDER BY j
+----
+11	1
+11	2
+
+query I
+SELECT DISTINCT i FROM tbl
+----
+11
+
+query I
+SELECT i FROM tbl GROUP BY i
+----
+11
+
+query I
+SELECT count(DISTINCT i) FROM tbl
+----
+1
+
+query I
+SELECT o.k FROM o LEFT JOIN tbl ON o.k = tbl.i
+----
+11
+11
+
+query I
+SELECT j FROM tbl ORDER BY i, j DESC
+----
+2
+1
+
+query I
+SELECT rank() OVER (ORDER BY i, j DESC) FROM tbl ORDER BY j
+----
+2
+1
+
+statement ok
+CREATE TABLE d AS SELECT DISTINCT i FROM tbl;
+
+statement ok
+DELETE FROM tbl WHERE j = 2;
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM d
+----
+11
+
+# the committed key is used again
+query II
+EXPLAIN SELECT DISTINCT i FROM tbl
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
+
+# the same with both rows written before the ALTER, and with a UNIQUE constraint
+statement ok
+CREATE TABLE tbl2(i INTEGER NOT NULL, j INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO tbl2 VALUES (11, 1), (11, 2);
+
+statement ok
+ALTER TABLE tbl2 ADD UNIQUE (i);
+
+query I
+SELECT DISTINCT i FROM tbl2
+----
+11
+
+statement error
+COMMIT
+----
+<REGEX>:.*duplicate key.*
+
+# a transaction that wrote to the table after the key was added is verified at the INSERT: the key is used
+statement ok
+CREATE TABLE tbl3(i INTEGER, j INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+ALTER TABLE tbl3 ADD PRIMARY KEY (i);
+
+statement ok
+INSERT INTO tbl3 VALUES (11, 1);
+
+statement error
+INSERT INTO tbl3 VALUES (11, 2);
+----
+<REGEX>:.*Constraint Error.*
+
+statement ok
+ROLLBACK
