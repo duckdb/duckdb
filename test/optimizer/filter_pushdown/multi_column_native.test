@@ -153,3 +153,8 @@ query II
 EXPLAIN (FORMAT JSON) SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE false END AND CAST(txt AS INTEGER)>0;
 ----
 physical_plan	<REGEX>:(?s).*"name": "FILTER".*CAST.*"name": "SEQ_SCAN".*CASE.*
+
+query T
+SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
+----
+1

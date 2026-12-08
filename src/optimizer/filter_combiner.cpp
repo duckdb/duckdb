@@ -714,7 +714,7 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 		// A unary prefix can bypass a protected predecessor, including one in a later unary slot.
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	if (filter->GetColumnIndexes().size() == 1 && !filter->CanReorder()) {
+	if (filter->GetColumnIndexes().size() == 1 && filter->expr->CanThrow()) {
 		for (auto entry : get.table_filters.GetMultiColumnFilters()) {
 			if (!ExpressionFilter::IsPruningOnlyExpression(*entry->Cast<ExpressionFilter>().expr)) {
 				// The unary prefix runs before these predicates, which may guard this one.

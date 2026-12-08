@@ -554,6 +554,16 @@ TEST_CASE("Restored scans readmit required mapped predicates with the receiving 
 	}
 	get.parameters = {Value::BOOLEAN(mode != 1), Value::UBIGINT(with_child ? 1 : 0)};
 	get.table_filters.PushMultiColumnFilter(MakeMappedComparison(optional));
+	if (mode == 10 && !optional) {
+		auto original = get.table_filters.Copy();
+		auto &entry = *get.table_filters.GetMultiColumnFilters()[0];
+		auto callback = get.function.pushdown_expression;
+		get.function.pushdown_expression = reader.pushdown_expression;
+		REQUIRE_FALSE(get.RebindTableFilters(context));
+		REQUIRE(get.table_filters.Equals(*original));
+		REQUIRE(RefersToSameObject(entry, *get.table_filters.GetMultiColumnFilters()[0]));
+		get.function.pushdown_expression = callback;
+	}
 	SerializationOptions options;
 	options.storage_compatibility = StorageCompatibility::Latest();
 	MemoryStream stream(Allocator::Get(context));
@@ -636,7 +646,11 @@ TEST_CASE("Legacy mapped hint conjunctions retain pruning", "[optimizer][seriali
 	Connection con(db);
 	con.BeginTransaction();
 	auto first = MakeMappedComparison(true);
-	auto second = MakeMappedComparison(true);
+	auto second_predicate = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	auto second = ExpressionFilter::CreateOptionalFilter(
+	    std::move(second_predicate), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	conjunction->GetChildrenMutable().push_back(std::move(first->expr));
 	conjunction->GetChildrenMutable().push_back(std::move(second->expr));
@@ -648,16 +662,51 @@ TEST_CASE("Legacy mapped hint conjunctions retain pruning", "[optimizer][seriali
 	REQUIRE(filter.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 	REQUIRE(ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter));
 	REQUIRE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr));
-	vector<BaseStatistics> stats;
-	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(3)));
-	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(1)));
-	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *filter.expr, stats) ==
+	ScanFilterPruningState pruning(filter, vector<StorageIndex> {StorageIndex(0), StorageIndex(1)});
+	REQUIRE(pruning.column_ids == vector<StorageIndex> {StorageIndex(1), StorageIndex(0)});
+	vector<BaseStatistics> storage_stats;
+	storage_stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(3)));
+	storage_stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(1)));
+	vector<optional_ptr<const BaseStatistics>> input_stats;
+	for (auto column : pruning.column_ids) {
+		input_stats.emplace_back(storage_stats[column.GetPrimaryIndex()]);
+	}
+	// The first predicate is true; only the second can prune this group.
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *pruning.expression, input_stats) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	stats[0] = BaseStatistics::CreateUnknown(LogicalType::INTEGER);
-	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *filter.expr, stats) ==
+	storage_stats[0] = BaseStatistics::CreateUnknown(LogicalType::INTEGER);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *pruning.expression, input_stats) ==
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	auto current = RoundTripTableFilters(*con.context, filters, StorageCompatibility::Latest());
 	REQUIRE(filters.Equals(current));
+	con.Rollback();
+}
+
+TEST_CASE("Nonthrowing unary expressions remain pushable after mapped filters", "[optimizer][filter_pushdown]") {
+	const bool optional = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE stable_inputs(a INTEGER, b INTEGER, ts TIMESTAMPTZ)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT ts > now() FROM stable_inputs");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &projection = planner.plan->Cast<LogicalProjection>();
+	auto &get = projection.children[0]->Cast<LogicalGet>();
+	REQUIRE(get.GetColumnIds().size() == 1);
+	get.AddColumnId(0);
+	get.AddColumnId(1);
+	auto predecessor = MakeMappedComparison(optional);
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
+	    std::move(predecessor->expr), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(2)}));
+	auto &expression = *projection.expressions[0];
+	REQUIRE_FALSE(expression.IsConsistent());
+	REQUIRE_FALSE(expression.CanThrow());
+	FilterCombiner combiner(*con.context);
+	REQUIRE(combiner.TryPushdownGenericExpression(get, expression) == FilterPushdownResult::PUSHED_DOWN_FULLY);
+	REQUIRE(get.table_filters.ColumnFilterCount() == 1);
+	REQUIRE(get.table_filters.GetMultiColumnFilters().size() == 1);
 	con.Rollback();
 }
 
