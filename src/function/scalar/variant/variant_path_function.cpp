@@ -70,12 +70,13 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 	if (typed_fields) {
 		compare_from = children.GetTypedFieldCount();
 		for (idx_t path_idx = 0; path_idx < path_count; path_idx++) {
-			if (!key_data[path_idx]) {
+			const auto &key = key_data[path_idx];
+			if (!key) {
 				continue;
 			}
 			auto &lookup = lookups[path_idx][0];
 			if (lookup.typed_fields != typed_fields) {
-				lookup.Update(*typed_fields, *key_data[path_idx]);
+				lookup.Update(*typed_fields, *key);
 			}
 			compare_from = MinValue(compare_from, lookup.compare_from);
 			if (!lookup.field.IsValid()) {
