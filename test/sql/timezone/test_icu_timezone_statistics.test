@@ -586,6 +586,27 @@ SELECT timezone('America/Los_Angeles', TIMESTAMPTZ_NS '1969-10-26 08:59:59.99999
 ----
 1969-10-26 01:59:59.999999999	1969-10-26 07:59:59.999999999+00
 
+# the casts shift the same nanoseconds with the time zone of the session
+statement ok
+SET TimeZone = 'America/Los_Angeles';
+
+query III
+SELECT CAST(TIMESTAMP_NS '1969-10-26 00:59:59.999999999' AS TIMESTAMPTZ_NS) AS a,
+       CAST(TIMESTAMPTZ_NS '1969-10-26 08:59:59.999999999+00' AS TIMESTAMP_NS) AS b,
+       CAST(TIMESTAMPTZ_NS '1969-10-26 08:59:59.999999999+00' AS TIMESTAMP) AS c;
+----
+1969-10-26 00:59:59.999999999-07	1969-10-26 01:59:59.999999999	1969-10-26 02:00:00
+
+query III
+SELECT TRY_CAST(TIMESTAMP_NS '1969-10-26 00:59:59.999999999' AS TIMESTAMPTZ_NS) AS a,
+       TRY_CAST(TIMESTAMPTZ_NS '1969-10-26 08:59:59.999999999+00' AS TIMESTAMP_NS) AS b,
+       TRY_CAST(TIMESTAMPTZ_NS '1969-10-26 08:59:59.999999999+00' AS TIMESTAMP) AS c;
+----
+1969-10-26 00:59:59.999999999-07	1969-10-26 01:59:59.999999999	1969-10-26 02:00:00
+
+statement ok
+SET TimeZone = 'UTC';
+
 # three row groups of nanoseconds around the fall back of 1969 at 09:00 UTC, the second starting on the last one before it
 statement ok
 CREATE TABLE ns_edge AS SELECT timezone('UTC', make_timestamp_ns(-5756400000000001 - 2048 + range)) AS utc FROM range(6144);
@@ -649,6 +670,15 @@ query II
 EXPLAIN SELECT count(*) FROM zones WHERE timezone(short_zone, utcbegin) = TIMESTAMP '2026-01-05 09:00:00';
 ----
 physical_plan	<REGEX>:.*Empty Result.*
+
+# a column that holds NULLs beside its one zone, for which the result is NULL
+statement ok
+CREATE TABLE zn AS SELECT utcbegin, CASE WHEN rowid % 3 = 0 THEN NULL ELSE 'Japan' END AS zone FROM events;
+
+query I
+SELECT count(*) FROM zn WHERE timezone(zone, utcbegin) IS NULL;
+----
+2048
 
 # the bounds of a longer name are a prefix of it, which here names the zone an hour to the west
 query I
@@ -740,3 +770,21 @@ SELECT TRY(timezone('GMT-01:00', ts) < TIMESTAMP '1970-01-01') FROM edge ORDER B
 true
 NULL
 true
+
+# the two largest finite timestamps, whose shift an hour to the east overflows
+statement ok
+CREATE TABLE limits AS SELECT make_timestamptz(9223372036854775806::BIGINT - range) AS hi FROM range(2);
+
+query I
+SELECT count(*) FROM limits WHERE TRY(timezone('GMT+01:00', hi) < TIMESTAMP '1970-01-01') IS NULL;
+----
+2
+
+# the two smallest finite timestamps above -infinity, whose shift an hour to the west overflows
+statement ok
+CREATE TABLE lower_limits AS SELECT make_timestamptz((-9223372036854775806)::BIGINT + range) AS lo FROM range(2);
+
+query I
+SELECT count(*) FROM lower_limits WHERE TRY(timezone('GMT-01:00', lo) > TIMESTAMP '1970-01-01') IS NULL;
+----
+2
