@@ -375,7 +375,7 @@ void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
 
 void ExtensionLoader::RegisterIndexType(const IndexType &index_type) {
 	auto attributed = index_type;
-	attributed.registered_by = GetRegisteredExtensionName().GetIdentifierName();
+	attributed.extension_name = GetRegisteredExtensionName().GetIdentifierName();
 	DBConfig::GetConfig(db).GetIndexTypes().RegisterIndexType(attributed);
 }
 
