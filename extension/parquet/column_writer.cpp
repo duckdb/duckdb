@@ -19,10 +19,6 @@
 #include "writer/templated_column_writer.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "brotli/encode.h"
-#include "lz4.hpp"
-#include "duckdb/common/gzip/gzip_stream.hpp"
-#include "snappy.h"
 #include "zstd.h"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/hugeint.hpp"
@@ -35,6 +31,7 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
+#include "parquet_compression.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
@@ -183,68 +180,25 @@ ColumnWriterState::~ColumnWriterState() {
 }
 
 void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
-                                AllocatedData &compressed_buf) {
-	switch (writer.GetCodec()) {
-	case CompressionCodec::UNCOMPRESSED:
+                                AllocatedData &compressed_buf, unique_ptr<ParquetPageCompressor> &compressor) {
+	if (writer.GetCodec() == CompressionCodec::UNCOMPRESSED) {
 		compressed_size = temp_writer.GetPosition();
 		compressed_data = temp_writer.GetData();
-		break;
-
-	case CompressionCodec::SNAPPY: {
-		compressed_size = duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_snappy::RawCompress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		                           char_ptr_cast(compressed_buf.get()), &compressed_size);
-		compressed_data = compressed_buf.get();
-		D_ASSERT(compressed_size <= duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition()));
-		break;
+		return;
 	}
-	case CompressionCodec::LZ4_RAW: {
-		compressed_size = duckdb_lz4::LZ4_compressBound(UnsafeNumericCast<int32_t>(temp_writer.GetPosition()));
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_lz4::LZ4_compress_default(
-		    const_char_ptr_cast(temp_writer.GetData()), char_ptr_cast(compressed_buf.get()),
-		    UnsafeNumericCast<int32_t>(temp_writer.GetPosition()), UnsafeNumericCast<int32_t>(compressed_size));
-		compressed_data = compressed_buf.get();
-		break;
+	if (!compressor) {
+		compressor =
+		    make_uniq<ParquetPageCompressor>(writer.GetContext(), writer.GetCodec(), writer.CompressionLevel());
 	}
-	case CompressionCodec::GZIP: {
-		GZipStream s;
-		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		idx_t gzip_size = compressed_size;
-		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &gzip_size);
-		compressed_size = gzip_size;
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::ZSTD: {
-		compressed_size = duckdb_zstd::ZSTD_compressBound(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_zstd::ZSTD_compress((void *)compressed_buf.get(), compressed_size,
-		                                             (const void *)temp_writer.GetData(), temp_writer.GetPosition(),
-		                                             UnsafeNumericCast<int32_t>(writer.CompressionLevel()));
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::BROTLI: {
-		compressed_size = duckdb_brotli::BrotliEncoderMaxCompressedSize(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_brotli::BrotliEncoderCompress(BROTLI_DEFAULT_QUALITY, BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE,
-		                                     temp_writer.GetPosition(), temp_writer.GetData(), &compressed_size,
-		                                     compressed_buf.get());
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	default:
-		throw InternalException("Unsupported codec for Parquet Writer");
-	}
-
+	auto compressed = compressor->Compress(temp_writer.GetData(), temp_writer.GetPosition());
+	compressed_size = compressed.GetSize();
 	if (compressed_size > idx_t(NumericLimits<int32_t>::Maximum())) {
 		throw InternalException("Parquet writer: %d compressed page size out of range for type integer",
 		                        temp_writer.GetPosition());
 	}
+	compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(MaxValue<idx_t>(compressed_size, 1));
+	memcpy(compressed_buf.get(), compressed.GetData(), compressed_size);
+	compressed_data = compressed_buf.get();
 }
 
 void ColumnWriter::HandleRepeatLevels(ColumnWriterState &state, ColumnWriterState *parent, idx_t count) const {

@@ -142,3 +142,49 @@ query I
 SELECT octet_length(system.compression.zstd_decompress(content)) FROM read_blob('data/csv/zstd/zstd_frames.csv.zst')
 ----
 329346
+
+# the sized overload decompresses a stream whose decompressed size is known
+query I
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 11)
+----
+hello world
+
+query I
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(repeat('hello', 1000)::BLOB), 5000) = repeat('hello', 1000)::BLOB
+----
+true
+
+query I
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(''::BLOB), 0)
+----
+(empty)
+
+query I
+SELECT system.compression.gzip_decompress(NULL::BLOB, 10)
+----
+NULL
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 20)
+----
+GZIP uncompressed data size mismatch (expected 20, actual: 11)
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 5)
+----
+output buffer is too small
+
+statement error
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress('hello world'::BLOB), 5)
+----
+ZSTD Decompression failure
+
+statement error
+SELECT system.compression.zstd_decompress('not zstd'::BLOB, 5)
+----
+ZSTD Decompression failure
+
+statement error
+SELECT system.compression.zstd_decompress('x'::BLOB, 10000000000)
+----
+exceeds the maximum BLOB size

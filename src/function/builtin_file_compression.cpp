@@ -274,6 +274,20 @@ void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, strin
 	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
 }
 
+void GZipDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	GZipStream stream;
+	idx_t remaining_size;
+	try {
+		remaining_size = stream.Decompress(const_char_ptr_cast(input), input_size, char_ptr_cast(output), output_size);
+	} catch (std::runtime_error &ex) {
+		throw IOException(ex.what());
+	}
+	if (remaining_size != 0) {
+		throw DataCorruptionException("GZIP uncompressed data size mismatch (expected %d, actual: %d)", output_size,
+		                              output_size - remaining_size);
+	}
+}
+
 //! Decodes a zstd stream of one or more frames
 class ZstdDecoder : public FileDecoder {
 public:
@@ -477,6 +491,13 @@ private:
 	idx_t stream_offset = 0;
 };
 
+void ZstdDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	auto res = duckdb_zstd::ZSTD_decompress(output, output_size, input, input_size);
+	if (duckdb_zstd::ZSTD_isError(res) || res != output_size) {
+		throw InvalidInputException("ZSTD Decompression failure");
+	}
+}
+
 void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
 	if (level < duckdb_zstd::ZSTD_minCLevel() || level > duckdb_zstd::ZSTD_maxCLevel()) {
 		throw InvalidInputException("zstd_compress: the level must be between %d and %d, not %d",
@@ -518,6 +539,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	gzip.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<BGZFFrameScanner>();
 	};
+	gzip.decompress_sized = GZipDecompressSized;
 	gzip.compress = GZipCompress;
 	gzip.default_level = GZIP_DEFAULT_LEVEL;
 	RegisterFileCompressionCodec(gzip);
@@ -531,6 +553,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	zstd.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<ZstdFrameScanner>();
 	};
+	zstd.decompress_sized = ZstdDecompressSized;
 	zstd.compress = ZstdCompress;
 	zstd.default_level = ZSTD_CLEVEL_DEFAULT;
 	RegisterFileCompressionCodec(zstd);

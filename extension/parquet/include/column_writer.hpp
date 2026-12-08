@@ -28,6 +28,7 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "parquet_arena.h"
+#include "parquet_compression.hpp"
 
 namespace duckdb_parquet {
 class RowGroup;
@@ -238,8 +239,9 @@ protected:
 	                        const idx_t count, const uint16_t define_value, const uint16_t null_value) const;
 	void HandleRepeatLevels(ColumnWriterState &state_p, ColumnWriterState *parent, idx_t count) const;
 
+	//! Compress a page through the compress function of the codec, creating the compressor on first use
 	void CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
-	                  AllocatedData &compressed_buf);
+	                  AllocatedData &compressed_buf, unique_ptr<ParquetPageCompressor> &compressor);
 
 	void DecrementMaxDefineRecursive();
 

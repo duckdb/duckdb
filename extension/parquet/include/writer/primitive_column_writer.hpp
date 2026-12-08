@@ -83,6 +83,8 @@ public:
 	bool pages_start_at_rows = true;
 
 	unique_ptr<ParquetBloomFilter> bloom_filter;
+	//! Compresses the pages of the column chunk
+	unique_ptr<ParquetPageCompressor> page_compressor;
 };
 
 //! Base class for writing non-compound types (ex. numerics, strings)

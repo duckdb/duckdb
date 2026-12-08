@@ -67,9 +67,10 @@ void ExpressionColumnReader::InitializeChunk() {
 }
 
 void ExpressionColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
+                                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+                                            ParquetPageDecompressor &decompressor_p) {
 	for (auto &child_reader : child_readers) {
-		child_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+		child_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p, decompressor_p);
 	}
 }
 

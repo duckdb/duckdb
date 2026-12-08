@@ -52,7 +52,7 @@ public:
 	            SelectionVector &sel, idx_t &approved_tuple_count, bool is_first_filter) override;
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
-	                    TProtocol &protocol_p) override;
+	                    TProtocol &protocol_p, ParquetPageDecompressor &decompressor_p) override;
 
 	void Skip(idx_t num_values) override {
 		row_group_offset += num_values;
@@ -84,7 +84,7 @@ public:
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
-	                    TProtocol &protocol_p) override;
+	                    TProtocol &protocol_p, ParquetPageDecompressor &decompressor_p) override;
 
 	void Skip(idx_t num_values) override {
 	}
