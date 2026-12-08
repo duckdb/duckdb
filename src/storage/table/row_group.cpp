@@ -720,44 +720,34 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
-	const auto table_filters = filters.GetTableFilters();
-	const auto column_ids = filters.GetColumnIds();
-	if (table_filters && column_ids) {
-		for (const auto &filter : table_filters->GetMultiColumnFilters()) {
-			const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "RowGroup::CheckZonemap");
-			vector<BaseStatistics> input_stats;
-			input_stats.reserve(expression_filter.column_indexes.size());
-			bool supported = true;
-			for (const auto &column_index : expression_filter.column_indexes) {
-				if (column_index.GetIndex() >= column_ids->size()) {
-					throw InternalException("Multi-column filter column index out of range");
-				}
-				const auto &storage_index = (*column_ids)[column_index.GetIndex()];
-				if (storage_index.IsRowIdColumn()) {
-					input_stats.push_back(CreateRowIdStats(row_start, row_start + count));
-					continue;
-				}
-				if (storage_index.IsRowNumberColumn()) {
-					supported = false;
-					break;
-				}
-				auto column_stats = GetStatistics(storage_index);
-				if (!column_stats) {
-					supported = false;
-					break;
-				}
-				input_stats.push_back(column_stats->Copy());
-			}
-			if (!supported) {
+	for (const auto &filter : filters.GetPruningFilters()) {
+		vector<BaseStatistics> input_stats;
+		input_stats.reserve(filter.column_ids.size());
+		bool supported = true;
+		for (const auto &storage_index : filter.column_ids) {
+			if (storage_index.IsRowIdColumn()) {
+				input_stats.push_back(CreateRowIdStats(row_start, row_start + count));
 				continue;
 			}
-			const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
-			    context, *expression_filter.expr,
-			    array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
-			if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
-				return false;
+			if (storage_index.IsRowNumberColumn()) {
+				supported = false;
+				break;
 			}
+			auto column_stats = GetStatistics(storage_index);
+			if (!column_stats) {
+				supported = false;
+				break;
+			}
+			input_stats.push_back(std::move(*column_stats));
+		}
+		if (!supported) {
+			continue;
+		}
+		const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
+		    context, *filter.expression, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
+		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			return false;
 		}
 	}
 	auto &filter_list = filters.GetFilterList();
@@ -1453,16 +1443,16 @@ void RowGroup::Append(RowGroupAppendState &state, DataChunk &chunk, idx_t append
 
 void RowGroup::FinalizeAppend(RowGroupAppendState &state) {
 	auto &parent_stats = state.parent.stats;
-	if (parent_stats.Empty()) {
+	if (parent_stats.empty()) {
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
 			col_data.FinalizeAppend(nullptr, state.states[c]);
 		}
 	} else {
-		auto stats_lock = parent_stats.GetLock();
+		D_ASSERT(parent_stats.size() == GetColumnCount());
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
-			col_data.FinalizeAppend(parent_stats.GetStats(*stats_lock, c).Statistics(), state.states[c]);
+			col_data.FinalizeAppend(parent_stats[c].Statistics(), state.states[c]);
 		}
 	}
 }
@@ -2213,14 +2203,12 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	}
 
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
-	bool has_uncommitted_changes = false;
 	if (vinfo) {
 		result.count = row_group_ref.GetVisibleRowCount(transaction);
-		has_uncommitted_changes = vinfo->HasUncommittedChanges();
 	} else {
 		result.count = row_group_ref.count;
 	}
-	result.count_type = has_uncommitted_changes ? CountType::COUNT_APPROXIMATE : CountType::COUNT_EXACT;
+	result.count_type = CountType::COUNT_EXACT;
 	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
 	                      !row_group_ref.version_info->HasRevertedAppends();
 	result.partition_row_group = make_shared_ptr<DuckDBPartitionRowGroup>(row_group.ReferenceNode(), is_exact);

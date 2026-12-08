@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/enums/date_part_specifier.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/parser/peg/ast/unpivot_name_values.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"

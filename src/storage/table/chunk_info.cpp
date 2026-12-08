@@ -171,10 +171,9 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
+				// deleted rows are often scattered, so a branch per row mispredicts
 				for (idx_t i = base; i < entry_end; i++) {
-					if (!ValidityMask::RowIsValid(entry, i - base)) {
-						sel_vector->set_index(count++, i);
-					}
+					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
 				}
 			}
 			return count;
@@ -208,14 +207,15 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 			idx_t count = 0;
 			auto segment = allocator.GetHandle(GetDeletedPointer());
 			auto deleted = segment.GetPtr<transaction_t>();
+			if (!sel_vector) {
+				for (idx_t i = 0; i < max_count; i++) {
+					count += !DELETE_OP::IsDeleted(view, deleted[i]);
+				}
+				return count;
+			}
+			// deleted rows are often scattered, so a branch per row mispredicts
 			for (idx_t i = 0; i < max_count; i++) {
-				if (DELETE_OP::IsDeleted(view, deleted[i])) {
-					continue;
-				}
-				if (sel_vector) {
-					sel_vector->set_index(count, i);
-				}
-				count++;
+				sel_vector->AppendIf(count, i, !DELETE_OP::IsDeleted(view, deleted[i]));
 			}
 			return count;
 		}
@@ -852,40 +852,6 @@ bool ChunkVectorInfo::HasDeletes(VisibilityBound visibility_bound, idx_t row_cou
 	}
 	default:
 		throw InternalException("Unknown DeleteIdState in HasDeletes");
-	}
-}
-
-bool ChunkVectorInfo::HasUncommittedChanges() const {
-	if (HasConstantInsertionId()) {
-		if (!IsCommitted(ConstantInsertId())) {
-			return true;
-		}
-	} else {
-		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = insert_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (!IsCommitted(inserted[i])) {
-				return true;
-			}
-		}
-	}
-	switch (delete_state) {
-	case DeleteIdState::CONSTANT:
-		return IsDeleteId(ConstantDeleteId()) && !IsCommitted(ConstantDeleteId());
-	case DeleteIdState::MASKED:
-		return IsDeleteId(mask_delete_id) && !IsCommitted(mask_delete_id);
-	case DeleteIdState::ARRAY: {
-		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
-		auto deleted = delete_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (IsDeleteId(deleted[i]) && !IsCommitted(deleted[i])) {
-				return true;
-			}
-		}
-		return false;
-	}
-	default:
-		throw InternalException("Unknown DeleteIdState in HasUncommittedChanges");
 	}
 }
 

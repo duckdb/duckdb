@@ -1508,9 +1508,11 @@ FunctionBinder::ResolveScalarFunctionTypes(const FunctionBinding &binding, vecto
 		bound_function.GetResolveTypesCallback()(input);
 		VerifyArgumentCount(bound_function, arguments.size());
 	}
-	const bool is_index_key = arguments_collated || (binder && binder->IsBindingIndexKey());
-	result.pushed_collation =
-	    PushArgumentCollations(context, bound_function, bound_function.GetProperties(), arguments, is_index_key);
+	if (!arguments_collated) {
+		const bool is_index_key = binder && binder->IsBindingIndexKey();
+		result.pushed_collation =
+		    PushArgumentCollations(context, bound_function, bound_function.GetProperties(), arguments, is_index_key);
+	}
 	CastToFunctionArguments(bound_function.GetName(), bound_function.GetArguments(), arguments);
 	return result;
 }
@@ -1545,7 +1547,9 @@ FunctionBinder::ResolveScalarFunction(const FunctionBinding &binding, vector<uni
 		bound_function.GetModifiedDatabasesCallback()(context, input);
 	}
 
-	PropagateReturnCollation(bound_function, bound_function.GetProperties(), arguments, resolved.pushed_collation);
+	if (!arguments_collated) {
+		PropagateReturnCollation(bound_function, bound_function.GetProperties(), arguments, resolved.pushed_collation);
+	}
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	return {std::move(bound_function), std::move(bind_info)};

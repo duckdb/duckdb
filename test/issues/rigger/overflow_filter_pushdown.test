@@ -22,3 +22,13 @@ query I
 SELECT * FROM t0 WHERE c0>=(2147483647 + 1 IS NOT NULL);
 ----
 1
+
+# The inner null check must also fold when the complete predicate cannot be eliminated.
+statement ok
+INSERT INTO t0 VALUES (0), (2), (NULL);
+
+query I
+SELECT c0 FROM t0 WHERE c0>=(2147483647 + 1 IS NOT NULL) ORDER BY c0;
+----
+1
+2

@@ -284,6 +284,11 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
             (test_root / "oss_local" / "missing_extension.test").write_text(
                 "require delta\n\nstatement error\nSELECT 'never reached';\n----\nmissing\n"
             )
+            (test_root / "aws_credentials.test").write_text(
+                "require-env AWS_ACCESS_KEY_ID\n\nrequire-env AWS_SECRET_ACCESS_KEY\n\n"
+                "query TT\nSELECT '{AWS_ACCESS_KEY_ID}', '{AWS_SECRET_ACCESS_KEY}'\n----\n"
+                "fixture-key\tfixture-secret\n"
+            )
             for path in [
                 root / "test" / "core.test",
                 root / "third_party" / "sqllogictest" / "test" / "sqlite.test",
@@ -293,7 +298,8 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
                 path.write_text("query I\nSELECT 42\n----\n0\n")
             config = root / "extensions.cmake"
             config.write_text(
-                'duckdb_extension_load(fixture LOAD_TESTS TEST_DIR "${PROJECT_SOURCE_DIR}/extension/fixture/test")'
+                'duckdb_extension_load(fixture LOAD_TESTS SOURCE_DIR "${PROJECT_SOURCE_DIR}/extension/fixture" '
+                'TEST_DIR "${PROJECT_SOURCE_DIR}/extension/fixture/test")'
             )
             extensions = runner.read_extension_configs(root, str(config), "Linux")
             with contextlib.redirect_stdout(io.StringIO()):
@@ -310,33 +316,46 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
             env.pop("DUCKDB_ARTIFACT_TEST_UNSET", None)
             env["PYTHONPATH"] = str(runner.REPO_ROOT)
             env["LOCAL_EXTENSION_REPO"] = str(root / "host-workspace/build/release/repository")
-            with output.open("w") as stream:
-                result = subprocess.run(
-                    [
-                        shutil.which("sh"),
-                        "-c",
-                        'export LOCAL_EXTENSION_REPO="$PWD/build/release/repository"; exec "$@"',
-                        "run-extension-tests",
-                        runner.sys.executable,
-                        "-c",
-                        code,
-                    ],
-                    cwd=root,
-                    env=env,
-                    stdout=stream,
-                    stderr=subprocess.STDOUT,
-                    timeout=120,
-                )
-            text = output.read_text()
-            self.assertEqual(result.returncode, 0, text)
-            self.assertIn("Selected 4 extension SQL tests from 1 test roots", text)
-            self.assertIn("2 skipped tests", text)
-            self.assertIn("DUCKDB_ARTIFACT_TEST_UNSET", text)
-            self.assertIn("require delta", text)
-            self.assertNotIn("core.test", text)
-            self.assertNotIn("sqlite.test", text)
-            self.assertNotIn("slow.test_slow", text)
-            self.assertNotIn("require json:", text)
+            for key, secret in (
+                (None, None),
+                ("", ""),
+                ("fixture-key", ""),
+                ("", "fixture-secret"),
+                ("fixture-key", "fixture-secret"),
+            ):
+                with self.subTest(key=key, secret=secret):
+                    for name, value in (("AWS_ACCESS_KEY_ID", key), ("AWS_SECRET_ACCESS_KEY", secret)):
+                        if value is None:
+                            env.pop(name, None)
+                        else:
+                            env[name] = value
+                    with output.open("w") as stream:
+                        result = subprocess.run(
+                            [
+                                shutil.which("sh"),
+                                "-c",
+                                'export LOCAL_EXTENSION_REPO="$PWD/build/release/repository"; exec "$@"',
+                                "run-extension-tests",
+                                runner.sys.executable,
+                                "-c",
+                                code,
+                            ],
+                            cwd=root,
+                            env=env,
+                            stdout=stream,
+                            stderr=subprocess.STDOUT,
+                            timeout=120,
+                        )
+                    text = output.read_text()
+                    self.assertEqual(result.returncode, 0, text)
+                    self.assertIn("Selected 5 extension SQL tests from 1 test roots", text)
+                    self.assertIn(f"{2 if key and secret else 3} skipped tests", text)
+                    self.assertIn("DUCKDB_ARTIFACT_TEST_UNSET", text)
+                    self.assertIn("require delta", text)
+                    self.assertNotIn("core.test", text)
+                    self.assertNotIn("sqlite.test", text)
+                    self.assertNotIn("slow.test_slow", text)
+                    self.assertNotIn("require json:", text)
             self.assertEqual(roots, [test_root])
 
     def test_installed_cli_can_install_load_and_discover_local_tests(self):
@@ -350,7 +369,7 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
             fixture.write_text("query I\nSELECT 42\n----\n42\n")
             flags = runner.run_tests.sql_string_list(["--skip-compiled"])
             sql = (
-                f"SET extension_directory={runner.run_tests.sql_string(root / 'installed')};"
+                f"SET extension_directories={runner.run_tests.sql_string_list([root / 'installed'])};"
                 f"INSTALL {runner.run_tests.sql_string(extension)}; LOAD test;"
                 "SELECT count(*) AS selected FROM scan_tests(['*'], "
                 f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});"

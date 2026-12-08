@@ -303,6 +303,11 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// collect all pipelines from the root pipelines (recursively) for the progress bar and verify them
 		root_pipeline->GetPipelines(pipelines, true);
+		for (auto &pipeline : pipelines) {
+			for (auto &op : pipeline->GetOperators()) {
+				stateful_operators.push_back(op);
+			}
+		}
 
 		// finally, verify the pipelines and create the events
 		VerifyPipelines();
@@ -365,6 +370,12 @@ void Executor::CancelTasks() {
 	root_pipelines.clear();
 	to_be_rescheduled_tasks.clear();
 	events.clear();
+	// source states can reference the sink and operator states, so release those after the pipelines
+	for (auto &op : stateful_operators) {
+		op.get().op_state.reset();
+		op.get().sink_state.reset();
+	}
+	stateful_operators.clear();
 }
 
 bool Executor::WorkOnTasks() {
@@ -583,6 +594,7 @@ void Executor::Reset() {
 	cancelled = false;
 	root_executor.reset();
 	root_pipelines.clear();
+	stateful_operators.clear();
 	root_pipeline_idx = 0;
 	completed_pipelines = 0;
 	total_pipelines = 0;

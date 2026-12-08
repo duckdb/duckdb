@@ -16,8 +16,24 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalAggregate;
+class FilterTargetCacheState;
+
+//! Scan-target availability for grouping keys in the current logical plan.
+class JoinFilterTargetCache {
+public:
+	JoinFilterTargetCache();
+	~JoinFilterTargetCache();
+
+	bool HasTargets(LogicalAggregate &aggregate);
+	void Invalidate(const LogicalOperator &op);
+
+private:
+	unique_ptr<FilterTargetCacheState> state;
+};
 
 enum class EqualityPropagation { DISABLED, ENABLED };
+enum class GroupingTraversal { DESCEND, STOP };
 
 //! The JoinFilterPushdownOptimizer links comparison joins to data sources to enable dynamic execution-time filter
 //! pushdown
@@ -37,7 +53,8 @@ public:
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
 
-	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
+	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
+	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
 
 private:
 	class CTEFilterCollector;

@@ -3,19 +3,22 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
 static void ConvertLegacyTableFilters(LogicalGet &get) {
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> converted_filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto filter_idx = entry.GetIndex();
 		auto &filter = entry.Filter();
 		if (filter.filter_type == TableFilterType::EXPRESSION_FILTER) {
@@ -42,7 +45,7 @@ static void MapLegacyTableFilterKeys(LogicalGet &get) {
 	}
 	auto &column_ids = get.GetColumnIds();
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto table_column = entry.GetIndex().GetIndexUnsafe();
 		optional_idx projection_index;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -87,7 +90,7 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 
 	string filters_info;
 	bool first_item = true;
-	for (auto &kv : table_filters) {
+	for (auto &kv : table_filters.ColumnFilters()) {
 		auto filter_idx = kv.GetIndex();
 		auto &filter = kv.Filter().Cast<ExpressionFilter>();
 		auto &col_id_entry = column_ids[filter_idx];
@@ -231,6 +234,77 @@ const Identifier &LogicalGet::GetColumnName(const ColumnIndex &index) const {
 		return entry->second.name;
 	}
 	return names[index.GetPrimaryIndex()];
+}
+
+Identifier LogicalGet::GetColumnAlias(const ColumnIndex &index) const {
+	if (!index.HasPrimaryIndex()) {
+		return Identifier(index.GetFieldName());
+	}
+	return Identifier(index.GetName(GetColumnName(index).GetIdentifierName()));
+}
+
+bool LogicalGet::SupportsFilterPushdown() const {
+	// Partial type-based pushdown is not supported for table in-out functions. Filtering before assigning
+	// ordinality would also renumber the surviving rows.
+	return function.filter_pushdown && !ordinality_idx.IsValid() &&
+	       (children.empty() || !function.supports_pushdown_type);
+}
+
+static bool CanPushdownScanExpressionInputs(const LogicalGet &get, const Expression &expression,
+                                            array_ptr<const ProjectionIndex> scan_inputs,
+                                            unordered_set<idx_t> &checked_columns, bool &has_reference) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &ref = expression.Cast<BoundColumnRefExpression>();
+		const auto &binding = ref.Binding();
+		if (ref.Depth() || binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size()) {
+			return false;
+		}
+		bool declared = false;
+		for (auto input : scan_inputs) {
+			declared |= input == binding.column_index;
+		}
+		const auto &column = get.GetColumnIndex(binding);
+		if (!declared || ref.GetReturnType() != get.GetColumnType(column)) {
+			return false;
+		}
+		has_reference = true;
+		// Type eligibility belongs to the source column, including for a projected field.
+		if (get.function.supports_pushdown_type) {
+			if (!get.bind_data || !column.HasPrimaryIndex()) {
+				return false;
+			} else if (checked_columns.insert(column.GetPrimaryIndex()).second) {
+				return get.function.supports_pushdown_type(*get.bind_data, column.GetPrimaryIndex());
+			}
+		}
+		return true;
+	}
+	bool supported = true;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+		supported =
+		    supported && CanPushdownScanExpressionInputs(get, child, scan_inputs, checked_columns, has_reference);
+	});
+	return supported;
+}
+
+bool LogicalGet::CanPushdownExpression(ClientContext &context, Expression &expression,
+                                       array_ptr<const ProjectionIndex> scan_inputs) const {
+	if (!SupportsFilterPushdown() || !function.pushdown_expression ||
+	    expression.GetReturnType() != LogicalType::BOOLEAN || scan_inputs.size() != 1) {
+		return false;
+	}
+	for (auto input : scan_inputs) {
+		if (!input.IsValid() || input.GetIndex() >= column_ids.size()) {
+			return false;
+		}
+	}
+	unordered_set<idx_t> checked_columns;
+	bool has_reference = false;
+	return CanPushdownScanExpressionInputs(*this, expression, scan_inputs, checked_columns, has_reference) &&
+	       has_reference && function.pushdown_expression(context, *this, expression);
 }
 
 column_t LogicalGet::GetAnyColumn() const {

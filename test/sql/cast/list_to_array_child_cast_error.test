@@ -1,0 +1,54 @@
+# name: test/sql/cast/list_to_array_child_cast_error.test
+# description: A LIST to ARRAY cast reports a failing child cast when the input also has NULL lists
+# group: [cast]
+
+statement ok
+CREATE TABLE lists(l INTEGER[][]);
+
+statement ok
+INSERT INTO lists VALUES ([[1], [2, 3], NULL]);
+
+statement error
+SELECT CAST(l AS INTEGER[3]) FROM lists;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(INTEGER\[\] -> INTEGER\).*
+
+statement ok
+INSERT INTO lists VALUES (NULL);
+
+# the same cast with a NULL list in the vector
+statement error
+SELECT CAST(l AS INTEGER[3]) FROM lists;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(INTEGER\[\] -> INTEGER\).*
+
+statement error
+SELECT CAST(l AS DOUBLE[3]) FROM lists;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(INTEGER\[\] -> DOUBLE\).*
+
+query I
+SELECT TRY_CAST(l AS INTEGER[3]) FROM lists ORDER BY rowid;
+----
+[NULL, NULL, NULL]
+NULL
+
+# a child cast that exists is unaffected
+query I
+SELECT CAST(l AS VARCHAR[3]) FROM lists ORDER BY rowid;
+----
+['[1]', '[2, 3]', NULL]
+NULL
+
+statement ok
+CREATE TABLE arrays(a INTEGER[3]);
+
+statement error
+INSERT INTO arrays SELECT l FROM lists;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(INTEGER\[\] -> INTEGER\).*
+
+query I
+SELECT count(*) FROM arrays;
+----
+0
