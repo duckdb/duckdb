@@ -1,0 +1,79 @@
+# name: test/sql/alter/drop_col/test_drop_col_search_path.test
+# description: ALTER TABLE DROP COLUMN binds the CHECK constraints of the table in the catalog and schema of the table
+# group: [drop_col]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+SET schema = 's';
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE t (i INTEGER CHECK (is_positive(i)), j INTEGER CHECK (is_positive(j)), k INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 2, 3);
+
+# drop a column from a connection whose current schema is not the schema of the table
+statement ok
+SET schema = 'main';
+
+statement ok
+ALTER TABLE s.t DROP COLUMN k;
+
+# a macro of the same name in the current schema is not used instead
+statement ok
+CREATE MACRO main.is_positive(x) AS true;
+
+# dropping a column drops the CHECK constraint on it, the other one is kept
+statement ok
+ALTER TABLE s.t DROP COLUMN j;
+
+# the table still depends on the macro of its own schema
+statement error
+DROP MACRO s.is_positive;
+----
+table "t" depends on macro function "is_positive"
+
+statement ok
+DROP MACRO main.is_positive;
+
+statement ok
+SET schema = 's';
+
+statement error
+INSERT INTO t VALUES (-1);
+----
+CHECK constraint failed
+
+query I
+SELECT * FROM t;
+----
+1
+
+# the same for a table of an attached database that is not the default database
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE t (i INTEGER CHECK (is_positive(i)), k INTEGER);
+
+statement ok
+USE memory;
+
+statement ok
+ALTER TABLE db1.t DROP COLUMN k;
+
+query I
+SELECT COUNT(*) FROM db1.t;
+----
+0

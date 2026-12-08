@@ -1,0 +1,54 @@
+# name: test/sql/storage/wal/wal_replay_drop_col_search_path.test
+# description: Replaying ALTER TABLE DROP COLUMN binds the CHECK constraints of the table in the database that is replayed
+# group: [wal]
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_drop_col_search_path.db' AS db1;
+
+statement ok
+USE db1;
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE t (i INTEGER CHECK (is_positive(i)), k INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+statement ok
+CHECKPOINT;
+
+# this ends up in the WAL
+statement ok
+ALTER TABLE t DROP COLUMN k;
+
+statement ok
+USE memory;
+
+statement ok
+DETACH db1;
+
+# replay the WAL under another alias: the default database has no macro of this name
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_drop_col_search_path.db' AS db2;
+
+query I
+SELECT * FROM db2.t;
+----
+1
+
+statement ok
+USE db2;
+
+statement error
+INSERT INTO t VALUES (-1);
+----
+CHECK constraint failed
