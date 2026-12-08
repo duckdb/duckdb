@@ -923,6 +923,7 @@ static constexpr ExtensionFunctionEntry EXTENSION_FUNCTIONS[] = {
     {"tpch", "tpch", CatalogType::PRAGMA_FUNCTION_ENTRY},
     {"tpch_answers", "tpch", CatalogType::TABLE_FUNCTION_ENTRY},
     {"tpch_queries", "tpch", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"tpch_refresh", "tpch", CatalogType::TABLE_FUNCTION_ENTRY},
     {"transaction_timestamp", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"translate", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"trim", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

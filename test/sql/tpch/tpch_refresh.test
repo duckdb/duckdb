@@ -1,0 +1,212 @@
+# name: test/sql/tpch/tpch_refresh.test
+# description: tpch_refresh generates the TPC-H refresh sets: the rows RF1 inserts and the order keys RF2 deletes
+# group: [tpch]
+
+require tpch
+
+statement ok
+CALL dbgen(sf=0.01);
+
+# a set has SF * 1500 orders, rounded down below SF 1 as the reference dbgen does
+query III
+SELECT (SELECT count(*) FROM tpch_refresh('orders', sf=0.01)),
+       (SELECT count(*) FROM tpch_refresh('delete', sf=0.01)),
+       (SELECT count(*) FROM tpch_refresh('orders', sf=1, set=7));
+----
+10	10	1500
+
+query I
+SELECT count(*) FROM tpch_refresh('orders', sf=0.001);
+----
+0
+
+# inserted orders fill the gaps of the sparse key space, deleted orders are base orders
+query I
+SELECT list(o_orderkey ORDER BY o_orderkey) FROM tpch_refresh('orders', sf=0.01, set=1);
+----
+[9, 10, 11, 12, 13, 14, 15, 40, 41, 42]
+
+query I
+SELECT list(o_orderkey ORDER BY o_orderkey) FROM tpch_refresh('delete', sf=0.01, set=1);
+----
+[1, 2, 3, 4, 5, 6, 7, 32, 33, 34]
+
+# the sets from 1000 on use the next key sequence
+query I
+SELECT min(o_orderkey) FROM tpch_refresh('orders', sf=0.01, set=1000);
+----
+39959
+
+query I
+SELECT count(*) FROM tpch_refresh('orders', sf=0.01, set=3) r JOIN orders USING (o_orderkey);
+----
+0
+
+query II
+SELECT count(*), count(o.o_orderkey) FROM tpch_refresh('delete', sf=0.01, set=5) d LEFT JOIN orders o USING (o_orderkey);
+----
+10	10
+
+query II
+SELECT count(*), count(o.o_orderkey) FROM tpch_refresh('delete', sf=0.01, set=5, delete_pattern='scattered') d LEFT JOIN orders o USING (o_orderkey);
+----
+10	10
+
+# the lineitem rows belong to the inserted orders, which they match in price and status
+query II
+SELECT count(*), count(DISTINCT l_orderkey) FROM tpch_refresh('lineitem', sf=0.1, set=2) l
+SEMI JOIN tpch_refresh('orders', sf=0.1, set=2) o ON l_orderkey = o_orderkey;
+----
+618	150
+
+query I
+SELECT count(*) FROM tpch_refresh('lineitem', sf=0.1, set=2) l
+ANTI JOIN tpch_refresh('orders', sf=0.1, set=2) o ON l_orderkey = o_orderkey;
+----
+0
+
+query I
+SELECT count(*) FROM tpch_refresh('orders', sf=0.1, set=2) o
+JOIN (
+    SELECT l_orderkey,
+           sum((l_extendedprice * 100)::BIGINT * (100 - (l_discount * 100)::BIGINT) // 100 *
+               (100 + (l_tax * 100)::BIGINT) // 100) AS total_cents,
+           CASE WHEN bool_and(l_linestatus = 'F') THEN 'F' WHEN bool_and(l_linestatus = 'O') THEN 'O' ELSE 'P' END AS status,
+           count(*) AS line_count,
+           max(l_linenumber) AS max_line
+    FROM tpch_refresh('lineitem', sf=0.1, set=2)
+    GROUP BY l_orderkey
+) l ON l_orderkey = o_orderkey
+WHERE (o_totalprice * 100)::BIGINT = total_cents AND o_orderstatus = status AND line_count = max_line
+  AND l.line_count BETWEEN 1 AND 7;
+----
+150
+
+# the sets insert and delete different orders
+query II
+SELECT count(*), count(DISTINCT o_orderkey) FROM (
+    SELECT o_orderkey FROM tpch_refresh('orders', sf=0.01, set=1)
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('orders', sf=0.01, set=2)
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('orders', sf=0.01, set=1000)
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('orders', sf=0.01, set=2999)
+);
+----
+40	40
+
+query II
+SELECT count(*), count(DISTINCT o_orderkey) FROM (
+    SELECT o_orderkey FROM tpch_refresh('delete', sf=0.01, set=1)
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('delete', sf=0.01, set=2)
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('delete', sf=0.01, set=1, delete_pattern='scattered')
+    UNION ALL SELECT o_orderkey FROM tpch_refresh('delete', sf=0.01, set=2, delete_pattern='scattered')
+);
+----
+40	38
+
+# set 1 and 2 of the spec pattern are contiguous, scattered deletes span all base orders
+query II
+SELECT min(o_orderkey), max(o_orderkey) FROM tpch_refresh('delete', sf=0.01, set=2);
+----
+35	68
+
+query II
+SELECT min(o_orderkey) <= (SELECT min(o_orderkey) + 10000 FROM orders),
+       max(o_orderkey) >= (SELECT max(o_orderkey) - 10000 FROM orders)
+FROM tpch_refresh('delete', sf=0.01, set=2, delete_pattern='scattered');
+----
+true	true
+
+# the output is deterministic
+query I
+SELECT count(*) FROM (
+    SELECT * FROM tpch_refresh('lineitem', sf=0.01, set=4)
+    EXCEPT ALL SELECT * FROM tpch_refresh('lineitem', sf=0.01, set=4)
+);
+----
+0
+
+# applying refresh sets keeps the size of the database
+statement ok
+INSERT INTO orders SELECT * FROM tpch_refresh('orders', sf=0.01, set=1);
+
+statement ok
+INSERT INTO lineitem SELECT * FROM tpch_refresh('lineitem', sf=0.01, set=1);
+
+statement ok
+DELETE FROM lineitem WHERE l_orderkey IN (SELECT * FROM tpch_refresh('delete', sf=0.01, set=1));
+
+statement ok
+DELETE FROM orders WHERE o_orderkey IN (SELECT * FROM tpch_refresh('delete', sf=0.01, set=1));
+
+statement ok
+INSERT INTO orders SELECT * FROM tpch_refresh('orders', sf=0.01, set=2);
+
+statement ok
+INSERT INTO lineitem SELECT * FROM tpch_refresh('lineitem', sf=0.01, set=2);
+
+statement ok
+DELETE FROM lineitem WHERE l_orderkey IN (SELECT * FROM tpch_refresh('delete', sf=0.01, set=11, delete_pattern='scattered'));
+
+statement ok
+DELETE FROM orders WHERE o_orderkey IN (SELECT * FROM tpch_refresh('delete', sf=0.01, set=11, delete_pattern='scattered'));
+
+query II
+SELECT count(*), count(DISTINCT o_orderkey) FROM orders;
+----
+15000	15000
+
+query I
+SELECT count(*) FROM lineitem ANTI JOIN orders ON l_orderkey = o_orderkey;
+----
+0
+
+# the table name and the delete pattern are case insensitive, and the table name can be passed by name
+query I
+SELECT count(*) FROM tpch_refresh(table_name='DELETE', sf=0.01, delete_pattern='Scattered');
+----
+10
+
+statement error
+SELECT * FROM tpch_refresh('customer', sf=0.01);
+----
+<REGEX>:.*unknown table_name "customer".*
+
+statement error
+SELECT * FROM tpch_refresh('orders');
+----
+<REGEX>:.*sf.*
+
+statement error
+SELECT * FROM tpch_refresh('orders', sf=0);
+----
+<REGEX>:.*scale factor must be greater than 0.*
+
+statement error
+SELECT * FROM tpch_refresh('orders', sf='nan');
+----
+<REGEX>:.*scale factor must be greater than 0.*
+
+statement error
+SELECT * FROM tpch_refresh('orders', sf=0.01, set=0);
+----
+<REGEX>:.*set must be between 1 and 2999.*
+
+statement error
+SELECT * FROM tpch_refresh('orders', sf=0.01, set=3000);
+----
+<REGEX>:.*set must be between 1 and 2999.*
+
+statement error
+SELECT * FROM tpch_refresh('delete', sf=0.01, delete_pattern='random');
+----
+<REGEX>:.*unknown delete_pattern "random".*
+
+statement error
+SELECT * FROM tpch_refresh(NULL, sf=0.01);
+----
+<REGEX>:.*NULL.*
+
+statement error
+SELECT * FROM tpch_refresh('orders', sf=0.01, set=NULL);
+----
+<REGEX>:.*NULL.*

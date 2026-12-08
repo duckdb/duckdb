@@ -50,6 +50,17 @@ struct DBGenWorkItem {
 	idx_t count;
 };
 
+//! How a refresh set picks the orders that RF2 deletes
+enum class DBGenDeletePattern {
+	//! A contiguous range of orders, as the reference dbgen -U
+	SPEC,
+	//! Orders spread evenly over the whole base population
+	SCATTERED
+};
+
+//! The highest refresh set whose inserted order keys do not collide with other order keys
+static constexpr idx_t DBGEN_MAX_REFRESH_SET = 2999;
+
 //! Splits the generation of a scale factor into work items that can be generated in parallel and in any order
 class DBGenGenerator {
 public:
@@ -63,6 +74,11 @@ public:
 	//! The work items of a table (an index into GetTPCHTableSchema), in step order
 	const std::vector<DBGenWorkItem> &WorkItems(idx_t table) const;
 
+	//! The number of orders a refresh set inserts, and deletes
+	idx_t RefreshOrderCount() const;
+	//! The order key of the given row of the orders a refresh set deletes, in [0, RefreshOrderCount())
+	int64_t RefreshDeleteKey(idx_t refresh_set, DBGenDeletePattern pattern, idx_t row) const;
+
 private:
 	friend class DBGenScanner;
 	struct State;
@@ -73,6 +89,8 @@ private:
 class DBGenScanner {
 public:
 	DBGenScanner(const DBGenGenerator &generator, idx_t table, const DBGenWorkItem &item);
+	//! Generates the rows a refresh set (from 1) inserts into orders or lineitem, as the reference dbgen -U
+	DBGenScanner(const DBGenGenerator &generator, idx_t table, idx_t refresh_set);
 	~DBGenScanner();
 
 	DBGenScanner(const DBGenScanner &) = delete;
