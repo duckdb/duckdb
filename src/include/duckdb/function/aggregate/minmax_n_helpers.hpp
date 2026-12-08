@@ -520,6 +520,36 @@ struct MinMaxFixedValueOrNull {
 //------------------------------------------------------------------------------
 // MinMaxN Operation (common for both ArgMinMaxN and MinMaxN)
 //------------------------------------------------------------------------------
+//! Per-state accessors for the shared (non-template) finalize/export drivers
+struct MinMaxNSharedOps {
+	//! Number of entries in the state's heap; 0 when the state is uninitialized
+	idx_t (*heap_size)(const_data_ptr_t state);
+	//! Capacity (n) of the state's heap; only called on states with a non-empty heap
+	idx_t (*heap_capacity)(const_data_ptr_t state);
+	//! Writes the heap's slots in sorted order into child_data, advancing current_offset
+	void (*write_sorted_slots)(data_ptr_t state, Vector &child_data, idx_t &current_offset, vector<idx_t> &sorted_slots,
+	                           bool nulls_last);
+	//! Exports the heap's slots in heap order into entries, advancing entry_idx
+	void (*export_slots)(const_data_ptr_t state, Vector &entries, idx_t &entry_idx, bool nulls_last);
+};
+
+//! A validated row of an imported state: the destination state and its heap's n and entry list
+struct MinMaxNImportRow {
+	data_ptr_t state;
+	idx_t n;
+	list_entry_t list;
+};
+
+using minmaxn_import_rows_t = void (*)(AggregateImportInputData &input, const Vector &entry_vec, idx_t child_count,
+                                       bool nulls_last, bool reject_nulls, const vector<MinMaxNImportRow> &rows);
+
+//! Shared drivers: every heap/entry type runs the same scaffolding, only the slot accessors differ
+void MinMaxNFinalizeShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
+                           idx_t offset, const MinMaxNSharedOps &ops);
+void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
+                              idx_t offset, const MinMaxNSharedOps &ops);
+void MinMaxNImportStateShared(AggregateImportInputData &input, minmaxn_import_rows_t import_rows);
+
 struct MinMaxNOperation {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input) {
@@ -539,61 +569,47 @@ struct MinMaxNOperation {
 	}
 
 	template <class STATE>
+	static idx_t HeapSize(const_data_ptr_t state_p) {
+		auto &state = *reinterpret_cast<const STATE *>(state_p);
+		return state.is_initialized ? state.heap.Size() : 0;
+	}
+
+	template <class STATE>
+	static idx_t HeapCapacity(const_data_ptr_t state_p) {
+		return reinterpret_cast<const STATE *>(state_p)->heap.Capacity();
+	}
+
+	template <class STATE>
+	static void WriteSortedSlots(data_ptr_t state_p, Vector &child_data, idx_t &current_offset,
+	                             vector<idx_t> &sorted_slots, bool nulls_last) {
+		auto &state = *reinterpret_cast<STATE *>(state_p);
+		// Read the heap in sorted order without disturbing it: a state can be read again and updated afterwards
+		state.heap.SortedSlots(sorted_slots);
+		for (const auto slot : sorted_slots) {
+			STATE::VAL_TYPE::Assign(child_data, current_offset++, state.heap.GetValue(state.heap.GetSlot(slot)),
+			                        nulls_last);
+		}
+	}
+
+	template <class STATE>
+	static void ExportSlots(const_data_ptr_t state_p, Vector &entries, idx_t &entry_idx, bool nulls_last) {
+		auto &state = *reinterpret_cast<const STATE *>(state_p);
+		for (idx_t slot = 0; slot < state.heap.Size(); slot++) {
+			state.ExportSlot(entries, entry_idx++, slot, nulls_last);
+		}
+	}
+
+	template <class STATE>
+	static const MinMaxNSharedOps &GetSharedOps() {
+		static constexpr MinMaxNSharedOps OPS = {HeapSize<STATE>, HeapCapacity<STATE>, WriteSortedSlots<STATE>,
+		                                         ExportSlots<STATE>};
+		return OPS;
+	}
+
+	template <class STATE>
 	static void Finalize(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
 	                     idx_t offset) {
-		// We only expect bind data from arg_max, otherwise nulls last is the default
-		const bool nulls_last =
-		    input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true;
-
-		UnifiedVectorFormat state_format;
-		state_vector.ToUnifiedFormat(state_format);
-
-		const auto states = UnifiedVectorFormat::GetData<STATE *>(state_format);
-
-		const auto old_len = ListVector::GetListSize(result);
-
-		// Count the number of new entries
-		idx_t new_entries = 0;
-		for (idx_t i = 0; i < count; i++) {
-			const auto state_idx = state_format.sel->get_index(i);
-			auto &state = *states[state_idx];
-			new_entries += state.heap.Size();
-		}
-
-		// Resize the list vector to fit the new entries
-		ListVector::Reserve(result, old_len + new_entries);
-
-		auto result_data = FlatVector::Writer<list_entry_t>(result, count, offset);
-		auto &child_data = ListVector::GetChildMutable(result);
-
-		idx_t current_offset = old_len;
-		vector<idx_t> sorted_slots;
-		for (idx_t i = 0; i < count; i++) {
-			const auto state_idx = state_format.sel->get_index(i);
-			auto &state = *states[state_idx];
-
-			if (!state.is_initialized || state.heap.IsEmpty()) {
-				result_data.WriteNull();
-				continue;
-			}
-
-			// Add the entries to the list vector
-			list_entry_t list_entry;
-			list_entry.offset = current_offset;
-			list_entry.length = state.heap.Size();
-			result_data.WriteValue(list_entry);
-
-			// Read the heap in sorted order without disturbing it: a state can be read again and updated afterwards
-			state.heap.SortedSlots(sorted_slots);
-			for (const auto slot : sorted_slots) {
-				STATE::VAL_TYPE::Assign(child_data, current_offset++, state.heap.GetValue(state.heap.GetSlot(slot)),
-				                        nulls_last);
-			}
-		}
-
-		D_ASSERT(current_offset == old_len + new_entries);
-		ListVector::SetListSize(result, current_offset);
-		result.Verify();
+		MinMaxNFinalizeShared(state_vector, input_data, result, count, offset, GetSharedOps<STATE>());
 	}
 
 	static bool IgnoreNull() {
@@ -622,91 +638,27 @@ struct MinMaxNOperation {
 	template <class STATE>
 	static void ExportState(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
 	                        idx_t offset) {
-		const bool nulls_last =
-		    input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true;
-		auto states = state_vector.Values<STATE *>();
-		auto &fields = StructVector::GetEntries(result);
-		auto &entry_lists = fields[1];
-
-		idx_t entry_count = ListVector::GetListSize(entry_lists);
-		for (idx_t i = 0; i < count; i++) {
-			auto &state = *states[i].GetValue();
-			entry_count += state.is_initialized ? state.heap.Size() : 0;
-		}
-		ListVector::Reserve(entry_lists, entry_count);
-		auto &entries = ListVector::GetChildMutable(entry_lists);
-
-		auto n_writer = FlatVector::Writer<int64_t>(fields[0], count, offset);
-		auto list_writer = FlatVector::Writer<list_entry_t>(entry_lists, count, offset);
-		idx_t entry_idx = ListVector::GetListSize(entry_lists);
-		for (idx_t i = 0; i < count; i++) {
-			auto &state = *states[i].GetValue();
-			if (!state.is_initialized || state.heap.IsEmpty()) {
-				// children of a NULL struct must also be NULL
-				n_writer.WriteNull();
-				list_writer.WriteNull();
-				FlatVector::SetNull(result, offset + i, true);
-				continue;
-			}
-			n_writer.WriteValue(UnsafeNumericCast<int64_t>(state.heap.Capacity()));
-			list_writer.WriteValue(list_entry_t(entry_idx, state.heap.Size()));
-			for (idx_t slot = 0; slot < state.heap.Size(); slot++) {
-				state.ExportSlot(entries, entry_idx++, slot, nulls_last);
-			}
-		}
-		ListVector::SetListSize(entry_lists, entry_idx);
-		FlatVector::SetSize(result, offset + count);
+		MinMaxNExportStateShared(state_vector, input_data, result, count, offset, GetSharedOps<STATE>());
 	}
 
 	template <class STATE>
-	static void ImportState(AggregateImportInputData &input) {
-		bool nulls_last = true;
-		bool reject_nulls = true;
-		if (input.bind_data) {
-			auto &bind_data = input.bind_data->Cast<ArgMinMaxFunctionData>();
-			nulls_last = bind_data.nulls_last;
-			reject_nulls = bind_data.null_handling == ArgMinMaxNullHandling::IGNORE_ANY_NULL;
-		}
-		const auto count = input.input_vec.size();
-		// flatten the input, so the struct and list children can be read by position
-		Vector input_vec(input.input_vec, 0, count);
-		input_vec.Flatten();
-		auto &fields = StructVector::GetEntries(input_vec);
-		auto n_values = fields[0].Values<int64_t>();
-		auto entry_lists = fields[1].Values<list_entry_t>();
-		const auto child_count = ListVector::GetListSize(fields[1]);
-		typename STATE::ImportData entries(ListVector::GetChild(fields[1]), child_count, nulls_last);
-
-		auto input_validity = input_vec.Validity();
-		for (idx_t i = 0; i < count; i++) {
-			auto &state = *reinterpret_cast<STATE *>(input.dest_buffer + i * input.layout.total_state_size);
-			if (!input_validity.IsValid(i)) {
-				continue;
-			}
-			const auto n = n_values[i];
-			const auto entry_list = entry_lists[i];
-			if (!n.IsValid() || !entry_list.IsValid()) {
-				throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n and entries cannot be NULL");
-			}
-			if (n.GetValue() <= 0 || n.GetValue() >= MIN_MAX_N_MAX_VALUE) {
-				throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n must be > 0 and < %d",
-				                            MIN_MAX_N_MAX_VALUE);
-			}
-			const auto &list = entry_list.GetValue();
-			if (list.length > UnsafeNumericCast<idx_t>(n.GetValue())) {
-				throw InvalidInputException("Invalid min/max/arg_min/arg_max state - more entries than n");
-			}
-			if (list.length == 0) {
-				// an empty heap exports as NULL, so it imports as an empty state too
-				continue;
-			}
-			state.Initialize(input.allocator, UnsafeNumericCast<idx_t>(n.GetValue()));
-			state.heap.Reserve(input.allocator, list.length);
-			for (idx_t entry_idx = list.offset; entry_idx < list.offset + list.length; entry_idx++) {
+	static void ImportRows(AggregateImportInputData &input, const Vector &entry_vec, idx_t child_count, bool nulls_last,
+	                       bool reject_nulls, const vector<MinMaxNImportRow> &rows) {
+		typename STATE::ImportData entries(entry_vec, child_count, nulls_last);
+		for (const auto &row : rows) {
+			auto &state = *reinterpret_cast<STATE *>(row.state);
+			state.Initialize(input.allocator, row.n);
+			state.heap.Reserve(input.allocator, row.list.length);
+			for (idx_t entry_idx = row.list.offset; entry_idx < row.list.offset + row.list.length; entry_idx++) {
 				state.ImportSlot(input.allocator, entries, entry_idx, reject_nulls);
 			}
 			state.heap.RestoreHeap();
 		}
+	}
+
+	template <class STATE>
+	static void ImportState(AggregateImportInputData &input) {
+		MinMaxNImportStateShared(input, ImportRows<STATE>);
 	}
 };
 
