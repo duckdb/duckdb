@@ -76,23 +76,9 @@ struct TrampolineBranchPipelines {
 //! Worker sizing. A wave parallelizes on its own row count, and independent sources
 //! (parallel base-table scans, source-task operators) on their estimated row count,
 //! both against a shared minimum-work threshold. The estimate is the planner's output
-//! cardinality, not scan work, so a measured arbitration backs it up per branch: a wave
-//! whose wall time contradicts its route triggers one probe wave on the other route,
-//! and the faster of two comparable waves pins the branch's source routing for the
-//! invocation. The trigger bounds (a parallel wave at or below 2 ms, an inline wave at
-//! 8 ms or above) and the 2x row-comparability window are heuristics sized around the
-//! measured event-machinery cost, not guarantees. One probe per branch per invocation,
-//! no arbitration under lockstep rounds, with a single configured thread, or until the
-//! branch's invariant builds are retained (a branch whose builds never materialize keeps
-//! the estimate route), and contaminated or incomparable probes fall back to the
-//! estimate. Large waves always parallelize through the frontier-sized workers. The
-//! recursive CTE sizes on frontier work alone and reads no independent-source estimate.
-//! The route clock starts at the end of the wave prologue (after the sink resets) and
-//! stops in the epilogue, so time a suspended wave spends parked (BLOCKED, waiting to be
-//! re-entered) counts toward it. The synchronous driver measured the same interval and
-//! equally included its in-operator waits on the same blocked work, so the thresholds
-//! compare against the pre-port interval. Excluding parked time, to estimate runnable
-//! work only, is a possible refinement.
+//! cardinality, not scan work, so it can mispredict in both directions. Large waves
+//! always parallelize through the frontier-sized workers. The recursive CTE sizes on
+//! frontier work alone and reads no independent-source estimate.
 //!
 //! Admission (BRANCH DISTINCT). Round-wide full-row admission against all rows
 //! ever routed to the branch, yielding one admitted wave per round. Admission

@@ -23,12 +23,6 @@ static constexpr const idx_t TRAMPOLINE_ROWS_PER_THREAD = STANDARD_VECTOR_SIZE /
 // Pure frontier work (no independent source tasks) must amortize the event-graph setup of a
 // parallel wave; below this input size the inline path wins for cheap branch plans
 static constexpr const idx_t TRAMPOLINE_PARALLEL_MIN_ROWS = idx_t(16) * STANDARD_VECTOR_SIZE;
-// A parallel wave at or below this wall time cannot have gained over inline execution (it is
-// within the parallel event machinery's own setup cost), so it warrants one inline probe
-static constexpr const idx_t TRAMPOLINE_ROUTE_FAST_WAVE_NS = 2000000;
-// An inline wave above this wall time leaves enough room for source parallelism to pay for
-// the event machinery, so it warrants one parallel probe
-static constexpr const idx_t TRAMPOLINE_ROUTE_SLOW_WAVE_NS = 8000000;
 
 PhysicalTrampoline::PhysicalTrampoline(PhysicalPlan &physical_plan, Identifier ctename, TableIndex table_index,
                                        vector<LogicalType> types, idx_t selector_idx, PhysicalOperator &seed,
@@ -125,59 +119,6 @@ public:
 	}
 };
 
-//! Measured arbitration of the estimate-driven source-parallelism choice for one branch.
-//! Cardinality estimates mispredict source work in both directions, so a wave whose wall time
-//! contradicts its route triggers one probe wave on the other route, and the faster of the two
-//! comparable waves pins the branch's source routing for the rest of the invocation.
-struct TrampolineBranchSourceRoute {
-	enum class Mode : uint8_t { ESTIMATE, PROBE, PINNED };
-
-	Mode mode = Mode::ESTIMATE;
-	//! The probe's or pinned decision's route
-	bool parallel = false;
-	//! Wall time and wave rows of the reference wave the probe compares against
-	idx_t reference_ns = 0;
-	idx_t reference_rows = 0;
-	//! One probe per invocation
-	bool probed = false;
-
-	void Observe(bool ran_parallel, bool valid, idx_t rows, idx_t wall_ns) {
-		if (mode == Mode::PINNED) {
-			return;
-		}
-		if (mode == Mode::PROBE) {
-			if (!valid) {
-				// the wave ended up on a different route than intended; re-arm the estimate
-				mode = Mode::ESTIMATE;
-				return;
-			}
-			const auto lo = MaxValue<idx_t>(MinValue(reference_rows, rows), 1);
-			const auto hi = MaxValue(reference_rows, rows);
-			if (hi > 2 * lo) {
-				// wave sizes too different for a conclusion
-				mode = Mode::ESTIMATE;
-				return;
-			}
-			if (wall_ns >= reference_ns) {
-				parallel = !parallel;
-			}
-			mode = Mode::PINNED;
-			return;
-		}
-		if (probed) {
-			return;
-		}
-		if (ran_parallel ? wall_ns > TRAMPOLINE_ROUTE_FAST_WAVE_NS : wall_ns < TRAMPOLINE_ROUTE_SLOW_WAVE_NS) {
-			return;
-		}
-		probed = true;
-		mode = Mode::PROBE;
-		parallel = !ran_parallel;
-		reference_ns = wall_ns;
-		reference_rows = rows;
-	}
-};
-
 class TrampolineState : public GlobalSinkState {
 public:
 	TrampolineState(ClientContext &context, const PhysicalTrampoline &op)
@@ -190,7 +131,6 @@ public:
 		const auto branch_count = op.BranchCount();
 		staged.resize(branch_count + 1);
 		invariant_materialized.resize(branch_count, false);
-		source_routes.resize(branch_count);
 		for (idx_t branch_idx = 0; branch_idx <= branch_count; branch_idx++) {
 			pending.push_back(make_uniq<TrampolineWaveQueue>());
 		}
@@ -249,14 +189,8 @@ public:
 	idx_t executing_branch = 0;
 	//! Progress of the in-flight wave across BLOCKED suspensions of the source
 	RecursiveCTEEpochProgress wave_progress;
-	//! Route-arbitration decisions of the wave prologue, consumed by the epilogue
-	bool wave_measure_route = false;
-	bool wave_probe_valid = true;
-	std::chrono::steady_clock::time_point wave_route_start;
 	//! Per branch, whether its invariant builds are materialized and retained
 	vector<bool> invariant_materialized;
-	//! Per branch, the measured arbitration of its source-parallelism route
-	vector<TrampolineBranchSourceRoute> source_routes;
 
 	//! Reusable empty collections, bounded to keep at most a few buffers alive
 	static constexpr idx_t RECYCLED_COLLECTIONS = 8;
@@ -829,36 +763,9 @@ RecursiveEpochResult PhysicalTrampoline::ExecuteBranchPipelines(ExecutionContext
 			source_task_workers = MaxValue<idx_t>(MinValue(source_row_limit, configured_threads), 1);
 			parallel_source_pays = source_task_workers > 1;
 		}
-		// The estimate is output cardinality, not source work, and mispredicts in both directions.
-		// Measured arbitration overrides it: a wave whose wall time contradicts its route triggers
-		// one probe wave on the other route, and the faster of two comparable waves pins the
-		// branch's source routing for the rest of the invocation.
-		const auto has_independent_source = plan.has_source_tasks || plan.has_parallel_source;
-		auto &route = gstate.source_routes[branch_idx - 1];
-		// waves running the full plan carry the one-time invariant builds, which would contaminate
-		// a probe's reference measurement, so arbitration starts once the retained builds stand
-		const auto arbitrate = has_independent_source && configured_threads > 1 && !RequiresRounds() &&
-		                       (branch.invariant_meta_pipelines.empty() || materialized);
-		bool source_parallel = parallel_source_pays;
-		if (arbitrate && route.mode != TrampolineBranchSourceRoute::Mode::ESTIMATE) {
-			source_parallel = route.parallel;
-			if (source_parallel) {
-				// a pinned or probing parallel route restores estimate-independent source sizing,
-				// also over frontier-sized workers of multi-row waves
-				source_task_workers = MaxValue(source_task_workers, configured_threads);
-			} else {
-				// a pinned or probing inline route must not leak estimate-sized source workers
-				// into a wave that parallelizes on the frontier criterion
-				source_task_workers = frontier_workers;
-			}
-		}
 		const auto go_parallel =
-		    source_parallel || (frontier_workers > 1 && input_rows >= TRAMPOLINE_PARALLEL_MIN_ROWS);
+		    parallel_source_pays || (frontier_workers > 1 && input_rows >= TRAMPOLINE_PARALLEL_MIN_ROWS);
 		const auto workers = go_parallel ? MaxValue(frontier_workers, source_task_workers) : idx_t(1);
-		// a wave that ends up on a different route than the probe intended cannot conclude anything
-		gstate.wave_probe_valid =
-		    route.mode != TrampolineBranchSourceRoute::Mode::PROBE || go_parallel == route.parallel;
-		gstate.wave_measure_route = arbitrate && route.mode != TrampolineBranchSourceRoute::Mode::PINNED;
 
 		// reset every sink that belongs to the executed plan; the trampoline keeps its routed
 		// state, and materialized invariant builds keep theirs
@@ -897,8 +804,6 @@ RecursiveEpochResult PhysicalTrampoline::ExecuteBranchPipelines(ExecutionContext
 		progress.scheduler_input_rows = input_rows;
 		progress.epoch_start =
 		    collect_metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-		gstate.wave_route_start =
-		    gstate.wave_measure_route ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		progress.inline_execution = !go_parallel;
 		progress.active = true;
 		scheduling_context.scan_sources_use_source_workers = go_parallel;
@@ -934,14 +839,6 @@ RecursiveEpochResult PhysicalTrampoline::ExecuteBranchPipelines(ExecutionContext
 	}
 
 	// Wave epilogue
-	if (gstate.wave_measure_route) {
-		const auto route_ns = NumericCast<idx_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-		                                             std::chrono::steady_clock::now() - gstate.wave_route_start)
-		                                             .count());
-		auto &route = gstate.source_routes[branch_idx - 1];
-		route.Observe(!progress.inline_execution, gstate.wave_probe_valid,
-		              gstate.current_input ? gstate.current_input->Count() : 0, route_ns);
-	}
 	if (can_cache_invariant && !materialized &&
 	    InvariantRecursiveBuildsRemainReusable(branch.invariant_meta_pipelines)) {
 		if (collect_metrics) {
@@ -960,8 +857,6 @@ RecursiveEpochResult PhysicalTrampoline::ExecuteBranchPipelines(ExecutionContext
 		                             progress.frontier_storage_bytes, progress.frontier_allocation_bytes);
 	}
 	progress.Reset();
-	gstate.wave_measure_route = false;
-	gstate.wave_probe_valid = true;
 	return RecursiveEpochResult::COMPLETE;
 }
 

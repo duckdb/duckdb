@@ -115,7 +115,6 @@
         "test/sql/progress/test_verify_progress.test",
         "test/parquet/parquet_schema_time_of_day_cast.test",
         "test/sql/cte/trampoline/trampoline_source_sizing.test",
-        "test/sql/cte/trampoline/trampoline_source_routing_adaptive.test",
         "test/sql/cte/trampoline/trampoline_source_sizing_estimates.test"
       ]
     },
