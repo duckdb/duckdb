@@ -1,4 +1,5 @@
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/storage/block_allocator/sharded_allocator_queue.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -57,12 +58,23 @@ struct BlockAllocatorConfig {
 	static constexpr idx_t RECLAIM_BATCH_SIZE = 1024;
 	//! Maximum blocks reclaimed by one background task.
 	static constexpr idx_t MAX_FLUSH_BLOCKS = 64;
-	//! Minimum interval between bounded decay checks on each allocating thread.
-	static constexpr idx_t ACTIVE_DECAY_INTERVAL_MS = AllocatorCacheRetention::INTERVAL_MS;
 };
 
-static idx_t RetentionTimeMillis() {
-	return NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+static idx_t RetentionTimeMillis() noexcept {
+	const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+	return now < 0 ? 0 : static_cast<idx_t>(now);
+}
+
+BlockAllocatorQueryActivity::BlockAllocatorQueryActivity(BlockAllocator &allocator_p) : allocator(allocator_p) {
+	annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	allocator.active_queries.fetch_add(1, std::memory_order_release);
+}
+
+BlockAllocatorQueryActivity::~BlockAllocatorQueryActivity() {
+	annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	D_ASSERT(allocator.active_queries.load(std::memory_order_relaxed) > 0);
+	allocator.last_query_end_ms.store(RetentionTimeMillis(), std::memory_order_relaxed);
+	allocator.active_queries.fetch_sub(1, std::memory_order_release);
 }
 
 static uint64_t PackRetentionBucket(const uint32_t epoch, const uint32_t count) {
@@ -464,7 +476,6 @@ private:
 		lifetime_state = block_allocator_p.lifetime_state;
 		cache_slot = block_allocator_p.pool->next_cache_slot.fetch_add(1, std::memory_order_relaxed) %
 		             block_allocator_p.pool->cached_blocks.size();
-		next_decay_check = 0;
 		preferred_shard = block_allocator_p.GetLocalPoolShard();
 		untouched.reserve(BlockAllocatorConfig::BATCH_SIZE);
 		touched.reserve(BlockAllocatorConfig::FREE_THRESHOLD);
@@ -496,20 +507,7 @@ private:
 	}
 
 	void OnSharedReuse(idx_t count) {
-		const auto now = RetentionTimeMillis();
-		block_allocator->pool->retention.Reuse(count, now);
-		if (now >= next_decay_check) {
-			next_decay_check = now + BlockAllocatorConfig::ACTIVE_DECAY_INTERVAL_MS;
-			try {
-				block_allocator->FlushAllocationCache(BlockAllocatorConfig::MAX_FLUSH_BLOCKS *
-				                                          block_allocator->block_size,
-				                                      BlockAllocator::ReclaimMode::OPPORTUNISTIC);
-				block_allocator->pool->FreeInternal(optional_idx(), BlockAllocatorConfig::MAX_FLUSH_BLOCKS,
-				                                    BlockAllocator::ReclaimMode::OPPORTUNISTIC);
-			} catch (...) {
-				// Failed reclamation leaves blocks available for reuse.
-			}
-		}
+		block_allocator->pool->retention.Reuse(count, RetentionTimeMillis());
 	}
 
 	bool TryGetBatch(vector<uint32_t> &local, BlockQueue &global) {
@@ -529,7 +527,6 @@ private:
 	hugeint_t cached_uuid;
 	optional_ptr<const BlockAllocator> block_allocator;
 	shared_ptr<BlockAllocatorLifetimeState> lifetime_state;
-	idx_t next_decay_check = 0;
 	idx_t cache_slot = 0;
 	idx_t preferred_shard = 0;
 
@@ -1478,10 +1475,15 @@ public:
 
 	TaskExecutionResult Execute(TaskExecutionMode mode) override {
 		using FlushState = BlockAllocator::FlushState;
+		annotated_lock_guard<annotated_mutex> activity_guard(allocator.query_activity_lock);
 		{
 			annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
 			D_ASSERT(allocator.flush_state == FlushState::SCHEDULED ||
 			         allocator.flush_state == FlushState::RESCHEDULE_REQUESTED);
+			if (!allocator.CanPurgeIdleMemory()) {
+				allocator.flush_state = FlushState::IDLE;
+				return TaskExecutionResult::TASK_FINISHED;
+			}
 			if (!remaining_blocks.IsValid()) {
 				allocator.flush_state = FlushState::SCHEDULED;
 			}
@@ -1564,6 +1566,10 @@ void BlockAllocator::ThreadIdle() const {
 	auto scheduler_ref = scheduler;
 	try {
 		ReturnThreadLocalBlocks();
+		annotated_lock_guard<annotated_mutex> activity_guard(query_activity_lock);
+		if (!CanPurgeIdleMemory()) {
+			return;
+		}
 		if (!scheduler_ref || !TryScheduleFlush(*scheduler_ref)) {
 			const auto mode = scheduler_ref ? ReclaimMode::DECAY : ReclaimMode::FORCE;
 			FlushPool(optional_idx(), optional_idx(), mode);
@@ -1619,25 +1625,26 @@ static idx_t AllocationCacheIdleCutoff() {
 }
 
 bool BlockAllocator::HasReclaimableMemory() const {
+	if (!CanPurgeIdleMemory()) {
+		return false;
+	}
 	annotated_lock_guard<annotated_mutex> guard(pool->flush_lock);
 	return pool->GetReclaimableBlockCount(ReclaimMode::DECAY) > 0 ||
 	       allocation_cache->GetCachedMemory(AllocationCacheIdleCutoff()) > 0 ||
 	       estimated_unflushed_memory.load(std::memory_order_relaxed) > 0;
 }
 
-bool BlockAllocator::HasPendingCacheDecay() const {
-	return allocation_cache->GetCachedMemory() != 0;
+bool BlockAllocator::CanPurgeIdleMemory() const noexcept {
+	if (active_queries.load(std::memory_order_acquire) != 0) {
+		return false;
+	}
+	const auto last_end = last_query_end_ms.load(std::memory_order_relaxed);
+	const auto now = RetentionTimeMillis();
+	return last_end == 0 || (now >= last_end && now - last_end >= AllocatorCacheRetention::DECAY_MS);
 }
 
 idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) const noexcept {
-	annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-	if (mode == ReclaimMode::OPPORTUNISTIC) {
-		if (!guard.try_lock()) {
-			return 0;
-		}
-	} else {
-		guard.lock();
-	}
+	annotated_lock_guard<annotated_mutex> guard(flush_lock);
 	idx_t fallback_freed = 0;
 	const auto freed = allocation_cache->Flush(
 	    byte_limit, mode != ReclaimMode::FORCE ? optional_idx(AllocationCacheIdleCutoff()) : optional_idx(),
@@ -1718,6 +1725,9 @@ bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memo
 }
 
 void BlockAllocator::FlushDeallocated() const noexcept {
+	if (!CanPurgeIdleMemory()) {
+		return;
+	}
 	const auto deallocated = estimated_unflushed_memory.exchange(0, std::memory_order_relaxed);
 	if (deallocated > 0) {
 		FlushFallbackAllocator(deallocated);
@@ -1744,14 +1754,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	// Bound this flush even when other threads keep freeing blocks.
 	idx_t remaining;
 	{
-		annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-		if (mode == ReclaimMode::OPPORTUNISTIC) {
-			if (!guard.try_lock()) {
-				return 0;
-			}
-		} else {
-			guard.lock();
-		}
+		annotated_lock_guard<annotated_mutex> guard(flush_lock);
 		remaining = GetReclaimableBlockCount(mode, cache_limit);
 	}
 	if (block_limit.IsValid()) {
@@ -1765,14 +1768,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	while (task_remaining > 0) {
 		idx_t count;
 		{
-			annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-			if (mode == ReclaimMode::OPPORTUNISTIC) {
-				if (!guard.try_lock()) {
-					return 0;
-				}
-			} else {
-				guard.lock();
-			}
+			annotated_lock_guard<annotated_mutex> guard(flush_lock);
 			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, cache_limit));
 			if (eligible == 0) {
 				return 0;

@@ -118,6 +118,11 @@ CollationBinding &CollationBinding::Get(DatabaseInstance &db) {
 
 BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const LogicalType &target,
                                                GetCastFunctionInput &get_input) {
+	// a state is only meaningful to the aggregate that produced it
+	if (source.IsAggregateState() && target.IsAggregateState() && !source.EqualsIncludingCollation(target)) {
+		throw TypeMismatchException(get_input.query_location, source, target,
+		                            "Cannot cast an aggregate state to the state of a different aggregate");
+	}
 	if (source == target) {
 		BoundCastInfo result(DefaultCasts::NopCast);
 		result.SetStatisticsCallback(CastStatistics::Propagate);
