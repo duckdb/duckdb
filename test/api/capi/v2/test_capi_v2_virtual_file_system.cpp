@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -882,6 +883,8 @@ TEST_CASE("V2 virtual file system: COPY TO appends to a file that cannot seek", 
 	MemFs mem;
 	EnvFixture fx;
 	MemFsOptions options;
+	// Every write must then start where the previous one ended.
+	mem.seekable = false;
 	RegisterMemFs(fx.conn, mem, options);
 
 	ExecSQL(fx.conn, "COPY (SELECT range AS i, 'v' || range AS s FROM range(5)) TO 'mem://out/x.csv' (HEADER)");
@@ -1356,6 +1359,53 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 		REQUIRE(std::string(buffer, 2) == "ld");
 		duckdb_v2_file_destroy(&handle);
 	}
+
+	// Several threads write disjoint ranges of one file at once, then read them back at once.
+	constexpr idx_t THREADS = 4;
+	constexpr idx_t CHUNKS = 32;
+	constexpr idx_t CHUNK = 64;
+	auto chunk_of = [&](idx_t thread, idx_t chunk) {
+		return std::string(CHUNK, static_cast<char>('a' + (thread * CHUNKS + chunk) % 26));
+	};
+	auto run = [&](const std::function<bool(idx_t, idx_t)> &work) {
+		std::atomic<int> failures {0};
+		std::vector<std::thread> threads;
+		for (idx_t t = 0; t < THREADS; t++) {
+			threads.emplace_back([&, t]() {
+				for (idx_t c = 0; c < CHUNKS; c++) {
+					if (!work(t, c)) {
+						failures++;
+					}
+				}
+			});
+		}
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		return failures.load();
+	};
+	auto shared = VfsOpen(fs, "mem://q.bin",
+	                      {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW,
+	                       DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
+	REQUIRE(run([&](idx_t t, idx_t c) {
+		        auto data = chunk_of(t, c);
+		        idx_t written = 0;
+		        // Interleave the threads' chunks, so that neighbouring ranges belong to different threads.
+		        auto location = (c * THREADS + t) * CHUNK;
+		        return duckdb_v2_file_write_at(shared, data.data(), CHUNK, location, &written, nullptr) ==
+		                   DUCKDB_V2_ERROR_NONE &&
+		               written == CHUNK;
+	        }) == 0);
+	REQUIRE(mem.files["mem://q.bin"].size() == THREADS * CHUNKS * CHUNK);
+	REQUIRE(run([&](idx_t t, idx_t c) {
+		        char buffer[CHUNK];
+		        idx_t read = 0;
+		        auto location = (c * THREADS + t) * CHUNK;
+		        return duckdb_v2_file_read_at(shared, buffer, CHUNK, location, &read, nullptr) ==
+		                   DUCKDB_V2_ERROR_NONE &&
+		               std::string(buffer, read) == chunk_of(t, c);
+	        }) == 0);
+	duckdb_v2_file_destroy(&shared);
 	REQUIRE(mem.opens == mem.closes);
 }
 
