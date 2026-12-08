@@ -1656,6 +1656,10 @@ idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) c
 	return freed;
 }
 
+idx_t BlockAllocator::GetLargeCachedMemory() const {
+	return allocation_cache->GetCachedMemory();
+}
+
 idx_t CacheTrimBudget::Headroom() const {
 	const auto used = pool ? pool->GetUsedMemory(false) : 0;
 	return limit - MinValue(limit, used);

@@ -100,6 +100,8 @@ public:
 
 	//! Free backing retained in global queues, thread-local caches, and ongoing reclamation.
 	idx_t GetCachedMemory() const;
+	//! Free backing retained for reuse by large allocations.
+	idx_t GetLargeCachedMemory() const;
 
 	//! Approximate locality of fixed-pool backing, unknown for other allocations
 	optional_idx GetAllocationShard(const_data_ptr_t pointer) const;
