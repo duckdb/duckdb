@@ -146,8 +146,11 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		// is the ORDER BY expression a constant integer? (e.g. ORDER BY 1)
 		return BindConstant(*expr);
 	}
-	case ExpressionClass::COLUMN_REF:
 	case ExpressionClass::POSITIONAL_REFERENCE: {
+		// ORDER BY #n: a positional reference names a result column, as the ordinal does (e.g. ORDER BY 1)
+		return BindConstant(*expr);
+	}
+	case ExpressionClass::COLUMN_REF: {
 		// COLUMN REF expression
 		// check if we can bind it to an alias in the select list
 		auto index = TryGetProjectionReference(*expr);
