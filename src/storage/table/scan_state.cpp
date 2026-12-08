@@ -98,8 +98,8 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 
 ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns)
     : expression(ExpandOptionalFilterExpression(filter.expr->Cast<BoundFunctionExpression>())) {
-	column_ids.reserve(filter.column_indexes.size());
-	for (const auto &index : filter.column_indexes) {
+	column_ids.reserve(filter.GetColumnIndexes().size());
+	for (const auto &index : filter.GetColumnIndexes()) {
 		if (index.GetIndex() >= scan_columns.size()) {
 			throw InternalException("Multi-column filter column index out of range");
 		}
