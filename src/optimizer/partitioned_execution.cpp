@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/function/partition_stats.hpp"
 
@@ -16,7 +17,9 @@ namespace duckdb {
 
 PartitionedExecution::PartitionedExecution(Optimizer &optimizer_p, unique_ptr<LogicalOperator> &root_p)
     : optimizer(optimizer_p), root(root_p),
-      num_threads(TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads()) {
+      // a local 'threads' value caps this connection's range splitting; the pool is the ceiling
+      num_threads(MinValue<idx_t>(TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads(),
+                                  Settings::Get<ThreadsSetting>(optimizer.context))) {
 }
 
 struct PartitionedExecutionConfig {
