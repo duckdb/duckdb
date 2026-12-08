@@ -48,6 +48,9 @@ void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t>
 		auto entry = bind_state.alias_map.find(name);
 
 		idx_t index = reorder_idx[i];
+		if (index == DConstants::INVALID_INDEX) {
+			continue;
+		}
 
 		if (entry == bind_state.alias_map.end()) {
 			// the alias is not in there yet, just assign it
@@ -59,6 +62,9 @@ void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t>
 	for (idx_t i = 0; i < select_list.size(); i++) {
 		auto &expr = select_list[i];
 		idx_t index = reorder_idx[i];
+		if (index == DConstants::INVALID_INDEX) {
+			continue;
+		}
 		// now check if the node is already in the set of expressions
 		auto expr_entry = bind_state.projection_map.find(*expr);
 		if (expr_entry != bind_state.projection_map.end()) {
@@ -101,7 +107,14 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 		}
 	} else {
 		for (auto &child : bound_children) {
-			GatherAliases(child, reorder_idx);
+			if (child.names.size() == reorder_idx.size()) {
+				GatherAliases(child, reorder_idx);
+			} else {
+				// A wildcard in name extraction may expose a different placeholder width.
+				auto child_reorder_idx = reorder_idx;
+				child_reorder_idx.resize(child.names.size(), DConstants::INVALID_INDEX);
+				GatherAliases(child, child_reorder_idx);
+			}
 		}
 	}
 }
@@ -312,6 +325,55 @@ static unique_ptr<SelectNode> WrapSetOpForOrdering(const SetOperationNode &state
 	return outer;
 }
 
+//! Pick a shape for positional set operations after every operand has been bound.
+static bool BindPositionalSetOpTypes(Binder &binder, BoundSetOperationNode &result) {
+	optional_idx known_width_child;
+	idx_t widest_child = 0;
+	for (idx_t i = 0; i < result.bound_children.size(); i++) {
+		auto &child = result.bound_children[i];
+		if (child.has_unknown_column_count) {
+			if (child.types.size() > result.bound_children[widest_child].types.size()) {
+				widest_child = i;
+			}
+			continue;
+		}
+		if (!known_width_child.IsValid()) {
+			known_width_child = i;
+		} else if (result.bound_children[known_width_child.GetIndex()].types.size() != child.types.size()) {
+			throw BinderException(
+			    "Set operations can only apply to expressions with the same number of result columns");
+		}
+	}
+
+	// An unknown operand does not constrain the width or types. Its bound shape is only enough to continue binding.
+	auto &shape = result.bound_children[known_width_child.IsValid() ? known_width_child.GetIndex() : widest_child];
+	auto result_columns = shape.types.size();
+	result.names = result.bound_children[0].names;
+	auto first_column_count = result.names.size();
+	result.names.resize(result_columns);
+	for (idx_t i = first_column_count; i < result_columns; i++) {
+		result.names[i] = shape.names[i];
+	}
+	for (idx_t i = 0; i < result_columns; i++) {
+		LogicalType type = LogicalType::SQLNULL;
+		if (known_width_child.IsValid()) {
+			type = shape.types[i];
+			for (idx_t child_idx = known_width_child.GetIndex() + 1; child_idx < result.bound_children.size();
+			     child_idx++) {
+				auto &child = result.bound_children[child_idx];
+				if (!child.has_unknown_column_count) {
+					type = LogicalType::ForceMaxLogicalType(binder.context, type, child.types[i]);
+				}
+			}
+		}
+		if (!binder.CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
+			type = ExpressionBinder::ExchangeNullType(type);
+		}
+		result.types.push_back(type);
+	}
+	return !known_width_child.IsValid();
+}
+
 BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	if (SetOpNeedsOrderWrap(statement)) {
 		auto wrapped = WrapSetOpForOrdering(statement);
@@ -340,34 +402,15 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		result.child_binders.push_back(std::move(child_binder));
 	}
 
+	bool has_unknown_column_count = false;
 	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
-		// UNION BY NAME - merge the columns from all sides
+		// UNION BY NAME can add columns from any of its operands.
+		for (auto &child : result.bound_children) {
+			has_unknown_column_count |= child.has_unknown_column_count;
+		}
 		BuildUnionByNameInfo(result);
 	} else {
-		// UNION ALL BY POSITION - the columns of both sides must match exactly
-		result.names = result.bound_children[0].names;
-		auto result_columns = result.bound_children[0].types.size();
-		for (idx_t i = 1; i < result.bound_children.size(); ++i) {
-			if (result.bound_children[i].types.size() != result_columns) {
-				throw BinderException("Set operations can only apply to expressions with the "
-				                      "same number of result columns");
-			}
-		}
-
-		// figure out the types of the setop result by picking the max of both
-		for (idx_t i = 0; i < result_columns; i++) {
-			auto result_type = result.bound_children[0].types[i];
-			for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {
-				auto &child_types = result.bound_children[child_idx].types;
-				result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_types[i]);
-			}
-			if (!CanContainNulls()) {
-				if (ExpressionBinder::ContainsNullType(result_type)) {
-					result_type = ExpressionBinder::ExchangeNullType(result_type);
-				}
-			}
-			result.types.push_back(result_type);
-		}
+		has_unknown_column_count = BindPositionalSetOpTypes(*this, result);
 	}
 
 	if (!statement.setop_all) {
@@ -379,6 +422,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	}
 
 	SelectBindState bind_state;
+	bind_state.has_unknown_column_count = has_unknown_column_count;
 	if (!statement.modifiers.empty()) {
 		// handle the ORDER BY/DISTINCT clauses
 		vector<reference<Binder>> binders;
@@ -397,6 +441,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_statement.types = result.types;
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
+	result_statement.has_unknown_column_count = has_unknown_column_count;
 	result_statement.extra_info.setop_type = statement.setop_type;
 	result_statement.extra_info.bound_children = std::move(result.bound_children);
 	result_statement.extra_info.child_binders = std::move(result.child_binders);

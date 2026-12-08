@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -116,6 +117,14 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 			return child_result;
 		}
 		bound_child = std::move(child_result.expression);
+		// Name extraction can erase a row operand's width while binding its dependencies.
+		const auto mode = binder.GetBindingMode();
+		if ((mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) &&
+		    expr.GetSubqueryType() == SubqueryType::ANY && bound_node.types.size() > 1 &&
+		    bound_child->GetReturnType().id() == LogicalTypeId::SQLNULL &&
+		    expr.GetChild()->GetExpressionClass() != ExpressionClass::CONSTANT) {
+			return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
+		}
 	}
 	vector<unique_ptr<Expression>> child_expressions;
 	if (expr.GetSubqueryType() != SubqueryType::EXISTS) {

@@ -153,6 +153,88 @@ TEST_CASE("GetTableNames extracts dependencies when the write target qualifier i
 	CHECK(con.GetTableNames(returning_sql, true) == qualified_returning_names);
 }
 
+TEST_CASE("GetTableNames distinguishes known and unknown wildcard widths in set operations", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_target(a INT, b INT); INSERT INTO width_target VALUES (7, 8)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_source(a INT, b INT); INSERT INTO width_source VALUES (1, 2)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_order(v INT); INSERT INTO width_order VALUES (5)"));
+
+	struct WidthCase {
+		const char *sql;
+		unordered_set<string> expected;
+	};
+	const WidthCase cases[] = {
+	    {"WITH changed AS (UPDATE width_target SET a = 1 RETURNING *) "
+	     "SELECT * FROM changed UNION ALL SELECT * FROM width_source",
+	     {"width_target", "width_source"}},
+	    {"WITH changed AS (UPDATE width_target SET a = 1 RETURNING *) "
+	     "SELECT * FROM changed UNION ALL SELECT * FROM missing_width_source",
+	     {"width_target", "missing_width_source"}},
+	    {"WITH changed AS (UPDATE missing_width_target SET a = 1 RETURNING *) "
+	     "SELECT * FROM changed UNION ALL SELECT * FROM width_source",
+	     {"missing_width_target", "width_source"}},
+	    {"SELECT * FROM width_source UNION ALL SELECT * FROM missing_width_source",
+	     {"width_source", "missing_width_source"}},
+	    {"SELECT * FROM missing_width_source UNION ALL SELECT * FROM width_source ORDER BY b",
+	     {"missing_width_source", "width_source"}},
+	    {"SELECT * FROM width_source UNION ALL SELECT * FROM missing_width_source "
+	     "ORDER BY (SELECT max(v) FROM width_order) LIMIT 1",
+	     {"width_source", "missing_width_source", "width_order"}},
+	    {"SELECT m.* FROM (SELECT * FROM missing_width_source) m, width_target "
+	     "UNION ALL SELECT * FROM width_source",
+	     {"missing_width_source", "width_target", "width_source"}},
+	    {"WITH unknown_rows AS MATERIALIZED (SELECT * FROM missing_width_source) "
+	     "SELECT * FROM unknown_rows UNION ALL SELECT * FROM width_source",
+	     {"missing_width_source", "width_source"}},
+	    {"SELECT * FROM (SELECT * FROM missing_width_source UNION ALL SELECT * FROM another_missing_source) u "
+	     "UNION ALL SELECT * FROM width_source",
+	     {"missing_width_source", "another_missing_source", "width_source"}},
+	    {"SELECT width_source.* FROM width_source, missing_width_source UNION ALL SELECT * FROM width_target",
+	     {"width_source", "missing_width_source", "width_target"}},
+	    {"SELECT * FROM width_source INTERSECT SELECT * FROM missing_width_source",
+	     {"width_source", "missing_width_source"}},
+	    {"SELECT * FROM missing_width_source EXCEPT SELECT * FROM width_source",
+	     {"width_source", "missing_width_source"}},
+	    {"SELECT * FROM missing_width_source UNION ALL SELECT * FROM another_missing_source ORDER BY 2",
+	     {"missing_width_source", "another_missing_source"}},
+	    {"SELECT * FROM missing_width_source UNION ALL SELECT * FROM another_missing_source ORDER BY unknown_column",
+	     {"missing_width_source", "another_missing_source"}},
+	    {"SELECT * FROM missing_width_source UNION ALL SELECT * FROM another_missing_source "
+	     "ORDER BY (SELECT max(v) FROM width_order), 2",
+	     {"missing_width_source", "another_missing_source", "width_order"}},
+	};
+
+	for (bool qualified : {false, true}) {
+		for (const auto &entry : cases) {
+			INFO(entry.sql << " (qualified: " << qualified << ")");
+			CHECK(con.GetTableNames(entry.sql, qualified) == entry.expected);
+		}
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT a FROM missing_width_source UNION ALL SELECT a, b FROM width_source", qualified),
+		    Catch::Contains("same number of result columns"));
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT * FROM missing_width_source UNION ALL SELECT a, b FROM width_source "
+		                      "UNION ALL SELECT a FROM width_target",
+		                      qualified),
+		    Catch::Contains("same number of result columns"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT * FROM width_target UNION ALL SELECT * FROM missing_width_source "
+		                                    "ORDER BY 3",
+		                                    qualified),
+		                  Catch::Contains("ORDER term out of range"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT * FROM missing_width_source UNION ALL SELECT * FROM width_source "
+		                                    "ORDER BY 0",
+		                                    qualified),
+		                  Catch::Contains("ORDER term out of range"));
+	}
+	auto unchanged_target = con.Query("SELECT a FROM width_target");
+	REQUIRE(CHECK_COLUMN(unchanged_target, 0, {7}));
+	auto valid_union = con.Query("SELECT * FROM width_target UNION ALL SELECT * FROM width_source ORDER BY a");
+	REQUIRE(CHECK_COLUMN(valid_union, 0, {1, 7}));
+	REQUIRE_FAIL(con.Query("SELECT a FROM width_target UNION ALL SELECT * FROM width_source"));
+	REQUIRE_FAIL(con.Query("SELECT * FROM width_target UNION ALL SELECT * FROM width_source ORDER BY 3"));
+}
+
 TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -210,6 +292,9 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	    {"SELECT grouping(a) + omit_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) "
 	     "FROM input_table GROUP BY ROLLUP(a)",
 	     {"input_table"}},
+	    {"SELECT grouping(a) + COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a)) "
+	     "FROM missing_source GROUP BY ROLLUP(a)",
+	     {"missing_source", "extra_table"}},
 	    {"INSERT INTO destination "
 	     "SELECT keep_argument(COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))) FROM input_table",
 	     {"destination", "input_table", "extra_table"}},
@@ -268,6 +353,66 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	auto normal_result = con.Query(select_sql);
 	REQUIRE(CHECK_COLUMN(normal_result, 0, {42}));
 	REQUIRE_FAIL(con.Query("SELECT a FROM input_table WHERE sum((SELECT max(v) FROM extra_table)) > 0"));
+}
+
+TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide(a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO wide VALUES (3)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra(v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO pick_first(x, y := 0) AS x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO pick_second(x, y) AS y"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO pick_middle(x, y := 0, z := 0) AS y"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_arg(x) AS x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO omit_arg(x) AS 0"));
+
+	const char *discarded = "SELECT pick_first(*COLUMNS(* REPLACE (no_such_scalar() AS b))) FROM wide";
+	auto actual = con.Query(discarded);
+	REQUIRE(CHECK_COLUMN(actual, 0, {3}));
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> only_wide {"wide"};
+		const unordered_set<string> with_extra {"wide", "extra"};
+		const unordered_set<string> missing_and_wide {"missing", "wide"};
+		CHECK(con.GetTableNames("SELECT keep_arg(*COLUMNS(* REPLACE ((SELECT max(a) FROM wide) AS v))) "
+		                        "FROM (SELECT * FROM extra) d",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT keep_arg(*COLUMNS(* REPLACE ((SELECT max(a) FROM wide) AS v))) "
+		                        "FROM missing",
+		                        qualified) == missing_and_wide);
+		CHECK(con.GetTableNames("SELECT keep_arg(keep_arg(*COLUMNS(* REPLACE ((SELECT max(a) FROM wide) AS v)))) "
+		                        "FROM missing",
+		                        qualified) == missing_and_wide);
+		CHECK(con.GetTableNames("SELECT pick_first(*COLUMNS(* REPLACE (no_such_scalar() AS v))) FROM missing",
+		                        qualified) == unordered_set<string> {"missing"});
+		CHECK(con.GetTableNames("SELECT omit_arg(*COLUMNS(* REPLACE (no_such_scalar() AS v))) "
+		                        "FROM missing",
+		                        qualified) == unordered_set<string> {"missing"});
+		CHECK(con.GetTableNames("SELECT pick_middle(*COLUMNS(* REPLACE ((SELECT max(v) FROM absent) AS v))) "
+		                        "FROM (SELECT * FROM wide) d, extra",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT pick_middle(*COLUMNS(* REPLACE ((SELECT max(v) FROM absent) AS v))) "
+		                        "FROM (SELECT * FROM wide) d, (VALUES (7)) t(v)",
+		                        qualified) == only_wide);
+		CHECK(con.GetTableNames("SELECT pick_second(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra) AS b))) "
+		                        "FROM (SELECT * FROM wide) d",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT pick_first(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra) AS a))) "
+		                        "FROM (SELECT * FROM wide) d",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT pick_first(*COLUMNS(* REPLACE ((SELECT max(a) FROM wide) AS v))) "
+		                        "FROM extra, (VALUES (7)) t(b)",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames(discarded, qualified) == only_wide);
+		CHECK(con.GetTableNames("SELECT pick_first(*COLUMNS(* REPLACE ((SELECT max(v) FROM absent) AS b))) FROM wide",
+		                        qualified) == only_wide);
+		CHECK(con.GetTableNames("SELECT pick_first(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra) AS a))) FROM wide",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT pick_second(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra) AS b))) FROM wide",
+		                        qualified) == with_extra);
+		CHECK(con.GetTableNames("SELECT pick_second(*COLUMNS(* REPLACE (no_such_scalar() AS a))) FROM wide",
+		                        qualified) == only_wide);
+	}
 }
 
 TEST_CASE("Test GetTableNames", "[api]") {
@@ -554,4 +699,28 @@ TEST_CASE("Test GetTableNames", "[api]") {
 
 		REQUIRE_NO_FAIL(con.Query("CALL dbgen(sf=0)"));
 	}
+}
+
+TEST_CASE("GetTableNames extracts both sides of row-valued subquery comparisons", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE input_table(a INTEGER)"));
+	const unordered_set<string> names {"wide", "input_table"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT ((SELECT max(a) FROM input_table), 2) IN (SELECT * FROM wide)", qualified) ==
+		      names);
+		CHECK(con.GetTableNames("SELECT 1 FROM (SELECT row(a, 2) AS r FROM input_table) t "
+		                        "WHERE r IN (SELECT * FROM wide)",
+		                        qualified) == names);
+		CHECK(con.GetTableNames("SELECT 1 FROM input_table WHERE (a, 2) >= ALL (SELECT * FROM wide)", qualified) ==
+		      names);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT 1 FROM input_table WHERE (no_such_function(a), 2) "
+		                                    "IN (SELECT * FROM wide)",
+		                                    qualified),
+		                  Catch::Contains("no_such_function does not exist"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT NULL IN (SELECT * FROM wide)", qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 1"));
+	}
+	REQUIRE_FAIL(con.Query("SELECT (1, 2, 3) IN (SELECT * FROM wide)"));
 }

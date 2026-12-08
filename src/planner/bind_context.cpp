@@ -555,19 +555,21 @@ string CandidateColumnMessage(const vector<Identifier> &candidate_columns, const
 	return StringUtil::CandidatesMessage(closest_candidates, "Candidate bindings");
 }
 
-void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
+bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
                                                vector<unique_ptr<ParsedExpression>> &new_select_list,
                                                optional_ptr<vector<unique_ptr<ParsedExpression>>> unmatched) {
 	if (bindings_list.empty() && expr.RelationName().empty()) {
 		throw BinderException("* expression without FROM clause!");
 	}
 	StarBindState star_state(new_select_list);
+	bool has_unknown_column_count = false;
 	if (expr.RelationName().empty()) {
 		// SELECT * case
 		// bind all expressions of each table in-order
 		reference_set_t<UsingColumnSet> handled_using_columns;
 		for (auto &entry : bindings_list) {
 			auto &binding = *entry;
+			has_unknown_column_count |= binding.has_unknown_column_count;
 			auto &column_names = binding.GetColumnNames();
 			auto &binding_alias = binding.GetBindingAlias();
 			for (auto &column_name : column_names) {
@@ -634,8 +636,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					ErrorData scope_error;
 					if (scope_context.GetBinding(expr.RelationName(), scope_error) ||
 					    scope_context.GetMatchingBinding(expr.RelationName(), expr)) {
-						scope_context.GenerateAllColumnExpressions(expr, new_select_list, unmatched);
-						return;
+						return scope_context.GenerateAllColumnExpressions(expr, new_select_list, unmatched);
 					}
 				}
 				if (bindings_list.empty()) {
@@ -673,6 +674,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				}
 			}
 		} else {
+			has_unknown_column_count = binding->has_unknown_column_count;
 			for (auto &column_name : column_names) {
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_name(binding_alias, column_name);
@@ -722,6 +724,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			                      candidate_str);
 		}
 	}
+	return has_unknown_column_count;
 }
 
 void BindContext::GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types) {
@@ -804,29 +807,34 @@ vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, c
 
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddGenericBinding(index, alias, names, subquery.types);
+	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count);
 }
 
 void BindContext::AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                                  const vector<LogicalType> &types, StandardEntry &entry) {
-	AddBinding(make_uniq<EntryBinding>(alias, types, names, index, entry));
+                                  const vector<LogicalType> &types, StandardEntry &entry,
+                                  bool has_unknown_column_count) {
+	auto binding = make_uniq<EntryBinding>(alias, types, names, index, entry);
+	binding->has_unknown_column_count = has_unknown_column_count;
+	AddBinding(std::move(binding));
 }
 
 void BindContext::AddView(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery,
                           ViewCatalogEntry &view) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>());
+	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>(), subquery.has_unknown_column_count);
 }
 
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, TableFunctionRef &ref,
                               BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddGenericBinding(index, alias, names, subquery.types);
+	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count);
 }
 
 void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                                    const vector<LogicalType> &types) {
-	AddBinding(make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index));
+                                    const vector<LogicalType> &types, bool has_unknown_column_count) {
+	auto binding = make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index);
+	binding->has_unknown_column_count = has_unknown_column_count;
+	AddBinding(std::move(binding));
 }
 
 void BindContext::AddColumnAlias(TableIndex index, const Identifier &column_alias, column_t column_index) {

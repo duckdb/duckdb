@@ -1,6 +1,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/query_node/bound_set_operation_node.hpp"
@@ -77,8 +78,18 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSetOperationNode &node) {
 	for (auto &child : node.bound_children) {
 		// construct the logical plan for the child node
 		auto child_node = std::move(child.plan);
-		// push casts for the target types
-		child_node = CastLogicalOperatorToTypes(child.types, node.types, std::move(child_node));
+		if (child.has_unknown_column_count && node.setop_type != SetOperationType::UNION_BY_NAME) {
+			// Give the discovery-only plan the shape chosen by the set operation.
+			vector<unique_ptr<Expression>> columns;
+			for (auto &type : node.types) {
+				columns.push_back(make_uniq<BoundConstantExpression>(Value(type)));
+			}
+			auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(columns));
+			projection->children.push_back(std::move(child_node));
+			child_node = std::move(projection);
+		} else {
+			child_node = CastLogicalOperatorToTypes(child.types, node.types, std::move(child_node));
+		}
 		children.push_back(std::move(child_node));
 	}
 	unique_ptr<LogicalOperator> root;

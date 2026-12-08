@@ -34,6 +34,8 @@ struct BoundStatement {
 	vector<LogicalType> types;
 	vector<Identifier> names;
 	ExtraBoundInfo extra_info;
+	//! A wildcard in table-name extraction used a schema with an unknown column count.
+	bool has_unknown_column_count = false;
 };
 
 } // namespace duckdb

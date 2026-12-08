@@ -82,7 +82,7 @@ public:
 	//! Generate column expressions for all columns that are present in the
 	//! referenced tables. This is used to resolve the * expression in a
 	//! selection list.
-	void GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
+	bool GenerateAllColumnExpressions(StarExpression &expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
 	                                  optional_ptr<vector<unique_ptr<ParsedExpression>>> unmatched = nullptr);
 
 	const vector<unique_ptr<Binding>> &GetBindingsList() {
@@ -115,10 +115,10 @@ public:
 	void AddSubquery(TableIndex index, const Identifier &alias, TableFunctionRef &ref, BoundStatement &subquery);
 	//! Adds a binding to a catalog entry with a given alias to the BindContext.
 	void AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                     const vector<LogicalType> &types, StandardEntry &entry);
+	                     const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count = false);
 	//! Adds a base table with the given alias to the BindContext.
 	void AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                       const vector<LogicalType> &types);
+	                       const vector<LogicalType> &types, bool has_unknown_column_count = false);
 
 	//! Registers an alternative name for a column of the binding with the given index
 	//! The alias can be bound like a regular column, but is not emitted by *

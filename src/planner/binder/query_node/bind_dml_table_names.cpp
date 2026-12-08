@@ -35,7 +35,8 @@ static optional_ptr<TableCatalogEntry> LookupReturningTarget(CatalogEntryRetriev
 	return entry->Cast<TableCatalogEntry>();
 }
 
-BoundStatement Binder::BindReturningTableForNames(const TableCatalogEntry &table, const Identifier &alias) {
+BoundStatement Binder::BindTableMetadataForNames(const TableCatalogEntry &table, const Identifier &alias,
+                                                 const vector<Identifier> &column_aliases) {
 	ExpressionListRef shape;
 	shape.alias = alias;
 	vector<unique_ptr<ParsedExpression>> row;
@@ -43,6 +44,9 @@ BoundStatement Binder::BindReturningTableForNames(const TableCatalogEntry &table
 		shape.expected_names.push_back(column.Name());
 		shape.expected_types.push_back(column.Type());
 		row.push_back(ConstantExpression::Null());
+	}
+	if (!column_aliases.empty()) {
+		shape.expected_names = BindContext::AliasColumnNames(alias, shape.expected_names, column_aliases);
 	}
 	shape.values.push_back(std::move(row));
 	return Bind(shape);
@@ -162,7 +166,7 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		return BindSelectNode(returning, Bind(from));
 	}
 	if (auto table = LookupReturningTarget(entry_retriever, target_name)) {
-		return BindSelectNode(returning, BindReturningTableForNames(*table, target_alias));
+		return BindSelectNode(returning, BindTableMetadataForNames(*table, target_alias));
 	}
 	return BindSelectNode(returning, BindDummyTableForNames(target_alias));
 }

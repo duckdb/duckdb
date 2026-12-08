@@ -38,6 +38,9 @@ struct Binding {
 	        TableIndex index);
 	virtual ~Binding() = default;
 
+	//! Table-name extraction may bind the available columns without knowing the full shape.
+	bool has_unknown_column_count = false;
+
 public:
 	bool TryGetBindingIndex(const Identifier &column_name, column_t &column_index);
 	column_t GetBindingIndex(const Identifier &column_name);

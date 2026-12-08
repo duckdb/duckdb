@@ -217,6 +217,7 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 	// the result types of the CTE are the types of the LHS
 	result.types = child.types;
 	result.names = child.names;
+	result.has_unknown_column_count = child.has_unknown_column_count;
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

@@ -147,9 +147,10 @@ BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
 	auto table_index = GenerateTableIndex();
 	vector<LogicalType> types {LogicalType::INTEGER};
 	vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
-	bind_context.AddGenericBinding(table_index, alias, names, types);
+	bind_context.AddGenericBinding(table_index, alias, names, types, true);
 
 	BoundStatement result;
+	result.has_unknown_column_count = true;
 	result.types = std::move(types);
 	result.names = std::move(names);
 	result.plan = make_uniq<LogicalDummyScan>(table_index);
@@ -176,13 +177,15 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		auto alias = ref.alias.empty() ? ref.Table() : ref.alias;
 		auto names = BindContext::AliasColumnNames(alias, ctebinding->GetColumnNames(), ref.column_name_alias);
 
-		bind_context.AddGenericBinding(index, alias, names, ctebinding->GetColumnTypes());
+		bind_context.AddGenericBinding(index, alias, names, ctebinding->GetColumnTypes(),
+		                               ctebinding->has_unknown_column_count);
 
 		bool is_recurring = ref.GetQualifiedName().Schema() == "recurring";
 
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.names = names;
+		result.has_unknown_column_count = ctebinding->has_unknown_column_count;
 		result.plan = make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, names, is_recurring);
 		return result;
 	}
@@ -200,14 +203,19 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	// we still didn't find the table
 	if (GetBindingMode() == BindingMode::EXTRACT_NAMES || GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		if (!table_or_view || table_or_view->type == CatalogType::TABLE_ENTRY) {
-			// if we are in EXTRACT_NAMES or EXTRACT_QUALIFIED_NAMES, we create a dummy table ref
+			// Bind extractable table metadata without opening a scan.
 			if (GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 				AddTableName(ref.ToString());
 			} else {
 				AddTableName(ref.Table().GetIdentifierName());
 			}
 
-			return BindDummyTableForNames(ref.alias.empty() ? ref.Table() : ref.alias);
+			auto &alias = ref.alias.empty() ? ref.Table() : ref.alias;
+			if (table_or_view) {
+				return BindTableMetadataForNames(table_or_view->Cast<TableCatalogEntry>(), alias,
+				                                 ref.column_name_alias);
+			}
+			return BindDummyTableForNames(alias);
 		}
 	}
 	if (!table_or_view) {

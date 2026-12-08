@@ -189,6 +189,11 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		return CreateProjectionReference(*expr, entry->second);
 	}
 	if (!extra_list) {
+		if (bind_state.has_unknown_column_count && expr->GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+		    !expr->Cast<ColumnRefExpression>().IsQualified()) {
+			// The unknown wildcard may supply this result column.
+			return nullptr;
+		}
 		// no extra list specified: we cannot push an extra ORDER BY clause
 		throw BinderException("Could not ORDER BY column \"%s\": add the expression/function to every SELECT, or move "
 		                      "the UNION into a FROM clause.",

@@ -272,8 +272,12 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 
 static unique_ptr<Expression> CreateOrderExpression(unique_ptr<Expression> expr, const vector<Identifier> &names,
                                                     const vector<LogicalType> &sql_types, TableIndex table_index,
-                                                    ProjectionIndex index) {
+                                                    ProjectionIndex index, bool has_unknown_column_count) {
 	if (index >= sql_types.size()) {
+		// The maximum signed index marks a non-positive ORDER BY ordinal.
+		if (has_unknown_column_count && index < NumericLimits<int64_t>::Maximum()) {
+			return make_uniq<BoundConstantExpression>(Value(LogicalType::INTEGER));
+		}
 		throw BinderException(*expr, "ORDER term out of range - should be between 1 and %lld", sql_types.size());
 	}
 	Identifier alias;
@@ -296,7 +300,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 	case LogicalTypeId::UBIGINT: {
 		// index
 		auto index = UBigIntValue::Get(constant.GetValue());
-		return CreateOrderExpression(std::move(expr), names, sql_types, table_index, bind_state.GetFinalIndex(index));
+		return CreateOrderExpression(std::move(expr), names, sql_types, table_index, bind_state.GetFinalIndex(index),
+		                             bind_state.has_unknown_column_count);
 	}
 	case LogicalTypeId::VARCHAR: {
 		// ORDER BY ALL
@@ -313,7 +318,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		if (struct_values.size() == 2) {
 			collation = StringValue::Get(struct_values[1]);
 		}
-		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
+		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index),
+		                                    bind_state.has_unknown_column_count && collation.empty());
 		if (!collation.empty()) {
 			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
 				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
@@ -560,7 +566,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 	// visit the select list and expand any "*" statements
 	vector<unique_ptr<ParsedExpression>> new_select_list;
-	ExpandStarExpressions(statement.select_list, new_select_list);
+	auto has_unknown_column_count = ExpandStarExpressions(statement.select_list, new_select_list);
 
 	if (new_select_list.empty()) {
 		throw BinderException("SELECT list is empty after resolving * expressions!");
@@ -568,6 +574,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	statement.select_list = std::move(new_select_list);
 
 	auto &bind_state = result.bind_state;
+	bind_state.has_unknown_column_count = has_unknown_column_count;
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
 		auto &expr = statement.select_list[i];
 		result.names.emplace_back(GetExpressionName(*expr));
@@ -892,6 +899,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
+	result_statement.has_unknown_column_count = has_unknown_column_count;
 	return result_statement;
 }
 
