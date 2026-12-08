@@ -241,6 +241,57 @@ endloop
 
 endloop
 
+# a doubled quote inside a quoted value collapses without an escape character
+statement ok
+COPY (SELECT '"a""b"' AS line) TO '{TEST_DIR}/rule_doubled_quoted.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TI
+SELECT v, length(v) FROM read_csv('{TEST_DIR}/rule_doubled_quoted.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+a"b	3
+
+# also when the value spans buffers
+loop prefix 1 8
+
+statement ok
+COPY (SELECT encode(repeat('p', {prefix}) || chr(10) || '"ab""c"' || chr(10) || 'z' || chr(10))) TO '{TEST_DIR}/rule_doubled_quoted_buffers.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_quoted_buffers.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size=9, parallel={parallel}) WHERE v NOT LIKE 'p%';
+----
+ab"c
+z
+
+endloop
+
+endloop
+
+# a line break excluded from new_line stays data inside quotes under null_at_line_end
+statement ok
+COPY (SELECT '"a' || chr(13) || 'b"' || chr(10) || 'c' AS line) TO '{TEST_DIR}/rule_excluded_quoted.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_excluded_quoted.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='null_at_line_end');
+----
+a<CR>b
+c
+
+# and stays invalid in a plain field after an embedded quote
+statement ok
+COPY (SELECT 'ab"' || chr(13) || 'x' AS line) TO '{TEST_DIR}/rule_excluded_field.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_field.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', embedded_quotes='doubled');
+----
+<REGEX>:.*(invalid state|not accepted as a newline).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_field.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n');
+----
+<REGEX>:.*(invalid state|not accepted as a newline).*
+
 # under the toggle alone a doubled quote is two toggles, each kept by the position rule
 statement ok
 COPY (SELECT '1,a""b,2' AS line) TO '{TEST_DIR}/rule_two_toggles.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');

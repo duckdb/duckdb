@@ -1699,6 +1699,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 	result.quoted = false;
 	// a quote inside a field marks its value as escaped without an escape character as well
 	const bool has_escape = result.state_machine.dialect_options.state_machine_options.escape != '\0';
+	const bool doubled_quotes = result.state_machine.dialect_options.state_machine_options.DoubledQuotes();
 	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
 		state_machine->Transition(states, previous_buffer[i]);
 		if (states.EmptyLine() || states.IsCurrentNewRow()) {
@@ -1720,6 +1721,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 			result.SetUnquoted(result);
 		}
 		if (states.IsEscaped() && (has_escape || states.IsState(CSVState::FIELD_QUOTE))) {
+			result.escaped = true;
+		}
+		if (doubled_quotes && states.states[1] == CSVState::QUOTED && states.states[0] == CSVState::MAYBE_QUOTED) {
+			// a doubled quote reopening the quoted section collapses without an escape character too
 			result.escaped = true;
 		}
 		if (states.IsComment()) {
@@ -1851,6 +1856,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 			result.SetComment(result, j);
 		}
 		if (states.IsEscaped() && (has_escape || states.IsState(CSVState::FIELD_QUOTE))) {
+			result.escaped = true;
+		}
+		if (doubled_quotes && states.states[1] == CSVState::QUOTED && states.states[0] == CSVState::MAYBE_QUOTED) {
+			// a doubled quote reopening the quoted section collapses without an escape character too
 			result.escaped = true;
 		}
 		if (states.IsInvalid()) {

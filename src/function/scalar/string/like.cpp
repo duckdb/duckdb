@@ -18,8 +18,8 @@ static int32_t GlobCharacter(const char *data, idx_t len, idx_t pos, idx_t &char
 		return byte;
 	}
 	int sz = 1;
-	auto codepoint = Utf8Proc::UTF8ToCodepoint(data + pos, sz, len - pos);
-	if (codepoint < 0 || sz <= 0) {
+	int32_t codepoint;
+	if (!Utf8Proc::TryUTF8ToCodepoint(data + pos, sz, len - pos, codepoint) || sz <= 0) {
 		// not valid UTF-8: treat the byte as a character
 		char_len = 1;
 		return byte;
