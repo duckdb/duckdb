@@ -556,8 +556,12 @@ bool CompressedFileReader::TryDecode(idx_t block_idx, data_ptr_t buffer,
 			step = DecodeStep::WAIT;
 			break;
 		}
-		if (step == DecodeStep::WAIT && Wait(guard, interrupt_state)) {
-			return false;
+		if (step == DecodeStep::WAIT) {
+			// an error ends every wait, and its wake-up may have come before this caller waits
+			ThrowIfError();
+			if (Wait(guard, interrupt_state)) {
+				return false;
+			}
 		}
 	}
 }
@@ -688,17 +692,21 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeIndependent(ReaderG
 void CompressedFileReader::DecodePieces(ReaderGuard &guard, IndependentDecode &decode) {
 	while (decode.next_piece < decode.pieces.size() && !decode.failed) {
 		auto &piece = decode.pieces[decode.next_piece++];
-		auto decoder = GetPieceDecoder();
-		guard.unlock();
+		unique_ptr<FileDecompressionExecutor> decoder;
 		ErrorData piece_error;
 		bool failed = false;
 		try {
+			// a claimed piece is finished even if its decoder cannot be created, so that no thread waits for it
+			decoder = GetPieceDecoder();
+			guard.unlock();
 			DecodePiece(decode, piece, *decoder);
 		} catch (std::exception &ex) {
 			piece_error = ErrorData(ex);
 			failed = true;
 		}
-		guard.lock();
+		if (!guard.owns_lock()) {
+			guard.lock();
+		}
 		piece.input.clear();
 		if (!failed) {
 			// the next piece starts a new stream, so the decoder can be reused even if this one was cut off
@@ -780,7 +788,6 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 		// wait for the turn of the block
 		return DecodeStep::WAIT;
 	}
-	in_order_busy = true;
 	if (!in_order_block.started) {
 		in_order_block = InOrderBlockProgress();
 		if (!in_order_decoder) {
@@ -794,11 +801,18 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 				in_order_compressed_position = in_order_compressed_start.GetIndex();
 				in_order_block.skip = block_start - in_order_decompressed_start.GetIndex();
 			}
-			in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
+			try {
+				in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
+			} catch (std::exception &ex) {
+				// the blocks after this one wait for it: the error wakes them
+				SetError(ErrorData(ex));
+				return DecodeStep::RETRY;
+			}
 			in_order_decoder->StartStream();
 		}
 		in_order_block.started = true;
 	}
+	in_order_busy = true;
 	auto position = in_order_compressed_position;
 	bool reached_end = false;
 	bool needs_reads = false;

@@ -1,0 +1,262 @@
+#include "catch.hpp"
+#include "duckdb.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_reader.hpp"
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "test_helpers.hpp"
+
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <future>
+#include <thread>
+
+using namespace duckdb;
+
+// CompressedFileReader is driven directly here, to order the threads of a decode around a failure deterministically
+
+namespace {
+
+//! An in-memory file whose reads fail from an offset on
+class FailingReadFileSystem : public BaseFileSystem {
+public:
+	FailingReadFileSystem(string data_p, idx_t fail_from_p) : data(std::move(data_p)), fail_from(fail_from_p) {
+	}
+
+	unique_ptr<FileHandle> Open();
+
+	string GetName() const override {
+		return "FailingReadFileSystem";
+	}
+	void Read(FileHandle &, void *buffer, int64_t nr_bytes, idx_t location) override {
+		if (location >= fail_from) {
+			throw IOException("injected read failure at offset %llu", location);
+		}
+		memcpy(buffer, data.data() + location, NumericCast<idx_t>(nr_bytes));
+	}
+	int64_t GetFileSize(FileHandle &) override {
+		return NumericCast<int64_t>(data.size());
+	}
+	bool OnDiskFile(FileHandle &) override {
+		return true;
+	}
+
+private:
+	string data;
+	idx_t fail_from;
+};
+
+class FailingReadFileHandle : public FileHandle {
+public:
+	explicit FailingReadFileHandle(FailingReadFileSystem &fs)
+	    : FileHandle(fs, "test_compressed_file_reader.bin", FileFlags::FILE_FLAGS_READ) {
+	}
+	void Close() override {
+	}
+};
+
+unique_ptr<FileHandle> FailingReadFileSystem::Open() {
+	return make_uniq<FailingReadFileHandle>(*this);
+}
+
+//! Called once, at the first decode of the identity codec
+std::function<void()> &DecodeHook() {
+	static NoDestructor<std::function<void()>> hook;
+	return *hook;
+}
+
+//! A codec whose compressed form is the data itself
+class IdentityDecoder : public FileDecoder {
+public:
+	void Decode(FileDecodeBuffers &buffers) override {
+		auto size = MinValue<idx_t>(NumericCast<idx_t>(buffers.in_end - buffers.in),
+		                            NumericCast<idx_t>(buffers.out_end - buffers.out));
+		if (size == 0) {
+			return;
+		}
+		auto hook = std::move(DecodeHook());
+		DecodeHook() = nullptr;
+		if (hook) {
+			hook();
+		}
+		memcpy(buffers.out, buffers.in, size);
+		buffers.in += size;
+		buffers.out += size;
+	}
+	void Finish() override {
+	}
+};
+
+unique_ptr<FileDecoder> CreateIdentityDecoder() {
+	return make_uniq<IdentityDecoder>();
+}
+
+static constexpr idx_t TEST_FRAME_SIZE = 16384;
+
+//! Frames of TEST_FRAME_SIZE bytes, which store their decompressed size
+class FixedFrameScanner : public FileFrameScanner {
+public:
+	bool Scan(const_data_ptr_t, idx_t size, vector<FileCompressionFrame> &frames) override {
+		const auto end = position + size;
+		for (auto frame_end = (position / TEST_FRAME_SIZE + 1) * TEST_FRAME_SIZE; frame_end <= end;
+		     frame_end += TEST_FRAME_SIZE) {
+			FileCompressionFrame frame;
+			frame.compressed_end = frame_end;
+			frame.decompressed_size = TEST_FRAME_SIZE;
+			frames.push_back(frame);
+		}
+		position = end;
+		return true;
+	}
+
+private:
+	idx_t position = 0;
+};
+
+unique_ptr<FileFrameScanner> CreateFixedFrameScanner() {
+	return make_uniq<FixedFrameScanner>();
+}
+
+void RegisterFunctionSet(DuckDB &db, ScalarFunctionSet set) {
+	CreateScalarFunctionInfo info(std::move(set));
+	FileCompressionFunction::SetSchema(info);
+	info.internal = true;
+	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+	Catalog::GetSystemCatalog(*db.instance).CreateFunction(transaction, info);
+}
+
+//! The functions of a C++ codec, the streaming decompress function only if with_decompress is set
+void RegisterCodec(DuckDB &db, const string &name, bool with_frames, bool with_decompress) {
+	FileCompressionCodecFunctions codec;
+	codec.name = name;
+	codec.create_decoder = CreateIdentityDecoder;
+	if (with_frames) {
+		codec.create_frame_scanner = CreateFixedFrameScanner;
+	}
+	for (auto &set : codec.CreateFunctions()) {
+		if (with_decompress || !(set.name == FileCompressionFunction::DecompressName(name))) {
+			RegisterFunctionSet(db, std::move(set));
+		}
+	}
+}
+
+void ReturnNothing(DataChunk &, ExpressionState &, Vector &) {
+	throw InternalException("the function is never bound");
+}
+
+//! A streaming decompress function with the wrong return type, so that its decoders cannot be created
+void RegisterUnbindableDecompress(DuckDB &db, const string &codec) {
+	const Identifier name(FileCompressionFunction::DecompressName(codec));
+	ScalarFunction function(name, FileCompressionFunction::StreamArguments(), LogicalType::BLOB, ReturnNothing);
+	function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, Value(codec));
+	ScalarFunctionSet set(name);
+	set.AddFunction(std::move(function));
+	RegisterFunctionSet(db, std::move(set));
+}
+
+enum class CallOutcome { RETURNED, PARKED, THREW, TIMED_OUT };
+
+struct CallResult {
+	CallOutcome outcome;
+	string error;
+};
+
+//! Run the call on a thread, so that a call that waits forever fails the test instead of hanging it. A call that
+//! timed out keeps the objects it shares alive, and is left behind
+CallResult RunBounded(std::function<bool()> call) {
+	auto result = make_shared_ptr<std::promise<CallResult>>();
+	auto future = result->get_future();
+	std::thread thread([call, result]() {
+		try {
+			result->set_value(CallResult {call() ? CallOutcome::RETURNED : CallOutcome::PARKED, string()});
+		} catch (std::exception &ex) {
+			result->set_value(CallResult {CallOutcome::THREW, ErrorData(ex).RawMessage()});
+		}
+	});
+	if (future.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+		thread.detach();
+		return CallResult {CallOutcome::TIMED_OUT, string()};
+	}
+	thread.join();
+	return future.get();
+}
+
+//! Decode a block, with an interrupt state that parks the call or without one (which waits instead)
+CallResult DecodeBounded(shared_ptr<CompressedFileReader> reader, idx_t block_idx, bool with_interrupt_state) {
+	auto buffer = make_shared_ptr<string>(reader->BlockSize(), '\0');
+	return RunBounded([reader, buffer, block_idx, with_interrupt_state]() {
+		auto signal = make_shared_ptr<InterruptDoneSignalState>();
+		InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
+		idx_t size;
+		return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]),
+		                         with_interrupt_state ? &interrupt_state : nullptr, size);
+	});
+}
+
+void RequireThrows(const CallResult &result, const string &message) {
+	INFO("outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+	REQUIRE(result.outcome == CallOutcome::THREW);
+	REQUIRE(StringUtil::Contains(result.error, message));
+}
+
+} // namespace
+
+TEST_CASE("CompressedFileReader: a decode that waits for a read that failed throws its error", "[api]") {
+	static constexpr idx_t CHUNK_SIZE = 1ULL << 18;
+	for (bool with_interrupt_state : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		RegisterCodec(db, "test_identity", false, true);
+		// the codec functions are found and bound in the transaction of the client
+		con.BeginTransaction();
+		// the first chunk is read, the second one fails
+		FailingReadFileSystem fs(string(2 * CHUNK_SIZE + 1000, 'x'), CHUNK_SIZE);
+		auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_identity", 1ULL << 20);
+		auto io = reader->ScheduleIO(0);
+		REQUIRE(io.size() == 1);
+		// while the decode decodes the first chunk, without the lock, the I/O task reads ahead and fails
+		bool io_failed = false;
+		DecodeHook() = [&]() {
+			try {
+				io[0]->Execute();
+			} catch (std::exception &) {
+				io_failed = true;
+			}
+		};
+		// the decode then needs the chunk that failed
+		auto result = DecodeBounded(reader, 0, with_interrupt_state);
+		DecodeHook() = nullptr;
+		INFO("with interrupt state: " << with_interrupt_state);
+		REQUIRE(io_failed);
+		RequireThrows(result, "injected read failure");
+		RequireThrows(DecodeBounded(reader, 0, with_interrupt_state), "injected read failure");
+	}
+}
+
+TEST_CASE("CompressedFileReader: a decoder that cannot be created fails the decodes that wait for it", "[api]") {
+	// a stream without frames is decoded in order, a stream of frames with known sizes in pieces
+	for (bool with_frames : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		const string codec = with_frames ? "test_unbindable_frames" : "test_unbindable";
+		RegisterCodec(db, codec, with_frames, false);
+		RegisterUnbindableDecompress(db, codec);
+		con.BeginTransaction();
+		FailingReadFileSystem fs(string(8 * TEST_FRAME_SIZE, 'x'), NumericLimits<idx_t>::Maximum());
+		auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), codec, 4 * TEST_FRAME_SIZE);
+		INFO("with frames: " << with_frames);
+		RequireThrows(DecodeBounded(reader, 0, false), "must return");
+		// the block, and the block after it, are not waited for forever
+		RequireThrows(DecodeBounded(reader, 0, true), "must return");
+		RequireThrows(DecodeBounded(reader, 1, false), "must return");
+		auto reset = RunBounded([reader]() {
+			reader->Reset();
+			return true;
+		});
+		REQUIRE(reset.outcome == CallOutcome::RETURNED);
+	}
+}
