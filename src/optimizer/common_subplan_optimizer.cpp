@@ -1946,9 +1946,10 @@ class UnionAggregateMerge {
 	//! The cost of a row for the merged aggregate, relative to its cost for the aggregate of a branch and to the
 	//! cost of a row for a scan
 	static constexpr double MERGED_AGGREGATE_COST = 2;
-	//! The rows that a scan hands out to a thread at a time: a row group of the default size. This is a number of
-	//! rows and deliberately not derived from STANDARD_VECTOR_SIZE, so that the choice does not change with it
-	static constexpr double ROWS_PER_SCAN_TASK = 122880;
+	//! The rows that a scan hands out to a thread at a time where the row group size of the table is not known, a
+	//! row group of the default size. This is a number of rows and deliberately not derived from STANDARD_VECTOR_SIZE,
+	//! so that the choice does not change with it
+	static constexpr double DEFAULT_ROWS_PER_SCAN_TASK = 122880;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -2571,16 +2572,26 @@ private:
 		return true;
 	}
 
-	//! The rows of the scans below an operator other than the varying one, and the rows of the largest of them
+	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table
+	static double ScanTasks(const LogicalGet &get, double rows) {
+		double task_rows = DEFAULT_ROWS_PER_SCAN_TASK;
+		auto table = get.GetTable();
+		if (table && table->IsDuckTable()) {
+			task_rows = double(table->Cast<DuckTableEntry>().GetStorage().GetRowGroupSize());
+		}
+		return std::ceil(MaxValue<double>(rows, 1) / task_rows);
+	}
+
+	//! The rows of the scans below an operator other than the varying one, and the most tasks that one of them has
 	static void OtherScanRows(LogicalOperator &op, const LogicalGet &varying, ClientContext &context, double &rows,
-	                          double &largest) {
+	                          double &most_tasks) {
 		if (op.type == LogicalOperatorType::LOGICAL_GET && &op != &varying) {
 			auto scan_rows = double(op.EstimateCardinality(context));
 			rows += scan_rows;
-			largest = MaxValue(largest, scan_rows);
+			most_tasks = MaxValue(most_tasks, ScanTasks(op.Cast<LogicalGet>(), scan_rows));
 		}
 		for (auto &child : op.children) {
-			OtherScanRows(*child, varying, context, rows, largest);
+			OtherScanRows(*child, varying, context, rows, most_tasks);
 		}
 	}
 
@@ -2596,7 +2607,7 @@ private:
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
 	//! threads together than the merged plan can. The work of both plans is therefore compared per thread that they
-	//! can use, with the largest scan handing out its rows in units of a row group.
+	//! can use, with the scan of the most row groups handing out one row group of its table at a time.
 	//!
 	//! Without statistics of the row groups the branches are assumed to read disjoint parts of the varying table,
 	//! and without an estimate of the rows that reach the aggregate the branches are kept.
@@ -2609,16 +2620,15 @@ private:
 
 		// the rows that the scans read
 		double other_rows = 0;
-		double largest_scan = 0;
-		OtherScanRows(aggregate, get, context, other_rows, largest_scan);
+		double scan_tasks = 0;
+		OtherScanRows(aggregate, get, context, other_rows, scan_tasks);
 		double branch_rows;
 		double merged_rows;
 		if (!VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows)) {
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
 		}
-		largest_scan = MaxValue(largest_scan, merged_rows);
+		scan_tasks = MaxValue(scan_tasks, ScanTasks(get, merged_rows));
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
-		const auto scan_tasks = std::ceil(MaxValue<double>(largest_scan, 1) / ROWS_PER_SCAN_TASK);
 		const auto branch_threads = MinValue(threads, branch_count * scan_tasks);
 		const auto merged_threads = MinValue(threads, scan_tasks);
 		//! Whether the merged plan is ahead if this many rows reach the aggregates of all branches together
