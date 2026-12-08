@@ -2530,10 +2530,11 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 
 	InitializeCreateIndexScan(state);
 
-	auto &transaction_manager = DuckTransactionManager::Get(parent.db);
-	TransactionData constraint_visibility(transaction.GetTransactionId(),
-	                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
-	ScanOptions scan_options(constraint_visibility);
+	// Rows inserted by any transaction are verified (ALL_ROWS), so only the deletes depend on the snapshot.
+	// Skip only the rows whose delete this transaction sees: a row that a concurrent transaction deleted after this
+	// transaction started is still visible to it, and the optimizer relies on NOT NULL for every row the
+	// transaction can read.
+	ScanOptions scan_options {TransactionData(transaction)};
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
 	scan_options.update_type = UpdateScanType::DISALLOW_UPDATES;
 	while (true) {
