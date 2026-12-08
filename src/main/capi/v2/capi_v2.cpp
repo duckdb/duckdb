@@ -275,7 +275,7 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 			ErrorData error_data(ex);
 			code = GetErrorCodeFromExceptionType(error_data.Type());
 			if (code == DUCKDB_V2_ERROR_IO_GENERAL) {
-				// The local file system reports a missing path as a general IO error carrying the errno.
+				// The local file system reports a missing path as a general IO error carrying ENOENT, on Windows too.
 				auto &extra_info = error_data.ExtraInfo();
 				auto entry = extra_info.find("errno");
 				if (entry != extra_info.end() && entry->second == std::to_string(ENOENT)) {
