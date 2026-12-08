@@ -58,6 +58,25 @@ FROM tbl;
 ----
 3	5
 
+# An order-sensitive SUM must preserve the comparison keys of every other DISTINCT aggregate.
+query IIR
+SELECT len(list(DISTINCT row(s COLLATE NOCASE))), count(DISTINCT s COLLATE NOCASE), sum(g::DOUBLE)
+FROM tbl;
+----
+3	3	7.0
+
+query IIR
+SELECT count(DISTINCT s COLLATE NOCASE), len(list(DISTINCT s COLLATE NOCASE)), sum(g::DOUBLE)
+FROM tbl;
+----
+3	3	7.0
+
+query IR
+SELECT len(list(DISTINCT v)), sum(d)
+FROM (VALUES (1::INTEGER::VARIANT, 1::DOUBLE), (1::BIGINT::VARIANT, 2::DOUBLE)) t(v, d);
+----
+1	3.0
+
 # VARIANT comparison keys also change the physical type, while LIST keeps VARIANT representatives.
 query IIT
 SELECT count(DISTINCT v), len(list(DISTINCT v)), typeof(list(DISTINCT v))
