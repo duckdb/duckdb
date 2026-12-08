@@ -362,7 +362,14 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 		// References above share their source buffer. Other expressions own the result.
 		FlatVector::SetSize(result, count_t(count));
 	}
+	if (state->is_foldable && result.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+		// a foldable expression produces a row-independent value: normalize producers that return it in another
+		// representation (e.g. COALESCE, TRY), so that foldable expressions always yield constant vectors
+		result.FlattenAndSetConstant();
+		FlatVector::SetSize(result, count_t(count));
+	}
 	Verify(expr, result, count);
+	D_ASSERT(!state->is_foldable || result.GetVectorType() == VectorType::CONSTANT_VECTOR);
 }
 
 idx_t ExpressionExecutor::Select(const Expression &expr, ExpressionState *state, const SelectionVector *sel,

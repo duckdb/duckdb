@@ -80,8 +80,8 @@ ExpressionFilter::ExpressionFilter(unique_ptr<Expression> expr_p) : ExpressionFi
 }
 
 ExpressionFilter::ExpressionFilter(unique_ptr<Expression> expr_p, vector<ProjectionIndex> column_indexes_p)
-    : TableFilter(TableFilterType::EXPRESSION_FILTER), expr(std::move(expr_p)),
-      column_indexes(std::move(column_indexes_p)) {
+    : TableFilter(TableFilterType::EXPRESSION_FILTER), expr(std::move(expr_p)) {
+	column_indexes = std::move(column_indexes_p);
 }
 
 const ExpressionFilter &ExpressionFilter::GetExpressionFilter(const TableFilter &filter, const char *context) {
@@ -1307,10 +1307,47 @@ void ExpressionFilter::ReplaceExpressionRecursive(unique_ptr<Expression> &expr, 
 }
 
 unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) const {
-	D_ASSERT(column_indexes.empty());
+	D_ASSERT(column_indexes.size() <= 1);
 	auto expr_copy = expr->Copy();
 	ReplaceExpressionRecursive(expr_copy, column);
 	return expr_copy;
+}
+
+unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
+                                                          array_ptr<const ProjectionIndex> columns) {
+	for (auto column : columns) {
+		if (!column.IsValid() || column.GetIndex() >= get.GetColumnIds().size()) {
+			throw InternalException("Table filter column index out of range");
+		}
+	}
+	return ExpressionIterator::PreorderReplace(
+	    std::move(expression), [&](const Expression &child) -> unique_ptr<Expression> {
+		    if (child.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			    throw InternalException("Expected logical column bindings in a table filter");
+		    }
+		    if (child.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			    return nullptr;
+		    }
+		    auto &reference = child.Cast<BoundColumnRefExpression>();
+		    if (reference.Depth() != 0 || reference.Binding().table_index != get.table_index) {
+			    throw InternalException("Table filter reference belongs to another scan");
+		    }
+		    for (idx_t i = 0; i < columns.size(); i++) {
+			    if (columns[i] != reference.Binding().column_index) {
+				    continue;
+			    }
+			    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(columns[i]))) {
+				    throw InternalException("Table filter reference type does not match its scan input");
+			    }
+			    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), i);
+			    result->SetQueryLocation(child.GetQueryLocation());
+			    if (child.GetVerificationStats()) {
+				    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
+			    }
+			    return std::move(result);
+		    }
+		    throw InternalException("Table filter reference is missing from its declared scan inputs");
+	    });
 }
 
 unique_ptr<Expression> ExpressionFilter::ToExpression(const LogicalGet &get,
@@ -1351,6 +1388,30 @@ bool ExpressionFilter::Equals(const ExpressionFilter &other_p) const {
 
 unique_ptr<ExpressionFilter> ExpressionFilter::Copy() const {
 	return make_uniq<ExpressionFilter>(expr->Copy(), column_indexes);
+}
+
+unique_ptr<ExpressionFilter> ExpressionFilter::CopyWithVerificationStats() const {
+	auto copy = Copy();
+	if (!IsOptionalExpression(*expr)) {
+		CopyVerificationStats(*expr, *copy->expr);
+	}
+	return copy;
+}
+
+void ExpressionFilter::CopyVerificationStats(const Expression &source, Expression &target) {
+	D_ASSERT(source.GetExpressionClass() == target.GetExpressionClass());
+	D_ASSERT(source.GetReturnType() == target.GetReturnType());
+	if (source.GetVerificationStats()) {
+		target.SetVerificationStats(source.GetVerificationStats()->ToUnique());
+	}
+	vector<reference<const Expression>> children;
+	ExpressionIterator::EnumerateChildren(source, [&](const Expression &child) { children.emplace_back(child); });
+	idx_t index = 0;
+	ExpressionIterator::EnumerateChildren(target, [&](Expression &child) {
+		D_ASSERT(index < children.size());
+		CopyVerificationStats(children[index++], child);
+	});
+	D_ASSERT(index == children.size());
 }
 
 } // namespace duckdb

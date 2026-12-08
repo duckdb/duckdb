@@ -519,6 +519,11 @@ VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
 	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
 }
 
+VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
+	D_ASSERT(shredded && field < typed_field_count);
+	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
+}
+
 void VariantObjectIterator::Iterator::Load() {
 	if (parent.order == VariantIterationOrder::LEXICOGRAPHIC) {
 		//! Iterate the pre-sorted entries (missing fields were already filtered out)
