@@ -2148,10 +2148,10 @@ functions:
 
       Per type kind:
 
-      - the element count for LIST and ARRAY;
-      - the field count for STRUCT and TUPLE;
-      - twice the entry count for MAP, whose children alternate key, value;
-      - and 2 for UNION, the tag plus the active member.
+      - the element count for LIST and ARRAY.
+      - the field count for STRUCT and TUPLE.
+      - twice the entry count for MAP, whose children alternate key, value.
+      - 2 for UNION, the tag plus the active member.
 
       Everything else reports 0, NULL values of any nested type included.
     role: getter

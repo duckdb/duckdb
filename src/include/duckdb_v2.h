@@ -4138,10 +4138,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_destroy(duckdb_v2_file_handle *file)
  *
  * The arguments form one list in four parts, in this order:
  *
- * 1. one argument per positional-only and standard parameter, in declaration order;
- * 2. the arguments `*args` received, in call order;
- * 3. one argument per named-only parameter, in declaration order;
- * 4. and the arguments `**kwargs` received, in call order.
+ * 1. one argument per positional-only and standard parameter, in declaration order.
+ * 2. the arguments `*args` received, in call order.
+ * 3. one argument per named-only parameter, in declaration order.
+ * 4. the arguments `**kwargs` received, in call order.
  *
  * How the caller passed an argument does not matter: a standard parameter passed by name is at its declared position. A
  * parameter the call omitted is present with its default value. See `duckdb_v2_function_bind_get_arg_count()` for the
@@ -4203,10 +4203,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_bind_set_bind_data(duckdb_v2_fun
  *
  * The parts follow each other in this order:
  *
- * 1. the positional-only and standard parameters,
- * 2. the arguments `*args` received,
- * 3. the named-only parameters,
- * 4. and the arguments `**kwargs` received.
+ * 1. the positional-only and standard parameters.
+ * 2. the arguments `*args` received.
+ * 3. the named-only parameters.
+ * 4. the arguments `**kwargs` received.
  *
  * The argument at index `i` of the named-only part is therefore at index `positional_fixed + positional_variadic + i`.
  * Valid indices for the other argument functions are `[0, the sum of the four counts)`. Every out-parameter may be
@@ -8329,10 +8329,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_arena(duckdb_v2_vector_handle 
 /*!
  * Returns the number of child vectors a nested vector exposes.
  *
- * - 1 for LIST, MAP and ARRAY;
- * - the field count for STRUCT;
- * - `member_count + 1` for UNION, the tag plus the members;
- * - and 0 for any non-nested kind.
+ * - 1 for LIST, MAP and ARRAY.
+ * - the field count for STRUCT.
+ * - `member_count + 1` for UNION, the tag plus the members.
+ * - 0 for any non-nested kind.
  *
  * vector_get_child documents what each index addresses.
  *
@@ -8354,10 +8354,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_child_count(duckdb_v2_vector_h
  *
  * What each index addresses, by kind:
  *
- * - LIST and ARRAY expose `[0]` = the elements;
- * - MAP `[0]` = the entries, a STRUCT(key, value) whose children are the keys and the values;
- * - STRUCT and TUPLE `[i]` = field i;
- * - and UNION `[0]` = the tag with `[1..N]` = the members.
+ * - LIST and ARRAY expose `[0]` = the elements.
+ * - MAP `[0]` = the entries, a STRUCT(key, value) whose children are the keys and the values.
+ * - STRUCT and TUPLE `[i]` = field i.
+ * - UNION `[0]` = the tag with `[1..N]` = the members.
  *
  * Note that value_get_child diverges on UNION, exposing only the active member.
  *
@@ -11166,13 +11166,13 @@ typedef enum DUCKDB_V2_LOGICAL_TYPE_ID {
  * With parameters, the id resolves to its canonical built-in type and binds through the same constructors as
  * factory_create_type_from_name, so the parameterized kinds construct here too:
  *
- * - decimal(width, scale);
- * - list(T);
- * - array(T, size);
- * - map(K, V);
- * - struct(fields);
- * - union(members);
- * - enum(entries); and
+ * - decimal(width, scale).
+ * - list(T).
+ * - array(T, size).
+ * - map(K, V).
+ * - struct(fields).
+ * - union(members).
+ * - enum(entries).
  * - varchar with a named "collation" parameter.
  *
  * Parameters are (name, value) pairs in two parallel arrays, exactly as for factory_create_type_from_name.
@@ -11224,13 +11224,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_factory_create_type_from_id(
  * positional, and an empty entry makes that one parameter positional. Child types cross as TYPE values, built with
  * value_create_type. The built-in shapes are:
  *
- * - decimal(width, scale);
- * - list(T);
- * - array(T, size);
- * - map(K, V);
- * - struct(fields, as named or all-positional TYPE values);
- * - union(members, as named TYPE values);
- * - enum(entries, as VARCHAR values); and
+ * - decimal(width, scale).
+ * - list(T).
+ * - array(T, size).
+ * - map(K, V).
+ * - struct(fields, as named or all-positional TYPE values).
+ * - union(members, as named TYPE values).
+ * - enum(entries, as VARCHAR values).
  * - varchar with a named "collation" VARCHAR parameter.
  *
  * A name that resolves to a type with no bind function takes no parameters, and passing any fails. Bind errors —
@@ -11438,15 +11438,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_logical_type_to_text(duckdb_v2_logical_ty
  * The inspection dual of create_type_from_name: these are the parameters that reconstruct the type through it. Per
  * kind:
  *
- * - DECIMAL 2 (width, scale);
- * - LIST 1 (element type);
- * - ARRAY 2 (element type, size);
- * - MAP 2 (key type, value type);
- * - STRUCT and TUPLE one per field;
- * - UNION one per member;
- * - ENUM one per dictionary entry;
- * - VARCHAR 1 when a collation is set, else 0;
- * - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0;
+ * - DECIMAL 2 (width, scale).
+ * - LIST 1 (element type).
+ * - ARRAY 2 (element type, size).
+ * - MAP 2 (key type, value type).
+ * - STRUCT and TUPLE one per field.
+ * - UNION one per member.
+ * - ENUM one per dictionary entry.
+ * - VARCHAR 1 when a collation is set, else 0.
+ * - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0.
  * - everything else 0.
  *
  * A bound type reports only what it actually carries, so a bind-time modifier that is not retained — an ignored VARCHAR
@@ -15233,10 +15233,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_create_map(
  *
  * Per type kind:
  *
- * - the element count for LIST and ARRAY;
- * - the field count for STRUCT and TUPLE;
- * - twice the entry count for MAP, whose children alternate key, value;
- * - and 2 for UNION, the tag plus the active member.
+ * - the element count for LIST and ARRAY.
+ * - the field count for STRUCT and TUPLE.
+ * - twice the entry count for MAP, whose children alternate key, value.
+ * - 2 for UNION, the tag plus the active member.
  *
  * Everything else reports 0, NULL values of any nested type included.
  *

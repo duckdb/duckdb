@@ -22,10 +22,10 @@ handles:
 
       The arguments form one list in four parts, in this order:
 
-      1. one argument per positional-only and standard parameter, in declaration order;
-      2. the arguments `*args` received, in call order;
-      3. one argument per named-only parameter, in declaration order;
-      4. and the arguments `**kwargs` received, in call order.
+      1. one argument per positional-only and standard parameter, in declaration order.
+      2. the arguments `*args` received, in call order.
+      3. one argument per named-only parameter, in declaration order.
+      4. the arguments `**kwargs` received, in call order.
 
       How the caller passed an argument does not matter: a standard parameter passed by name is at its declared
       position. A parameter the call omitted is present with its default value. See `[[function_bind_get_arg_count]]`
@@ -94,10 +94,10 @@ functions:
 
       The parts follow each other in this order:
 
-      1. the positional-only and standard parameters,
-      2. the arguments `*args` received,
-      3. the named-only parameters,
-      4. and the arguments `**kwargs` received.
+      1. the positional-only and standard parameters.
+      2. the arguments `*args` received.
+      3. the named-only parameters.
+      4. the arguments `**kwargs` received.
 
       The argument at index `i` of the named-only part is therefore at index
       `positional_fixed + positional_variadic + i`. Valid indices for the other argument functions are

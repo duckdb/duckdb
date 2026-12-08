@@ -162,13 +162,13 @@ functions:
       With parameters, the id resolves to its canonical built-in type and binds through the same constructors as
       factory_create_type_from_name, so the parameterized kinds construct here too:
 
-      - decimal(width, scale);
-      - list(T);
-      - array(T, size);
-      - map(K, V);
-      - struct(fields);
-      - union(members);
-      - enum(entries); and
+      - decimal(width, scale).
+      - list(T).
+      - array(T, size).
+      - map(K, V).
+      - struct(fields).
+      - union(members).
+      - enum(entries).
       - varchar with a named "collation" parameter.
 
       Parameters are (name, value) pairs in two parallel arrays, exactly as for factory_create_type_from_name.
@@ -243,13 +243,13 @@ functions:
       positional, and an empty entry makes that one parameter positional. Child types cross as TYPE values, built with
       value_create_type. The built-in shapes are:
 
-      - decimal(width, scale);
-      - list(T);
-      - array(T, size);
-      - map(K, V);
-      - struct(fields, as named or all-positional TYPE values);
-      - union(members, as named TYPE values);
-      - enum(entries, as VARCHAR values); and
+      - decimal(width, scale).
+      - list(T).
+      - array(T, size).
+      - map(K, V).
+      - struct(fields, as named or all-positional TYPE values).
+      - union(members, as named TYPE values).
+      - enum(entries, as VARCHAR values).
       - varchar with a named "collation" VARCHAR parameter.
 
       A name that resolves to a type with no bind function takes no parameters, and passing any fails. Bind errors —
@@ -545,15 +545,15 @@ functions:
       The inspection dual of create_type_from_name: these are the parameters that reconstruct the type through it. Per
       kind:
 
-      - DECIMAL 2 (width, scale);
-      - LIST 1 (element type);
-      - ARRAY 2 (element type, size);
-      - MAP 2 (key type, value type);
-      - STRUCT and TUPLE one per field;
-      - UNION one per member;
-      - ENUM one per dictionary entry;
-      - VARCHAR 1 when a collation is set, else 0;
-      - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0;
+      - DECIMAL 2 (width, scale).
+      - LIST 1 (element type).
+      - ARRAY 2 (element type, size).
+      - MAP 2 (key type, value type).
+      - STRUCT and TUPLE one per field.
+      - UNION one per member.
+      - ENUM one per dictionary entry.
+      - VARCHAR 1 when a collation is set, else 0.
+      - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0.
       - everything else 0.
 
       A bound type reports only what it actually carries, so a bind-time modifier that is not retained — an ignored
