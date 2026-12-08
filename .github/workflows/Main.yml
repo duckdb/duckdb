@@ -261,7 +261,9 @@ jobs:
           python-version: '3.12'
 
       - name: Prepare clang-tidy change manifest
-        if: steps.version.outputs.is_release_build != 'true'
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+          steps.version.outputs.is_release_build != 'true'
         shell: bash
         env:
           TIDY_ANY_CHANGED: ${{ steps.changed.outputs.tidy_any_modified }}
@@ -276,7 +278,9 @@ jobs:
           fi
 
       - name: Upload clang-tidy change manifest
-        if: steps.version.outputs.is_release_build != 'true'
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+          steps.version.outputs.is_release_build != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: clang-tidy-changed-files
@@ -441,7 +445,9 @@ jobs:
         ref: ${{ needs.prepare.outputs.duckdb_commit }}
 
     - name: Download clang-tidy change manifest
-      if: needs.prepare.outputs.is_release_build != 'true'
+      if: >-
+        (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+        needs.prepare.outputs.is_release_build != 'true'
       uses: actions/download-artifact@v8
       with:
         name: clang-tidy-changed-files
@@ -450,10 +456,10 @@ jobs:
     - name: Tidy Check (clang-tidy)
       shell: bash
       env:
-        IS_RELEASE_BUILD: ${{ needs.prepare.outputs.is_release_build }}
+        USE_CHANGED_FILES: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.prepare.outputs.is_release_build != 'true' }}
       run: |
         tidy_args=()
-        if [[ "$IS_RELEASE_BUILD" != "true" ]]; then
+        if [[ "$USE_CHANGED_FILES" == "true" ]]; then
           tidy_args+=("TIDY_CHANGED_FILES=$RUNNER_TEMP/clang-tidy-changed-files/changed-tidy-files.txt")
         fi
         python3 scripts/ci/run_clang_tidy_check.py -- make tidy-check TIDY_BINARY=clang-tidy-20 "${tidy_args[@]}"

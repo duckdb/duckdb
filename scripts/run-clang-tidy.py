@@ -118,6 +118,7 @@ def requires_full_scan(changed_files, source_root):
         'Makefile',
         'scripts/run-clang-tidy.py',
         'scripts/ci/run_clang_tidy_check.py',
+        'scripts/ci/image_version.txt',
         '.github/workflows/Main.yml',
     }
     for path in changed_files:
@@ -125,7 +126,9 @@ def requires_full_scan(changed_files, source_root):
         if (
             relative in configuration_files
             or os.path.basename(path) in {'.clang-tidy', 'CMakeLists.txt'}
-            or path.endswith('.cmake')
+            or path.endswith(
+                ('.cmake', '.c.in', '.cc.in', '.cpp.in', '.cxx.in', '.h.in', '.hh.in', '.hpp.in', '.hxx.in')
+            )
         ):
             return True
     return False
@@ -449,6 +452,8 @@ def main():
         flush=True,
     )
     if not selected_files:
+        if yaml and args.export_fixes:
+            open(args.export_fixes, 'w').close()
         return
 
     try:

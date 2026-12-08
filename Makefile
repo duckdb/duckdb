@@ -237,7 +237,8 @@ TIDY_SHARD_COUNT ?= 1
 TIDY_SHARD_INDEX ?= 0
 TIDY_SHARD_PARAMETERS := --shard-count ${TIDY_SHARD_COUNT} --shard-index ${TIDY_SHARD_INDEX}
 ifneq ($(TIDY_CHANGED_FILES),)
-	TIDY_CHANGED_FILES_PARAMETER := --changed-files "$(abspath $(TIDY_CHANGED_FILES))"
+	export TIDY_CHANGED_FILES
+	TIDY_CHANGED_FILES_PARAMETER := --changed-files "$$TIDY_CHANGED_FILES"
 endif
 CLANGD_TIDY_VERSION := 1.1.1
 CLANGD_TIDY_VENV ?= $(abspath build/clangd-tidy-venv)
@@ -873,6 +874,10 @@ test_benchmark_sql:
 
 
 tidy-check:
+	case "$$TIDY_CHANGED_FILES" in \
+		""|/*) ;; \
+		*) export TIDY_CHANGED_FILES="$$PWD/$$TIDY_CHANGED_FILES" ;; \
+	esac; \
 	mkdir -p ./build/tidy && \
 	cd build/tidy && \
 	cmake -DCLANG_TIDY=1 -DSTATIC_LIFETIME_WARNINGS=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../.. && \

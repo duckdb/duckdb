@@ -2,8 +2,10 @@
 
 import importlib.util
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -234,11 +236,169 @@ class AffectedFilesTest(unittest.TestCase):
             "extension/config.cmake",
             "scripts/run-clang-tidy.py",
             "scripts/ci/run_clang_tidy_check.py",
+            "scripts/ci/image_version.txt",
             ".github/workflows/Main.yml",
+            "src/main/extension/local_extension_repository/local_extension_repository.cpp.in",
+            "extension/loader/static_extension_loader.c.in",
+            "src/include/config.hpp.in",
         ):
             with self.subTest(relative=relative):
                 self.assertTrue(RUN_CLANG_TIDY.requires_full_scan({str(self.root / relative)}, str(self.root)))
-        self.assertFalse(RUN_CLANG_TIDY.requires_full_scan({str(self.root / "src/main.cpp")}, str(self.root)))
+        for relative in ("src/main.cpp", "benchmark/micro/scans/scan.benchmark.in"):
+            with self.subTest(relative=relative):
+                self.assertFalse(RUN_CLANG_TIDY.requires_full_scan({str(self.root / relative)}, str(self.root)))
+
+    @unittest.skipUnless(shutil.which("make") and sys.platform != "win32", "requires Make and a POSIX shell")
+    def test_make_preserves_manifest_paths_with_spaces(self):
+        probe = self.root / "arguments.json"
+        fake_cmake = Path(self.write("bin/cmake", "#!/bin/sh\nexit 0\n"))
+        fake_cmake.chmod(0o755)
+        fake_python = Path(
+            self.write(
+                "bin/python",
+                f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+Path({str(probe)!r}).write_text(json.dumps(sys.argv[1:]))
+""",
+            )
+        )
+        fake_python.chmod(0o755)
+        manifest = self.write("changed files.txt", "")
+        environment = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"])
+        for path in (manifest, "changed files.txt", ""):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    [
+                        "make",
+                        "-f",
+                        str(REPO_ROOT / "Makefile"),
+                        "tidy-check",
+                        f"TIDY_CHANGED_FILES={path}",
+                        f"PYTHON={fake_python}",
+                        "GEN=none",
+                        "CI_CPU_COUNT=1",
+                    ],
+                    cwd=self.root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                arguments = json.loads(probe.read_text())
+                if path:
+                    self.assertEqual(arguments[arguments.index("--changed-files") + 1], manifest)
+                else:
+                    self.assertNotIn("--changed-files", arguments)
+
+    @unittest.skipUnless(RUN_CLANG_TIDY.yaml, "requires PyYAML for -export-fixes")
+    def test_empty_selections_clear_exported_fixes_without_running_tools(self):
+        self.source("src/main.cpp")
+        self.write("compile_commands.json", json.dumps(self.database))
+        manifest = self.write("changed-files.txt", "")
+        exported = self.root / "fixes.yaml"
+        for selection in (["--changed-files", manifest], ["never-matches"]):
+            for initial in (None, "OLD DIAGNOSTIC\n"):
+                with self.subTest(selection=selection, initial=initial):
+                    if initial is None:
+                        exported.unlink(missing_ok=True)
+                    else:
+                        exported.write_text(initial)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            str(RUNNER_PATH),
+                            "-p",
+                            str(self.root),
+                            "-export-fixes",
+                            str(exported),
+                            "-clang-tidy-binary",
+                            str(self.root / "missing-clang-tidy"),
+                            "-clang-apply-replacements-binary",
+                            str(self.root / "missing-clang-apply-replacements"),
+                            *selection,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(exported.read_text(), "")
+
+    @unittest.skipUnless(RUN_CLANG_TIDY.yaml and sys.platform != "win32", "requires PyYAML and a POSIX shell")
+    def test_workflow_limits_incremental_checks_to_prs_and_merge_queue(self):
+        workflow = RUN_CLANG_TIDY.yaml.safe_load((REPO_ROOT / ".github/workflows/Main.yml").read_text())
+        prepare_steps = {step.get("name"): step for step in workflow["jobs"]["prepare"]["steps"]}
+        tidy_steps = {step.get("name"): step for step in workflow["jobs"]["tidy-check"]["steps"]}
+        conditions = [
+            prepare_steps["Prepare clang-tidy change manifest"]["if"],
+            prepare_steps["Upload clang-tidy change manifest"]["if"],
+            tidy_steps["Download clang-tidy change manifest"]["if"],
+            tidy_steps["Tidy Check (clang-tidy)"]["env"]["USE_CHANGED_FILES"],
+        ]
+        probe = self.root / "arguments.json"
+        fake_python = Path(
+            self.write(
+                "bin/python3",
+                f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+Path({str(probe)!r}).write_text(json.dumps(sys.argv[1:]))
+""",
+            )
+        )
+        fake_python.chmod(0o755)
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+            for release in ("true", "false"):
+                with self.subTest(event=event, release=release):
+                    expected = event in {"pull_request", "merge_group"} and release == "false"
+                    environment = dict(
+                        os.environ,
+                        GITHUB_EVENT_NAME=event,
+                        IS_RELEASE_BUILD=release,
+                        USE_CHANGED_FILES=str(expected).lower(),
+                        RUNNER_TEMP=str(self.root / "runner temp"),
+                        PATH=str(fake_python.parent) + os.pathsep + os.environ["PATH"],
+                    )
+                    for condition in conditions:
+                        expression = condition.replace("${{", "").replace("}}", "")
+                        expression = expression.replace("github.event_name", '"$GITHUB_EVENT_NAME"')
+                        expression = expression.replace("steps.version.outputs.is_release_build", '"$IS_RELEASE_BUILD"')
+                        expression = expression.replace("needs.prepare.outputs.is_release_build", '"$IS_RELEASE_BUILD"')
+                        result = subprocess.run(
+                            ["bash", "-c", f"[[ {expression} ]]"],
+                            env=environment,
+                            capture_output=True,
+                            text=True,
+                            timeout=15,
+                        )
+                        self.assertEqual(result.returncode, int(not expected), result.stdout + result.stderr)
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c", tidy_steps["Tidy Check (clang-tidy)"]["run"]],
+                        cwd=self.root,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    arguments = json.loads(probe.read_text())
+                    changed_files = [argument for argument in arguments if argument.startswith("TIDY_CHANGED_FILES=")]
+                    self.assertEqual(
+                        changed_files,
+                        (
+                            [
+                                f"TIDY_CHANGED_FILES={self.root}/runner temp/clang-tidy-changed-files/changed-tidy-files.txt"
+                            ]
+                            if expected
+                            else []
+                        ),
+                    )
 
     @unittest.skipIf(sys.platform == "win32", "requires executable Python scripts")
     def test_runner_selection_sharding_empty_inputs_and_failures(self):
@@ -293,8 +453,11 @@ sys.exit(1 if Path(sys.argv[-1]).stem == 'failed' else 0)
             ("include/shared.hpp\n", [first, failed]),
             ("src/./first.cpp\nsrc/first.cpp\n", [first]),
             ("Makefile\n", [first, failed, unrelated]),
+            ("src/generated.cpp.in\n", [first, failed, unrelated]),
+            ("scripts/ci/image_version.txt\n", [first, failed, unrelated]),
             ("", []),
             ("README.md\n", []),
+            ("benchmark/micro/scans/scan.benchmark.in\n", []),
             ("src/deleted.cpp\n", []),
         ):
             with self.subTest(changes=changes):
