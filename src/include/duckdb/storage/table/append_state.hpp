@@ -8,12 +8,14 @@
 
 #pragma once
 
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
+#include "duckdb/storage/statistics/column_statistics.hpp"
 #include "duckdb/storage/storage_lock.hpp"
-#include "duckdb/storage/table/table_statistics.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 namespace duckdb {
@@ -110,8 +112,8 @@ struct TableAppendState {
 	optional_ptr<SegmentNode<RowGroup>> start_row_group;
 	//! The transaction data
 	TransactionData transaction;
-	//! Table statistics gathered during the Append phase - flushed to the table in FinalizeAppend
-	TableStatistics stats;
+	//! Column statistics gathered during the Append phase - flushed to the table in FinalizeAppend
+	vector<ColumnStatistics> stats;
 	//! Cached hash vector
 	Vector hashes;
 };

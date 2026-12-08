@@ -41,6 +41,9 @@ static bool BoundCastCanThrow(const BoundCastInfo &bound_cast, const LogicalType
 		// No cast exists between these types - it throws for every non-NULL value, unless this is a try_cast
 		return !try_cast;
 	}
+	if (bound_cast.IsFallible()) {
+		return true;
+	}
 	return BoundCastExpression::CastCanThrow(source_type, target_type, try_cast);
 }
 
@@ -79,7 +82,8 @@ void CastFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	// marked SPECIAL_HANDLING so that constant NULL inputs still reach the cast (required for e.g. UNION targets).
 	string error_message;
 	auto error_ref = cast_data.try_cast ? &error_message : nullptr;
-	CastParameters parameters(cast_data.bound_cast.GetCastData(), false, error_ref, lstate);
+	auto cast_state = lstate ? &lstate->Cast<CastLocalState>() : nullptr;
+	CastParameters parameters(cast_data.bound_cast, false, error_ref, cast_state);
 	parameters.query_location = cast_expr.GetQueryLocation();
 	parameters.cast_source = &BoundCastExpression::Child(cast_expr);
 	parameters.cast_target = cast_expr;
@@ -89,12 +93,10 @@ void CastFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 static unique_ptr<FunctionLocalState> CastInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
                                                          optional_ptr<const FunctionData> bind_data) {
 	auto &cast_data = bind_data->Cast<CastFunctionData>();
-	if (!cast_data.bound_cast.HasInitLocalState()) {
+	if (!cast_data.bound_cast.RequiresLocalState()) {
 		return nullptr;
 	}
-	auto context_ptr = state.root.executor->TryGetClientContext();
-	CastLocalStateParameters parameters(context_ptr, cast_data.bound_cast.GetCastData());
-	return cast_data.bound_cast.InitLocalState(parameters);
+	return CastLocalState::Initialize(cast_data.bound_cast, state.root.executor->TryGetClientContext());
 }
 
 static unique_ptr<FunctionData> BindCastFun(BindScalarFunctionInput &input) {

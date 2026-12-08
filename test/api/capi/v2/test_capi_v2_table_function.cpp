@@ -1133,22 +1133,30 @@ int claim_user_data_marker = 0;
 
 void ClaimBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_table_function_bind_info_handle result,
                  duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-	duckdb_v2_value_handle value = nullptr;
-	if (duckdb_v2_function_bind_get_arg_value(info, 0, &value, err) != DUCKDB_V2_ERROR_NONE) {
+	idx_t arg_count = 0;
+	if (duckdb_v2_function_bind_get_arg_count(info, &arg_count, nullptr, nullptr, nullptr, err) !=
+	    DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
-	int64_t count = 0;
-	auto rc = duckdb_v2_value_get_bigint(value, &count, err);
-	duckdb_v2_value_destroy(&value);
-	if (rc != DUCKDB_V2_ERROR_NONE) {
-		return;
+	// Without an argument, the scan produces 100 rows.
+	int64_t count = 100;
+	if (arg_count > 0) {
+		duckdb_v2_value_handle value = nullptr;
+		if (duckdb_v2_function_bind_get_arg_value(info, 0, &value, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		auto rc = duckdb_v2_value_get_bigint(value, &count, err);
+		duckdb_v2_value_destroy(&value);
+		if (rc != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
 	}
 	auto bigint = MakeTypeInCallback(context, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT, err);
 	if (!bigint) {
 		return;
 	}
 	std::string_view name_str = "i";
-	rc = duckdb_v2_table_function_bind_add_result_column(result, name_str.data(), name_str.size(), bigint, err);
+	auto rc = duckdb_v2_table_function_bind_add_result_column(result, name_str.data(), name_str.size(), bigint, err);
 	duckdb_v2_logical_type_destroy(&bigint);
 	if (rc != DUCKDB_V2_ERROR_NONE) {
 		return;
@@ -1219,8 +1227,12 @@ void ClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, 
 	}
 }
 
+// How often a claim scan initialized its global state.
+std::atomic<idx_t> claim_init_global_count {0};
+
 void ClaimInitGlobalCb(duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_context_handle,
                        duckdb_v2_error_info_handle *err) {
+	claim_init_global_count++;
 	duckdb_v2_opaque state = {new ClaimGlobal {0}, DeleteClaimGlobal, nullptr};
 	duckdb_v2_data_source_init_global_set_global_state(info, &state, err);
 }
@@ -1269,11 +1281,18 @@ void FailingPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle, duc
 	SetErrorInfo(err, DUCKDB_V2_ERROR_INPUT_INVALID, "pushdown refused");
 }
 
-void RegisterClaim(EnvFixture &fx, std::string_view name,
-                   duckdb_v2_table_function_filter_pushdown_callback_fn pushdown) {
+// A claim function without parameters is CONSISTENT_WITHIN_QUERY, so identical scans of it can be shared.
+void RegisterClaim(EnvFixture &fx, std::string_view name, duckdb_v2_table_function_filter_pushdown_callback_fn pushdown,
+                   bool with_parameter = true) {
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	auto function = MakeTable(fx.conn, name);
-	TableSigParam(SigOf(function), "n", bigint);
+	if (with_parameter) {
+		TableSigParam(SigOf(function), "n", bigint);
+	} else {
+		REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+		                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY,
+		                                              nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
 	duckdb_v2_opaque user_data = {&claim_user_data_marker, nullptr, nullptr};
 	REQUIRE(duckdb_v2_table_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, ClaimBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1327,6 +1346,24 @@ TEST_CASE("V2 table: claimed filters are no longer applied by the engine", "[cap
 	REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM claim_probe(100) WHERE i < 10 AND i % 2 = 0") == 6);
 	// A comparison the callback does not recognize stays with the engine.
 	REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM claim_probe(100) WHERE i > 90") == 9);
+}
+
+TEST_CASE("V2 table: no-argument scans are shared unless they claimed filters", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_noarg", ClaimPushdownCb, false);
+
+	// Identical scans of a repeatable no-argument function share one scan.
+	claim_init_global_count = 0;
+	auto cells = QueryCells(fx.conn, "SELECT count(*) FROM claim_noarg() UNION ALL SELECT sum(i) FROM claim_noarg()");
+	std::sort(cells.begin(), cells.end());
+	REQUIRE(cells == std::vector<int64_t> {100, 4950});
+	REQUIRE(claim_init_global_count == 1);
+
+	// Claimed filters live only in the bind data, so scans claiming different ones are kept apart.
+	cells = QueryCells(fx.conn, "SELECT count(*) FROM claim_noarg() WHERE i < 10 UNION ALL "
+	                            "SELECT count(*) FROM claim_noarg() WHERE i < 20");
+	std::sort(cells.begin(), cells.end());
+	REQUIRE(cells == std::vector<int64_t> {12, 22});
 }
 
 TEST_CASE("V2 table: filter pushdown errors fail the query", "[capi_v2][table_function]") {
@@ -2420,6 +2457,16 @@ TEST_CASE("V2 table: stability property", "[capi_v2][table_function]") {
 	REQUIRE(duckdb_v2_table_function_set_property(nullptr, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
 	                                              nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
+	                                              nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(
+	            function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	            static_cast<DUCKDB_V2_FUNCTION_PROPERTY_VALUE>(DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET + 1),
+	            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	                                              DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET,
+	                                              nullptr) == DUCKDB_V2_ERROR_NONE);
 	TestDestroyTable(&function);
 	duckdb_v2_logical_type_destroy(&bigint);
 }

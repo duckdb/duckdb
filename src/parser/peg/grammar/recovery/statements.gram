@@ -1,0 +1,84 @@
+# Statements and statement-level clauses
+
+# fires: SELECT TOP 10 WITH TIES a FROM t ORDER BY a
+# valid: SELECT a FROM t QUALIFY rank() OVER (ORDER BY a) <= 10 -- instead: there is no clause that keeps ties
+SelectTopWithTies <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral 'WITH' 'TIES' => "TOP ... WITH TIES is not supported: LIMIT at the end of the query returns exactly that many rows; to keep ties, filter on rank() instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n"
+
+# fires: SELECT TOP 10 PERCENT a FROM t
+# valid: SELECT a FROM t LIMIT 10% -- instead: there is no TOP
+SelectTopPercent <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral 'PERCENT' => "TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up"
+
+# fires: SELECT TOP 3 a FROM t
+# valid: SELECT a FROM t LIMIT 3 -- instead: there is no TOP
+SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
+
+# With the number in parentheses the parser reads a call of a function top; what follows it here cannot follow a call.
+# fires: SELECT TOP (3) * FROM t
+# fires: SELECT TOP (3) t.a FROM t
+# fires: SELECT TOP (3) a + 1 FROM t
+# fires: SELECT TOP (3) count(*) FROM t
+# fires: SELECT TOP (3) a AS x FROM t
+# valid: SELECT * FROM t LIMIT 3 -- instead: there is no TOP
+SelectTopParentheses <- 'SELECT' DistinctClause? @ 'TOP' '(' NumberLiteral ')' ('*' ('FROM' / ',') / Identifier ('.' / '(' / 'AS' / '+' / '-' / '*' / '/' / '||')) => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
+
+# fires: SELECT * FROM t LIMIT 5, 10
+# valid: SELECT * FROM t LIMIT 10 OFFSET 5
+LimitOffsetComma <- 'LIMIT' @ offset:NumberLiteral ',' count:NumberLiteral => "LIMIT offset, count is not supported: the offset follows the count, after OFFSET" ->* "LIMIT {count} OFFSET {offset}"
+
+# fires: SELECT a FROM t MINUS SELECT a FROM t2
+# fires: SELECT a FROM t MINUS (VALUES (1))
+# valid: SELECT a FROM t EXCEPT SELECT a FROM t2
+MinusSetOperation <- @ 'MINUS' & DistinctOrAll? ('(' 'VALUES' '(' / '(' 'SELECT' / 'SELECT' / 'VALUES' '(') => "the set operation that removes the rows of the second query from the first is not called MINUS" -> "EXCEPT"
+
+# fires: SELECT DISTINCT ON a, b FROM t
+# valid: SELECT DISTINCT ON (a, b) a FROM t
+DistinctOnWithoutParentheses <- 'DISTINCT' 'ON' @ Identifier => "the expressions of DISTINCT ON go in parentheses and are followed by the select list: SELECT DISTINCT ON (expression, ...) select_list"
+
+# fires: SET NOCOUNT ON
+# valid: SET enable_progress_bar = true
+SetOnOff <- ^ 'SET' Identifier @ ('ON' / 'OFF') RecoveryEnd => "a setting is given a value with = or TO: SET name = value; duckdb_settings() lists the settings"
+
+# fires: SET spark.sql.shuffle.partitions = 200
+# valid: SET threads = 200 -- instead: no setting has a name with dots
+SetDottedName <- ^ 'SET' Identifier @ '.' => "the names of settings have no dots; duckdb_settings() lists the settings"
+
+# fires: PRAGMA foreign_keys = ON
+# fires: SET enable_progress_bar = ON
+# valid: SET enable_progress_bar = true
+SettingValueOn <- ('PRAGMA' / 'SET') Identifier ('=' / 'TO') @ 'ON' => "ON is a keyword and not a value: a setting is switched on with true and off with false"
+
+# fires: USE SCHEMA s
+# valid: USE s
+UseObjectKind <- ^ 'USE' @ ('DATABASE' / 'SCHEMA' / 'CATALOG') name:Identifier => "USE takes the name directly" ->* "USE {name}"
+
+# fires: EXECUTE p USING 1
+# valid: EXECUTE p(1)
+ExecuteUsing <- 'EXECUTE' Identifier @ 'USING' => "the arguments of a prepared statement go in parentheses: EXECUTE name(value, ...)"
+
+# fires: PREPARE p FROM SELECT 1
+# valid: PREPARE p AS SELECT 1
+PrepareFrom <- 'PREPARE' Identifier @ 'FROM' => "PREPARE takes AS: PREPARE name AS statement"
+
+# fires: CALL f
+# valid: CALL f()
+CallWithoutParentheses <- 'CALL' @ name:Identifier & RecoveryEnd => "CALL needs parentheses" -> "{name}()"
+
+# fires: BEGIN TRAN
+# valid: BEGIN TRANSACTION
+TransactionAbbreviation <- statement:('BEGIN' / 'COMMIT' / 'ROLLBACK') @ 'TRAN' => "TRANSACTION is written in full: {statement} TRANSACTION, or just {statement}"
+
+# fires: EXPLAIN PLAN FOR SELECT 1
+# valid: EXPLAIN SELECT 1
+ExplainPlanFor <- 'EXPLAIN' @ 'PLAN' 'FOR' => "EXPLAIN is followed by the statement, without PLAN FOR"
+
+# fires: EXPLAIN QUERY PLAN SELECT 1
+# valid: EXPLAIN SELECT 1
+ExplainQueryPlan <- 'EXPLAIN' @ 'QUERY' 'PLAN' => "EXPLAIN is followed by the statement, without QUERY PLAN"
+
+# fires: EXPLAIN FORMAT=JSON SELECT 1
+# valid: EXPLAIN (FORMAT JSON) SELECT 1
+ExplainFormatEquals <- 'EXPLAIN' @ 'FORMAT' '=' Identifier => "the format of EXPLAIN goes in parentheses, without =: EXPLAIN (FORMAT json) ..."
+
+# fires: ANALYZE TABLE t
+# valid: ANALYZE t
+AnalyzeTable <- ^ 'ANALYZE' @ 'TABLE' => "ANALYZE is followed by the table name, without TABLE"

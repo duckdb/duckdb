@@ -3,6 +3,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 namespace duckdb {
 
@@ -4389,12 +4390,19 @@ static const TransformFramePlan FRAME_PLAN_AtTimeZoneExpressionTail = {
 static const TransformChildPlan FRAME_CHILDREN_CustomPrefixExpression[] = {{PEGRuleId::TildeExpression,
                                                                             TransformChildKind::REQUIRED,
                                                                             1,
+                                                                            1,
+                                                                            false,
+                                                                            {0, TRANSFORM_PATH_END, 0},
+                                                                            {0, TRANSFORM_PATH_END, 0}},
+                                                                           {PEGRuleId::CustomPrefixOperator,
+                                                                            TransformChildKind::REQUIRED,
+                                                                            0,
                                                                             0,
                                                                             false,
                                                                             {0, TRANSFORM_PATH_END, 0},
                                                                             {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CustomPrefixExpression = {
-    FRAME_CHILDREN_CustomPrefixExpression, 1, 1, false, 0, {}};
+    FRAME_CHILDREN_CustomPrefixExpression, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_BaseExpression[] = {{PEGRuleId::IndirectionList,
                                                                     TransformChildKind::OPTIONAL,
                                                                     1,
@@ -8700,8 +8708,13 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"PrefixExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
      &PEGTransformerFactory::FinalizePrefixExpressionTrampoline, nullptr},
+    {"PrefixedCustomExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
+     &PEGTransformerFactory::FinalizePrefixedCustomExpressionTrampoline, nullptr},
     {"CustomPrefixExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline, &FRAME_PLAN_CustomPrefixExpression},
+    {"CustomPrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline,
+     &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
     {"PrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePrefixOperatorTrampoline,
      &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
@@ -9675,8 +9688,9 @@ static case_insensitive_map_t<const TransformFrameOps *> BuildGeneratedTransform
 }
 
 const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::GeneratedTransformFrameOps() {
-	static const case_insensitive_map_t<const TransformFrameOps *> result = BuildGeneratedTransformFrameOps();
-	return result;
+	static const NoDestructor<case_insensitive_map_t<const TransformFrameOps *>> result(
+	    BuildGeneratedTransformFrameOps());
+	return *result;
 }
 
 void PEGTransformerFactory::InitializeStatementTrampoline(PEGTransformer &transformer,
@@ -16155,11 +16169,34 @@ PEGTransformerFactory::FinalizeAtTimeZoneExpressionTailTrampoline(PEGTransformer
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline(PEGTransformer &transformer,
                                                                 GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto operator_literal = list_pr.GetChild(0).Cast<OperatorParseResult>().operator_token;
-	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
-	auto result = TransformCustomPrefixExpression(transformer, operator_literal, std::move(tilde_expression));
+	auto custom_prefix_operator = process.TakeResult<string>(0);
+	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(1);
+	auto result = TransformCustomPrefixExpression(transformer, custom_prefix_operator, std::move(tilde_expression));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline(PEGTransformer &transformer,
+                                                              GeneratedTransformProcess &process) {
+	string result;
+	if (process.child_results[0]) {
+		result = process.TakeResult<string>(0);
+	} else {
+		auto &list_pr = process.parse_result.Cast<ListParseResult>();
+		auto &choice_result = list_pr.Child<ChoiceParseResult>(0).GetResult();
+		if (choice_result.type == ParseResultType::IDENTIFIER) {
+			result = choice_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName();
+		} else if (choice_result.type == ParseResultType::KEYWORD) {
+			result = choice_result.Cast<KeywordParseResult>().keyword;
+		} else if (choice_result.type == ParseResultType::STRING) {
+			result = choice_result.Cast<StringLiteralParseResult>().result;
+		} else if (choice_result.type == ParseResultType::OPERATOR) {
+			result = choice_result.Cast<OperatorParseResult>().operator_token;
+		} else {
+			result = transformer.Transform<string>(choice_result);
+		}
+	}
+	return transformer.MakeResult<string>(result);
 }
 
 arena_ptr<TransformResultValue>

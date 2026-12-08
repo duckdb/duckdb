@@ -38,6 +38,7 @@ struct BufferEvictionNode {
 //! The BufferPool is in charge of handling memory management for one or more databases. It defines memory limits
 //! and implements priority eviction among all users of the pool.
 class BufferPool {
+	friend class BlockAllocator;
 	friend class BlockMemory;
 	friend class BlockHandle;
 	friend class BlockManager;
@@ -51,13 +52,15 @@ public:
 
 	//! Set a new memory limit to the buffer pool, throws an exception if the new limit is too low and not enough
 	//! blocks can be evicted
-	void SetLimit(idx_t limit, const char *exception_postscript);
+	void SetLimit(Context &context, idx_t limit, const char *exception_postscript);
 
 	//! If bulk deallocation larger than this occurs, flush outstanding allocations
 	void SetAllocatorBulkDeallocationFlushThreshold(idx_t threshold);
 	idx_t GetAllocatorBulkDeallocationFlushThreshold();
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
+	//! Charge optional memory only if it leaves headroom without eviction; release it through UpdateUsedMemory.
+	bool TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom);
 
 	idx_t GetUsedMemory(bool flush = true) const;
 
@@ -89,9 +92,9 @@ protected:
 		bool success;
 		TempBufferPoolReservation reservation;
 	};
-	virtual EvictionResult EvictBlocks(QueryContext context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
+	virtual EvictionResult EvictBlocks(Context &context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
 	                                   unique_ptr<FileBuffer> *buffer = nullptr);
-	virtual EvictionResult EvictBlocksInternal(QueryContext context, EvictionQueue &queue, MemoryTag tag,
+	virtual EvictionResult EvictBlocksInternal(Context &context, EvictionQueue &queue, MemoryTag tag,
 	                                           idx_t extra_memory, idx_t memory_limit,
 	                                           unique_ptr<FileBuffer> *buffer = nullptr);
 
