@@ -629,9 +629,9 @@ template <class ASCII_OP>
 unique_ptr<BaseStatistics> ILikePropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
-	D_ASSERT(child_stats.size() >= 1);
-	// can only propagate stats if the children have stats
-	if (!StringStats::CanContainUnicode(child_stats[0])) {
+	D_ASSERT(child_stats.size() >= 2);
+	// the ASCII operator lowercases byte-wise: neither the string nor the pattern may contain unicode
+	if (!StringStats::CanContainUnicode(child_stats[0]) && !StringStats::CanContainUnicode(child_stats[1])) {
 		expr.FunctionMutable().SetFunctionCallback(ScalarFunction::BinaryFunction<string_t, string_t, bool, ASCII_OP>);
 	}
 	return nullptr;
