@@ -334,12 +334,10 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		sql_type = window_bound_function->GetReturnType();
 	}
 
-	auto result =
-	    make_uniq<BoundWindowExpression>(sql_type, std::move(aggregate), std::move(window_func), std::move(bind_info));
+	auto result = make_uniq<BoundWindowExpression>(std::move(sql_type), std::move(aggregate), std::move(window_func),
+	                                               std::move(bind_info));
 	result->GetChildrenMutable() = std::move(children);
-	for (auto &bound_partition : bound_partitions) {
-		result->PartitionsMutable().push_back(std::move(bound_partition));
-	}
+	result->PartitionsMutable() = std::move(bound_partitions);
 	result->IgnoreNullsMutable() = window.IgnoreNulls();
 	result->DistinctMutable() = window.Distinct();
 
