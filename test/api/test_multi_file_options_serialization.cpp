@@ -63,6 +63,13 @@ void RequireOption(const OpenFileInfo &file, const string &name, const Value &ex
 	REQUIRE(entry->second == expected);
 }
 
+void VerifyPlanReadsFile(Connection &con, unique_ptr<LogicalOperator> deserialized) {
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(deserialized)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"hello"}));
+}
+
 void VerifyRoundTrip(Connection &con, const string &query) {
 	auto plan = PlanQuery(con, query);
 	auto deserialized = RoundTripPlan(con, *plan);
@@ -76,10 +83,7 @@ void VerifyRoundTrip(Connection &con, const string &query) {
 	RequireOption(files[0], "file_size", Value::UBIGINT(631));
 
 	// and the deserialized plan still reads the file
-	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(deserialized)));
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(result, 0, {42}));
-	REQUIRE(CHECK_COLUMN(result, 1, {"hello"}));
+	VerifyPlanReadsFile(con, std::move(deserialized));
 }
 
 } // namespace
@@ -100,5 +104,23 @@ TEST_CASE("Per-file open options survive plan serialization", "[api][multi_file]
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT CSV, HEADER)"));
 		VerifyRoundTrip(con, "SELECT * FROM read_csv([{'filename': '" + path +
 		                         "', 'etag': 'my_etag', 'file_size': 631::UBIGINT}])");
+	}
+
+	SECTION("read_json") {
+		auto path = TestCreatePath("extended_info_serialization.json");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT JSON)"));
+		VerifyRoundTrip(con, "SELECT * FROM read_json([{'filename': '" + path +
+		                         "', 'etag': 'my_etag', 'file_size': 631::UBIGINT}])");
+	}
+
+	SECTION("read_single_json_file") {
+		// the single-file JSON scan serializes through a rebind of the stored call - with the dropped
+		// serialization stubs still registered, serializing this plan throws NotImplementedException
+		auto path = TestCreatePath("extended_info_serialization_single.json");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT JSON)"));
+		auto plan = PlanQuery(con, "SELECT * FROM read_single_json_file({'filename': '" + path +
+		                               "', 'etag': 'my_etag', 'file_size': 631::UBIGINT})");
+		auto deserialized = RoundTripPlan(con, *plan);
+		VerifyPlanReadsFile(con, std::move(deserialized));
 	}
 }

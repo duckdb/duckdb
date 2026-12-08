@@ -71,6 +71,18 @@ statement ok
 COPY (SELECT 42 a, 'hello' b) TO '{TEST_DIR}/serialized_options.json'
 
 query II
-SELECT * FROM read_json([{'filename': '{TEST_DIR}/serialized_options.json', 'etag': 'my_etag'}])
+SELECT * FROM read_json([{'filename': '{TEST_DIR}/serialized_options.json', 'etag': 'my_etag', 'file_size': 631::UBIGINT}])
 ----
 42	hello
+
+# entries that carry options mix with entries that do not
+statement ok
+COPY (SELECT 43 a, 'world' b) TO '{TEST_DIR}/serialized_options_2.json'
+
+query II
+SELECT * FROM read_json([
+	{'filename': '{TEST_DIR}/serialized_options.json', 'etag': 'my_etag'},
+	{'filename': '{TEST_DIR}/serialized_options_2.json'}]) ORDER BY a
+----
+42	hello
+43	world
