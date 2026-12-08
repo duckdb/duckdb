@@ -17,6 +17,7 @@
 
 namespace duckdb {
 class ExpressionExecutor;
+class LogicalGet;
 struct DynamicFilterData;
 
 class BoundFunctionExpression;
@@ -53,9 +54,13 @@ public:
 	                                                        ExpressionType expression_type);
 	//! Build a single-column filter comparing against a constant.
 	static unique_ptr<ExpressionFilter> CreateComparisonFilter(ExpressionType comparison_type, Value constant);
+	//! Build an optional mapped filter, keeping its inputs together with their scan-column dependencies.
+	static unique_ptr<ExpressionFilter> CreateOptionalFilter(unique_ptr<Expression> predicate,
+	                                                         vector<ProjectionIndex> column_indexes);
 	static unique_ptr<ExpressionFilter> CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
 	                                                                    const LogicalType &column_type,
 	                                                                    SelectivityOptionalFilterType type);
+	bool IsColumnNotNullFilter() const;
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
 	//! Whether a literal IN can use the native single-column scan executor.
 	static bool IsNativeInFilter(const Expression &expr);
@@ -75,6 +80,15 @@ public:
 	static FilterPropagateResult CheckExpressionStatistics(optional_ptr<ClientContext> context_p,
 	                                                       const Expression &expr,
 	                                                       array_ptr<const BaseStatistics> input_stats);
+	//! Borrow statistics derived for function arguments; null entries denote unknown statistics.
+	static FilterPropagateResult
+	CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
+	                          const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	//! Prove row truth without treating optional pruning hints as required predicates.
+	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
+	                                                const BaseStatistics &stats);
+	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
+	                                                const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Check comparisons against non-NULL constants of the statistics' type.
 	static FilterPropagateResult CheckZonemapAgainstConstants(const BaseStatistics &stats,
 	                                                          ExpressionType comparison_type,
@@ -115,6 +129,8 @@ public:
 	bool Equals(const ExpressionFilter &other) const;
 	unique_ptr<ExpressionFilter> Copy() const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
+	//! Convert visible input references to logical bindings using the declared scan projections.
+	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<TableFilter> Deserialize(Deserializer &deserializer);
 	static void ReplaceExpressionRecursive(unique_ptr<Expression> &expr, const Expression &column,

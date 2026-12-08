@@ -18,6 +18,20 @@ BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, Bound
     : ExpressionBinder(binder, context), node(node) {
 }
 
+static bool IsRepeatableGroup(const BoundSelectNode &node, ProjectionIndex index) {
+	auto &groups = node.groups.group_expressions;
+	return index.IsValid() && index.GetIndex() < groups.size() && !groups[index]->HasSubquery() &&
+	       !groups[index]->IsVolatile();
+}
+
+unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(ParsedExpression &predicate, idx_t depth) {
+	auto index = TryBindGroup(predicate);
+	if (!IsRepeatableGroup(node, index)) {
+		return nullptr;
+	}
+	return BindGroup(predicate, depth, index).expression;
+}
+
 BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	auto &expr = *expr_ptr;
 	// check if the expression binds to one of the groups
@@ -104,6 +118,20 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 		D_ASSERT(!expr.Equals(map_entry.first.get()));
 	}
 #endif
+	auto &case_groups = node.bind_state.searched_case_groups;
+	if (!case_groups.empty()) {
+		auto key = SelectBindState::SearchedCaseGroupKey(expr);
+		if (key) {
+			auto exact = group_map.find(*key);
+			if (exact != group_map.end() && IsRepeatableGroup(node, exact->second)) {
+				return exact->second;
+			}
+			auto alternate = case_groups.find(*key);
+			if (alternate != case_groups.end()) {
+				return alternate->second;
+			}
+		}
+	}
 	return ProjectionIndex();
 }
 

@@ -11,7 +11,7 @@ require parquet
 
 cache imdb.duckdb
 
-load benchmark/imdb/init/load.sql
+load benchmark/imdb/init/load.sql parallel
 
 run benchmark/imdb_plan_cost/queries/${QUERY_NUMBER_PADDED}.sql
 

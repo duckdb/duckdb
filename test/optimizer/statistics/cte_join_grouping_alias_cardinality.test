@@ -1,0 +1,140 @@
+# name: test/optimizer/statistics/cte_join_grouping_alias_cardinality.test
+# description: A join retains grouping aliases from one CTE input without equating separate references
+# group: [statistics]
+
+# Exact plan estimates depend on sampled distinct counts.
+require vector_size 2048
+
+statement ok
+CREATE TABLE alias_keys(k INTEGER,m INTEGER);
+
+statement ok
+INSERT INTO alias_keys SELECT i%4,i//4 FROM range(16) r(i);
+
+statement ok
+CREATE TABLE dimension(k INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO dimension SELECT i FROM range(4) r(i);
+
+statement ok
+CREATE TABLE extra_dimension(k INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO extra_dimension SELECT i FROM range(6) r(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+SET explain_output='optimized_only';
+
+# The CTE has repeated keys: this is an alias proof, not a uniqueness proof.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT g.x,g.y,count(*) n FROM g JOIN dimension d ON g.x=d.k GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT count(*),sum(n) FROM (
+    SELECT g.x,g.y,count(*) n FROM g JOIN dimension d ON g.x=d.k GROUP BY g.x,g.y
+);
+----
+4	16
+
+# Reordered grouping columns and a retained payload exercise binding-based mapping.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT m payload,k x,k y FROM alias_keys)
+SELECT g.y,g.x,max(g.payload) payload FROM g JOIN dimension d ON g.x=d.k GROUP BY g.y,g.x;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+# Multiplication also retains same-input aliases.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT g.x,g.y,count(*) n FROM g CROSS JOIN dimension d GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT count(*),sum(n) FROM (
+    SELECT g.x,g.y,count(*) n FROM g CROSS JOIN dimension d GROUP BY g.x,g.y
+);
+----
+4	64
+
+# Preserve the tighter filtered domain when the aliases become one factor.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT g.x,g.y,count(*) n FROM g JOIN dimension d ON g.x=d.k
+WHERE g.y IN (0,2) GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=2\).*
+
+# An unresolved computed grouping key must not hide the two known aliases.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y,m+1 z FROM alias_keys)
+SELECT g.x,g.y,g.z,count(*) n FROM g JOIN dimension d ON g.x=d.k GROUP BY g.x,g.y,g.z;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+
+# Both aliases become NULL together. Match the existing single-key estimate;
+# the extra NULL group's domain estimation is separate from alias recognition.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT g.x,g.y,count(*) n,max(d.k) payload
+FROM extra_dimension d LEFT JOIN g ON d.k=g.x GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT count(*),sum(n) FROM (
+    SELECT g.x,g.y,count(*) n,max(d.k) payload
+    FROM extra_dimension d LEFT JOIN g ON d.k=g.x GROUP BY g.x,g.y
+);
+----
+5	18
+
+# A MARK join leaves the left-side alias identity intact.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT g.x,g.y,count(*) n,first(g.x IN (SELECT k FROM dimension WHERE k<2)) found
+FROM g GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+# Equal NDVs do not prove that two different source columns are aliases.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,m y FROM alias_keys)
+SELECT g.x,g.y,count(*) n FROM g JOIN dimension d ON g.x=d.k GROUP BY g.x,g.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+
+# Separate references remain independent; recover the aliases within each input
+# without collapsing the two input row streams.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT l.x,l.y,r.x,r.y,count(*) n FROM g l CROSS JOIN g r GROUP BY l.x,l.y,r.x,r.y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=15\).*
+
+query II
+WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
+SELECT count(*),sum(n) FROM (
+    SELECT l.x,l.y,r.x,r.y,count(*) n FROM g l CROSS JOIN g r GROUP BY l.x,l.y,r.x,r.y
+);
+----
+16	256

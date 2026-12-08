@@ -1,0 +1,151 @@
+# name: test/sql/timezone/icu_constant_list_arguments.test
+# description: Constant list arguments of the ICU functions: ARRAY values and prepared-statement parameters
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# date_part with a list of parts
+query I
+SELECT date_part(['year', 'month']::VARCHAR[2], TIMESTAMPTZ '2020-05-06 00:00:00+00');
+----
+{'year': 2020, 'month': 5}
+
+query I
+SELECT datepart(['year', 'day']::VARCHAR[2], TIMESTAMPTZ_NS '2020-05-06 00:00:00+00');
+----
+{'year': 2020, 'day': 6}
+
+statement ok
+PREPARE parts AS SELECT date_part($1::VARCHAR[], TIMESTAMPTZ '2020-05-06 00:00:00+00');
+
+query I
+EXECUTE parts(['year', 'month']);
+----
+{'year': 2020, 'month': 5}
+
+query I
+EXECUTE parts(['day']);
+----
+{'day': 6}
+
+statement ok
+PREPARE array_parts AS SELECT date_part($1::VARCHAR[2], TIMESTAMPTZ '2020-05-06 00:00:00+00');
+
+query I
+EXECUTE array_parts(['year', 'month']);
+----
+{'year': 2020, 'month': 5}
+
+query I
+EXECUTE parts(NULL);
+----
+NULL
+
+# a NULL list of parts makes the call a NULL of the empty STRUCT
+query II
+SELECT date_part(NULL::VARCHAR[], TIMESTAMPTZ '2020-05-06 00:00:00+00') r, typeof(r);
+----
+NULL	STRUCT
+
+query II
+SELECT date_part(NULL::VARCHAR[2], TIMESTAMPTZ '2020-05-06 00:00:00+00') r, typeof(r);
+----
+NULL	STRUCT
+
+query II
+SELECT datepart(NULL::VARCHAR[], TIMESTAMPTZ_NS '2020-05-06 00:00:00+00') r, typeof(r);
+----
+NULL	STRUCT
+
+statement ok
+CREATE TABLE ts AS SELECT * FROM (VALUES (1, TIMESTAMPTZ '2020-05-06 00:00:00+00'), (2, NULL)) v(i, t);
+
+query III
+SELECT i, datepart(NULL::VARCHAR[], t) r, typeof(r) FROM ts ORDER BY i;
+----
+1	NULL	STRUCT
+2	NULL	STRUCT
+
+query III
+SELECT i, date_part(NULL::VARCHAR[2], t::TIMESTAMPTZ_NS) r, typeof(r) FROM ts ORDER BY i;
+----
+1	NULL	STRUCT
+2	NULL	STRUCT
+
+statement ok
+PREPARE typed_parts AS SELECT date_part($1::VARCHAR[], TIMESTAMPTZ '2020-05-06 00:00:00+00') r, typeof(r);
+
+query II
+EXECUTE typed_parts(NULL);
+----
+NULL	STRUCT
+
+query II
+EXECUTE typed_parts(['year']);
+----
+{'year': 2020}	STRUCT("year" BIGINT)
+
+statement ok
+PREPARE column_parts AS SELECT i, datepart($1::VARCHAR[], t) r, typeof(r) FROM ts ORDER BY i;
+
+query III
+EXECUTE column_parts(NULL);
+----
+1	NULL	STRUCT
+2	NULL	STRUCT
+
+query III
+EXECUTE column_parts(['day']);
+----
+1	{'day': 6}	STRUCT("day" BIGINT)
+2	NULL	STRUCT("day" BIGINT)
+
+statement error
+SELECT date_part(p, TIMESTAMPTZ '2020-05-06 00:00:00+00') FROM (SELECT ['year'] AS p);
+----
+must be a constant expression
+
+statement error
+SELECT date_part([]::VARCHAR[], TIMESTAMPTZ '2020-05-06 00:00:00+00');
+----
+requires non-empty lists of part names
+
+# strptime and try_strptime with a list of formats
+query I
+SELECT strptime('2020-05-06', ['%Y-%m-%d']::VARCHAR[1]);
+----
+2020-05-06 00:00:00
+
+query I
+SELECT try_strptime('2020-05-06', ['%Y-%m-%d']::VARCHAR[1]);
+----
+2020-05-06 00:00:00
+
+query I
+SELECT strptime('06/05/2020', ['%Y-%m-%d', '%d/%m/%Y']::VARCHAR[2]);
+----
+2020-05-06 00:00:00
+
+query I
+SELECT try_strptime('garbage', ['%Y-%m-%d']::VARCHAR[1]);
+----
+NULL
+
+statement ok
+PREPARE formats AS SELECT strptime('2020-05-06', $1::VARCHAR[1]);
+
+query I
+EXECUTE formats(['%Y-%m-%d']);
+----
+2020-05-06 00:00:00
+
+statement ok
+PREPARE try_formats AS SELECT try_strptime('2020-05-06', $1::VARCHAR[]);
+
+query I
+EXECUTE try_formats(['%d', '%Y-%m-%d']);
+----
+2020-05-06 00:00:00
