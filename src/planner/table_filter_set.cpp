@@ -1,7 +1,6 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/enum_util.hpp"
 #include <algorithm>
 #include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"

@@ -1908,7 +1908,7 @@ TEST_CASE("Unrelated extract pushdown preserves an admitted mapped filter order"
 	}
 	vector<optional_ptr<const Expression>> installed;
 	vector<vector<ProjectionIndex>> declared_inputs;
-	for (auto &filter : get.table_filters.GetMultiColumnFilters()) {
+	for (auto filter : get.table_filters.GetMultiColumnFilters()) {
 		auto &expression_filter = filter->Cast<ExpressionFilter>();
 		installed.emplace_back(expression_filter.expr.get());
 		declared_inputs.push_back(expression_filter.GetColumnIndexes());
