@@ -1708,6 +1708,10 @@ void ThreadsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	if (new_val < 1) {
 		throw SyntaxException("Must have at least 1 thread!");
 	}
+	if (info.scope != SetScope::GLOBAL) {
+		// local override: caps this connection's parallelism, the pool is untouched
+		return;
+	}
 	if (info.db) {
 		TaskScheduler::GetScheduler(*info.db).SetThreads(NumericCast<idx_t>(new_val),
 		                                                 Settings::Get<ExternalThreadsSetting>(info.config));
