@@ -632,10 +632,16 @@ void Appender::FlushInternal(ColumnDataCollection &collection) {
 
 	Identifier table_name("__duckdb_internal_appended_data");
 	auto expected_names = GetExpectedNames();
-	auto query = ConstructQuery(*description, table_name, expected_names);
+	auto select_node = make_uniq<SelectNode>();
+	select_node->select_list.push_back(make_uniq<StarExpression>());
+	select_node->from_table = GetColumnDataTableRef(collection, table_name, expected_names);
 
-	auto table_ref = GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = ParseStatement(*context_ref, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = make_uniq<InsertStatement>();
+	stmt->query = ConstructQuery(*description, table_name, expected_names);
+	stmt->node->qualified_name = description->qualified_name;
+	stmt->node->columns = std::move(expected_names);
+	stmt->node->select_statement = make_uniq<SelectStatement>();
+	stmt->node->select_statement->node = std::move(select_node);
 	context_ref->Append(std::move(stmt));
 }
 
