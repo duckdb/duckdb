@@ -58,7 +58,11 @@ MangledEntryName::MangledEntryName(const CatalogEntryInfo &info) {
 }
 
 MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const MangledEntryName &to) {
-	this->name = Identifier(from.name + '\0' + to.name);
+	// the two names are joined by two null bytes: a mangled entry name is a list of non-empty parts joined by single
+	// null bytes, so it never holds two null bytes in a row and the key gives back both names. With a single null
+	// byte two different pairs can share a key when schema paths are nested, e.g. ("Sequence\0a\0s",
+	// "Table\0Table\0q\0t") and ("Sequence\0a\0s\0Table", "Table\0q\0t")
+	this->name = Identifier(from.name + string(2, '\0') + to.name);
 #ifdef DEBUG
 	auto count_nulls = [](const Identifier &id) {
 		idx_t count = 0;
@@ -67,8 +71,8 @@ MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const
 		}
 		return count;
 	};
-	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by a separator null byte
-	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 1);
+	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by the two separator null bytes
+	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 2);
 #endif
 }
 

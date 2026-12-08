@@ -76,7 +76,7 @@ public:
 	MangledDependencyName() = delete;
 
 public:
-	//! Format: MangledEntryName\0MangledEntryName
+	//! Format: MangledEntryName\0\0MangledEntryName
 	Identifier name;
 };
 
