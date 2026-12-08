@@ -1,0 +1,119 @@
+# name: test/optimizer/regex_optimizer_empty_group.test
+# description: regexp_matches with a constant pattern that holds an empty group answers as the same pattern read from a column
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t(s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES ('abc'), ('xabc'), ('abcx'), ('xabcx'), ('ab'), (NULL);
+
+statement ok
+CREATE TABLE p(pat VARCHAR);
+
+statement ok
+INSERT INTO p VALUES ('(?:)abc'), ('abc(?:)'), ('(?:)abc(?:)'), ('^abc(?:)'), ('(?:)abc$'), ('(?:)(?:)'), ('^(?:)'), ('(?:|)abc'), ('zzz');
+
+# the patterns read from a column: the strings each one matches
+query II
+SELECT pat, string_agg(s, ',' ORDER BY s) FILTER (WHERE regexp_matches(s, pat)) FROM t, p GROUP BY pat ORDER BY pat
+----
+(?:)(?:)	ab,abc,abcx,xabc,xabcx
+(?:)abc	abc,abcx,xabc,xabcx
+(?:)abc$	abc,xabc
+(?:)abc(?:)	abc,abcx,xabc,xabcx
+(?:|)abc	abc,abcx,xabc,xabcx
+^(?:)	ab,abc,abcx,xabc,xabcx
+^abc(?:)	abc,abcx
+abc(?:)	abc,abcx,xabc,xabcx
+zzz	NULL
+
+# an empty group matches the empty string wherever it stands: it does not anchor the literal beside it
+query IIIII
+SELECT s, regexp_matches(s, '(?:)abc') a, regexp_matches(s, 'abc(?:)') b, regexp_matches(s, '(?:)abc(?:)') c, regexp_matches(s, 'abc') d FROM t ORDER BY s
+----
+ab	false	false	false	false
+abc	true	true	true	true
+abcx	true	true	true	true
+xabc	true	true	true	true
+xabcx	true	true	true	true
+NULL	NULL	NULL	NULL	NULL
+
+query I
+SELECT s FROM t WHERE regexp_matches(s, '(?:)abc') ORDER BY s
+----
+abc
+abcx
+xabc
+xabcx
+
+query I
+SELECT s FROM t WHERE NOT regexp_matches(s, 'abc(?:)') ORDER BY s
+----
+ab
+
+# an anchor on one side and an empty group on the other
+query IIII
+SELECT s, regexp_matches(s, '^abc(?:)') a, regexp_matches(s, '(?:)abc$') b, regexp_matches(s, '^(?:)abc') c FROM t ORDER BY s
+----
+ab	false	false	false
+abc	true	true	true
+abcx	true	false	true
+xabc	false	true	false
+xabcx	false	false	false
+NULL	NULL	NULL	NULL
+
+# a pattern of empty groups only matches every string
+query III
+SELECT s, regexp_matches(s, '(?:)(?:)') a, regexp_matches(s, '^(?:)') b FROM t ORDER BY s
+----
+ab	true	true
+abc	true	true
+abcx	true	true
+xabc	true	true
+xabcx	true	true
+NULL	NULL	NULL
+
+# other ways to write an empty group, the operator and the options argument
+query IIIIII
+SELECT s, regexp_matches(s, '(?i:)abc') a, regexp_matches(s, '\Qabc\E(?:)') b, regexp_matches(s, '(?:(?:))abc') c, s ~ '(?:)abc' d, regexp_matches(s, '(?:)abc', 's') e FROM t ORDER BY s
+----
+ab	false	false	false	false	false
+abc	true	true	true	true	true
+abcx	true	true	true	true	true
+xabc	true	true	true	true	true
+xabcx	true	true	true	true	true
+NULL	NULL	NULL	NULL	NULL	NULL
+
+# an empty group beside an any-character node
+query II
+SELECT s, regexp_matches(s, '(?s)(?:).bc') a FROM t ORDER BY s
+----
+ab	false
+abc	true
+abcx	true
+xabc	true
+xabcx	true
+NULL	NULL
+
+# an alternation of two empty branches and an empty group between two literals
+query III
+SELECT s, regexp_matches(s, '(?:|)abc') a, regexp_matches(s, 'a(?:)bc') b FROM t ORDER BY s
+----
+ab	false	false
+abc	true	true
+abcx	true	true
+xabc	true	true
+xabcx	true	true
+NULL	NULL	NULL
+
+# patterns without an empty group
+query IIIIII
+SELECT s, regexp_matches(s, '^abc') a, regexp_matches(s, 'abc$') b, regexp_matches(s, '^abc$') c, regexp_matches(s, '(?s)a.*c') d, regexp_matches(s, '(?s)^.bc') e FROM t ORDER BY s
+----
+ab	false	false	false	false	false
+abc	true	true	true	true	true
+abcx	true	false	false	true	true
+xabc	false	true	false	true	false
+xabcx	false	false	false	true	false
+NULL	NULL	NULL	NULL	NULL	NULL
