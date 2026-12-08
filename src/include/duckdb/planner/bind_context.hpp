@@ -66,7 +66,7 @@ public:
 	//! or throws an exception if the column could not be bound.
 	BindResult BindColumn(ColumnRefExpression &colref, idx_t depth);
 	string BindColumn(PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
-	unique_ptr<ColumnRefExpression> PositionToColumn(PositionalReferenceExpression &ref);
+	unique_ptr<ColumnRefExpression> PositionToColumn(PositionalReferenceExpression &ref, bool allow_unknown_width);
 
 	unique_ptr<ParsedExpression> ExpandGeneratedColumn(TableBinding &table_binding, const Identifier &column_name);
 

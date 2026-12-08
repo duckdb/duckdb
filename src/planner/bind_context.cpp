@@ -493,11 +493,17 @@ string BindContext::BindColumn(PositionalReferenceExpression &ref, Identifier &t
 	return StringUtil::Format("Positional reference %d out of range (total %d columns)", ref.Index(), total_columns);
 }
 
-unique_ptr<ColumnRefExpression> BindContext::PositionToColumn(PositionalReferenceExpression &ref) {
+unique_ptr<ColumnRefExpression> BindContext::PositionToColumn(PositionalReferenceExpression &ref,
+                                                              bool allow_unknown_width) {
 	Identifier table_name, column_name;
 
 	string error = BindColumn(ref, table_name, column_name);
 	if (!error.empty()) {
+		if (allow_unknown_width &&
+		    std::any_of(bindings_list.begin(), bindings_list.end(),
+		                [](const unique_ptr<Binding> &binding) { return binding->has_unknown_column_count; })) {
+			return nullptr;
+		}
 		throw BinderException(error);
 	}
 	return make_uniq<ColumnRefExpression>(column_name, table_name);

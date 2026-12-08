@@ -811,3 +811,24 @@ TEST_CASE("GetTableNames checks known subquery comparison arity", "[api]") {
 		                  Catch::Contains("Subquery returns 2 columns - expected 3"));
 	}
 }
+
+TEST_CASE("GetTableNames defers positional replacement checks for unknown widths", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_source(a INTEGER, b INTEGER)"));
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT * REPLACE (#2 AS a) FROM missing_input", qualified) ==
+		      unordered_set<string> {"missing_input"});
+		CHECK(con.GetTableNames("SELECT * REPLACE (#4 AS c) FROM width_source, missing_input", qualified) ==
+		      unordered_set<string> {"missing_input", "width_source"});
+		CHECK(con.GetTableNames("SELECT * REPLACE (#2 AS a) FROM width_source", qualified) ==
+		      unordered_set<string> {"width_source"});
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT * REPLACE (#3 AS a) FROM width_source", qualified),
+		                  Catch::Contains("Positional reference 3 out of range"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT * REPLACE (#3 AS absent_column) FROM width_source", qualified),
+		                  Catch::Contains("Positional reference 3 out of range"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("SELECT * REPLACE (#2 AS a) FROM missing_input"));
+	REQUIRE_FAIL(con.Query("SELECT * REPLACE (#3 AS a) FROM missing_input"));
+}
