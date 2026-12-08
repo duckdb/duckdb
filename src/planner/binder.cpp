@@ -683,7 +683,7 @@ optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup
 
 //! Create a binder whose catalog search path is anchored to the table's catalog+schema
 shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name,
-                                                      const vector<Identifier> &schema_path) {
+                                                      const vector<Identifier> &schema_path, bool include_temp) {
 	shared_ptr<Binder> new_binder = Binder::CreateBinder(context, this);
 
 	vector<CatalogSearchEntry> search_path;
@@ -692,7 +692,7 @@ shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_
 	if (schema_path.size() != 1 || schema_path[0] != DEFAULT_SCHEMA) {
 		search_path.emplace_back(catalog_name, DEFAULT_SCHEMA);
 	}
-	new_binder->entry_retriever.SetSearchPath(std::move(search_path));
+	new_binder->entry_retriever.SetSearchPath(std::move(search_path), include_temp);
 	return new_binder;
 }
 

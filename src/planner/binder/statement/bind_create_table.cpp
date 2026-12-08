@@ -368,7 +368,9 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 		schema_path.emplace_back(DEFAULT_SCHEMA);
 	}
 
-	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
+	// the DEFAULT expressions are stored in the table: in a non-temporary table they never resolve to an entry of the
+	// temporary catalog of the connection that happens to bind them
+	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path, false);
 
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
