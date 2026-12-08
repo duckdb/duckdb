@@ -13,19 +13,7 @@ statement ok
 CREATE TABLE sales AS SELECT (i * 7 % 12 + 1)::INTEGER AS month, (2000 + i % 3)::INTEGER AS year, (i % 5)::INTEGER AS store, CASE WHEN i % 10 = 0 THEN NULL ELSE i % 100 END::BIGINT AS amount, 'c' || (i % 4) AS category, DATE '2024-01-01' + (i % 6)::INTEGER AS day, (i % 3)::DOUBLE AS ratio, CASE i % 2 WHEN 0 THEN 'a' ELSE 'A' END COLLATE NOCASE AS code FROM range(3000) r(i) WHERE i * 7 % 12 + 1 <> 4;
 
 statement ok
-CREATE TABLE dates AS SELECT i::INTEGER AS date_id, (2000 + i // 12)::INTEGER AS year, (i % 12 + 1)::INTEGER AS month FROM range(36) r(i);
-
-statement ok
 CREATE TABLE facts AS SELECT (i % 36)::INTEGER AS date_id, (i % 5)::INTEGER AS store, (i % 50)::BIGINT AS amount FROM range(4000) r(i) WHERE i % 36 <> 7;
-
-statement ok
-CREATE TABLE nothing(month INTEGER, store INTEGER, amount BIGINT);
-
-statement ok
-CREATE SEQUENCE seq;
-
-statement ok
-CREATE TABLE big AS SELECT (i * 7 % 12 + 1)::INTEGER AS month, (i % 5)::INTEGER AS store, i::BIGINT AS amount, (i // 100000)::INTEGER AS batch FROM range(1200000) r(i);
 
 foreach threads 1 4
 
@@ -143,12 +131,12 @@ SELECT month, count(*) FROM sales WHERE month = 1 AND signbit(CASE WHEN amount I
 2	250
 
 query II rowsort
-SELECT month, count(*) FROM sales WHERE month = 1 AND signbit((amount::DOUBLE + 1) * (SELECT '0'::DOUBLE)) GROUP BY month UNION ALL SELECT month, count(*) FROM sales WHERE month = 2 AND signbit((amount::DOUBLE + 1) * (SELECT '-0'::DOUBLE)) GROUP BY month ORDER BY ALL;;
+SELECT month, count(*) FROM sales WHERE month = 1 AND signbit((amount::DOUBLE + 1) * (SELECT '0'::DOUBLE)) GROUP BY month UNION ALL SELECT month, count(*) FROM sales WHERE month = 2 AND signbit((amount::DOUBLE + 1) * (SELECT '-0'::DOUBLE)) GROUP BY month ORDER BY ALL;
 ----
 2	250
 
 query II rowsort
-SELECT month, count(*) FROM sales WHERE month = 1 AND signbit((amount::DOUBLE + 1) * (SELECT max('0'::DOUBLE) FROM facts)) GROUP BY month UNION ALL SELECT month, count(*) FROM sales WHERE month = 2 AND signbit((amount::DOUBLE + 1) * (SELECT max('-0'::DOUBLE) FROM facts)) GROUP BY month ORDER BY ALL;;
+SELECT month, count(*) FROM sales WHERE month = 1 AND signbit((amount::DOUBLE + 1) * (SELECT max('0'::DOUBLE) FROM facts)) GROUP BY month UNION ALL SELECT month, count(*) FROM sales WHERE month = 2 AND signbit((amount::DOUBLE + 1) * (SELECT max('-0'::DOUBLE) FROM facts)) GROUP BY month ORDER BY ALL;
 ----
 2	250
 

@@ -282,10 +282,16 @@ EXPLAIN SELECT store, count(*) FROM sales WHERE month = 1 AND random() < 2 GROUP
 ----
 physical_plan	<REGEX>:.*Union.*
 
-# aggregates that read their rows in order are only merged where a hash aggregate computes them already
+# first(x) and list(x) without ORDER BY read their rows in the order of the scan, which the merged plan changes: their
+# branches are kept, with and without groups
 
 query II
 EXPLAIN SELECT first(amount), list(store)[1:3] FROM sales WHERE month = 1 UNION ALL SELECT first(amount), list(store)[1:3] FROM sales WHERE month = 2;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT store, first(amount), list(amount)[1:2] FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, first(amount), list(amount)[1:2] FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*Union.*
 
@@ -372,7 +378,17 @@ EXPLAIN WITH RECURSIVE r(i, c) AS (SELECT 1, 0::BIGINT UNION ALL SELECT i + 1, (
 ----
 physical_plan	<!REGEX>:.*Union.*
 
-# an empty table
+# an empty table: its scans are replaced by an empty result, which leaves nothing to merge the branches on
+
+query II
+EXPLAIN SELECT 'a', count(*), sum(amount) FROM nothing WHERE month = 1 UNION ALL SELECT 'b', count(*), sum(amount) FROM nothing WHERE month = 2;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT store, count(*) FROM nothing WHERE month = 1 GROUP BY store UNION ALL SELECT store, count(*) FROM nothing WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
 
 # branches with an expression that can fail at or below the aggregate are kept
 
@@ -403,8 +419,6 @@ EXPLAIN SELECT name || '!', s FROM (SELECT 'jan' AS name, sum(amount) AS s FROM 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
-# a table with row groups for several threads, unordered in month and clustered by batch
-
 # aggregates that can fail, in branches without groups: one of them is evaluated even if none is read
 
 query II
@@ -419,10 +433,7 @@ EXPLAIN SELECT year, month, store, sum(amount) FROM sales WHERE year = 2000 AND 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
-query II
-EXPLAIN SELECT store, first(amount), list(amount)[1:2] FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, first(amount), list(amount)[1:2] FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
-----
-physical_plan	<REGEX>:.*Union.*
+# a table with row groups for several threads, unordered in month and clustered by batch
 
 # the rows of big are clustered by batch: every branch reads its own row groups, and one pass has nothing to save
 query II
