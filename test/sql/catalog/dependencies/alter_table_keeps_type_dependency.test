@@ -1,0 +1,81 @@
+# name: test/sql/catalog/dependencies/alter_table_keeps_type_dependency.test
+# description: A table keeps the dependency on the user types of its columns when it is altered
+# group: [dependencies]
+
+load {TEST_DIR}/alter_table_keeps_type_dependency.db
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+statement ok
+CREATE TABLE person(name VARCHAR, current_mood mood, history mood[]);
+
+statement ok
+ALTER TABLE person ADD COLUMN age INTEGER;
+
+statement error
+DROP TYPE mood;
+----
+table "person" depends on type "mood"
+
+statement ok
+ALTER TABLE person RENAME COLUMN name TO full_name;
+
+statement ok
+ALTER TABLE person ALTER age SET DEFAULT 1;
+
+statement ok
+ALTER TABLE person ALTER age SET NOT NULL;
+
+statement ok
+ALTER TABLE person ALTER age DROP NOT NULL;
+
+statement ok
+ALTER TABLE person ADD PRIMARY KEY (full_name);
+
+statement error
+DROP TYPE mood;
+----
+table "person" depends on type "mood"
+
+# also after a checkpoint, and after an ALTER TABLE that is replayed from the WAL
+restart
+
+statement error
+DROP TYPE mood;
+----
+table "person" depends on type "mood"
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ALTER TABLE person ADD COLUMN city VARCHAR;
+
+restart
+
+statement error
+DROP TYPE mood;
+----
+table "person" depends on type "mood"
+
+# the type can be dropped once no column uses it
+statement ok
+ALTER TABLE person DROP COLUMN current_mood;
+
+statement ok
+ALTER TABLE person DROP COLUMN history;
+
+statement ok
+DROP TYPE mood;
+
+statement ok
+INSERT INTO person(full_name) VALUES ('a');
+
+query ITT
+SELECT full_name, age, city FROM person;
+----
+a	1	NULL
