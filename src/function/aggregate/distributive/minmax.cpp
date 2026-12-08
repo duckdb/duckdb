@@ -368,6 +368,7 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 	if (collation && ExpressionBinder::PushStoredCollation(context, collated_arg, collation_type)) {
 		// If aggr function is min/max and uses collations, replace bound_function with arg_min/arg_max
 		// to make sure the result's correctness.
+		ExpressionBinder::StoreDefaultCollation(context, arguments[0], collation_type);
 		vector<LogicalType> types {arguments[0]->GetReturnType(), collated_arg->GetReturnType()};
 		function.ReplaceImplementation(*GetCollatedMinMaxFunction(context, function.GetName(), types));
 		function.SetSingleValueIdentity(true);
@@ -591,9 +592,13 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 	const auto collation_type = input.GetCollationType();
 	if (MinMaxUsesCollation(context, arguments[0]->GetReturnType(), collation_type)) {
 		auto collated_arg = arguments[0]->Copy();
-		if (ExpressionBinder::PushCollation(context, collated_arg, collated_arg->GetReturnType(), collation_type)) {
-			vector<LogicalType> types {arguments[0]->GetReturnType(), collated_arg->GetReturnType(),
-			                           arguments[1]->GetReturnType()};
+		ExpressionBinder::StoreDefaultCollation(context, collated_arg, collation_type);
+		const auto key_type = collated_arg->GetReturnType();
+		if (ExpressionBinder::PushCollation(context, collated_arg, key_type, collation_type)) {
+			collated_arg = arguments[0]->Copy();
+			collated_arg->SetReturnType(key_type);
+			ExpressionBinder::StoreDefaultCollation(context, arguments[0], collation_type);
+			vector<LogicalType> types {arguments[0]->GetReturnType(), key_type, arguments[1]->GetReturnType()};
 			auto collated_function = GetCollatedMinMaxFunction(context, function.GetName(), types);
 
 			vector<unique_ptr<Expression>> collated_arguments;

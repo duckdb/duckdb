@@ -21,10 +21,15 @@ bool ExpressionBinder::PushCollation(ClientContext &context, unique_ptr<Expressi
 }
 
 bool ExpressionBinder::PushStoredCollation(ClientContext &context, unique_ptr<Expression> &source, CollationType type) {
+	StoreDefaultCollation(context, source, type);
+	return PushCollation(context, source, source->GetReturnType(), type);
+}
+
+void ExpressionBinder::StoreDefaultCollation(ClientContext &context, unique_ptr<Expression> &source,
+                                             CollationType type) {
 	if (type == CollationType::ALL_COLLATIONS) {
 		source->SetReturnType(CollationBinding::ApplyDefaultCollation(context, source->GetReturnType()));
 	}
-	return PushCollation(context, source, source->GetReturnType(), type);
 }
 
 void ExpressionBinder::TestCollation(ClientContext &context, const string &collation) {

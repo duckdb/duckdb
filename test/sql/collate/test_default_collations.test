@@ -38,3 +38,14 @@ hEllO
 WöRlD
 wozld
 
+
+# max(s, 2) collates s only once
+require json
+
+statement ok
+SET default_collation='nocase'
+
+query I
+SELECT len(regexp_extract_all(json_serialize_plan('SELECT max(s, 2) FROM collate_test', optimize := true)::VARCHAR, 'nocase\('))
+----
+1

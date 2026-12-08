@@ -255,6 +255,29 @@ SELECT finalize(combine(saved_a.st_n, saved_z.st_n)) FROM saved_a, saved_z;
 ----
 <REGEX>:Binder Error: Cannot COMBINE aggregate states of .* that were created with different parameters.*
 
+# states built under the default collation combine with states built with the same explicit COLLATE
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_default AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('A'), ('b')) t(s);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP TABLE saved_explicit AS SELECT max(s COLLATE nocase) EXPORT_STATE st, max(s COLLATE nocase, 2) EXPORT_STATE st_n FROM (VALUES ('c'), ('D')) t(s);
+
+query I
+SELECT finalize(combine(a.st, b.st)) FROM saved_default a, saved_explicit b;
+----
+D
+
+query I
+SELECT finalize(combine(a.st_n, b.st_n)) FROM saved_default a, saved_explicit b;
+----
+[D, c]
+
 require icu
 
 statement ok
