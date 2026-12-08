@@ -843,6 +843,13 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	// Check if we can insert the chunk into the local storage.
 	bool local_error = false;
 	auto local_verification = sibling_storage != nullptr;
+	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
+	if (local_verification) {
+		// A key that was added after the transaction started writing to the table has no transaction-local index:
+		// the transaction-local rows are verified against it when committing.
+		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
+		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
+	}
 
 	// Local constraint verification.
 	if (local_verification) {
