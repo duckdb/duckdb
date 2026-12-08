@@ -37,7 +37,11 @@ CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
 CTETrampolineBody <- Parens(TrampolineCTEBody)
 TrampolineCTEBody <- SelectParens TrampolineBranchClause+
-TrampolineBranchClause <- 'BRANCH' NumberLiteral 'DISTINCT'? 'MERGE'? 'TEE'? ':' SelectParens
+TrampolineBranchClause <- 'BRANCH' NumberLiteral TrampolineBranchModifier* ':' SelectParens
+TrampolineBranchModifier <- TrampolineDistinctModifier / TrampolineMergeModifier / TrampolineTeeModifier
+TrampolineDistinctModifier <- 'DISTINCT'
+TrampolineMergeModifier <- 'MERGE'
+TrampolineTeeModifier <- 'TEE'
 UsingKey <- 'USING' 'KEY' Parens(TargetList)
 UsingTrampoline <- 'USING' 'TRAMPOLINE' Parens(ColId)
 Materialized <- 'NOT'? 'MATERIALIZED'

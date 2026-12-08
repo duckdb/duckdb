@@ -2404,6 +2404,14 @@ public:
 	                                                                           GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTrampolineBranchClauseTrampoline(PEGTransformer &transformer,
 	                                                                                GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeTrampolineBranchModifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeTrampolineDistinctModifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeTrampolineMergeModifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeTrampolineTeeModifierTrampoline(PEGTransformer &transformer,
+	                                                                               GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeUsingKeyTrampoline(PEGTransformer &transformer,
 	                                                                  GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeMaterializedTrampoline(PEGTransformer &transformer,
@@ -4297,8 +4305,12 @@ public:
 	                                                       unique_ptr<SelectStatement> seed,
 	                                                       vector<TrampolineBranch> branches);
 	static TrampolineBranch TransformTrampolineBranchClause(PEGTransformer &transformer,
-	                                                        unique_ptr<ParsedExpression> label, bool distinct,
-	                                                        bool merge, bool tee, unique_ptr<SelectStatement> body);
+	                                                        unique_ptr<ParsedExpression> label,
+	                                                        const optional<vector<string>> &modifiers,
+	                                                        unique_ptr<SelectStatement> body);
+	static string TransformTrampolineDistinctModifier(PEGTransformer &transformer);
+	static string TransformTrampolineMergeModifier(PEGTransformer &transformer);
+	static string TransformTrampolineTeeModifier(PEGTransformer &transformer);
 	static vector<unique_ptr<ParsedExpression>> TransformUsingKey(PEGTransformer &transformer,
 	                                                              vector<unique_ptr<ParsedExpression>> target_list);
 	static bool TransformMaterialized(PEGTransformer &transformer, const bool &has_result);

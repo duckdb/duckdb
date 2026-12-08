@@ -22,6 +22,25 @@ SELECT * FROM t;
 ----
 <REGEX>:Parser Error.*
 
+# an integer label past the int64 range is out of range, a non-integer label is rejected as such
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1, 0)
+    BRANCH 99999999999999999999: (SELECT 0, n FROM t)
+)
+SELECT * FROM t;
+----
+<REGEX>:Parser Error: BRANCH label 99999999999999999999 is out of range.*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1, 0)
+    BRANCH 1.5: (SELECT 0, n FROM t)
+)
+SELECT * FROM t;
+----
+<REGEX>:Parser Error: BRANCH label must be an integer literal.*
+
 # branch labels must be unique
 statement error
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (

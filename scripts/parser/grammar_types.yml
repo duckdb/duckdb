@@ -1140,6 +1140,10 @@ String:
     - AtUnit
     - VersionAtUnit
     - TimestampAtUnit
+    - TrampolineBranchModifier
+    - TrampolineDistinctModifier
+    - TrampolineMergeModifier
+    - TrampolineTeeModifier
     - TrimDirection
     - TrimBoth
     - TrimLeading

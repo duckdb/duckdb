@@ -239,6 +239,52 @@ WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ----
 <REGEX>:Parser Error.*cannot be both DISTINCT and MERGE.*
 
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 MERGE TEE DISTINCT: (SELECT 0, n FROM t)
+) SELECT n FROM t;
+----
+<REGEX>:Parser Error.*cannot be both DISTINCT and MERGE.*
+
+# modifiers are accepted in any order, each at most once; TEE emits arrivals before
+# DISTINCT admission, as with DISTINCT TEE
+query II
+EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 TEE MERGE: (SELECT CASE WHEN n < 3 THEN 1 ELSE 0 END, n + 1 FROM t)
+) SELECT n FROM t;
+----
+physical_plan	<REGEX>:.*Tee Branches: 1.*Merge Branches: 1.*
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0), (1, 0))
+	BRANCH 1 TEE DISTINCT: (SELECT CASE WHEN n < 2 THEN 1 ELSE 0 END, n + 1 FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+0
+0
+1
+2
+3
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 TEE TEE: (SELECT 0, n FROM t)
+) SELECT n FROM t;
+----
+<REGEX>:Parser Error.*BRANCH modifier TEE is given more than once.*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 MERGE MERGE: (SELECT 0, n FROM t)
+) SELECT n FROM t;
+----
+<REGEX>:Parser Error.*BRANCH modifier MERGE is given more than once.*
+
 # The effective default collation also changes SQL equality.
 statement ok
 SET default_collation = 'nocase';

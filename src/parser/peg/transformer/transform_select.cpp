@@ -1173,10 +1173,36 @@ PEGTransformerFactory::TransformCTESelectBody(PEGTransformer &transformer,
 	return make_uniq<SubqueryRef>(std::move(select_statement_internal));
 }
 
+string PEGTransformerFactory::TransformTrampolineDistinctModifier(PEGTransformer &transformer) {
+	return "DISTINCT";
+}
+
+string PEGTransformerFactory::TransformTrampolineMergeModifier(PEGTransformer &transformer) {
+	return "MERGE";
+}
+
+string PEGTransformerFactory::TransformTrampolineTeeModifier(PEGTransformer &transformer) {
+	return "TEE";
+}
+
 TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTransformer &transformer,
                                                                         unique_ptr<ParsedExpression> label,
-                                                                        bool distinct, bool merge, bool tee,
+                                                                        const optional<vector<string>> &modifiers,
                                                                         unique_ptr<SelectStatement> body) {
+	// the modifiers may appear in any order, each at most once
+	bool distinct = false;
+	bool merge = false;
+	bool tee = false;
+	if (modifiers) {
+		for (auto &modifier : *modifiers) {
+			auto &flag = modifier == "DISTINCT" ? distinct : modifier == "MERGE" ? merge : tee;
+			if (flag) {
+				throw ParserException(label->GetQueryLocation(), "BRANCH modifier %s is given more than once",
+				                      modifier);
+			}
+			flag = true;
+		}
+	}
 	if (distinct && merge) {
 		throw ParserException(label->GetQueryLocation(), "a BRANCH cannot be both DISTINCT and MERGE");
 	}
@@ -1186,6 +1212,10 @@ TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTrans
 	auto &label_literal = label->Cast<ConstantExpression>().GetLiteral();
 	int64_t label_number;
 	if (!label_literal.TryGetInt64(label_number)) {
+		if (label_literal.kind == LiteralKind::INTEGER) {
+			throw ParserException(label->GetQueryLocation(), "BRANCH label %s is out of range",
+			                      label_literal.ToString());
+		}
 		throw ParserException(label->GetQueryLocation(), "BRANCH label must be an integer literal");
 	}
 	if (label_number < 1) {

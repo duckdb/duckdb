@@ -194,11 +194,7 @@ RowOrStruct <- 'ROW' / 'STRUCT'
 List(D) <- D (',' D)* ','?
 Parens(D) <- '(' D ')'
 
-BareLabelKeyword <- 'BRANCH' /
-'EMIT' /
-'TEE' /
-'TRAMPOLINE' /
-'abort' /
+BareLabelKeyword <- 'abort' /
 'absolute' /
 'access' /
 'action' /
@@ -221,6 +217,7 @@ BareLabelKeyword <- 'BRANCH' /
 'bigint' /
 'bit' /
 'boolean' /
+'branch' /
 'cache' /
 'call' /
 'called' /
@@ -282,6 +279,7 @@ BareLabelKeyword <- 'BRANCH' /
 'double' /
 'drop' /
 'each' /
+'emit' /
 'enable' /
 'encoding' /
 'encrypted' /
@@ -497,6 +495,7 @@ BareLabelKeyword <- 'BRANCH' /
 'tables' /
 'tablespace' /
 'target' /
+'tee' /
 'temp' /
 'template' /
 'temporary' /
@@ -504,6 +503,7 @@ BareLabelKeyword <- 'BRANCH' /
 'ties' /
 'time' /
 'timestamp' /
+'trampoline' /
 'transaction' /
 'transform' /
 'treat' /
@@ -2307,7 +2307,11 @@ CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
 CTETrampolineBody <- Parens(TrampolineCTEBody)
 TrampolineCTEBody <- SelectParens TrampolineBranchClause+
-TrampolineBranchClause <- 'BRANCH' NumberLiteral 'DISTINCT'? 'MERGE'? 'TEE'? ':' SelectParens
+TrampolineBranchClause <- 'BRANCH' NumberLiteral TrampolineBranchModifier* ':' SelectParens
+TrampolineBranchModifier <- TrampolineDistinctModifier / TrampolineMergeModifier / TrampolineTeeModifier
+TrampolineDistinctModifier <- 'DISTINCT'
+TrampolineMergeModifier <- 'MERGE'
+TrampolineTeeModifier <- 'TEE'
 UsingKey <- 'USING' 'KEY' Parens(TargetList)
 UsingTrampoline <- 'USING' 'TRAMPOLINE' Parens(ColId)
 Materialized <- 'NOT'? 'MATERIALIZED'
