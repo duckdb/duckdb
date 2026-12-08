@@ -135,6 +135,8 @@ public:
 	//! Copy filters for a new execution of the same scan.
 	unique_ptr<TableFilterSet> CopyForExecution() const;
 
+	//! Required multi-column predicates need a v2.1.0 or newer target. Set SerializationOptions::storage_compatibility
+	//! to StorageCompatibility::Latest() when serializing an optimized plan for the current engine.
 	void Serialize(Serializer &serializer) const;
 	static TableFilterSet Deserialize(Deserializer &deserializer);
 

@@ -149,6 +149,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 		const auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "TableScanInput");
 		const bool pruning_only = ExpressionFilter::IsPruningOnlyExpression(*filter.expr);
 		if (!pruning_only && (filter.expr->CanThrow() || ExpressionBarrier::Contains(*filter.expr))) {
+			// Earlier predicates can guard this one. Pruning here or later could hide its evaluation.
 			can_prune = false;
 		}
 		// Eligibility is deliberately narrower than the shared statistics evaluator's supported expressions.
