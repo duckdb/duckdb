@@ -10,8 +10,10 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -175,18 +177,30 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		auto index = GenerateTableIndex();
 
 		auto alias = ref.alias.empty() ? ref.Table() : ref.alias;
-		auto names = BindContext::AliasColumnNames(alias, ctebinding->GetColumnNames(), ref.column_name_alias);
-
-		bind_context.AddGenericBinding(index, alias, names, ctebinding->GetColumnTypes(),
-		                               ctebinding->has_unknown_column_count);
-
-		bool is_recurring = ref.GetQualifiedName().Schema() == "recurring";
+		auto &cte_names = ctebinding->GetColumnNames();
+		const bool is_recurring = ref.GetQualifiedName().Schema() == "recurring";
 
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
-		result.names = names;
 		result.has_unknown_column_count = ctebinding->has_unknown_column_count;
-		result.plan = make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, names, is_recurring);
+		if (result.has_unknown_column_count && ref.column_name_alias.size() > cte_names.size()) {
+			result.names = BindContext::AliasColumnNames(alias, ref.column_name_alias, {});
+			// Place extra discovery columns above the reference so its width still matches the CTE.
+			auto cte_ref =
+			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, cte_names, is_recurring);
+			index = GenerateTableIndex();
+			auto projection = LogicalProjection::CreateIdentity(index, std::move(cte_ref));
+			while (result.types.size() < result.names.size()) {
+				result.types.push_back(LogicalType::SQLNULL);
+				projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value()));
+			}
+			result.plan = std::move(projection);
+		} else {
+			result.names = BindContext::AliasColumnNames(alias, cte_names, ref.column_name_alias);
+			result.plan =
+			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, result.names, is_recurring);
+		}
+		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count);
 		return result;
 	}
 

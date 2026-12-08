@@ -832,3 +832,38 @@ TEST_CASE("GetTableNames defers positional replacement checks for unknown widths
 	REQUIRE_NO_FAIL(con.Query("SELECT * REPLACE (#2 AS a) FROM missing_input"));
 	REQUIRE_FAIL(con.Query("SELECT * REPLACE (#3 AS a) FROM missing_input"));
 }
+
+TEST_CASE("GetTableNames aliases unknown-width CTE references", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE one_column(a INTEGER); CREATE TABLE two_columns(a INTEGER, b INTEGER); "
+	                          "CREATE TABLE three_columns(a INTEGER, b INTEGER, c INTEGER)"));
+	const unordered_set<string> target {"missing_alias_target"};
+	const unordered_set<string> source {"missing_alias_source"};
+	const unordered_set<string> mixed_widths {"missing_alias_target", "three_columns"};
+	const auto missing_update = "WITH changed AS (UPDATE missing_alias_target SET a = 1 RETURNING *) ";
+	const auto known_update = "WITH changed AS (UPDATE one_column SET a = 1 RETURNING *) ";
+	const auto known_wide_update = "WITH changed AS (UPDATE two_columns SET a = 1 RETURNING *) ";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(string(missing_update) + "SELECT * FROM changed AS c(a, b)", qualified) == target);
+		CHECK(con.GetTableNames(string(missing_update) + "SELECT COLUMNS('^b$') FROM changed AS c(a, b)", qualified) ==
+		      target);
+		CHECK(con.GetTableNames(string(missing_update) +
+		                            "SELECT COLUMNS('^renamed_1$') FROM changed AS c(renamed, renamed)",
+		                        qualified) == target);
+		CHECK(con.GetTableNames("WITH pending AS (SELECT * FROM missing_alias_source) "
+		                        "SELECT COLUMNS('^b$') FROM pending AS c(a, b)",
+		                        qualified) == source);
+		CHECK(con.GetTableNames(string(missing_update) + "SELECT * FROM changed AS c(a, b) "
+		                                                 "UNION ALL SELECT * FROM three_columns",
+		                        qualified) == mixed_widths);
+		CHECK_THROWS_WITH(con.GetTableNames("WITH changed AS (UPDATE missing_alias_target SET a = 1 RETURNING a) "
+		                                    "SELECT * FROM changed AS c(a, b)",
+		                                    qualified),
+		                  Catch::Contains("has 1 columns available but 2 columns specified"));
+		CHECK_THROWS_WITH(con.GetTableNames(string(known_update) + "SELECT * FROM changed AS c(a, b)", qualified),
+		                  Catch::Contains("has 1 columns available but 2 columns specified"));
+	}
+	REQUIRE(con.Query(string(known_update) + "SELECT * FROM changed AS c(a, b)")->HasError());
+	REQUIRE_NO_FAIL(con.Query(string(known_wide_update) + "SELECT * FROM changed AS c(a, b)"));
+}
