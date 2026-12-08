@@ -685,3 +685,41 @@ SELECT store, first(amount), list(amount)[1:2] FROM sales WHERE month = 1 GROUP 
 endloop
 
 endloop
+
+# volatile expressions keep their branch, which reads the sequence once per row of its own scan
+
+statement ok
+SET threads = 1;
+
+foreach disabled 'union_aggregate_merge' ''
+
+statement ok
+SET disabled_optimizers = {disabled};
+
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I rowsort
+SELECT sum(nextval('seq')) FROM sales WHERE month = 1 UNION ALL SELECT sum(nextval('seq')) FROM sales WHERE month = 2;
+----
+31375
+93875
+
+query I
+SELECT currval('seq');
+----
+500
+
+query I rowsort
+SELECT sum(nextval('seq')) FROM sales WHERE month = 1 UNION ALL SELECT sum(nextval('seq')) FROM sales WHERE month = 4 UNION ALL SELECT sum(nextval('seq')) FROM sales WHERE month = 2;
+----
+156375
+218875
+NULL
+
+query I
+SELECT currval('seq');
+----
+1000
+
+endloop

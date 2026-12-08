@@ -123,12 +123,22 @@ EXPLAIN SELECT day, count(*) FROM sales WHERE day = DATE '2024-01-02' GROUP BY d
 ----
 physical_plan	<!REGEX>:.*Union.*
 
-# the same constant twice: the rows of that branch are needed twice
+# the same constant twice: the rows of that branch are needed twice, the other branches are merged
 
 query II
 EXPLAIN SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Filters: month <= 2.*
+
+query II
+EXPLAIN SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Filters: month = 1.*
 
 query II
 EXPLAIN SELECT 'a', count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'b', count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'c', count(*) FROM sales WHERE month = 2;
@@ -212,6 +222,23 @@ EXPLAIN SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 1 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# volatile expressions keep their branch, in the select list and at the aggregate
+
+query II
+EXPLAIN SELECT 'jan', random(), count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'feb', random(), count(*) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', random(), count(*) FROM sales WHERE month = 3 ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'jan', sum(nextval('seq')) FROM sales WHERE month = 1 UNION ALL SELECT 'feb', sum(nextval('seq')) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', sum(nextval('seq')) FROM sales WHERE month = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT store, count(*) FROM sales WHERE month = 1 AND random() < 2 GROUP BY store UNION ALL SELECT store, count(*) FROM sales WHERE month = 2 AND random() < 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
 # aggregates that read their rows in order are only merged where a hash aggregate computes them already
 
 query II
@@ -248,12 +275,22 @@ EXPLAIN SELECT 'jan', count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'x', 
 ----
 physical_plan	<REGEX>:.*Union.*
 
-# two groups of branches in one UNION ALL
+# two groups of branches in one UNION ALL, each merged into one scan
 
 query II
 EXPLAIN SELECT 's', store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 1 GROUP BY store UNION ALL SELECT 's', store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 2 GROUP BY store ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 's', store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 1 GROUP BY store UNION ALL SELECT 's', store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Filters: month <= 2.*
+
+query II
+EXPLAIN SELECT 's', store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 1 GROUP BY store UNION ALL SELECT 's', store, sum(amount) FROM sales WHERE month = 2 GROUP BY store UNION ALL SELECT 'f', store, sum(amount) FROM facts WHERE date_id = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*date_id <= 2.*
 
 # below an aggregate, a join, a DISTINCT; in a CTE that is read twice; in a correlated subquery; in a recursive CTE
 
