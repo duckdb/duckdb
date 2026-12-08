@@ -132,6 +132,7 @@
     {
       "reason": "Expected forwards compatibility failure.",
       "paths": [
+        "test/sql/aggregate/aggregates/test_count_struct_star_outer_join.test",
         "test/sql/catalog/function/default_macro_shadowing.test",
         "test/sql/catalog/function/default_table_macro_shadowing.test",
         "test/fuzzer/pedro/view_not_rebound_error_no_view_dependencies.test",
@@ -258,6 +259,7 @@
     {
       "reason": "Nested schemas require storage version v2.0.0.",
       "paths": [
+        "test/sql/catalog/dependencies/dependency_nested_schema_same_key.test",
         "test/sql/catalog/nested_schema/create_nested_schema.test",
         "test/sql/catalog/nested_schema/deeply_nested_entries.test",
         "test/sql/catalog/nested_schema/drop_nested_schema.test",
@@ -282,6 +284,7 @@
     {
       "reason": "Triggers are a new catalog type not present in old storage files.",
       "paths": [
+        "test/sql/catalog/dependencies/builtin_type_qualified_with_catalog.test",
         "test/sql/trigger/create_trigger_catalog.test",
         "test/sql/trigger/create_trigger_parse.test",
         "test/sql/trigger/create_trigger_wal.test",
