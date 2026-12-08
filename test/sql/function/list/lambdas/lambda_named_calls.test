@@ -75,6 +75,32 @@ SELECT invoke(arg1 := ('{"a":4}'::JSON -> 'a'), "lambda" := lambda x: x::INTEGER
 ----
 5
 
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_calls_v15.db' AS v15;
+
+statement ok
+CREATE VIEW v15.json_lambda AS
+    SELECT invoke(arg1 := ('{"a":4}'::JSON -> 'a'), "lambda" := lambda x: x::INTEGER + 1);
+
+query I
+SELECT * FROM v15.json_lambda;
+----
+5
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_calls_v15.db' AS v15;
+
+query I
+SELECT * FROM v15.json_lambda;
+----
+5
+
+statement ok
+DETACH v15;
+
 statement error
 SELECT invoke(lambda x, y: x, ('{"a":4}'::JSON -> 'a'), lambda p: p);
 ----

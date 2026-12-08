@@ -598,9 +598,17 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 		// Old storage represented argument names as aliases. Legacy calls prefer the positional interpretation.
 		auto positional = MatchLambdaCall(functions, function, false, error);
 		auto &args = function.GetArguments();
-		if (positional &&
-		    args[positional->call_index].GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA) {
-			return positional;
+		if (positional) {
+			auto &lambda = args[positional->call_index].GetExpression();
+			if (lambda.GetExpressionClass() == ExpressionClass::LAMBDA &&
+			    std::none_of(args.begin(), args.end(), [&](const FunctionArgument &arg) {
+				    auto &expression = arg.GetExpression();
+				    return &expression != &lambda && expression.GetExpressionClass() == ExpressionClass::LAMBDA &&
+				           expression.Cast<LambdaExpression>().GetLambdaSyntaxType() ==
+				               LambdaSyntaxType::LAMBDA_KEYWORD;
+			    })) {
+				return positional;
+			}
 		}
 		for (auto &arg : args) {
 			if (arg.HasName()) {
