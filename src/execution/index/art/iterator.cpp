@@ -3,7 +3,6 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
-#include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
