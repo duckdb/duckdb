@@ -479,7 +479,7 @@ unique_ptr<Expression> BindCodecFunction(ClientContext &context, const ScalarFun
 	}
 	auto expression = function.Bind(context, std::move(children));
 	if (expression->GetReturnType() != result_type) {
-		throw InvalidInputException("Compression function \"%s\" must return %s", function.GetName(),
+		throw InvalidInputException("Compression function %s must return %s", function.GetName(),
 		                            result_type.ToString());
 	}
 	return std::move(expression);

@@ -249,10 +249,11 @@ TEST_CASE("CompressedFileReader: a decoder that cannot be created fails the deco
 		FailingReadFileSystem fs(string(8 * TEST_FRAME_SIZE, 'x'), NumericLimits<idx_t>::Maximum());
 		auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), codec, 4 * TEST_FRAME_SIZE);
 		INFO("with frames: " << with_frames);
-		RequireThrows(DecodeBounded(reader, 0, false), "must return");
+		const string bind_error = "Compression function \"" + codec + "_decompress\" must return STRUCT(";
+		RequireThrows(DecodeBounded(reader, 0, false), bind_error);
 		// the block, and the block after it, are not waited for forever
-		RequireThrows(DecodeBounded(reader, 0, true), "must return");
-		RequireThrows(DecodeBounded(reader, 1, false), "must return");
+		RequireThrows(DecodeBounded(reader, 0, true), bind_error);
+		RequireThrows(DecodeBounded(reader, 1, false), bind_error);
 		auto reset = RunBounded([reader]() {
 			reader->Reset();
 			return true;
