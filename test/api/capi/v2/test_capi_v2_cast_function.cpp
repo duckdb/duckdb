@@ -4,9 +4,11 @@
 #include <string>
 
 // ---------------------------------------------------------------------------
-// V2 cast function tests: register a custom type TEMPERATURE (an alias of
-// INTEGER) plus two casts between it and VARCHAR, then reach them from SQL
-// through CAST / TRY_CAST and through implicit argument conversion.
+// V2 cast tests: register a custom type TEMPERATURE (an alias of INTEGER) plus
+// two casts between it and VARCHAR, then reach them from SQL through CAST /
+// TRY_CAST and through implicit argument conversion. A cast is a pair of scalar
+// functions of one parameter, for CAST and TRY_CAST, registered with
+// duckdb_v2_connection_register_cast_function.
 //
 // Callbacks avoid Catch assertions: a REQUIRE would throw through the C
 // callback boundary into the engine. On failure they populate the provided
@@ -20,6 +22,9 @@ namespace {
 
 // The mode the last cast callback ran in, latched for the test to assert on.
 DUCKDB_V2_CAST_MODE last_cast_mode = DUCKDB_V2_CAST_MODE_MAX_ENUM;
+
+// Which of the two functions of a cast is running: set by the entry points below.
+DUCKDB_V2_CAST_MODE entry_mode = DUCKDB_V2_CAST_MODE_NORMAL;
 
 void FailCast(duckdb_v2_error_info_handle *err, DUCKDB_V2_ERROR code, const std::string &message) {
 	duckdb_v2_error_info_set_code(*err, code);
@@ -46,11 +51,11 @@ struct CastArgs {
 	duckdb_v2_vector_view view {};
 };
 
-bool ReadCastArgs(duckdb_v2_cast_function_exec_info_handle info, CastArgs &out, duckdb_v2_error_info_handle *err) {
-	if (duckdb_v2_cast_function_exec_get_input(info, &out.input, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_cast_function_exec_get_output(info, &out.output, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_cast_function_exec_get_row_count(info, &out.count, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_cast_function_exec_get_mode(info, &last_cast_mode, err) != DUCKDB_V2_ERROR_NONE ||
+bool ReadCastArgs(duckdb_v2_scalar_function_exec_info_handle info, CastArgs &out, duckdb_v2_error_info_handle *err) {
+	last_cast_mode = entry_mode;
+	if (duckdb_v2_scalar_function_exec_get_arg(info, 0, &out.input, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_result(info, &out.output, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_row_count(info, &out.count, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_view(out.input, &out.view, err) != DUCKDB_V2_ERROR_NONE) {
 		return false;
 	}
@@ -78,8 +83,8 @@ bool ParseTemperature(const char *data, idx_t len, int32_t &out) {
 }
 
 // TEMPERATURE -> VARCHAR. Infallible: every input value formats.
-void TempToVarchar(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_context_handle context,
-                   duckdb_v2_error_info_handle *err) {
+void TempToVarcharImpl(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
+                       duckdb_v2_error_info_handle *err) {
 	if (!context) {
 		FailCast(err, DUCKDB_V2_ERROR_INPUT_INVALID, "cast callback ran without a context");
 		return;
@@ -106,10 +111,10 @@ void TempToVarchar(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_cont
 
 // VARCHAR -> TEMPERATURE. Fails on malformed input: the failing row is left NULL, which is what a TRY cast keeps,
 // and the reported error is what a normal cast aborts on. Also checks that the user data was threaded through.
-void VarcharToTemp(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_context_handle,
-                   duckdb_v2_error_info_handle *err) {
+void VarcharToTempImpl(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                       duckdb_v2_error_info_handle *err) {
 	void *user_data = nullptr;
-	if (duckdb_v2_cast_function_exec_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_scalar_function_exec_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto *secret = static_cast<std::string *>(user_data);
@@ -150,7 +155,19 @@ void VarcharToTemp(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_cont
 	}
 }
 
-void NoopCast(duckdb_v2_cast_function_exec_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
+#define CAST_ENTRY(NAME, IMPL, MODE)                                                                                   \
+	void NAME(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,                       \
+	          duckdb_v2_error_info_handle *err) {                                                                      \
+		entry_mode = MODE;                                                                                             \
+		IMPL(info, context, err);                                                                                      \
+	}
+CAST_ENTRY(TempToVarchar, TempToVarcharImpl, DUCKDB_V2_CAST_MODE_NORMAL)
+CAST_ENTRY(TryTempToVarchar, TempToVarcharImpl, DUCKDB_V2_CAST_MODE_TRY)
+CAST_ENTRY(VarcharToTemp, VarcharToTempImpl, DUCKDB_V2_CAST_MODE_NORMAL)
+CAST_ENTRY(TryVarcharToTemp, VarcharToTempImpl, DUCKDB_V2_CAST_MODE_TRY)
+#undef CAST_ENTRY
+
+void NoopCast(duckdb_v2_scalar_function_exec_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
 }
 
 // Registers the TEMPERATURE custom type and hands back a logical type handle for it.
@@ -169,15 +186,22 @@ duckdb_v2_logical_type_handle RegisterTemperatureType(EnvFixture &fx, duckdb_v2_
 	return temperature;
 }
 
-// Creates a cast function on the connection, configured but not yet registered.
-duckdb_v2_cast_function_handle MakeCast(duckdb_v2_connection_handle conn, duckdb_v2_logical_type_handle source,
-                                        duckdb_v2_logical_type_handle target,
-                                        duckdb_v2_cast_function_exec_callback_fn callback) {
-	duckdb_v2_cast_function_handle function = nullptr;
-	REQUIRE(duckdb_v2_cast_function_create(FactoryOf(conn), &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_cast_function_set_source_type(function, source, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_cast_function_set_target_type(function, target, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_cast_function_set_exec_callback(function, callback, nullptr) == DUCKDB_V2_ERROR_NONE);
+// Creates the scalar function of a cast on the connection, configured but not yet registered.
+duckdb_v2_scalar_function_handle MakeCast(duckdb_v2_connection_handle conn, duckdb_v2_logical_type_handle source,
+                                          duckdb_v2_logical_type_handle target,
+                                          duckdb_v2_scalar_function_exec_callback_fn callback) {
+	duckdb_v2_scalar_function_handle function = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_create(FactoryOf(conn), &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view name = "cast_function";
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_function_signature_handle sig = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view parameter = "value";
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, parameter.data(), parameter.size(), source, nullptr,
+	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, target, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, callback, nullptr) == DUCKDB_V2_ERROR_NONE);
 	return function;
 }
 
@@ -185,20 +209,47 @@ void DestroySecret(void *data) {
 	delete static_cast<std::string *>(data);
 }
 
+// Creates a cast function between two types, with the scalar functions of CAST and TRY_CAST assigned. The cast
+// copies them, so they are destroyed right away.
+duckdb_v2_cast_function_handle MakeCastFunction(duckdb_v2_connection_handle conn, duckdb_v2_logical_type_handle source,
+                                                duckdb_v2_logical_type_handle target, int64_t cost,
+                                                duckdb_v2_scalar_function_handle function,
+                                                duckdb_v2_scalar_function_handle try_function) {
+	duckdb_v2_cast_function_handle cast = nullptr;
+	REQUIRE(duckdb_v2_cast_function_create(FactoryOf(conn), &cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_source_type(cast, source, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_target_type(cast, target, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_implicit_cast_cost(cast, cost, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (function) {
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_scalar_function_destroy(&function);
+	}
+	if (try_function) {
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, try_function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_scalar_function_destroy(&try_function);
+	}
+	return cast;
+}
+
 // Registers both TEMPERATURE casts, with `cost` as the VARCHAR -> TEMPERATURE implicit cast cost.
 void RegisterTemperatureCasts(duckdb_v2_connection_handle conn, duckdb_v2_logical_type_handle temperature,
                               duckdb_v2_logical_type_handle varchar, int64_t cost) {
-	auto to_varchar = MakeCast(conn, temperature, varchar, TempToVarchar);
+	auto to_varchar =
+	    MakeCastFunction(conn, temperature, varchar, -1, MakeCast(conn, temperature, varchar, TempToVarchar),
+	                     MakeCast(conn, temperature, varchar, TryTempToVarchar));
 	REQUIRE(duckdb_v2_connection_register_cast_function(conn, to_varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_cast_function_destroy(&to_varchar) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(to_varchar == nullptr);
 
 	auto from_varchar = MakeCast(conn, varchar, temperature, VarcharToTemp);
-	REQUIRE(duckdb_v2_cast_function_set_implicit_cast_cost(from_varchar, cost, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_opaque user_data = {new std::string("secret"), DestroySecret, nullptr};
-	REQUIRE(duckdb_v2_cast_function_set_user_data(from_varchar, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_connection_register_cast_function(conn, from_varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_cast_function_destroy(&from_varchar);
+	auto try_from_varchar = MakeCast(conn, varchar, temperature, TryVarcharToTemp);
+	for (auto function : {from_varchar, try_from_varchar}) {
+		duckdb_v2_opaque user_data = {new std::string("secret"), DestroySecret, nullptr};
+		REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+	auto from = MakeCastFunction(conn, varchar, temperature, cost, from_varchar, try_from_varchar);
+	REQUIRE(duckdb_v2_connection_register_cast_function(conn, from, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_cast_function_destroy(&from);
 }
 
 // Run a query producing a single VARCHAR cell.
@@ -385,36 +436,89 @@ TEST_CASE("V2 cast: registration refusals", "[capi_v2][cast_function]") {
 
 	// Nothing configured at all, then each missing piece in turn.
 	{
-		duckdb_v2_cast_function_handle function = nullptr;
-		REQUIRE(duckdb_v2_cast_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_cast_function_handle cast = nullptr;
+		REQUIRE(duckdb_v2_cast_function_create(fx.factory, &cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
-		REQUIRE(duckdb_v2_cast_function_set_source_type(function, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(duckdb_v2_cast_function_set_source_type(cast, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
-		REQUIRE(duckdb_v2_cast_function_set_target_type(function, varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(duckdb_v2_cast_function_set_target_type(cast, varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
-		REQUIRE(duckdb_v2_cast_function_set_exec_callback(function, NoopCast, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
-		duckdb_v2_cast_function_destroy(&function);
+		auto function = MakeCast(fx.conn, integer, varchar, NoopCast);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_scalar_function_destroy(&function);
+		duckdb_v2_cast_function_destroy(&cast);
+	}
+
+	// The scalar functions have to be between the types of the cast, on either side
+	{
+		auto function = MakeCast(fx.conn, integer, varchar, NoopCast);
+		auto mismatch = MakeCast(fx.conn, integer, integer, NoopCast);
+		auto cast = MakeCastFunction(fx.conn, integer, varchar, -1, nullptr, nullptr);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, mismatch, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, mismatch, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&function);
+		duckdb_v2_scalar_function_destroy(&mismatch);
+		duckdb_v2_cast_function_destroy(&cast);
+	}
+
+	// A scalar function that is not shaped like a cast is refused when it is set
+	{
+		auto cast = MakeCastFunction(fx.conn, integer, varchar, -1, nullptr, nullptr);
+
+		duckdb_v2_scalar_function_handle no_parameter = nullptr;
+		REQUIRE(duckdb_v2_scalar_function_create(fx.factory, &no_parameter, nullptr) == DUCKDB_V2_ERROR_NONE);
+		std::string_view name = "no_parameter";
+		REQUIRE(duckdb_v2_scalar_function_set_name(no_parameter, name.data(), name.size(), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_function_signature_handle sig = nullptr;
+		REQUIRE(duckdb_v2_scalar_function_get_signature(no_parameter, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_function_signature_set_return_type(sig, varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_scalar_function_set_exec_callback(no_parameter, NoopCast, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, no_parameter, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		std::string_view second = "second";
+		REQUIRE(duckdb_v2_function_signature_add_parameter(sig, second.data(), second.size(), integer, nullptr,
+		                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+		                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+		std::string_view third = "third";
+		REQUIRE(duckdb_v2_function_signature_add_parameter(sig, third.data(), third.size(), integer, nullptr,
+		                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+		                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, no_parameter, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&no_parameter);
+
+		// no exec callback
+		auto no_exec = MakeCast(fx.conn, integer, varchar, nullptr);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, no_exec, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&no_exec);
+		duckdb_v2_cast_function_destroy(&cast);
 	}
 
 	// ANY is a signature wildcard, not a cast endpoint -- on either side.
 	{
 		auto function = MakeCast(fx.conn, any, varchar, NoopCast);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
-		duckdb_v2_cast_function_destroy(&function);
+		auto cast = MakeCastFunction(fx.conn, any, varchar, -1, nullptr, nullptr);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&function);
+		duckdb_v2_cast_function_destroy(&cast);
 	}
 	{
 		auto function = MakeCast(fx.conn, varchar, any, NoopCast);
-		REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, function, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
-		duckdb_v2_cast_function_destroy(&function);
+		auto cast = MakeCastFunction(fx.conn, varchar, any, -1, nullptr, nullptr);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&function);
+		duckdb_v2_cast_function_destroy(&cast);
 	}
 
 	duckdb_v2_logical_type_destroy(&integer);
@@ -422,43 +526,92 @@ TEST_CASE("V2 cast: registration refusals", "[capi_v2][cast_function]") {
 	duckdb_v2_logical_type_destroy(&any);
 }
 
+void SetSecret(duckdb_v2_scalar_function_handle function) {
+	duckdb_v2_opaque user_data = {new std::string("secret"), DestroySecret, nullptr};
+	REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2 cast: assigning a scalar function keeps the configuration of its handle", "[capi_v2][cast_function]") {
+	EnvFixture fx;
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	auto temperature = RegisterTemperatureType(fx, integer);
+
+	// A refused registration leaves the user data with the handle, for a later registration to use.
+	auto function = MakeCast(fx.conn, varchar, temperature, VarcharToTemp);
+	SetSecret(function);
+	auto cast = MakeCastFunction(fx.conn, integer, varchar, -1, nullptr, nullptr);
+	REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_cast_function_destroy(&cast);
+
+	// The same handle can be assigned to a cast again, and to the two sides of one cast
+	cast = MakeCastFunction(fx.conn, varchar, temperature, -1, nullptr, nullptr);
+	REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_cast_function_destroy(&cast);
+	duckdb_v2_scalar_function_destroy(&function);
+
+	REQUIRE(CastQueryText(fx.conn, "SELECT CAST(CAST('12C' AS TEMPERATURE) AS INTEGER)::VARCHAR") == "12");
+	REQUIRE(CastQueryText(fx.conn, "SELECT CAST(TRY_CAST('12C' AS TEMPERATURE) AS INTEGER)::VARCHAR") == "12");
+
+	duckdb_v2_logical_type_destroy(&temperature);
+	duckdb_v2_logical_type_destroy(&varchar);
+	duckdb_v2_logical_type_destroy(&integer);
+}
+
+TEST_CASE("V2 cast: a scalar function of a cast cannot push collations", "[capi_v2][cast_function]") {
+	EnvFixture fx;
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	auto function = MakeCast(fx.conn, varchar, integer, NoopCast);
+	auto cast = MakeCastFunction(fx.conn, varchar, integer, -1, nullptr, nullptr);
+	REQUIRE(duckdb_v2_scalar_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_COLLATION_HANDLING,
+	                                               DUCKDB_V2_FUNCTION_PROPERTY_COLLATION_HANDLING_PUSH_COMBINABLE,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_try_function(cast, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_cast_function_destroy(&cast);
+	duckdb_v2_logical_type_destroy(&varchar);
+	duckdb_v2_logical_type_destroy(&integer);
+}
+
 TEST_CASE("V2 cast: null arguments and destroy null-safety", "[capi_v2][cast_function]") {
 	EnvFixture fx;
 	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	auto function = MakeCast(fx.conn, integer, varchar, NoopCast);
 
-	duckdb_v2_cast_function_handle function = nullptr;
-	REQUIRE(duckdb_v2_cast_function_create(nullptr, &function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(function == nullptr);
+	duckdb_v2_cast_function_handle cast = nullptr;
+	REQUIRE(duckdb_v2_cast_function_create(nullptr, &cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(cast == nullptr);
 	REQUIRE(duckdb_v2_cast_function_create(fx.factory, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_connection_register_cast_function(nullptr, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_connection_register_cast_function(nullptr, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_extension_register_cast_function(nullptr, cast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
-	REQUIRE(duckdb_v2_cast_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_cast_function_set_source_type(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_create(fx.factory, &cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_set_source_type(cast, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_cast_function_set_source_type(nullptr, integer, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_set_target_type(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_target_type(cast, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_cast_function_set_target_type(nullptr, integer, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_cast_function_set_implicit_cast_cost(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_set_user_data(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_set_exec_callback(nullptr, NoopCast, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_function(cast, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_function(nullptr, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_try_function(cast, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_cast_function_set_try_function(nullptr, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_connection_register_cast_function(fx.conn, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
-	// The exec accessors reject a null info handle and a null out-parameter alike.
-	void *data = nullptr;
-	idx_t count = 0;
-	duckdb_v2_vector_handle vector = nullptr;
-	auto mode = DUCKDB_V2_CAST_MODE_NORMAL;
-	REQUIRE(duckdb_v2_cast_function_exec_get_user_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_exec_get_row_count(nullptr, &count, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_exec_get_input(nullptr, &vector, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_exec_get_output(nullptr, &vector, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_cast_function_exec_get_mode(nullptr, &mode, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-
-	REQUIRE(duckdb_v2_cast_function_destroy(&function) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(function == nullptr);
-	REQUIRE(duckdb_v2_cast_function_destroy(&function) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_cast_function_destroy(&cast) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(cast == nullptr);
+	REQUIRE(duckdb_v2_cast_function_destroy(&cast) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_cast_function_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
 
+	duckdb_v2_scalar_function_destroy(&function);
 	duckdb_v2_logical_type_destroy(&integer);
+	duckdb_v2_logical_type_destroy(&varchar);
 }
 
 } // namespace test_capi_v2

@@ -4,10 +4,30 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
+
+static bool HasComputedEqualityKey(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	for (auto &condition : op.Cast<LogicalComparisonJoin>().conditions) {
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			continue;
+		}
+		auto &lhs = condition.GetLHS();
+		auto &rhs = condition.GetRHS();
+		if (!lhs.IsScalar() && !rhs.IsScalar() &&
+		    (lhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+		     rhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<LogicalOperator> op,
                                                               unordered_set<TableIndex> &left_bindings,
@@ -17,6 +37,16 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
+	}
+	// Preserve the evaluation boundary of computed keys before collecting their input predicates.
+	vector<unique_ptr<Expression>> deferred_filters;
+	if (HasComputedEqualityKey(*op)) {
+		for (idx_t i = 0; i < filters.size(); i++) {
+			if (filters[i]->filter->CanThrow()) {
+				deferred_filters.push_back(std::move(filters[i]->filter));
+				filters.erase_at(i--);
+			}
+		}
 	}
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -53,8 +83,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 
 	// then push down cross product
 	auto result = PushdownCrossProduct(std::move(cross_product));
+	result = AddLogicalFilter(std::move(result), std::move(deferred_filters));
 
-	// the join is re-created from the cross product with the same children: carry over its projection maps
+	// Carry the projection maps over when the join is re-created.
 	switch (result->type) {
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
@@ -65,12 +96,29 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		                                           result_join.children[0]->GetColumnBindings());
 		LogicalOperatorVisitor::RemapProjectionMap(result_join.right_projection_map, right_bindings_before,
 		                                           result_join.children[1]->GetColumnBindings());
-		break;
+		return result;
 	}
 	default:
 		break;
 	}
-	return result;
+	if (!join.HasProjectionMap()) {
+		return result;
+	}
+	// Other replacements must expose the same columns in the same order as the original join.
+	auto projected_bindings = LogicalOperator::MapBindings(left_bindings_before, join.left_projection_map);
+	auto projected_right = LogicalOperator::MapBindings(right_bindings_before, join.right_projection_map);
+	projected_bindings.insert(projected_bindings.end(), projected_right.begin(), projected_right.end());
+	auto result_bindings = result->GetColumnBindings();
+	if (result_bindings == projected_bindings) {
+		return result;
+	}
+	auto projection_map = ColumnBindingLayout(std::move(result_bindings)).CreateProjectionMap(projected_bindings);
+	if (result->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		auto &empty = result->Cast<LogicalEmptyResult>();
+		return make_uniq<LogicalEmptyResult>(LogicalOperator::MapTypes(empty.return_types, projection_map),
+		                                     std::move(projected_bindings));
+	}
+	return LogicalJoin::PromoteJoinSide(std::move(result), std::move(projection_map));
 }
 
 } // namespace duckdb

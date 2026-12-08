@@ -1,6 +1,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -318,6 +319,13 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		D_ASSERT(col.Generated());
 
 		auto expression = col.GeneratedExpression().Copy();
+		// a positional reference would resolve against the table itself, it cannot name a dependency
+		ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
+		    *expression, [&](const PositionalReferenceExpression &) {
+			    throw BinderException(
+			        "Failed to bind generated column %s because the expression contains a positional reference",
+			        col.Name());
+		    });
 
 		auto bound_expression = expr_binder.Bind(expression);
 		D_ASSERT(bound_expression);
@@ -658,6 +666,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
                                                              AlterBindMode bind_mode) {
 	auto result = make_uniq<BoundCreateTableInfo>(schema, std::move(info));
 	auto &base = result->Base();
+	LegacyCase::Normalize(schema.ParentCatalog(), base);
 	base.dependencies = LogicalDependencyList();
 	auto &dependencies = base.dependencies;
 	dependencies.AddDependency(schema);
@@ -714,11 +723,13 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 				}
 			}
 			ColumnList new_columns;
+			new_columns.Reserve(target_col_names.size());
 			for (idx_t i = 0; i < target_col_names.size(); i++) {
 				new_columns.AddColumn(ColumnDefinition(Identifier(target_col_names[i]), sql_types[i]));
 			}
 			base.columns = std::move(new_columns);
 		} else {
+			base.columns.Reserve(names.size());
 			for (idx_t i = 0; i < names.size(); i++) {
 				base.columns.AddColumn(ColumnDefinition(names[i], sql_types[i]));
 			}

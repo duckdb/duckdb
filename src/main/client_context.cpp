@@ -13,7 +13,6 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/active_query_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -235,6 +234,19 @@ void ClientContext::Destroy() {
 	ClientContextLock lock(context_lock);
 	transaction.ResetActiveQuery();
 	CleanupInternal(lock);
+}
+
+void ClientContext::LeaveSharedTransaction() {
+	if (Exception::UncaughtException() || !transaction.IsInSharedTransaction()) {
+		return;
+	}
+	try {
+		Destroy();
+	} catch (...) {
+		// the transaction cannot be left while the active query may still be running
+		return;
+	}
+	RollbackActiveTransaction();
 }
 
 void ClientContext::ProcessError(ErrorData &error, const string &query) const {
@@ -877,8 +889,8 @@ void ClientContext::LogQueryInternal(ClientContextLock &, const string &query) {
 #ifdef DUCKDB_FORCE_QUERY_LOG
 		try {
 			string log_path(DUCKDB_FORCE_QUERY_LOG);
-			client_data->log_query_writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*this), log_path,
-			                                                              BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+			client_data->log_query_writer = make_uniq<BufferedFileWriter>(
+			    FileSystem::GetFileSystem(*this), GetContext(), log_path, BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 		} catch (...) {
 			return;
 		}
@@ -1207,9 +1219,10 @@ void ClientContext::DisableProfiling() {
 
 void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 	RunFunctionInTransaction([&]() {
+		// look the function up where it is created: in the system catalog, under its whole schema path
+		auto schema_path = info.GetQualifiedName().SchemaPath();
 		auto existing_function = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
-		    *this,
-		    QualifiedName(Identifier::InvalidCatalog(), info.GetQualifiedName().Schema(), info.GetFunctionName()),
+		    *this, QualifiedName::FromCatalogSchema(Identifier::SystemCatalog(), schema_path, info.GetFunctionName()),
 		    OnEntryNotFound::RETURN_NULL);
 		if (existing_function) {
 			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
@@ -1226,6 +1239,10 @@ void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 
 void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info) {
 	auto type = info.type;
+	if (transaction.IsInherited()) {
+		throw TransactionException(
+		    "a connection that inherited its transaction cannot start, join, commit or roll back a transaction");
+	}
 	if (type == TransactionType::COMMIT && transaction.HasActiveTransaction() &&
 	    ValidChecker::IsInvalidated(ActiveTransaction())) {
 		// transaction is invalidated - turn COMMIT into ROLLBACK
@@ -1253,6 +1270,9 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		}
 		break;
 	}
+	case TransactionType::JOIN_TRANSACTION:
+		transaction.JoinTransaction(info.share_id);
+		break;
 	case TransactionType::COMMIT:
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");

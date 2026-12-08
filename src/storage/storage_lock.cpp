@@ -27,30 +27,54 @@ public:
 	idx_t writers_done;
 
 public:
-	unique_ptr<StorageLockKey> GetExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	void AcquireExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 		unique_lock<mutex> guard(state_lock);
 		writer_tickets++;
 		state_cv.wait(guard, [&]() { return !writer_active && read_count == 0; });
 		writer_active = true;
-		return make_uniq<StorageLockKey>(shared_from_this(), StorageLockType::EXCLUSIVE);
 	}
 
-	unique_ptr<StorageLockKey> GetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	void AcquireSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 		unique_lock<mutex> guard(state_lock);
 		// wait for the writers registered before us (they drain and run first), but not for later ones
 		auto target = writer_tickets;
 		state_cv.wait(guard, [&]() { return !writer_active && writers_done >= target; });
 		read_count++;
-		return make_uniq<StorageLockKey>(shared_from_this(), StorageLockType::SHARED);
 	}
 
-	unique_ptr<StorageLockKey> TryGetExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	bool TryAcquireExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 		lock_guard<mutex> guard(state_lock);
 		if (writer_active || read_count != 0) {
-			return nullptr;
+			return false;
 		}
 		writer_tickets++;
 		writer_active = true;
+		return true;
+	}
+
+	bool TryAcquireSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		lock_guard<mutex> guard(state_lock);
+		if (writer_active || writers_done != writer_tickets) {
+			return false;
+		}
+		read_count++;
+		return true;
+	}
+
+	unique_ptr<StorageLockKey> GetExclusiveLock() {
+		AcquireExclusiveLock();
+		return make_uniq<StorageLockKey>(shared_from_this(), StorageLockType::EXCLUSIVE);
+	}
+
+	unique_ptr<StorageLockKey> GetSharedLock() {
+		AcquireSharedLock();
+		return make_uniq<StorageLockKey>(shared_from_this(), StorageLockType::SHARED);
+	}
+
+	unique_ptr<StorageLockKey> TryGetExclusiveLock() {
+		if (!TryAcquireExclusiveLock()) {
+			return nullptr;
+		}
 		return make_uniq<StorageLockKey>(shared_from_this(), StorageLockType::EXCLUSIVE);
 	}
 
@@ -108,6 +132,30 @@ StorageLockKey::~StorageLockKey() {
 StorageLock::StorageLock() : internals(make_shared_ptr<StorageLockInternals>()) {
 }
 StorageLock::~StorageLock() {
+}
+
+void StorageLock::lock() {
+	internals->AcquireExclusiveLock();
+}
+
+bool StorageLock::try_lock() {
+	return internals->TryAcquireExclusiveLock();
+}
+
+void StorageLock::unlock() {
+	internals->ReleaseExclusiveLock();
+}
+
+void StorageLock::lock_shared() {
+	internals->AcquireSharedLock();
+}
+
+bool StorageLock::try_lock_shared() {
+	return internals->TryAcquireSharedLock();
+}
+
+void StorageLock::unlock_shared() {
+	internals->ReleaseSharedLock();
 }
 
 unique_ptr<StorageLockKey> StorageLock::GetExclusiveLock() {

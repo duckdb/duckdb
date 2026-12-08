@@ -2505,7 +2505,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-11-10" ]
     description: |
       Sets the bind data of the scan, retrievable in the callbacks of the scan function, e.g. via
-      `[[table_function_init_global_get_bind_data]]`.
+      `[[data_source_init_global_get_bind_data]]`.
 
       The bind data is read-only once the callback returns, and may be shared by several threads. The opaque handle
       bundles the pointer with an optional destructor, invoked when the bound statement is destroyed, or right away if

@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -145,8 +146,8 @@ void AggregateStateFinalize(DataChunk &input, ExpressionState &state_p, Vector &
 		state_vec_writer.WriteValue(state_ptr);
 	}
 
-	AggregateStateSerialization::DeserializeStates(bind_data.aggr, layout, input.data[0], count,
-	                                               local_state.state_buffer.get(), local_state.allocator,
+	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[0],
+	                                               count, local_state.state_buffer.get(), local_state.allocator,
 	                                               StateMemoryOwnership::BORROWED);
 
 	AggregateFinalizeInputData aggr_input_data(bind_data.aggr, bind_data.bind_data.get(), local_state.allocator);
@@ -197,11 +198,11 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 	}
 
 	// Deserialize both inputs — null rows are skipped by LoadOp, keeping the initialized empty state
-	AggregateStateSerialization::DeserializeStates(bind_data.aggr, layout, input.data[0], count,
-	                                               local_state.state_buffer0.get(), local_state.allocator,
+	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[0],
+	                                               count, local_state.state_buffer0.get(), local_state.allocator,
 	                                               StateMemoryOwnership::BORROWED);
-	AggregateStateSerialization::DeserializeStates(bind_data.aggr, layout, input.data[1], count,
-	                                               local_state.state_buffer1.get(), local_state.allocator,
+	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[1],
+	                                               count, local_state.state_buffer1.get(), local_state.allocator,
 	                                               StateMemoryOwnership::BORROWED);
 
 	AggregateInputData aggr_input_data(bind_data.aggr, bind_data.bind_data.get(), local_state.allocator,
@@ -419,7 +420,9 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	auto bind_data = BindAggregateStateInternal(function_binder, bound_function, arguments);
 
 	// combine - both arguments must be aggregate states of the same function with the same signature
-	if (arguments.size() == 2 && arguments[0]->GetReturnType() != arguments[1]->GetReturnType()) {
+	// the states hold collated values, so states built under different collations cannot be combined
+	if (arguments.size() == 2 &&
+	    !arguments[0]->GetReturnType().EqualsIncludingCollation(arguments[1]->GetReturnType())) {
 		auto &left_type = arguments[0]->GetReturnType();
 		auto &right_type = arguments[1]->GetReturnType();
 		if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
@@ -431,6 +434,11 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 			auto right_name = right_props.find("function_name");
 			if (left_name != left_props.end() && right_name != right_props.end() &&
 			    left_name->second == right_name->second) {
+				if (left_type == right_type) {
+					throw BinderException(
+					    "Cannot COMBINE aggregate states of \"%s\" that were created with different collations",
+					    StringValue::Get(left_name->second));
+				}
 				auto left_params = left_props.find("parameters");
 				auto right_params = right_props.find("parameters");
 				throw BinderException(
@@ -511,6 +519,9 @@ unique_ptr<FunctionData> CombineAggrBind(BindAggregateFunctionInput &input) {
 	if (bind_data->aggr.HasStateDestructorCallback()) {
 		function.SetStateDestructorCallback(CombineAggrStateDestroy);
 	}
+	// a holistic state stays holistic, but combine_aggr has no custom window and keeps the window trees
+	function.SetIsHolistic(bind_data->aggr.IsHolistic());
+	function.SetAllowsWindowTrees(true);
 
 	function.SetReturnType(arguments[0]->GetReturnType());
 
@@ -555,8 +566,9 @@ void CombineAggrUpdate(Vector inputs[], AggregateInputData &aggr_input_data, idx
 	}
 	auto &source_allocator = scratch ? *scratch : aggr_input_data.allocator;
 	try {
-		AggregateStateSerialization::DeserializeStates(underlying_aggr, layout, inputs[0], count, temp_state_buf.get(),
-		                                               source_allocator, StateMemoryOwnership::BORROWED);
+		AggregateStateSerialization::DeserializeStates(underlying_aggr, bind_data.bind_data.get(), layout, inputs[0],
+		                                               count, temp_state_buf.get(), source_allocator,
+		                                               StateMemoryOwnership::BORROWED);
 		AggregateInputData combine_input(bind_data.aggr, bind_data.bind_data.get(), aggr_input_data.allocator,
 		                                 AggregateCombineType::ALLOW_DESTRUCTIVE);
 		if (input_count == 2) {
@@ -941,21 +953,19 @@ void ExportAggregateFunction::GetSortedStateOrders(const LogicalType &state_type
 	ParseOrderBys(order_entry->second, StructType::GetChildTypes(buffer_struct).size(), orders);
 }
 
-bool ExportAggregateFunction::TryGetCombinedStateLayout(const BoundAggregateFunction &function,
-                                                        optional_ptr<const FunctionData> bind_data,
-                                                        AggregateStateLayout &layout) {
+unique_ptr<AggregateStateSerializer>
+ExportAggregateFunction::TryGetCombinedStateSerializer(const BoundAggregateFunction &function,
+                                                       optional_ptr<const FunctionData> bind_data) {
 	if (!bind_data || function.GetStateCombineCallback() != CombineAggrStateCombine) {
-		return false;
+		return nullptr;
 	}
 	auto &combine_data = bind_data->Cast<ExportAggregateBindData>();
 	auto &aggr = combine_data.aggr;
-	// states with explicit export / import callbacks are not described by their field layout alone
-	if (!aggr.HasGetStateTypeCallback() || aggr.HasExportAggregateStateCallback() ||
-	    aggr.HasImportAggregateStateCallback()) {
-		return false;
+	if (!aggr.HasGetStateTypeCallback()) {
+		return nullptr;
 	}
-	layout = aggr.GetStateType(combine_data.bind_data.get());
-	return true;
+	return make_uniq<AggregateStateSerializer>(aggr.GetStateType(combine_data.bind_data.get()), aggr,
+	                                           combine_data.bind_data.get());
 }
 
 void ExportAggregateFunction::SetStateExport(BoundAggregateExpression &aggregate, LogicalType state_layout) {

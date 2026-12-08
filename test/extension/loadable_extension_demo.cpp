@@ -26,6 +26,10 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/extension_type_info.hpp"
@@ -1355,6 +1359,19 @@ static void RegisterInOutKeywordFunctions(ExtensionLoader &loader) {
 }
 
 //===--------------------------------------------------------------------===//
+// File system
+//===--------------------------------------------------------------------===//
+class DemoFileSystem : public BaseFileSystem {
+public:
+	string GetName() const override {
+		return "DemoFileSystem";
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return StringUtil::StartsWith(fpath, "demofs://");
+	}
+};
+
+//===--------------------------------------------------------------------===//
 // Extension load + setup
 //===--------------------------------------------------------------------===//
 extern "C" {
@@ -1524,5 +1541,16 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 
 	// Register the RowId optimizer extension (extensible table filter demo)
 	config.GetCallbackManager().Register(RowIdOptimizerExtension());
+
+	// Register a log type, so system table functions can attribute it to this extension
+	loader.RegisterLogType(make_uniq<LogType>("DemoLog", LogLevel::LOG_DEBUG));
+
+	// Register an index type (ART under another name), so system table functions can attribute it
+	auto demo_index_type = ART::GetARTIndexType();
+	demo_index_type.name = "DEMO_INDEX";
+	loader.RegisterIndexType(demo_index_type);
+
+	// Register a file system, so system table functions can attribute it to this extension
+	loader.RegisterFileSystem(make_uniq<DemoFileSystem>());
 }
 }

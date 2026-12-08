@@ -609,7 +609,7 @@ private:
 			return false;
 		}
 		auto &case_expr = child.Cast<BoundCaseExpression>();
-		if (case_expr.CaseChecks().size() != 1) {
+		if (case_expr.Operand() || case_expr.CaseChecks().size() != 1) {
 			return false;
 		}
 		auto &when_expr = *case_expr.CaseChecks()[0].when_expr;
@@ -617,6 +617,10 @@ private:
 		auto &else_expr = case_expr.Else();
 		if (when_expr.IsVolatile() || !when_expr.IsConsistent() || when_expr.HasSubquery() || when_expr.IsAggregate() ||
 		    when_expr.IsWindow()) {
+			return false;
+		}
+		// the CASE evaluates c for every row, the rewritten filter `p AND c` skips c for the rows where p is false
+		if (aggr.GetFilter() && when_expr.CanThrow()) {
 			return false;
 		}
 		// the CASE evaluates the THEN branch for the matching rows only, the FILTER form for every row
