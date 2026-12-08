@@ -134,13 +134,13 @@ vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const vector<
 	return view_search_path;
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
-	SetSearchPath(catalog, vector<Identifier> {schema});
+void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema, bool include_temp) {
+	SetSearchPath(catalog, vector<Identifier> {schema}, include_temp);
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path) {
+void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path, bool include_temp) {
 	auto search_path = GetSearchPath(catalog, schema_path);
-	entry_retriever.SetSearchPath(std::move(search_path));
+	entry_retriever.SetSearchPath(std::move(search_path), include_temp);
 }
 
 BoundStatement Binder::Bind(BaseTableRef &ref) {
