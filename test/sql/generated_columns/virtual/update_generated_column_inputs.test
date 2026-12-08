@@ -1,0 +1,40 @@
+# name: test/sql/generated_columns/virtual/update_generated_column_inputs.test
+# description: An UPDATE of a table with generated columns only writes the columns it sets
+# group: [virtual]
+
+# two generated columns that share an input, the UPDATE sets an input of the second one only
+statement ok
+CREATE TABLE t (a INTEGER, b INTEGER, c INTEGER, g AS (a + b), h AS (b + c));
+
+statement ok
+INSERT INTO t VALUES (1, 2, 3);
+
+statement ok
+UPDATE t SET c = 4;
+
+query IIIII
+SELECT * FROM t;
+----
+1	2	4	3	6
+
+# a generated column over the key of the table: an UPDATE of another column is not an UPDATE of the key
+statement ok
+CREATE TABLE p(id INTEGER PRIMARY KEY, a INTEGER, g INTEGER AS (id + a));
+
+statement ok
+INSERT INTO p VALUES (1, 10), (2, 20);
+
+statement ok
+CREATE TABLE c(id INTEGER REFERENCES p(id));
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement ok
+UPDATE p SET a = a + 1;
+
+query III
+SELECT * FROM p ORDER BY id;
+----
+1	11	12
+2	21	23
