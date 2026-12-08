@@ -566,7 +566,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 
 	// successfully bound: keep the bound lambda alongside the other bound children
 	auto alias = args[lambda_expr_idx].GetExpression().GetAlias();
-	bind_lambda_result.expression->SetAlias(alias);
+	bind_lambda_result.expression->SetAlias(std::move(alias));
 
 	bound_children[lambda_expr_idx] = std::move(bind_lambda_result.expression);
 
