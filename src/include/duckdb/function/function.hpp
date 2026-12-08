@@ -750,6 +750,9 @@ public:
 		return binder != nullptr;
 	}
 	DUCKDB_API Binder &GetBinder();
+	//! Whether the function is bound in a key of an index. Every session that loads the index binds its keys again, so
+	//! a bind that selects its implementation by a setting has to select by the default of the setting for such a key
+	DUCKDB_API bool BindsIndexKey() const;
 	//! A binder for the functions the bind nests: it binds as this function is bound, within its query or within its
 	//! fixed decimal width
 	DUCKDB_API FunctionBinder NestedFunctionBinder();

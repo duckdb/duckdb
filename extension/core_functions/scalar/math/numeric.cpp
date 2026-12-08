@@ -22,10 +22,19 @@
 
 namespace duckdb {
 
+//! Whether the function is bound to its IEEE 754 implementation. The keys of an index are bound again by every session
+//! that loads the index, so they are bound by the default of the setting instead of the value of the session.
+static bool BindsIEEEFloatingPointOps(const BindScalarFunctionInput &input) {
+	if (input.BindsIndexKey()) {
+		return BooleanValue::Get(Settings::GetDefaultValue<IeeeFloatingPointOpsSetting>());
+	}
+	return Settings::Get<IeeeFloatingPointOpsSetting>(input.GetClientContext());
+}
+
 template <class ERROR_OP, class IEEE_OP>
 static unique_ptr<FunctionData> BindIEEEFloatingUnary(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
-	if (Settings::Get<IeeeFloatingPointOpsSetting>(input.GetClientContext())) {
+	if (BindsIEEEFloatingPointOps(input)) {
 		bound_function.SetFunctionCallback(ScalarFunction::UnaryFunction<double, double, IEEE_OP>);
 	} else {
 		bound_function.SetFunctionCallback(ScalarFunction::UnaryFunction<double, double, ERROR_OP>);
@@ -36,7 +45,7 @@ static unique_ptr<FunctionData> BindIEEEFloatingUnary(BindScalarFunctionInput &i
 template <class ERROR_OP, class IEEE_OP>
 static unique_ptr<FunctionData> BindIEEEFloatingBinary(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
-	if (Settings::Get<IeeeFloatingPointOpsSetting>(input.GetClientContext())) {
+	if (BindsIEEEFloatingPointOps(input)) {
 		bound_function.SetFunctionCallback(ScalarFunction::BinaryFunction<double, double, double, IEEE_OP>);
 	} else {
 		bound_function.SetFunctionCallback(ScalarFunction::BinaryFunction<double, double, double, ERROR_OP>);

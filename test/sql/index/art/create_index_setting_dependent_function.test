@@ -1,0 +1,144 @@
+# name: test/sql/index/art/create_index_setting_dependent_function.test
+# description: Index keys over functions whose implementation is selected by a setting are bound by the default of the setting, in every session
+# group: [art]
+
+statement ok
+ATTACH '{TEST_DIR}/index_setting_dependent_function.db' AS w;
+
+# an index created while a division by zero gives NULL: its key raises the error, as it does in a session that has
+# the default of the setting and maintains the index later
+statement ok
+SET error_on_division_by_zero = false;
+
+statement ok
+CREATE TABLE w.integers(a INTEGER, b INTEGER);
+
+statement ok
+CREATE INDEX integers_divide ON w.integers ((a // b));
+
+statement ok
+CREATE INDEX integers_modulo ON w.integers ((a % b));
+
+statement error
+INSERT INTO w.integers VALUES (1, 0);
+----
+Division by zero
+
+statement ok
+INSERT INTO w.integers VALUES (4, 2), (9, 3);
+
+# the setting still applies to the expressions of queries
+query II
+SELECT 1 // 0, 1 % 0;
+----
+NULL	NULL
+
+query II
+SELECT a, b FROM w.integers WHERE a // b = 3;
+----
+9	3
+
+# a unique index created under the defaults: 1 / 0 = 2 / 0 = inf
+statement ok
+RESET error_on_division_by_zero;
+
+statement ok
+CREATE TABLE w.doubles(a DOUBLE, b DOUBLE);
+
+statement ok
+CREATE UNIQUE INDEX doubles_divide ON w.doubles ((a / b));
+
+statement ok
+INSERT INTO w.doubles VALUES (1, 0), (4, 2);
+
+statement error
+INSERT INTO w.doubles VALUES (2, 0);
+----
+Duplicate key
+
+# an index over a function selected by ieee_floating_point_ops, created under the defaults: ln(0) = -inf
+statement ok
+CREATE TABLE w.logarithms(id INTEGER, a DOUBLE);
+
+statement ok
+CREATE INDEX logarithms_ln ON w.logarithms ((ln(a)));
+
+statement ok
+INSERT INTO w.logarithms VALUES (1, 0), (2, 1);
+
+statement ok
+DETACH w;
+
+# the indexes are bound again by a session with other settings
+statement ok
+SET ieee_floating_point_ops = false;
+
+statement ok
+SET error_on_division_by_zero = false;
+
+statement ok
+ATTACH '{TEST_DIR}/index_setting_dependent_function.db' AS w;
+
+statement error
+INSERT INTO w.integers VALUES (1, 0);
+----
+Division by zero
+
+statement ok
+DELETE FROM w.integers WHERE a = 4;
+
+# the unique index still computes inf for 2 / 0, the query computes NULL
+statement error
+INSERT INTO w.doubles VALUES (2, 0);
+----
+Duplicate key
+
+query I
+SELECT a / b FROM w.doubles ORDER BY a;
+----
+NULL
+2.0
+
+# the key of the deleted row is computed as it was stored
+statement ok
+DELETE FROM w.logarithms WHERE id = 1;
+
+statement error
+SELECT ln(a) FROM (VALUES (0::DOUBLE)) t(a);
+----
+cannot take logarithm of zero
+
+statement ok
+INSERT INTO w.logarithms VALUES (3, 0);
+
+statement ok
+DETACH w;
+
+# and by a session with the defaults
+statement ok
+RESET ieee_floating_point_ops;
+
+statement ok
+RESET error_on_division_by_zero;
+
+statement ok
+ATTACH '{TEST_DIR}/index_setting_dependent_function.db' AS w;
+
+statement ok
+DELETE FROM w.integers;
+
+statement ok
+DELETE FROM w.logarithms;
+
+statement error
+INSERT INTO w.doubles VALUES (3, 0);
+----
+Duplicate key
+
+statement ok
+DELETE FROM w.doubles;
+
+query III
+SELECT (SELECT count(*) FROM w.integers), (SELECT count(*) FROM w.doubles), (SELECT count(*) FROM w.logarithms);
+----
+0	0	0
