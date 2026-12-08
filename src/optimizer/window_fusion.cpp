@@ -78,8 +78,15 @@ WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_ma
 }
 
 bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
-                                reference<const BoundWindowExpression> &longest) const {
+                                const BoundWindowExpression &longest) const {
 	const auto &wexpr = expr.Cast<BoundWindowExpression>();
+	if (&wexpr == &wexpr0) {
+		return true;
+	}
+	//	Identical volatile expressions are Equal, even though they will be computed separately.
+	if (wexpr.IsVolatile()) {
+		return false;
+	}
 	if (wexpr0.Equals(wexpr)) {
 		return true;
 	}
@@ -97,13 +104,8 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 	}
 
 	//	The functions must be mutually compatible: every ordering has to be a prefix of the longest one
-	const auto order_count = wexpr.OrderBy().size();
-	const auto prefix = longest.get().GetSharedOrders(wexpr);
-	if (prefix != MinValue<idx_t>(longest.get().OrderBy().size(), order_count)) {
+	if (longest.GetSharedOrders(wexpr) != wexpr.OrderBy().size()) {
 		return false;
-	}
-	if (prefix < order_count) {
-		longest = wexpr;
 	}
 
 	//	An unordered, unpartitioned limit function can be streamed below the sort, so nothing else can be ordered
@@ -118,67 +120,21 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	}
 
-	//	Other window functions need to either implement a limiting callback or report constraints that we can validate
+	//	Other window functions need to implement a limiting callback
 	const auto &wfunc = wexpr.WindowFunction();
+	if (!wfunc->HasCanLimitCallback()) {
+		return false;
+	}
 
 	//	We can use ranges if the limited function is ranking (UCC) and this ordering covers the unique ordering
 	const auto type0 = wexpr0.GetExpressionType();
-	const auto ranking = (type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE) &&
-	                     order_count >= wexpr0.OrderBy().size();
+	const auto ucc = (type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE) &&
+	                 wexpr.OrderBy().size() >= wexpr0.OrderBy().size();
 
 	//	If the function is explicitly limitable, check for lookahead (negative values!)
 	//	TODO: Extend the limit forward for e.g., forward LEAD/LAG
-	if (wfunc->HasCanLimitCallback()) {
-		int64_t delta = 0;
-		return wexpr.WindowFunction()->CanLimit(client, wexpr, ranking, delta) && delta >= 0;
-	}
-
-	//	Without bounds requirements, we don't know what the function reads
-	if (!wfunc->HasBoundsCallback()) {
-		return false;
-	}
-	WindowBoundsSet bounds;
-	wfunc->GetBounds(bounds, wexpr);
-
-	//	If the function requires the end of the partition, then we can't use it
-	if (bounds.count(WindowBounds::PARTITION_END)) {
-		return false;
-	}
-
-	//	If the function requires frame boundaries, then they can't go past CURRENT_ROW
-	if (bounds.count(WindowBounds::FRAME_BEGIN) || bounds.count(WindowBounds::FRAME_END)) {
-		//	The frame must start at or before the current row
-		switch (wexpr.WindowStart()) {
-		case WindowBoundary::UNBOUNDED_PRECEDING:
-		case WindowBoundary::EXPR_PRECEDING_ROWS:
-		case WindowBoundary::EXPR_PRECEDING_RANGE:
-		case WindowBoundary::EXPR_PRECEDING_GROUPS:
-		case WindowBoundary::CURRENT_ROW_ROWS:
-		case WindowBoundary::CURRENT_ROW_RANGE:
-		case WindowBoundary::CURRENT_ROW_GROUPS:
-			break;
-		default:
-			return false;
-		}
-		//	The frame must end at or before the current row
-		switch (wexpr.WindowEnd()) {
-		case WindowBoundary::CURRENT_ROW_ROWS:
-		case WindowBoundary::EXPR_PRECEDING_ROWS:
-			return true;
-		case WindowBoundary::EXPR_PRECEDING_RANGE:
-		case WindowBoundary::EXPR_PRECEDING_GROUPS:
-		case WindowBoundary::CURRENT_ROW_RANGE:
-		case WindowBoundary::CURRENT_ROW_GROUPS:
-			if (!ranking) {
-				return false;
-			}
-			break;
-		default:
-			return false;
-		}
-	}
-
-	return true;
+	int64_t delta = 0;
+	return wexpr.WindowFunction()->CanLimit(client, wexpr, ucc, delta) && delta >= 0;
 }
 
 optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
@@ -300,6 +256,15 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
 
 	//	Track the longest ordering so that all the functions can share a single sort
 	reference<const BoundWindowExpression> longest = window_expr;
+	for (const auto &expr : window.expressions) {
+		const auto best = longest.get().OrderBy().size();
+		const auto &wexpr = expr->Cast<BoundWindowExpression>();
+		const auto next = wexpr.OrderBy().size();
+		if (best < next) {
+			longest = wexpr;
+		}
+	}
+
 	for (const auto &wexpr : window.expressions) {
 		if (!IsCompatible(window_expr, *wexpr, longest)) {
 			return cant_optimize;

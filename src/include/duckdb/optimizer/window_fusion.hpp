@@ -27,7 +27,7 @@ public:
 private:
 	unique_ptr<LogicalOperator> OptimizeInternal(unique_ptr<LogicalOperator> op);
 	bool IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
-	                  reference<const BoundWindowExpression> &longest) const;
+	                  const BoundWindowExpression &longest) const;
 
 	ClientContext &client;
 	optional_ptr<column_binding_map_t<unique_ptr<BaseStatistics>>> stats;

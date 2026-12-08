@@ -66,6 +66,58 @@ ORDER BY Store, Weekly_Sales DESC;
 ----
 physical_plan	<REGEX>:.*FILTER.*WINDOW.*Limit.*
 
+# EXCLUDE is compatible with fusion
+query IIII
+SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER w AS Top_Sales
+FROM data
+WINDOW w AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW)
+QUALIFY row_number() OVER w <= 3
+ORDER BY Store, Weekly_Sales DESC;
+----
+1	72	2011-11-25	NULL
+1	72	2010-11-26	203670.47
+1	92	2011-12-23	400480.89
+2	72	2010-11-26	NULL
+2	7	2010-12-24	285353.53
+2	72	2011-11-25	550190.95
+3	38	2010-02-05	NULL
+3	38	2010-12-03	155897.94
+3	38	2010-03-05	311130.79
+4	72	2011-11-25	NULL
+4	72	2010-11-26	385051.04
+4	7	2011-12-23	766123.15
+5	72	2011-11-25	NULL
+5	72	2010-11-26	93517.72
+5	38	2012-04-06	186552.52
+6	72	2010-11-26	NULL
+6	72	2011-11-25	342578.65
+6	7	2010-12-24	669445.25
+7	72	2011-11-25	NULL
+7	72	2010-11-26	222921.09
+7	72	2010-12-24	406259.27
+8	72	2010-11-26	NULL
+8	72	2011-11-25	153431.69
+8	7	2010-12-24	302761.04
+9	72	2011-11-25	NULL
+9	72	2010-11-26	139427.43
+9	38	2012-05-11	263072.43
+10	72	2010-11-26	NULL
+10	72	2011-11-25	693099.36
+10	7	2010-12-24	1324098.55
+11	7	2010-12-24	NULL
+11	7	2011-12-23	235557.30
+11	7	2010-12-17	438427.66
+
+query II
+EXPLAIN
+SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER w AS Top_Sales
+FROM data
+WINDOW w AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW)
+QUALIFY row_number() OVER w <= 3
+ORDER BY Store, Weekly_Sales DESC;
+----
+physical_plan	<REGEX>:.*FILTER.*WINDOW.*Limit.*
+
 # LAG is compatible with fusion.
 query IIII
 SELECT Store, Dept, Date, LAG(Weekly_Sales::DECIMAL(18,2), 1, 0) OVER w - Weekly_Sales AS Delta_Sales
@@ -117,6 +169,33 @@ QUALIFY row_number() OVER w <= 3
 ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*FILTER.*WINDOW.*Limit.*
+
+# row-dependent defaults
+query II
+EXPLAIN
+SELECT i, LAG(i, 1, -i) OVER () as l
+FROM range(4) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
+
+query II
+SELECT i, LAG(i, 1, -i) OVER () as l
+FROM range(4) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+0	0
+1	0
+
+# null handling
+query II
+SELECT i, LAG(i, 1, -1 IGNORE NULLS) OVER (ORDER BY i) as l
+FROM range(4) t(i)
+QUALIFY ROW_NUMBER() OVER (ORDER BY i) <= 2
+----
+0	-1
+1	0
+
 
 #
 # Incompatible functions
@@ -351,6 +430,38 @@ QUALIFY rank() OVER (ORDER BY a, b) <= 2;
 ----
 physical_plan	<REGEX>:.*Limit.*
 
+# FILL should not use limiting
+query II
+SELECT a, fill(a) OVER (ORDER BY a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
+FROM peers
+QUALIFY rank() OVER (ORDER BY a, b) <= 1
+----
+1	1
+
+query II
+EXPLAIN
+SELECT a, fill(a) OVER (ORDER BY a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
+FROM peers
+QUALIFY rank() OVER (ORDER BY a, b) <= 1
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+# a companion ordering shorter than the unique ranking order. 
+query II
+SELECT a, first_value(b) OVER (ORDER BY a) f
+FROM peers
+QUALIFY rank() OVER (ORDER BY a, b) <= 1;
+----
+1	1
+
+query II
+EXPLAIN
+SELECT a, first_value(b) OVER (ORDER BY a) f
+FROM peers
+QUALIFY rank() OVER (ORDER BY a, b) <= 1;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
 # LAG ignores framing, so any frame is compatible
 query II
 SELECT i, lag(i) OVER (ORDER BY i) AS l
@@ -415,3 +526,107 @@ FROM (SELECT i, CASE WHEN i % 3 = 0 THEN i END AS j FROM range(10) t(i))
 QUALIFY row_number() OVER (ORDER BY i) <= 3;
 ----
 physical_plan	<!REGEX>:.*Limit.*
+
+# Identical volatile expressions are not compatible.
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query II
+SELECT i, sum(i) OVER (
+    ORDER BY nextval('seq') % 3
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) AS s
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY nextval('seq') % 3) <= 1
+ORDER BY i;
+----
+2	3
+
+query II
+EXPLAIN
+SELECT i, sum(i) OVER (
+    ORDER BY nextval('seq') % 3
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) AS s
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY nextval('seq') % 3) <= 1
+ORDER BY i;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+query II
+SELECT i, sum(i) OVER (
+    PARTITION BY nextval('seq') % 3 ORDER BY i
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) AS s
+FROM range(4) t(i)
+QUALIFY row_number() OVER (PARTITION BY nextval('seq') % 3 ORDER BY i) <= 1
+ORDER BY i;
+----
+0	0
+1	1
+2	2
+
+query II
+EXPLAIN
+SELECT i, sum(i) OVER (
+    PARTITION BY nextval('seq') % 3 ORDER BY i
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) AS s
+FROM range(4) t(i)
+QUALIFY row_number() OVER (PARTITION BY nextval('seq') % 3 ORDER BY i) <= 1
+ORDER BY i;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+# unordered ROW_NUMBER alongside a limiting ROW_NUMBER ordered descending, 
+query II
+SELECT i, ROW_NUMBER() OVER () as rn
+FROM range(10) t(i)
+QUALIFY ROW_NUMBER() OVER (ORDER BY i DESC) <= 2
+----
+9	10
+8	9
+
+query II
+EXPLAIN
+SELECT i, ROW_NUMBER() OVER () as rn
+FROM range(10) t(i)
+QUALIFY ROW_NUMBER() OVER (ORDER BY i DESC) <= 2
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
+
+# LAG(i, 4096, -1) OVER () alongside limiting ROW_NUMBER() OVER (). 
+query II
+SELECT i, LAG(i, 4096, -1) OVER () as l
+FROM range(5000) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+0	-1
+1	-1
+
+query II
+EXPLAIN
+SELECT i, LAG(i, 4096, -1) OVER () as l
+FROM range(5000) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
+
+query II
+EXPLAIN
+SELECT i, LAG(i, 4096, -i) OVER () as l
+FROM range(5000) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
+
+# IGNORE NULLS
+query II
+EXPLAIN
+SELECT i, LAG(i, 1, -1 IGNORE NULLS) OVER (ORDER BY i) as l
+FROM range(4) t(i)
+QUALIFY ROW_NUMBER() OVER (ORDER BY i) <= 2
+----
+physical_plan	<!REGEX>:.*Limit.*
+

@@ -433,22 +433,18 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			types.emplace_back(op.types[input_width + expr_idx]);
 		}
 
+		//	Apply the limit to the last window. For now this is always at most the second blocking operator,
+		//	but if we ever make the optimiser smart enough to separate functions,
+		//	we will need to enforce placing the limiting expression in the last window.
+		const auto partition_limit = i + 1 == window_expressions.size() ? op.partition_limit : optional_idx();
+
 		// Chain the new window operator on top of the plan
 		if (i >= special_count) {
-			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    op.partition_limit);
+			auto &window =
+			    Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality, partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		} else if (has_streaming) {
-			//	Limit corner case: With no PARTITION BY, an empty ORDER BY will be a prefix for the limiting expression.
-			//	So don't apply the limit to the streaming if we have more than one window operator.
-			//	Note that we can't have more than two because all functions have to have prefixes of the
-			//	limiting function.
-			auto partition_limit = op.partition_limit;
-			if (partition_limit.IsValid() && window_expressions.size() > 1) {
-				D_ASSERT(window_expressions.size() == 2);
-				partition_limit.SetInvalid();
-			}
 			auto &window =
 			    Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality, partition_limit);
 			window.children.push_back(plan);
@@ -457,7 +453,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			const auto expr_idx = matching[0];
 			auto &partitions = partitioned_columns[expr_idx];
 			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    std::move(partitions), op.partition_limit);
+			                                    std::move(partitions), partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		}

@@ -130,6 +130,11 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const idx_t payload_count, const ValidityMask &partition_mask,
 	                                             const ValidityMask &order_mask);
 
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
+
 	//! Streaming APIs
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		delta = 0;
@@ -199,6 +204,7 @@ WindowFunction RankFun::GetFunction() {
 	                   WindowRankExecutor::GetData);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRankExecutor::StreamData);
 	return fun;
@@ -284,6 +290,7 @@ WindowFunction DenseRankFun::GetFunction() {
 	fun.SetCanOrderBy(false);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowDenseRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowDenseRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowDenseRankExecutor::StreamData);
 	return fun;
