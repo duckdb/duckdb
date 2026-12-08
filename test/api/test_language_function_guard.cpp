@@ -19,6 +19,10 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/parsed_data/alter_scalar_function_info.hpp"
+#include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -573,6 +577,16 @@ TEST_CASE("Registering overloads through the client context keeps the language d
 }
 
 //! The scalar function entry of that name in a schema of the system catalog
+//! A builtin entry of the system catalog's main schema
+template <class T>
+static T &GetSystemEntry(DatabaseInstance &db, const string &name) {
+	auto data = CatalogTransaction::GetSystemTransaction(db);
+	auto &schema = Catalog::GetSystemCatalog(db).GetSchema(data, Identifier::DefaultSchema());
+	auto entry = schema.GetEntry(data, T::Type, Identifier(name));
+	REQUIRE(entry);
+	return entry->template Cast<T>();
+}
+
 static optional_ptr<ScalarFunctionCatalogEntry>
 TryGetSystemFunction(DatabaseInstance &db, const vector<Identifier> &schema_path, const string &name) {
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -773,6 +787,54 @@ TEST_CASE("The catalog entry enforces the placement of a function language on ev
 	schema_loader.RegisterFunction(PlacementLanguage("ext_default_lang", true));
 	REQUIRE(TryGetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "ext_default_lang"));
 	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier("nest_ext_schema")}, "ext_default_lang"));
+
+	// every kind of function registration keeps an explicit nested path and places a default-schema one in the
+	// extension's schema: aggregates, table functions and macros
+	auto has_entry = [&](const vector<Identifier> &path, CatalogType type, const string &name) {
+		auto entry_schema = system_catalog.GetSchema(data, path, OnEntryNotFound::RETURN_NULL);
+		return entry_schema && entry_schema->GetEntry(data, type, Identifier(name));
+	};
+	auto aggregate = [&](const string &name) {
+		auto &sum = GetSystemEntry<AggregateFunctionCatalogEntry>(*db.instance, "sum");
+		AggregateFunctionSet set = sum.functions;
+		set.name = Identifier(name);
+		return CreateAggregateFunctionInfo(std::move(set));
+	};
+	auto table_function = [&](const string &name) {
+		TableFunction function(Identifier(name), vector<LogicalType> {}, nullptr);
+		return CreateTableFunctionInfo(TableFunctionSet(std::move(function)));
+	};
+	auto macro = [&](const string &name) {
+		auto info = make_uniq<CreateMacroInfo>(CatalogType::MACRO_ENTRY);
+		info->SetFunctionName(Identifier(name));
+		info->internal = true;
+		info->macros.push_back(make_uniq<ScalarMacroFunction>(ConstantExpression::FromValue(Value::INTEGER(1))));
+		return info;
+	};
+	auto nested_agg = aggregate("ext_nested_agg");
+	nested_agg.SetQualifiedName(nested_name("ext_nested_agg"));
+	schema_loader.RegisterFunction(std::move(nested_agg));
+	REQUIRE(has_entry(nested_path, CatalogType::AGGREGATE_FUNCTION_ENTRY, "ext_nested_agg"));
+	REQUIRE_FALSE(has_entry({Identifier("nest_ext_schema")}, CatalogType::AGGREGATE_FUNCTION_ENTRY, "ext_nested_agg"));
+	schema_loader.RegisterFunction(aggregate("ext_default_agg"));
+	REQUIRE(has_entry({Identifier("nest_ext_schema")}, CatalogType::AGGREGATE_FUNCTION_ENTRY, "ext_default_agg"));
+
+	auto nested_table = table_function("ext_nested_tf");
+	nested_table.SetQualifiedName(nested_name("ext_nested_tf"));
+	schema_loader.RegisterFunction(std::move(nested_table));
+	REQUIRE(has_entry(nested_path, CatalogType::TABLE_FUNCTION_ENTRY, "ext_nested_tf"));
+	REQUIRE_FALSE(has_entry({Identifier("nest_ext_schema")}, CatalogType::TABLE_FUNCTION_ENTRY, "ext_nested_tf"));
+	schema_loader.RegisterFunction(table_function("ext_default_tf"));
+	REQUIRE(has_entry({Identifier("nest_ext_schema")}, CatalogType::TABLE_FUNCTION_ENTRY, "ext_default_tf"));
+
+	auto nested_macro = macro("ext_nested_macro");
+	nested_macro->SetQualifiedName(nested_name("ext_nested_macro"));
+	schema_loader.RegisterFunction(*nested_macro);
+	REQUIRE(has_entry(nested_path, CatalogType::MACRO_ENTRY, "ext_nested_macro"));
+	REQUIRE_FALSE(has_entry({Identifier("nest_ext_schema")}, CatalogType::MACRO_ENTRY, "ext_nested_macro"));
+	auto default_macro = macro("ext_default_macro");
+	schema_loader.RegisterFunction(*default_macro);
+	REQUIRE(has_entry({Identifier("nest_ext_schema")}, CatalogType::MACRO_ENTRY, "ext_default_macro"));
 }
 
 static void OverloadIntegerCallReplace(ScalarFunctionCallReplaceInput &input) {
