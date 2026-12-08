@@ -2,19 +2,19 @@
 # description: Testing resulting types of signed integer types combined with uhugeint
 # group: [combinations]
 
-# no integer type holds both UHUGEINT and negative values
+# no integer type holds both UHUGEINT and negative values, the DECIMAL of a UHUGEINT does
 foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT
 
 query II
 select typeof([1::UHUGEINT, 1::{type}]), typeof([1::{type}, 1::UHUGEINT]);
 ----
-DOUBLE[]	DOUBLE[]
+DECIMAL(39,0)[]	DECIMAL(39,0)[]
 
 query I
 select unnest([340282366920938463463374607431768211455::UHUGEINT, (-1)::{type}]);
 ----
-3.402823669209385e+38
--1.0
+340282366920938463463374607431768211455
+-1
 
 query II
 select 340282366920938463463374607431768211455::UHUGEINT > (-1)::{type}, (-1)::{type} = 340282366920938463463374607431768211455::UHUGEINT;
@@ -24,13 +24,13 @@ true	false
 query I
 select typeof(COALESCE(1::UHUGEINT, 1::{type}));
 ----
-DOUBLE
+DECIMAL(39,0)
 
 query I
 select 340282366920938463463374607431768211455::UHUGEINT UNION ALL select (-1)::{type} ORDER BY 1;
 ----
--1.0
-3.402823669209385e+38
+-1
+340282366920938463463374607431768211455
 
 endloop
 
@@ -48,7 +48,7 @@ endloop
 query I
 select typeof([340282366920938463463374607431768211455::UHUGEINT, -1]);
 ----
-DOUBLE[]
+DECIMAL(39,0)[]
 
 # narrower signed and unsigned types are unchanged
 query IIII
@@ -63,4 +63,4 @@ CREATE TABLE tbl AS SELECT 340282366920938463463374607431768211455::UHUGEINT u, 
 query IIII
 SELECT [u, t], u > t, u = b, greatest(u, b) FROM tbl;
 ----
-[3.402823669209385e+38, -1.0]	true	false	3.402823669209385e+38
+[340282366920938463463374607431768211455, -1]	true	false	340282366920938463463374607431768211455
