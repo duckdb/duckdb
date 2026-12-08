@@ -171,12 +171,39 @@ LogicalPlanSQLExportContext::FindSource(const LogicalOperator &op) const {
 	return nullptr;
 }
 
+//! A source relation can state other collations than the subtree it replaces, or none. Such a column is read as
+//! a reference of the subtree's type, so the operators above bind over the types the plan was bound over.
+static LogicalPlanSQLExportResult ReadSourceTypes(const LogicalOperator &op, unique_ptr<SelectNode> read,
+                                                  vector<LogicalPlanSQLExportField> fields,
+                                                  const LogicalPlanVerificationPath &path) {
+	for (idx_t i = 0; i < fields.size(); i++) {
+		auto &field = fields[i];
+		if (field.optimizer_type || field.type.EqualsIncludingCollation(op.types[i])) {
+			continue;
+		}
+		BoundExpressionSQLExportContext context;
+		context.resolve_binding = [&](const ColumnBinding &) -> optional<ResolvedSQLColumnReference> {
+			return ResolvedSQLColumnReference {read->select_list[i]->Cast<ColumnRefExpression>().ColumnNames(),
+			                                   field.type};
+		};
+		auto column = LogicalPlanSQLExportHelpers::ExportAtOperator(
+		    BoundColumnRefExpression(op.types[i], field.source_binding), context, path);
+		if (column.HasError()) {
+			return LogicalPlanSQLExportResult::Failure(column);
+		}
+		column.GetValue()->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
+		read->select_list[i] = std::move(column.GetValue());
+		field.type = op.types[i];
+	}
+	return LogicalPlanSQLExportResult::Success({std::move(read), std::move(fields)});
+}
+
 LogicalPlanSQLExportResult LogicalPlanSQLExportContext::Export(LogicalOperator &op,
                                                                const LogicalPlanVerificationPath &path) {
 	if (auto source = FindSource(op)) {
 		auto read = CreateNamedSource(source->name, source->relation.fields);
 		source_reads.insert(*read->from_table);
-		return EnsureSQLProjection(LogicalPlanSQLExportResult::Success({std::move(read), source->relation.fields}));
+		return EnsureSQLProjection(ReadSourceTypes(op, std::move(read), source->relation.fields, path));
 	}
 	ancestors.push_back(op);
 	auto result = op.ToSQL(*this, path);
@@ -414,9 +441,10 @@ LogicalPlanSQLExporter::ExportWithSources(ClientContext &context, LogicalOperato
 		}
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			auto &field = replacement.relation.fields[i];
-			auto &type = field.optimizer_type ? *field.optimizer_type : field.type;
-			if (field.source_binding != bindings[i] || !field.type.IsComplete() ||
-			    !type.EqualsIncludingCollation(op.types[i])) {
+			// the collations of a relation's own type are restated where the relation is read
+			const bool same_type = field.optimizer_type ? field.optimizer_type->EqualsIncludingCollation(op.types[i])
+			                                            : field.type == op.types[i];
+			if (field.source_binding != bindings[i] || !field.type.IsComplete() || !same_type) {
 				return invalid("SQL source replacement bindings or types differ from its subtree");
 			}
 		}
