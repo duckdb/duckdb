@@ -686,6 +686,13 @@ feb	60000100000	100000
 mar	59999600000	100000
 
 query III
+SELECT 'jan' AS name, sum(amount), count(*) FROM big WHERE month = 1 UNION ALL SELECT 'none', sum(amount), count(*) FROM big WHERE month = 13 UNION ALL SELECT 'feb', sum(amount), count(*) FROM big WHERE month = 2;
+----
+jan	59999400000	100000
+none	NULL	0
+feb	60000100000	100000
+
+query III
 SELECT month, store, sum(amount) FROM big WHERE month = 1 GROUP BY ALL UNION ALL SELECT month, store, sum(amount) FROM big WHERE month = 2 GROUP BY ALL UNION ALL SELECT month, store, sum(amount) FROM big WHERE month = 13 GROUP BY ALL ORDER BY ALL;
 ----
 1	0	11999400000

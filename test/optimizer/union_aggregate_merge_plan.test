@@ -537,6 +537,30 @@ EXPLAIN SELECT store, sum(amount) FROM big WHERE month = 1 GROUP BY store UNION 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# a table whose rows fit in one row group has work for one thread only: the branches of its scans are kept at
+# four threads, where they run next to each other, and merged at one
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_one_row_group.db' AS rg (ROW_GROUP_SIZE 8388608, STORAGE_VERSION 'v1.2.0');
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE rg.big AS SELECT * FROM big;
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 UNION ALL SELECT 'feb', sum(amount), count(*) FROM rg.big WHERE month = 2 UNION ALL SELECT 'mar', sum(amount), count(*) FROM rg.big WHERE month = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
+SET threads = 4;
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 UNION ALL SELECT 'feb', sum(amount), count(*) FROM rg.big WHERE month = 2 UNION ALL SELECT 'mar', sum(amount), count(*) FROM rg.big WHERE month = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
