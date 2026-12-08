@@ -111,18 +111,18 @@ double DomainCostModel::RecoverySavings(double outer_rows, const RelationStats &
 	                                                              : -std::numeric_limits<double>::infinity();
 }
 
-double DomainCostModel::EstimateAggregateWork(const RelationStats &input,
+double DomainCostModel::EstimateAggregateWork(LogicalOperator &input_op, const RelationStats &input,
                                               const vector<ColumnBinding> &group_bindings) const {
-	vector<DistinctCount> domains;
-	RelationColumnStatsLookup columns(input);
+	vector<idx_t> groups;
 	for (auto &binding : group_bindings) {
-		auto column = columns.Find(binding);
-		if (!column) {
+		auto column = input.FindColumn(binding);
+		if (!column.IsValid()) {
 			return std::numeric_limits<double>::quiet_NaN();
 		}
-		domains.push_back(column->current_domain);
+		groups.push_back(column.GetIndex());
 	}
-	auto group_count = RelationStatisticsHelper::EstimateDistinctCardinality(domains, input.cardinality);
+	auto group_count =
+	    RelationStatisticsHelper::EstimateGroupCardinality(input_op, input, std::move(groups), extractor);
 	return EstimateAggregateWork(input.cardinality.GetDouble(), group_count.GetDouble());
 }
 
@@ -266,7 +266,7 @@ DomainChoice DomainCostModel::ChooseReplacement(const DomainRestriction &existin
 	if (restricted) {
 		ConsiderRestrictionWork(
 		    cost,
-		    EstimateAggregateWork(*restricted, cost.group_bindings) +
+		    EstimateAggregateWork(*existing.GetJoin()->children[0], *restricted, cost.group_bindings) +
 		        EstimateSemiJoinWork(cost.input_rows, restricted->cardinality.GetDouble(), key_rows) + producer_work,
 		    RestrictionAction::REPLACE, choice);
 	} else if (containment == DomainKeyContainment::EXACT) {
@@ -279,10 +279,11 @@ DomainChoice DomainCostModel::ChooseReplacement(const DomainRestriction &existin
 void DomainCostModel::ConsiderRemoval(const DomainRestriction &existing, RestrictionCost &cost, DomainChoice &choice) {
 	if (cost.restricted && existing.CanRemove()) {
 		// Charge NULL filters without taking credit for rows they remove.
-		ConsiderRestrictionWork(cost,
-		                        EstimateAggregateWork(cost.input, cost.group_bindings) +
-		                            static_cast<double>(existing.NullFilterCount()) * cost.input_rows,
-		                        RestrictionAction::REMOVE, choice);
+		ConsiderRestrictionWork(
+		    cost,
+		    EstimateAggregateWork(*existing.GetJoin()->children[0], cost.input, cost.group_bindings) +
+		        static_cast<double>(existing.NullFilterCount()) * cost.input_rows,
+		    RestrictionAction::REMOVE, choice);
 	}
 }
 

@@ -4603,6 +4603,9 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, input, *connection.context);
 	REQUIRE(stats);
 	REQUIRE(stats->cardinality > CardinalityValue(1));
+	RelationStatsExtractor extractor(*connection.context);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input, {0, 1, 2}, extractor) ==
+	        stats->cardinality);
 	connection.Rollback();
 }
 
@@ -5603,4 +5606,68 @@ TEST_CASE("Composite factors share only applicable eligible relation bounds", "[
 	auto projected = estimator.ProjectStageStats(root, {}, stage, stats, {}, {});
 	REQUIRE(projected);
 	REQUIRE(projected->cardinality.GetIndex() == expected);
+}
+
+TEST_CASE("Tuple restriction costing removes only common alias dimensions", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tuple_domains(k INTEGER, x INTEGER)"));
+	connection.BeginTransaction();
+	string input_query = "SELECT k a,k b FROM tuple_domains";
+	string key_query = input_query;
+	bool common_alias = true;
+	idx_t input_rows = 100;
+	idx_t key_rows = 4;
+	idx_t key_domain = 2;
+	SECTION("Projection aliases in both inputs") {
+	}
+	SECTION("Equality aliases in both inputs") {
+		input_query = "SELECT l.k a,r.k b FROM tuple_domains l JOIN tuple_domains r ON l.k=r.k";
+		key_query = input_query;
+	}
+	SECTION("Only input keys are aliases") {
+		key_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Only demand keys are aliases") {
+		input_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Current rows do not cap the pre-filter total") {
+		input_rows = key_rows = key_domain = 1;
+	}
+	string conditions = "i.a=d.a AND i.b=d.b";
+	SECTION("Common classes have different representatives") {
+		input_query = "SELECT k a,k b,k c FROM tuple_domains";
+		key_query = "SELECT x a,k b,k c FROM tuple_domains";
+		conditions += " AND i.c=d.c";
+		common_alias = false;
+	}
+	auto plan = PlanStatisticsQuery(connection, "SELECT * FROM (" + input_query + ") i SEMI JOIN (" + key_query +
+	                                                ") d ON " + conditions);
+	auto &restriction = plan->children[0]->Cast<LogicalComparisonJoin>();
+	vector<idx_t> totals(restriction.conditions.size(), 4);
+	auto input = CreateStats(restriction.children[0]->GetColumnBindings(), totals, 100);
+	auto keys = CreateStats(restriction.children[1]->GetColumnBindings(), totals, 100);
+	// Half of each key domain survives; the totals still describe four values.
+	input.cardinality = input_rows;
+	input.row_retention = CardinalityValue(input_rows) / CardinalityValue(100);
+	input.CapCurrentDomainsToCardinality();
+	keys.cardinality = key_rows;
+	keys.row_retention = CardinalityValue(key_rows) / CardinalityValue(8);
+	for (auto &column : keys.columns) {
+		column.current_domain = DistinctCount(key_domain, DistinctCountSource::EXACT);
+	}
+	RelationStatsExtractor extractor(*connection.context);
+	auto estimate = RelationStatisticsHelper::EstimateTupleDomainRestriction(restriction, input, keys, extractor);
+	REQUIRE(estimate);
+	if (common_alias) {
+		REQUIRE(estimate->rows == static_cast<double>(input_rows * key_domain) / 4);
+		REQUIRE(estimate->groups == MinValue(estimate->rows, static_cast<double>(key_domain)));
+	} else {
+		// A one-sided alias still selects tuples from two independent comparison dimensions.
+		REQUIRE(estimate->rows > 10);
+		REQUIRE(estimate->rows < 25);
+	}
+	connection.Rollback();
 }
