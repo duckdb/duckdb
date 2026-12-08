@@ -18,6 +18,10 @@ SET threads = 1;
 statement ok
 CREATE TABLE t (server_id INTEGER, account VARCHAR, n INTEGER, payload VARCHAR, PRIMARY KEY (server_id, account));
 
+# Non-unique index is only populated at commit, so commit exceeds pre-commit memory.
+statement ok
+CREATE INDEX idx ON t (account);
+
 statement ok
 INSERT INTO t SELECT 11, 'old' || i, 0, 'x' FROM range(100) r(i);
 
