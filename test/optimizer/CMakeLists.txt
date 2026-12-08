@@ -10,6 +10,7 @@ add_library_unity(
   common_subplan_nonserializable.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
+  filter_combiner.cpp
   filter_pushdown_alias.cpp
   filter_pushdown_existing_filters.cpp
   filter_pushdown_join_projection.cpp
@@ -21,10 +22,12 @@ add_library_unity(
   logical_plan_verification.cpp
   multi_file_metadata.cpp
   multi_file_repeatability.cpp
+  partition_filter_statistics.cpp
   physical_plan_properties.cpp
   relation_statistics.cpp
   remove_unused_columns.cpp
   runtime_filter_schedule.cpp
+  scan_filter_binding.cpp
   source_cardinality_bounds.cpp
   unchecked_cast.cpp
   union_alls.cpp)

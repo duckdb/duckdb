@@ -212,7 +212,7 @@ void DataChunk::Copy(DataChunk &other, idx_t offset) const {
 		VectorOperations::Copy(data[i], other.data[i], size(), offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t source_count, const idx_t offset) const {
@@ -226,7 +226,7 @@ void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t s
 		VectorOperations::Copy(data[i], other.data[i], sel, source_count, offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Split(DataChunk &other, idx_t split_idx) {
@@ -341,10 +341,8 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 	serializer.WriteList(102, "columns", column_count, [&](Serializer::List &list, idx_t i) {
 		list.WriteObject([&](Serializer &object) {
 			// Reference the vector to avoid potentially mutating it during serialization
-			Vector serialized_vector(data[i].GetType());
-			if (data[i].GetBufferRef()) {
-				serialized_vector.Reference(data[i]);
-			}
+			auto serialized_vector =
+			    data[i].GetBufferRef() ? Vector::Ref(data[i]) : Vector(data[i].GetType(), idx_t(0));
 			serialized_vector.Serialize(object, compressed_serialization);
 		});
 	});

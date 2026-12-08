@@ -1,6 +1,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -99,7 +100,7 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEn
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
                                                             const Identifier &table_name, const ColumnList &columns) {
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	auto bound_constraints = vector<unique_ptr<BoundConstraint>>::WithCapacity(constraints.size());
 	for (const auto &constr : constraints) {
 		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
 	}
@@ -205,6 +206,7 @@ unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &const
 	}
 
 	// The UNIQUE constraint is defined on a list of columns.
+	indexes.reserve(unique.GetColumnNames().size());
 	for (auto &col_name : unique.GetColumnNames()) {
 		if (!columns.ColumnExists(col_name)) {
 			throw CatalogException("table %s does not have a column named %s", table, col_name);
@@ -281,8 +283,8 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		return;
 	}
 
-	vector<Identifier> names;
-	vector<LogicalType> types;
+	auto names = vector<Identifier>::WithCapacity(base.columns.LogicalColumnCount());
+	auto types = vector<LogicalType>::WithCapacity(base.columns.LogicalColumnCount());
 
 	D_ASSERT(base.type == CatalogType::TABLE_ENTRY);
 	for (auto &col : base.columns.Logical()) {
@@ -665,6 +667,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
                                                              AlterBindMode bind_mode) {
 	auto result = make_uniq<BoundCreateTableInfo>(schema, std::move(info));
 	auto &base = result->Base();
+	LegacyCase::Normalize(schema.ParentCatalog(), base);
 	base.dependencies = LogicalDependencyList();
 	auto &dependencies = base.dependencies;
 	dependencies.AddDependency(schema);
@@ -721,11 +724,13 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 				}
 			}
 			ColumnList new_columns;
+			new_columns.Reserve(target_col_names.size());
 			for (idx_t i = 0; i < target_col_names.size(); i++) {
 				new_columns.AddColumn(ColumnDefinition(Identifier(target_col_names[i]), sql_types[i]));
 			}
 			base.columns = std::move(new_columns);
 		} else {
+			base.columns.Reserve(names.size());
 			for (idx_t i = 0; i < names.size(); i++) {
 				base.columns.AddColumn(ColumnDefinition(names[i], sql_types[i]));
 			}

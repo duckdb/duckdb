@@ -32,6 +32,8 @@ struct ExpressionState {
 	vector<LogicalType> types;
 	DataChunk intermediate_chunk;
 	vector<bool> initialize;
+	//! Whether the expression is foldable: a successful non-empty execution then yields a constant vector
+	bool is_foldable;
 
 public:
 	void AddChild(const Expression &child_expr);
@@ -100,6 +102,8 @@ struct ExpressionExecutorState {
 	ExpressionExecutor *executor = nullptr;
 	//! True while initializing the states below a TRY
 	bool inside_try = false;
+	//! Saved operand while executing the checks of a native simple CASE.
+	optional_ptr<Vector> case_operand;
 
 	void Verify();
 };

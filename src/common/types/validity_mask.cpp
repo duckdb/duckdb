@@ -156,17 +156,40 @@ void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel
 	}
 }
 
+//! Returns the validity of rows [source_idx, source_idx + rows) in the lowest bits, with 0 < rows <= BITS_PER_VALUE
+static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, idx_t rows) {
+	D_ASSERT(rows > 0 && rows <= ValidityMask::BITS_PER_VALUE);
+	const auto shift = source_idx % ValidityMask::BITS_PER_VALUE;
+	const auto entry = source + source_idx / ValidityMask::BITS_PER_VALUE;
+	auto result = entry[0] >> shift;
+	if (shift + rows > ValidityMask::BITS_PER_VALUE) {
+		result |= entry[1] << (ValidityMask::BITS_PER_VALUE - shift);
+	}
+	return result;
+}
+
 void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count) {
 	if (CannotHaveNull() && other.CannotHaveNull()) {
 		// Both validity masks are uninitialized, nothing to do
 		return;
 	}
+	if (count == 0) {
+		return;
+	}
+	D_ASSERT(target_offset + count <= capacity);
+	D_ASSERT(other.CannotHaveNull() || source_offset + count <= other.capacity);
 	EnsureWritable();
-	const idx_t ragged = count % BITS_PER_VALUE;
-	const idx_t entire_units = count / BITS_PER_VALUE;
+	auto target_validity = GetData();
+	auto source_validity = other.GetData();
+	if (target_validity == source_validity && target_offset == source_offset) {
+		// slicing a buffer onto itself
+		return;
+	}
+	D_ASSERT(!source_validity || target_validity != source_validity || target_offset + count <= source_offset ||
+	         source_offset + count <= target_offset);
 	if (IsAligned(source_offset) && IsAligned(target_offset)) {
-		auto target_validity = GetData();
-		auto source_validity = other.GetData();
+		const idx_t ragged = count % BITS_PER_VALUE;
+		const idx_t entire_units = count / BITS_PER_VALUE;
 		auto source_offset_entries = EntryCount(source_offset);
 		auto target_offset_entries = EntryCount(target_offset);
 		if (!source_validity) {
@@ -188,79 +211,19 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 			*target_validity = tgt_entry | src_entry;
 		}
 		return;
-	} else if (IsAligned(target_offset)) {
-		//	Simple common case where we are shifting into an aligned mask (e.g., 0 in Slice above)
-		const idx_t tail = source_offset % BITS_PER_VALUE;
-		const idx_t head = BITS_PER_VALUE - tail;
-		auto source_validity = other.GetData() + (source_offset / BITS_PER_VALUE);
-		auto target_validity = this->GetData() + (target_offset / BITS_PER_VALUE);
-		auto src_entry = *source_validity++;
-		for (idx_t i = 0; i < entire_units; ++i) {
-			//	Start with head of previous src
-			validity_t tgt_entry = src_entry >> tail;
-			src_entry = *source_validity++;
-			// 	Add in tail of current src
-			tgt_entry |= (src_entry << head);
-			*target_validity++ = tgt_entry;
-		}
-		//	Finish last ragged entry
-		if (ragged) {
-			//	Start with head of previous src
-			validity_t tgt_entry = (src_entry >> tail);
-			//  Add in the tail of the next src, if head was too small
-			if (head < ragged) {
-				src_entry = *source_validity++;
-				tgt_entry |= (src_entry << head);
-			}
-			//  Mask off the bits that go past the ragged end
-			tgt_entry &= (ValidityBuffer::MAX_ENTRY >> (BITS_PER_VALUE - ragged));
-			//	Restore the ragged end of the target
-			tgt_entry |= *target_validity & (ValidityBuffer::MAX_ENTRY << ragged);
-			*target_validity++ = tgt_entry;
-		}
-		return;
 	}
-
-	// FIXME: use bitwise operations here
-#if 1
-	for (idx_t i = 0; i < count; i++) {
-		Set(target_offset + i, other.RowIsValid(source_offset + i));
+	// shift the source into the target one target entry at a time, only the first and last entries can be partial
+	for (idx_t copied = 0; copied < count;) {
+		const idx_t target_idx = target_offset + copied;
+		const idx_t shift = target_idx % BITS_PER_VALUE;
+		const idx_t rows = MinValue<idx_t>(count - copied, BITS_PER_VALUE - shift);
+		const validity_t row_mask = ValidityBuffer::MAX_ENTRY >> (BITS_PER_VALUE - rows);
+		const validity_t entry = source_validity ? ReadValidityEntry(source_validity, source_offset + copied, rows)
+		                                         : ValidityBuffer::MAX_ENTRY;
+		auto &target_entry = target_validity[target_idx / BITS_PER_VALUE];
+		target_entry = (target_entry & ~(row_mask << shift)) | ((entry & row_mask) << shift);
+		copied += rows;
 	}
-#else
-	// first shift the "whole" units
-	idx_t entire_units = offset / BITS_PER_VALUE;
-	idx_t sub_units = offset - entire_units * BITS_PER_VALUE;
-	if (entire_units > 0) {
-		idx_t validity_idx;
-		for (validity_idx = 0; validity_idx + entire_units < STANDARD_ENTRY_COUNT; validity_idx++) {
-			new_mask.validity_mask[validity_idx] = other.validity_mask[validity_idx + entire_units];
-		}
-	}
-	// now we shift the remaining sub units
-	// this gets a bit more complicated because we have to shift over the borders of the entries
-	// e.g. suppose we have 2 entries of length 4 and we left-shift by two
-	// 0101|1010
-	// a regular left-shift of both gets us:
-	// 0100|1000
-	// we then OR the overflow (right-shifted by BITS_PER_VALUE - offset) together to get the correct result
-	// 0100|1000 ->
-	// 0110|1000
-	if (sub_units > 0) {
-		idx_t validity_idx;
-		for (validity_idx = 0; validity_idx + 1 < STANDARD_ENTRY_COUNT; validity_idx++) {
-			new_mask.validity_mask[validity_idx] =
-			    (other.validity_mask[validity_idx] >> sub_units) |
-			    (other.validity_mask[validity_idx + 1] << (BITS_PER_VALUE - sub_units));
-		}
-		new_mask.validity_mask[validity_idx] >>= sub_units;
-	}
-#ifdef DEBUG
-	for (idx_t i = offset; i < STANDARD_VECTOR_SIZE; i++) {
-		D_ASSERT(new_mask.RowIsValid(i - offset) == other.RowIsValid(i));
-	}
-	Initialize(new_mask);
-#endif
-#endif
 }
 
 enum class ValiditySerialization : uint8_t { BITMASK = 0, VALID_VALUES = 1, INVALID_VALUES = 2 };
