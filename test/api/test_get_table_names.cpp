@@ -897,3 +897,56 @@ TEST_CASE("GetTableNames keeps FILTER replacements inside their macro argument",
 	auto result = con.Query("SELECT count(1) FILTER (WHERE COLUMNS(*) > 0) FROM (VALUES (1, 1), (1, 0)) t(a, b)");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
+
+TEST_CASE("GetTableNames follows applicable DML triggers without executing them", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE trg_target(a INTEGER, b INTEGER); "
+	                          "CREATE TABLE trg_lookup(a INTEGER); "
+	                          "INSERT INTO trg_lookup VALUES (9); "
+	                          "CREATE TABLE trg_audit(a INTEGER); "
+	                          "CREATE TABLE trg_tail(a INTEGER); "
+	                          "CREATE TABLE trg_updates(a INTEGER); "
+	                          "CREATE TABLE trg_rows(a INTEGER); "
+	                          "CREATE TABLE trg_row_audit(a INTEGER); "
+	                          "CREATE TRIGGER trg_tail_insert AFTER INSERT ON trg_audit FOR EACH "
+	                          "STATEMENT "
+	                          "INSERT INTO trg_tail VALUES (42); "
+	                          "CREATE TRIGGER trg_insert AFTER INSERT ON trg_target "
+	                          "REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT "
+	                          "INSERT INTO trg_audit SELECT inserted.a + trg_lookup.a FROM inserted, "
+	                          "main.trg_lookup; "
+	                          "CREATE TRIGGER trg_update BEFORE UPDATE OF b ON trg_target FOR EACH "
+	                          "STATEMENT "
+	                          "INSERT INTO trg_updates SELECT a FROM main.trg_lookup; "
+	                          "CREATE TRIGGER trg_row_insert AFTER INSERT ON trg_rows FOR EACH ROW "
+	                          "INSERT INTO trg_row_audit SELECT NEW.a + a FROM main.trg_lookup"));
+	const auto insert = "INSERT INTO trg_target VALUES (1, 2)";
+	const auto writable_cte = "WITH changed AS (INSERT INTO trg_target VALUES "
+	                          "(1, 2) RETURNING a) SELECT * FROM changed";
+	const unordered_set<string> target_only {"trg_target"};
+	const unordered_set<string> missing_only {"missing_trigger_target"};
+	for (bool qualified : {false, true}) {
+		const string lookup = qualified ? "main.trg_lookup" : "trg_lookup";
+		const unordered_set<string> insert_names {"trg_target", "trg_audit", "trg_tail", lookup};
+		const unordered_set<string> update_names {"trg_target", "trg_updates", lookup};
+		const unordered_set<string> row_names {"trg_rows", "trg_row_audit", lookup};
+		CHECK(con.GetTableNames(insert, qualified) == insert_names);
+		CHECK(con.GetTableNames(writable_cte, qualified) == insert_names);
+		CHECK(con.GetTableNames("UPDATE trg_target SET b = 7", qualified) == update_names);
+		CHECK(con.GetTableNames("UPDATE trg_target SET a = 7", qualified) == target_only);
+		CHECK(con.GetTableNames("DELETE FROM trg_target", qualified) == target_only);
+		CHECK(con.GetTableNames("INSERT INTO trg_rows VALUES (3)", qualified) == row_names);
+		CHECK(con.GetTableNames("INSERT INTO missing_trigger_target VALUES (1)", qualified) == missing_only);
+	}
+	auto counts = con.Query("SELECT (SELECT count(*) FROM trg_target) + (SELECT count(*) FROM "
+	                        "trg_audit) + "
+	                        "(SELECT count(*) FROM trg_tail) + (SELECT count(*) FROM trg_updates) + "
+	                        "(SELECT count(*) FROM trg_rows) + (SELECT count(*) FROM trg_row_audit)");
+	CHECK(CHECK_COLUMN(counts, 0, {0}));
+	REQUIRE_NO_FAIL(con.Query(insert));
+	auto audit = con.Query("SELECT a FROM trg_audit");
+	CHECK(CHECK_COLUMN(audit, 0, {10}));
+	auto tail = con.Query("SELECT a FROM trg_tail");
+	CHECK(CHECK_COLUMN(tail, 0, {42}));
+}

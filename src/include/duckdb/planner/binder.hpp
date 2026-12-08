@@ -598,6 +598,9 @@ private:
 	BoundStatement BindNode(RecursiveCTENode &node);
 	BoundStatement BindNode(QueryNode &node);
 	BoundStatement BindDMLTableNames(QueryNode &node);
+	void BindTriggerTableNames(QueryNode &node, TableCatalogEntry &table);
+	static unique_ptr<ExpressionListRef> MakeTableMetadataForNames(const TableCatalogEntry &table,
+	                                                               const Identifier &alias);
 	BoundStatement BindTableMetadataForNames(const TableCatalogEntry &table, const Identifier &alias,
 	                                         const vector<Identifier> &column_aliases = {});
 	BoundStatement BindDummyTableForNames(const Identifier &alias);

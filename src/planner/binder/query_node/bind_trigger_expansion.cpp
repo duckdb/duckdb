@@ -19,6 +19,7 @@
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/identifier.hpp"
@@ -42,6 +43,91 @@ namespace duckdb {
 // Defined in binder.cpp — rejects 'excluded'-qualified columns in RETURNING, matching the no-trigger path.
 void VerifyNotExcluded(const ParsedExpression &root_expr);
 
+static identifier_set_t GetUpdatedColumns(const QueryNode &node) {
+	identifier_set_t columns;
+	if (node.type == QueryNodeType::UPDATE_QUERY_NODE) {
+		auto &update = node.Cast<UpdateQueryNode>();
+		if (update.set_info) {
+			columns.insert(update.set_info->columns.begin(), update.set_info->columns.end());
+		}
+	}
+	return columns;
+}
+
+static bool TriggerMatchesUpdatedColumns(const TriggerCatalogEntry &trigger, const identifier_set_t &updated_columns) {
+	return trigger.columns.empty() ||
+	       std::any_of(trigger.columns.begin(), trigger.columns.end(),
+	                   [&](const Identifier &column) { return updated_columns.count(column) > 0; });
+}
+
+void Binder::BindTriggerTableNames(QueryNode &node, TableCatalogEntry &table) {
+	TriggerEventType event_type;
+	switch (node.type) {
+	case QueryNodeType::INSERT_QUERY_NODE:
+		event_type = TriggerEventType::INSERT_EVENT;
+		break;
+	case QueryNodeType::UPDATE_QUERY_NODE:
+		event_type = TriggerEventType::UPDATE_EVENT;
+		break;
+	case QueryNodeType::DELETE_QUERY_NODE:
+		event_type = TriggerEventType::DELETE_EVENT;
+		break;
+	default:
+		// MERGE does not fire DML triggers.
+		return;
+	}
+
+	auto &expanded_tables = global_binder_state->trigger_expanded_tables;
+	if (expanded_tables.count(table)) {
+		return;
+	}
+	auto updated_columns = GetUpdatedColumns(node);
+	auto txn = table.ParentCatalog().GetCatalogTransaction(context);
+	vector<const_reference<TriggerCatalogEntry>> triggers;
+	table.ScanTriggers(txn, [&](CatalogEntry &entry) {
+		auto &trigger = entry.Cast<TriggerCatalogEntry>();
+		if (trigger.event_type == event_type && TriggerMatchesUpdatedColumns(trigger, updated_columns)) {
+			triggers.emplace_back(trigger);
+		}
+	});
+	if (triggers.empty()) {
+		return;
+	}
+
+	expanded_tables.insert(table);
+	try {
+		for (auto &entry : triggers) {
+			auto &trigger = entry.get();
+			auto body = trigger.trigger_action->Copy();
+			auto body_scope = CreateBinder(context, this);
+			for (auto &alias : {trigger.referencing_new_table, trigger.referencing_old_table}) {
+				if (!alias.empty() && body->cte_map.map.find(alias) == body->cte_map.map.end()) {
+					auto select = make_uniq<SelectNode>();
+					select->select_list.push_back(make_uniq<StarExpression>());
+					select->from_table = MakeTableMetadataForNames(table, alias);
+					auto transition = make_uniq<CommonTableExpressionInfo>();
+					transition->query_node = std::move(select);
+					body->cte_map.map[alias] = std::move(transition);
+				}
+			}
+			if (trigger.for_each == TriggerForEach::ROW) {
+				auto shape = MakeTableMetadataForNames(table, Identifier());
+				auto row_scope = body_scope->SetupRowScope(body_scope->GenerateTableIndex(), shape->expected_names,
+				                                           shape->expected_types, RowScopeName(event_type));
+				auto body_binder = CreateBinder(context, *body_scope);
+				body_binder->Bind(*body);
+				body_scope->PopScope();
+			} else {
+				body_scope->Bind(*body);
+			}
+		}
+	} catch (...) {
+		expanded_tables.erase(table);
+		throw;
+	}
+	expanded_tables.erase(table);
+}
+
 unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
                                                      TriggerEventType event_type) {
 	D_ASSERT(node.type == QueryNodeType::INSERT_QUERY_NODE || node.type == QueryNodeType::UPDATE_QUERY_NODE ||
@@ -63,15 +149,9 @@ unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatal
 	// UPDATE OF <cols>: drop triggers whose OF list is disjoint from the SET list.
 	// Triggers without an OF list are unrestricted and always fire.
 	if (event_type == TriggerEventType::UPDATE_EVENT && node.type == QueryNodeType::UPDATE_QUERY_NODE) {
-		auto &update_node = node.Cast<UpdateQueryNode>();
-		identifier_set_t updated_columns;
-		if (update_node.set_info) {
-			updated_columns.insert(update_node.set_info->columns.begin(), update_node.set_info->columns.end());
-		}
+		auto updated_columns = GetUpdatedColumns(node);
 		auto trigger_does_not_fire = [&](const_reference<TriggerCatalogEntry> trig) {
-			const auto &of_cols = trig.get().columns;
-			return !of_cols.empty() && std::none_of(of_cols.begin(), of_cols.end(),
-			                                        [&](const Identifier &c) { return updated_columns.count(c) > 0; });
+			return !TriggerMatchesUpdatedColumns(trig.get(), updated_columns);
 		};
 		auto drop_non_firing = [&](vector<const_reference<TriggerCatalogEntry>> &triggers) {
 			triggers.erase(std::remove_if(triggers.begin(), triggers.end(), trigger_does_not_fire), triggers.end());

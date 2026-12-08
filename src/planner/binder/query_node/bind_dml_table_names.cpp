@@ -18,8 +18,8 @@
 
 namespace duckdb {
 
-static optional_ptr<TableCatalogEntry> LookupReturningTarget(CatalogEntryRetriever &retriever,
-                                                             const QualifiedName &name) {
+static optional_ptr<TableCatalogEntry> LookupDMLTargetForNames(CatalogEntryRetriever &retriever,
+                                                               const QualifiedName &name) {
 	QualifiedName bound_name;
 	try {
 		bound_name = Binder::BindTableName(retriever, name);
@@ -35,21 +35,27 @@ static optional_ptr<TableCatalogEntry> LookupReturningTarget(CatalogEntryRetriev
 	return entry->Cast<TableCatalogEntry>();
 }
 
-BoundStatement Binder::BindTableMetadataForNames(const TableCatalogEntry &table, const Identifier &alias,
-                                                 const vector<Identifier> &column_aliases) {
-	ExpressionListRef shape;
-	shape.alias = alias;
+unique_ptr<ExpressionListRef> Binder::MakeTableMetadataForNames(const TableCatalogEntry &table,
+                                                                const Identifier &alias) {
+	auto shape = make_uniq<ExpressionListRef>();
+	shape->alias = alias;
 	vector<unique_ptr<ParsedExpression>> row;
 	for (auto &column : table.GetColumns().Logical()) {
-		shape.expected_names.push_back(column.Name());
-		shape.expected_types.push_back(column.Type());
+		shape->expected_names.push_back(column.Name());
+		shape->expected_types.push_back(column.Type());
 		row.push_back(ConstantExpression::Null());
 	}
+	shape->values.push_back(std::move(row));
+	return shape;
+}
+
+BoundStatement Binder::BindTableMetadataForNames(const TableCatalogEntry &table, const Identifier &alias,
+                                                 const vector<Identifier> &column_aliases) {
+	auto shape = MakeTableMetadataForNames(table, alias);
 	if (!column_aliases.empty()) {
-		shape.expected_names = BindContext::AliasColumnNames(alias, shape.expected_names, column_aliases);
+		shape->expected_names = BindContext::AliasColumnNames(alias, shape->expected_names, column_aliases);
 	}
-	shape.values.push_back(std::move(row));
-	return Bind(shape);
+	return Bind(*shape);
 }
 
 BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
@@ -156,6 +162,11 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		throw InternalException("Expected a DML query node during table name extraction");
 	}
 
+	auto table = LookupDMLTargetForNames(entry_retriever, target_name);
+	if (table) {
+		BindTriggerTableNames(node, *table);
+	}
+
 	// A writable CTE exposes RETURNING columns, including target-only wildcard expansion.
 	// Predicates, assignments and source columns cannot contribute to its output width.
 	if (returning.select_list.empty()) {
@@ -165,7 +176,7 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		EmptyTableRef from;
 		return BindSelectNode(returning, Bind(from));
 	}
-	if (auto table = LookupReturningTarget(entry_retriever, target_name)) {
+	if (table) {
 		return BindSelectNode(returning, BindTableMetadataForNames(*table, target_alias));
 	}
 	return BindSelectNode(returning, BindDummyTableForNames(target_alias));
