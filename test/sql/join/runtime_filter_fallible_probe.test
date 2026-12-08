@@ -1,5 +1,5 @@
 # name: test/sql/join/runtime_filter_fallible_probe.test
-# description: A runtime IN filter can prune rows before a fallible predicate
+# description: A runtime IN filter can reach a scan below a fallible predicate
 # group: [join]
 
 statement ok
@@ -8,7 +8,7 @@ SET disabled_optimizers = 'statistics_propagation,join_order,build_side_probe_si
 
 statement ok
 CREATE TABLE probe AS
-SELECT i AS k, CASE WHEN i = 5000 THEN 'bad' ELSE '7' END AS s
+SELECT i AS k, CASE WHEN i = 5000 THEN '0' ELSE '7' END AS s
 FROM range(10000) t(i);
 
 statement ok
@@ -18,7 +18,8 @@ statement ok
 CREATE TABLE endpoints (k BIGINT);
 INSERT INTO endpoints VALUES (0), (9999);
 
-# Both endpoints are present, so a min/max filter cannot prune the bad middle key.
+# Both endpoints are present, so a min/max filter cannot prune the middle key.
+# Keep casts valid because runtime filters are optional.
 query I rowsort
 SELECT q.k
 FROM (

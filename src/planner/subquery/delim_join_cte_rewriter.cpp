@@ -14,6 +14,8 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/rule/constant_folding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -383,7 +385,21 @@ static bool RewriteFilterThroughProjections(unique_ptr<Expression> &expr,
 	return true;
 }
 
-static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalOperator> &plan) {
+static void FoldFallibleConstants(ClientContext &context, unique_ptr<Expression> &expr) {
+	if (!expr->CanThrow()) {
+		return;
+	}
+	auto folded = ConstantFoldingRule::TryFold(context, *expr);
+	if (folded) {
+		expr = std::move(folded);
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { FoldFallibleConstants(context, child); });
+}
+
+static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(ClientContext &context,
+                                                             unique_ptr<LogicalOperator> &plan) {
 	auto &filter = plan->Cast<LogicalFilter>();
 	if (filter.HasProjectionMap()) {
 		return false;
@@ -414,6 +430,7 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalO
 	vector<unique_ptr<Expression>> remaining_expressions;
 	auto expressions = std::move(filter.expressions);
 	LogicalFilter::SplitPredicates(expressions);
+	const auto fold_constants = !Optimizer::OptimizerDisabled(context, OptimizerType::EXPRESSION_REWRITER);
 	for (auto &expr : expressions) {
 		if (!projections.empty()) {
 			if (!ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
@@ -428,10 +445,16 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalO
 			remaining_expressions.push_back(std::move(expr));
 			continue;
 		}
-		if (!LogicalFilter::IsFallibleFilter(*expr, delim_join) && FilterReferencesDelimInput(delim_join, *expr)) {
-			AddFilterToOperator(delim_join.children[0], std::move(expr));
-			changed = true;
-			continue;
+		if (FilterReferencesDelimInput(delim_join, *expr)) {
+			// Decorrelation runs before the optimizer can fold constant casts and arithmetic.
+			if (fold_constants && !ExpressionBarrier::Contains(*expr)) {
+				FoldFallibleConstants(context, expr);
+			}
+			if (!LogicalFilter::IsFallibleFilter(*expr, delim_join)) {
+				AddFilterToOperator(delim_join.children[0], std::move(expr));
+				changed = true;
+				continue;
+			}
 		}
 		remaining_expressions.push_back(std::move(expr));
 	}
@@ -444,13 +467,13 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(unique_ptr<LogicalO
 	return changed;
 }
 
-static bool PushEligibleFiltersIntoDelimJoinInputs(unique_ptr<LogicalOperator> &plan) {
+static bool PushEligibleFiltersIntoDelimJoinInputs(ClientContext &context, unique_ptr<LogicalOperator> &plan) {
 	bool changed = false;
 	for (auto &child : plan->children) {
-		changed = PushEligibleFiltersIntoDelimJoinInputs(child) || changed;
+		changed = PushEligibleFiltersIntoDelimJoinInputs(context, child) || changed;
 	}
 	if (plan->type == LogicalOperatorType::LOGICAL_FILTER) {
-		changed = PushEligibleFilterExpressionsIntoDelimJoinInputs(plan) || changed;
+		changed = PushEligibleFilterExpressionsIntoDelimJoinInputs(context, plan) || changed;
 	}
 	return changed;
 }
@@ -2426,7 +2449,7 @@ void DelimJoinCTERewriter::Rewrite(unique_ptr<LogicalOperator> &plan) {
 	preserve_marker_indexes.insert(preserve_nested_marker_indexes.begin(), preserve_nested_marker_indexes.end());
 	bool filters_pushed;
 	do {
-		filters_pushed = PushEligibleFiltersIntoDelimJoinInputs(plan);
+		filters_pushed = PushEligibleFiltersIntoDelimJoinInputs(binder.context, plan);
 	} while (filters_pushed);
 	RewriteDelimJoinsToCTEs(plan, *plan);
 	if (cte_deliminator_enabled) {
