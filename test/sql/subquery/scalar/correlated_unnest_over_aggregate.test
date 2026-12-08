@@ -1,0 +1,224 @@
+# name: test/sql/subquery/scalar/correlated_unnest_over_aggregate.test
+# description: A correlated subquery that unnests a list over an ungrouped aggregate answers for outer rows without inner rows what the uncorrelated subquery answers
+# group: [scalar]
+
+# an ungrouped aggregate over no rows answers one row: the outer keys 3 and NULL have no inner rows, and the
+# UNNEST above the aggregate sees that row as in the subquery with the key written as a literal
+
+statement ok
+CREATE TABLE o(k INTEGER);
+
+statement ok
+INSERT INTO o VALUES (1), (2), (3), (NULL);
+
+statement ok
+CREATE TABLE i(k INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO i VALUES (1, 10), (1, 20), (2, 5);
+
+statement ok
+CREATE TABLE od(k DOUBLE);
+
+statement ok
+INSERT INTO od VALUES (1), (2), (3), (NULL);
+
+statement ok
+CREATE TABLE id(k DOUBLE, x INTEGER);
+
+statement ok
+INSERT INTO id VALUES (1, 10), (1, 20), (2, 5);
+
+foreach optimizer enable_optimizer disable_optimizer
+
+statement ok
+PRAGMA {optimizer}
+
+# the subquery alone, the key as a literal
+query I
+SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = 3
+----
+0
+
+query I
+SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = NULL
+----
+0
+
+# the same subquery without the unnest
+query II
+SELECT o.k, (SELECT coalesce(sum(i.x), 0) FROM i WHERE i.k = o.k) FROM o ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+query II
+SELECT o.k, (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k) FROM o ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+query IT
+SELECT o.k, (SELECT unnest([sum(i.x) IS NULL]) FROM i WHERE i.k = o.k) FROM o ORDER BY o.k NULLS LAST
+----
+1	false
+2	false
+3	true
+NULL	true
+
+# a list, a struct and a CASE over the aggregate are not NULL where the aggregate is
+query ITTI
+SELECT o.k,
+       (SELECT unnest([[sum(i.x)]]) FROM i WHERE i.k = o.k),
+       (SELECT unnest([{'a': min(i.x)}]) FROM i WHERE i.k = o.k),
+       (SELECT unnest(CASE WHEN sum(i.x) IS NULL THEN [1] ELSE [2] END) FROM i WHERE i.k = o.k)
+FROM o ORDER BY o.k NULLS LAST
+----
+1	[30]	{'a': 10}	2
+2	[5]	{'a': 5}	2
+3	[NULL]	{'a': NULL}	1
+NULL	[NULL]	{'a': NULL}	1
+
+query II
+SELECT o.k, (SELECT unnest([{'a': coalesce(sum(i.x), 0)}], recursive := true) FROM i WHERE i.k = o.k) FROM o ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+# under LIMIT and ORDER BY, and below a projection
+query IIIT
+SELECT o.k,
+       (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k LIMIT 1),
+       (SELECT unnest([coalesce(sum(i.x), 0)]) AS u FROM i WHERE i.k = o.k ORDER BY u),
+       (SELECT u IS NULL FROM (SELECT unnest([coalesce(sum(i.x), 0)]) AS u FROM i WHERE i.k = o.k) t)
+FROM o ORDER BY o.k NULLS LAST
+----
+1	30	30	false
+2	5	5	false
+3	0	0	false
+NULL	0	0	false
+
+# one level deeper
+query II
+SELECT o.k, (SELECT (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k)) FROM o ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+# in WHERE: the row set
+query I
+SELECT o.k FROM o WHERE (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k) IS NULL ORDER BY o.k NULLS LAST
+----
+
+query I
+SELECT o.k FROM o WHERE (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k) >= 0 ORDER BY o.k NULLS LAST
+----
+1
+2
+3
+NULL
+
+# LEFT JOIN LATERAL: the rows of the uncorrelated subquery per key
+query II
+SELECT o.k, l.u FROM o LEFT JOIN LATERAL (SELECT unnest([coalesce(sum(i.x), 0)]) AS u FROM i WHERE i.k = o.k) l ON true ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+# a list of two elements is two rows, also where both are NULL
+query II
+SELECT o.k, l.u FROM o LEFT JOIN LATERAL (SELECT unnest([sum(i.x), sum(i.x)]) AS u FROM i WHERE i.k = o.k) l ON true ORDER BY o.k NULLS LAST, l.u
+----
+1	30
+1	30
+2	5
+2	5
+3	NULL
+3	NULL
+NULL	NULL
+NULL	NULL
+
+query III
+SELECT o.k, l.u, l.v FROM o LEFT JOIN LATERAL (SELECT unnest([sum(i.x)]) AS u, unnest([1, 2]) AS v FROM i WHERE i.k = o.k) l ON true ORDER BY o.k NULLS LAST, l.v
+----
+1	30	1
+1	NULL	2
+2	5	1
+2	NULL	2
+3	NULL	1
+3	NULL	2
+NULL	NULL	1
+NULL	NULL	2
+
+# the comma form drops no key either
+query II
+SELECT o.k, l.u FROM o, LATERAL (SELECT unnest([coalesce(sum(i.x), 0)]) AS u FROM i WHERE i.k = o.k) l ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+# a volatile correlation predicate (no duplicate elimination)
+query II
+SELECT o.k, (SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = o.k AND random() < 2) FROM o ORDER BY o.k NULLS LAST
+----
+1	30
+2	5
+3	0
+NULL	0
+
+# a DOUBLE key whose value the subquery reads
+query RI
+SELECT o.k, (SELECT unnest([coalesce(sum(i.x), 0)]) FROM id i WHERE i.k = o.k AND signbit(o.k) IS NOT NULL) FROM od o ORDER BY o.k NULLS LAST
+----
+1.0	30
+2.0	5
+3.0	0
+NULL	0
+
+query RI
+SELECT o.k, (SELECT unnest([coalesce(sum(i.x), 0)]) FROM id i WHERE i.k = o.k) FROM od o ORDER BY o.k NULLS LAST
+----
+1.0	30
+2.0	5
+3.0	0
+NULL	0
+
+# lists that are NULL, or hold only a NULL, where the aggregate is: nothing to see for an outer row without inner rows
+query IIIII
+SELECT o.k,
+       (SELECT unnest([sum(i.x)]) FROM i WHERE i.k = o.k),
+       (SELECT max(u) FROM (SELECT unnest(list(i.x)) AS u FROM i WHERE i.k = o.k) t),
+       (SELECT count(*) FROM (SELECT unnest(list(i.x)) AS u FROM i WHERE i.k = o.k) t),
+       (SELECT unnest([count(*)]) FROM i WHERE i.k = o.k)
+FROM o ORDER BY o.k NULLS LAST
+----
+1	30	20	2	2
+2	5	5	1	1
+3	NULL	NULL	0	0
+NULL	NULL	NULL	0	0
+
+query II
+SELECT o.k, l.u FROM o LEFT JOIN LATERAL (SELECT unnest(list(i.x)) AS u FROM i WHERE i.k = o.k) l ON true ORDER BY o.k NULLS LAST, l.u
+----
+1	10
+1	20
+2	5
+3	NULL
+NULL	NULL
+
+endloop
+
+statement ok
+PRAGMA enable_optimizer
