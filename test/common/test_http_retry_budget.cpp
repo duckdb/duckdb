@@ -483,10 +483,14 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 	HTTPStatusCode status;
 	bool request_error;
-	std::tie(status, request_error) = GENERATE(table<HTTPStatusCode, bool>({
-	    {HTTPStatusCode::NotFound_404, false},
-	    {HTTPStatusCode::ServiceUnavailable_503, false},
-	    {HTTPStatusCode::OK_200, true},
+	bool retryable;
+	std::tie(status, request_error, retryable) = GENERATE(table<HTTPStatusCode, bool, bool>({
+	    {HTTPStatusCode::Unauthorized_401, false, false},
+	    {HTTPStatusCode::NotFound_404, false, false},
+	    {HTTPStatusCode::ServiceUnavailable_503, false, true},
+	    {HTTPStatusCode::OK_200, true, true},
+	    {HTTPStatusCode::Unauthorized_401, true, true},
+	    {HTTPStatusCode::NotFound_404, true, true},
 	}));
 	const auto action = GENERATE(HTTPRetryAction::DEFAULT, HTTPRetryAction::NO_RETRY);
 	request.retry_callback = [=](const BaseRequest &, const HTTPResponse &) {
@@ -518,7 +522,11 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 		        request_error ? ExceptionType::IO : ExceptionType::HTTP,
 		        Catch::Contains(request_error ? "incomplete response" : to_string(static_cast<int32_t>(status)))));
 	}
-	CHECK((attempts == 1) == (action == HTTPRetryAction::NO_RETRY || status == HTTPStatusCode::NotFound_404));
+	auto expected_attempts = action == HTTPRetryAction::DEFAULT && retryable ? 1 + params.retries : 1;
+	if (action == HTTPRetryAction::DEFAULT && !request_error && status == HTTPStatusCode::ServiceUnavailable_503) {
+		expected_attempts = HTTPRetryBudget(params).MaxAttempts();
+	}
+	CHECK(attempts == expected_attempts);
 }
 
 TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
