@@ -1921,8 +1921,10 @@ private:
 // Branches in which an expression at or below the aggregate (its arguments and groups, a HAVING, the joins, filters
 // and table filters below it) can throw or is volatile are kept as they are: the merged plan evaluates such an
 // expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). The
-// select list above the aggregate can throw, as it is evaluated for the same rows in both plans, but cannot be
-// volatile. Branches with aggregates that depend on the order of their input (first, list) are kept as well.
+// select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
+// as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
+// LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
+// the order of their input (first, list) are kept as well.
 //
 // The columns that are compared become group columns of the aggregate of the first branch, whose scan is restricted
 // to the constants of all branches. A grouped aggregate returns the rows of every branch then. If the branches
@@ -2045,6 +2047,16 @@ private:
 		return result;
 	}
 
+	//! Whether an expression of the select list of a branch can throw
+	static bool SelectListCanThrow(const LogicalOperator &child) {
+		for (auto &expr : child.expressions) {
+			if (expr->CanThrow()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	//! The aggregate of a UNION ALL child of the form PROJECTION - [FILTER] - AGGREGATE
 	static optional_ptr<LogicalOperator> BranchAggregate(LogicalOperator &child) {
 		if (child.type != LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -2131,9 +2143,15 @@ private:
 
 	//! The signature of a child of the UNION ALL, if it is PROJECTION - [FILTER] - AGGREGATE. The constants of the
 	//! select list and constant groups (GROUP BY 'a') are not part of it
-	optional_ptr<const PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch) {
+	optional_ptr<const PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch,
+	                                                  bool order_discarded) {
 		auto branch_aggregate = BranchAggregate(*child);
 		if (!branch_aggregate) {
+			return nullptr;
+		}
+		if (!order_discarded && SelectListCanThrow(*child)) {
+			// a LIMIT above the UNION ALL can be pushed below the sort that restores the order of the branches, so
+			// that the merged plan evaluates the select list for fewer rows than the branches do
 			return nullptr;
 		}
 		auto &aggregate = branch_aggregate->Cast<LogicalAggregate>();
@@ -2888,7 +2906,7 @@ private:
 		vector<vector<Branch>> groups;
 		for (idx_t i = 0; i < op->children.size(); i++) {
 			Branch branch(i);
-			auto signature = BranchSignature(op->children[i], branch);
+			auto signature = BranchSignature(op->children[i], branch, order_discarded);
 			if (!signature) {
 				continue;
 			}

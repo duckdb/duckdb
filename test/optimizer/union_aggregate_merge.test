@@ -361,6 +361,23 @@ SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 UNION ALL SELECT 'f
 jan	10000
 feb	12750
 
+# a select list that can fail is evaluated for every branch, also where a LIMIT above the UNION ALL reads only some of them
+
+statement error
+SELECT count(*)::TINYINT FROM sales WHERE month = 1 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 4 LIMIT 1 OFFSET 1;
+----
+<REGEX>:Conversion Error.*250.*out of range.*
+
+statement error
+SELECT count(*)::TINYINT FROM sales WHERE month = 4 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 1 LIMIT 1;
+----
+<REGEX>:Conversion Error.*250.*out of range.*
+
+statement error
+SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 4 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 1) ORDER BY c LIMIT 1;
+----
+<REGEX>:Conversion Error.*250.*out of range.*
+
 # aggregates that read their rows in order are only merged where a hash aggregate computes them already
 
 query II

@@ -200,6 +200,18 @@ EXPLAIN SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 UNION ALL S
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# a select list that can fail keeps its branch where the order of the branches is restored, not below a sort
+
+query II
+EXPLAIN SELECT count(*)::TINYINT FROM sales WHERE month = 1 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 2 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 1 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 2 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 3) ORDER BY c;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # aggregates that read their rows in order are only merged where a hash aggregate computes them already
 
 query II
