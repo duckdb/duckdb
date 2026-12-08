@@ -61,7 +61,10 @@ handles:
       All I/O is positional. Reads and writes (`read_at`, `write_at`) pass an absolute byte offset with every call,
       like `pread` and `pwrite`, and a file system keeps no cursor. Where the engine reads or writes a file
       sequentially, it keeps the position itself and passes it along, the way SQLite does with its VFS: a file opened
-      with `FILE_FLAG_APPEND` starts at its end, and every sequential write to it lands at its end. On a file opened
+      with `FILE_FLAG_APPEND` starts at its end, and every sequential write to it lands at its end. That end is
+      kept per open file, from the size at the open and the writes through that file, so it is right for one
+      appender at a time; a file system that serves several appenders of one file at once appends where the file
+      ends, and ignores the offset of a "write at" on a file opened with `FILE_FLAG_APPEND`. On a file opened
       with `FILE_FLAG_PARALLEL_ACCESS` the callbacks may run from several threads at once. A file that cannot be
       accessed at arbitrary offsets reports `FILE_PROPERTY_IS_SEEKABLE` as false, and is then only ever read or
       written from where the previous call ended.
