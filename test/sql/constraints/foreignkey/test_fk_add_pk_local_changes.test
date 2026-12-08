@@ -1,0 +1,116 @@
+# name: test/sql/constraints/foreignkey/test_fk_add_pk_local_changes.test
+# description: A foreign key that references a key added after the transaction wrote to the referenced table
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p(i INTEGER);
+
+statement ok
+INSERT INTO p VALUES (1);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p VALUES (2);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+# the key of a committed row
+statement ok
+INSERT INTO c VALUES (1);
+
+statement ok
+INSERT INTO c VALUES (NULL);
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM c ORDER BY ALL
+----
+1
+NULL
+
+statement ok
+INSERT INTO c VALUES (2);
+
+statement error
+INSERT INTO c VALUES (3);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+DROP TABLE c;
+
+statement ok
+DROP TABLE p;
+
+# a key that no row has
+statement ok
+CREATE TABLE p(i INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p VALUES (1);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement error
+INSERT INTO c VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+ROLLBACK
+
+# the instance is still usable
+query I
+SELECT count(*) FROM p
+----
+0
+
+# a DELETE on a table with another unique index also creates the transaction-local indexes
+statement ok
+CREATE TABLE p2(i INTEGER, j INTEGER UNIQUE);
+
+statement ok
+INSERT INTO p2 VALUES (1, 10), (2, 20);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p2 WHERE i = 1;
+
+statement ok
+ALTER TABLE p2 ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c2(i INTEGER REFERENCES p2(i));
+
+statement ok
+INSERT INTO c2 VALUES (2);
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM c2
+----
+2
+
+statement error
+DELETE FROM p2 WHERE i = 2;
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
