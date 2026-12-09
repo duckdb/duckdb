@@ -67,7 +67,7 @@ string PivotColumn::ToString() const {
 				}
 				result += ")";
 			}
-			if (!entry.alias.empty()) {
+			if (entry.alias.IsSet()) {
 				result += " AS " + SQLIdentifier(entry.alias);
 			}
 		}
@@ -79,7 +79,7 @@ string PivotColumn::ToString() const {
 }
 
 bool PivotColumnEntry::Equals(const PivotColumnEntry &other) const {
-	if (alias != other.alias) {
+	if (alias.IsSet() != other.alias.IsSet() || alias != other.alias) {
 		return false;
 	}
 	if (values.size() != other.values.size()) {
