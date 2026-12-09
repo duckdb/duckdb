@@ -57,6 +57,43 @@ CREATE TABLE old.g("" INTEGER, j INTEGER GENERATED ALWAYS AS ("" + 1));
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
+# CTE column alias lists
+statement error
+CREATE VIEW old.v6 AS WITH c("") AS (SELECT 1) SELECT * FROM c;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v7 AS WITH RECURSIVE c("") AS (SELECT 1 UNION ALL SELECT 2 FROM c WHERE false) SELECT * FROM c;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# UNPIVOT names and PIVOT aliases
+statement error
+CREATE VIEW old.v8 AS UNPIVOT (SELECT 7 AS a) ON a INTO NAME "" VALUE v;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v9 AS SELECT * FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN (a AS ""));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# JOIN USING an empty column name
+statement ok
+CREATE TABLE old.e("" INTEGER);
+
+statement error
+CREATE VIEW old.v10 AS SELECT 1 AS x FROM old.e e1 JOIN old.e e2 USING ("");
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a typed macro parameter with an empty UNION member name
+statement error
+CREATE MACRO old.um(x UNION("" INTEGER, b INTEGER)) AS x;
+----
+<REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+
 # renaming a column that a stored expression references to an empty name
 statement ok
 CREATE TABLE old.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
@@ -158,6 +195,30 @@ statement ok
 CREATE MACRO new.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
 
 statement ok
+CREATE VIEW new.v6 AS WITH c("") AS (SELECT 1) SELECT * FROM c;
+
+statement ok
+CREATE VIEW new.v7 AS WITH RECURSIVE c("") AS (SELECT 1 UNION ALL SELECT 2 FROM c WHERE false) SELECT * FROM c;
+
+statement ok
+CREATE VIEW new.v8 AS UNPIVOT (SELECT 7 AS a) ON a INTO NAME "" VALUE v;
+
+statement ok
+CREATE VIEW new.v9 AS SELECT * FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN (a AS ""));
+
+statement ok
+CREATE TABLE new.e("" INTEGER);
+
+statement ok
+INSERT INTO new.e VALUES (1);
+
+statement ok
+CREATE VIEW new.v10 AS SELECT "" FROM new.e e1 JOIN new.e e2 USING ("");
+
+statement ok
+CREATE MACRO new.um(x UNION("" INTEGER, b INTEGER)) AS x;
+
+statement ok
 CREATE TABLE new.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
 
 statement ok
@@ -210,6 +271,46 @@ query I
 SELECT (new.m2({'': 1, 'b': 2})).b;
 ----
 2
+
+query I
+SELECT "" FROM new.v6;
+----
+1
+
+query I
+SELECT "" FROM new.v7;
+----
+1
+
+query II
+SELECT "", v FROM new.v8;
+----
+a	7
+
+query T
+SELECT column_name FROM (DESCRIBE new.v9);
+----
+(empty)
+
+query I
+SELECT "" FROM new.v9;
+----
+1
+
+query I
+SELECT "" FROM new.v10;
+----
+1
+
+query T
+SELECT typeof(new.um(union_value(b := 2)));
+----
+UNION("" INTEGER, b INTEGER)
+
+query I
+SELECT union_tag(new.um(union_value(b := 2)));
+----
+b
 
 query II
 SELECT "", g FROM new.gt;

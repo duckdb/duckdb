@@ -18,6 +18,13 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref.hpp"
+#include "duckdb/parser/tableref/expressionlistref.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/pivotref.hpp"
+#include "duckdb/parser/query_node/cte_node.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/variant.hpp"
@@ -594,14 +601,78 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 	}
 }
 
+//! Whether the table reference itself (not its children) holds an empty column or pivot name
+static bool HasEmptyName(const TableRef &ref) {
+	if (HasEmptyName(ref.column_name_alias)) {
+		return true;
+	}
+	switch (ref.type) {
+	case TableReferenceType::JOIN:
+		return HasEmptyName(ref.Cast<JoinRef>().using_columns);
+	case TableReferenceType::EXPRESSION_LIST:
+		return HasEmptyName(ref.Cast<ExpressionListRef>().expected_names);
+	case TableReferenceType::PIVOT: {
+		auto &pivot = ref.Cast<PivotRef>();
+		if (HasEmptyName(pivot.unpivot_names) || HasEmptyName(pivot.groups)) {
+			return true;
+		}
+		for (auto &column : pivot.pivots) {
+			if (HasEmptyName(column.unpivot_names)) {
+				return true;
+			}
+			for (auto &entry : column.entries) {
+				if (IsEmptyName(entry.alias)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
+}
+
+//! Whether the query node itself (not its children) holds an empty CTE alias or target column name
+static bool HasEmptyName(const QueryNode &node) {
+	for (auto &entry : node.cte_map.map) {
+		if (HasEmptyName(entry.second->aliases)) {
+			return true;
+		}
+	}
+	switch (node.type) {
+	case QueryNodeType::RECURSIVE_CTE_NODE: {
+		auto &cte = node.Cast<RecursiveCTENode>();
+		return HasEmptyName(cte.aliases);
+	}
+	case QueryNodeType::CTE_NODE: {
+		auto &cte = node.Cast<CTENode>();
+		return HasEmptyName(cte.aliases);
+	}
+	case QueryNodeType::INSERT_QUERY_NODE:
+		return HasEmptyName(node.Cast<InsertQueryNode>().columns);
+	case QueryNodeType::UPDATE_QUERY_NODE: {
+		auto &update = node.Cast<UpdateQueryNode>();
+		return update.set_info && HasEmptyName(update.set_info->columns);
+	}
+	default:
+		return false;
+	}
+}
+
 void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionEmptyMemberNamesAreSupported(*child); },
 	    [&](TableRef &ref) {
-		    if (HasEmptyName(ref.column_name_alias)) {
+		    if (HasEmptyName(ref)) {
+			    ThrowEmptyMemberNamesNotSupported();
+		    }
+	    },
+	    [&](QueryNode &child) {
+		    if (HasEmptyName(child)) {
 			    ThrowEmptyMemberNamesNotSupported();
 		    }
 	    });

@@ -28,6 +28,14 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 
 bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::UNION && child.HasParameters()) {
+			for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child); member_idx++) {
+				if (UnionType::GetMemberName(child, member_idx).empty()) {
+					return true;
+				}
+			}
+			return false;
+		}
 		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
 			return false;
 		}
