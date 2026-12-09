@@ -1080,18 +1080,20 @@ struct CV2ErrorInfo {
 
 		// Rethrow with the exception class the code maps to, so the error class
 		// round-trips (mirrors InvokeWithErrorSlot); InvalidInput is the fallback
-		// for codes with no specific type.
+		// for codes with no specific type. An error passed on from a failed call
+		// is rethrown without its prefix, which the new exception adds again.
+		const auto &text = raw_message ? *raw_message : message;
 		if (const auto type = TryGetExceptionTypeFromErrorCode(code)) {
 			// The IO errors as their classes, so that `catch (IOException &)` sees them.
 			if (*type == ExceptionType::FILE_NOT_FOUND) {
-				throw FileNotFoundException(message);
+				throw FileNotFoundException(text);
 			}
 			if (*type == ExceptionType::IO) {
-				throw IOException(ExceptionType::IO, message);
+				throw IOException(ExceptionType::IO, text);
 			}
-			throw duckdb::Exception(*type, message);
+			throw duckdb::Exception(*type, text);
 		}
-		throw duckdb::InvalidInputException(message);
+		throw duckdb::InvalidInputException(text);
 	}
 };
 

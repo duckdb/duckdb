@@ -893,4 +893,32 @@ TEST_CASE("V2 file system: parallel positional reads of an empty file keep the p
 	REQUIRE(position == 123);
 }
 
+TEST_CASE("V2 file system: a file error a callback passes on keeps one prefix", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto init = [](duckdb_v2_context_handle context, void *, duckdb_v2_context_state_handle,
+	               duckdb_v2_error_info_handle *err) {
+		duckdb_v2_file_system_handle fs = nullptr;
+		if (duckdb_v2_context_get_file_system(context, &fs, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		auto path = std::string_view("missing_dir/missing.csv");
+		DUCKDB_V2_FILE_FLAG flags[] = {DUCKDB_V2_FILE_FLAG_READ};
+		duckdb_v2_file_handle file = nullptr;
+		// The open fails and reports into the callback's own error slot.
+		duckdb_v2_file_system_open(fs, path.data(), path.size(), flags, 1, nullptr, &file, err);
+	};
+	auto key = std::string_view("passes_on_a_file_error");
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key.data(), key.size(), init, nullptr, nullptr, &err) ==
+	        DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND);
+	const char *text = nullptr;
+	idx_t length = 0;
+	REQUIRE(duckdb_v2_error_info_get_text(err, &text, &length) == DUCKDB_V2_ERROR_NONE);
+	auto message = std::string(text, length);
+	duckdb_v2_error_info_destroy(&err);
+	INFO(message);
+	REQUIRE(message.find(" Error: ") == message.rfind(" Error: "));
+	REQUIRE(message.find("missing.csv") != std::string::npos);
+}
+
 } // namespace test_capi_v2
