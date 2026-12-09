@@ -22,6 +22,10 @@ struct VariantPathFunction {
 	                                           const LogicalType &return_type, bool path_optional = true,
 	                                           init_local_state_t init_state = nullptr);
 
+	//! Returns the element at a 0-based index of an ARRAY, negative indexes count from the end. Returns nullopt if the
+	//! node is not an ARRAY or the index is out of range.
+	static optional<VariantNode> ResolveIndex(const VariantNode &node, int64_t index);
+
 	//! Executes scalar VARIANT functions that accept an optional constant path argument.
 	//! The function may be called as f(VARIANT), f(VARIANT, VARCHAR), f(VARIANT, VARCHAR[]) or f(VARIANT, BIGINT).
 	//! The callback `write_fn` writes the result for one row.
@@ -71,12 +75,13 @@ private:
 		auto row_writer = FlatVector::Writer<RESULT_TYPE>(result, count);
 
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			if (!variants.RowIsValid(row_idx)) {
+			const auto root = variants[row_idx];
+			if (root.IsNull()) {
 				row_writer.WriteNull();
 				continue;
 			}
 
-			write_fn(ResolvePath(variants[row_idx], path, lookups), row_writer);
+			write_fn(ResolvePath(root, path, lookups), row_writer);
 		}
 	}
 
@@ -97,12 +102,13 @@ private:
 		//! The value of the current row at each of the paths
 		vector<optional<VariantNode>> selected(paths.size());
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			if (!variants.RowIsValid(row_idx)) {
+			const auto root = variants[row_idx];
+			if (root.IsNull()) {
 				result_writer.WriteNull();
 				continue;
 			}
 
-			ResolvePaths(variants[row_idx], info, lookups, selected);
+			ResolvePaths(root, info, lookups, selected);
 
 			idx_t path_idx = 0;
 			for (auto &path_writer : result_writer.WriteList(paths.size())) {
@@ -125,10 +131,6 @@ private:
 	//! Resolves every path for 'root' into 'selected', the single key paths in one pass over the children of the object
 	static void ResolvePaths(const VariantNode &root, const VariantPathBindData &info,
 	                         vector<vector<TypedFieldLookup>> &lookups, vector<optional<VariantNode>> &selected);
-
-	//! Returns the element at a 0-based index of an ARRAY, negative indexes count from the end. Returns nullopt if the
-	//! node is not an ARRAY or the index is out of range.
-	static optional<VariantNode> ResolveIndex(const VariantNode &node, int64_t index);
 
 	//! Walks the VARIANT using a path, which may be either (partially) shredded or unshredded. Returns nullopt if the
 	//! path is missing in the VARIANT, and the present value with VariantNode otherwise.

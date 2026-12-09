@@ -358,6 +358,8 @@ public:
 	}
 	//! Materializes the entry at the given raw position (before missing-field skipping)
 	VariantObjectEntry RawEntry(idx_t raw_pos) const;
+	//! The key of the entry at the given raw position, without materializing its value
+	string_t RawKey(idx_t raw_pos) const;
 	//! The typed fields of a shredded object, the same for every row of a vector. Null for an unshredded object.
 	optional_ptr<const ShreddedVariantIterator> GetTypedFields() const {
 		return content;

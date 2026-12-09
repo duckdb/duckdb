@@ -1,4 +1,5 @@
-#include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/common/types/variant/variant_builder.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/common/serializer/varint.hpp"
 #include "duckdb/common/enum_util.hpp"
@@ -17,36 +18,36 @@ static void VariantTypeofFunction(DataChunk &input, ExpressionState &state, Vect
 	const auto &variant_vec = input.data[0];
 	D_ASSERT(variant_vec.GetType() == LogicalType::VARIANT());
 
-	RecursiveUnifiedVectorFormat source_format;
-	Vector::RecursiveToUnifiedFormat(variant_vec, source_format);
-
-	UnifiedVariantVectorData variant(source_format);
+	auto variants = variant_vec.Values<VectorVariantType>();
 
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	//! Reused across rows to avoid allocating per row
 	string type_str;
 	vector<string_t> object_keys;
 	for (idx_t i = 0; i < count; i++) {
-		if (!variant.RowIsValid(i)) {
+		const auto root = variants[i];
+		if (root.IsNull()) {
 			result_data.WriteValue(string_t("VARIANT_NULL"));
 			continue;
 		}
 
-		auto type = variant.GetTypeId(i, 0);
+		auto type = VariantNodeStorageAccess::GetStorageType(root);
 
 		if (IsPrimitiveType(type)) {
 			if (type != VariantLogicalType::DECIMAL) {
 				type_str = EnumUtil::ToString(type);
 			} else {
-				auto decimal_data = VariantUtils::DecodeDecimalData(variant, i, 0);
-				type_str = StringUtil::Format("DECIMAL(%d, %d)", decimal_data.width, decimal_data.scale);
+				auto decimal = root.GetDecimalProperties();
+				type_str = StringUtil::Format("DECIMAL(%d, %d)", decimal.width, decimal.scale);
 			}
 		} else if (type == VariantLogicalType::OBJECT) {
-			auto nested_data = VariantUtils::DecodeNestedData(variant, i, 0);
 			object_keys.clear();
-			for (idx_t child_idx = 0; child_idx < nested_data.child_count; child_idx++) {
-				auto key_index = variant.GetKeysIndex(i, nested_data.children_idx + child_idx);
-				object_keys.push_back(variant.GetKey(i, key_index));
+			const auto children = root.GetObjectChildren();
+			for (idx_t raw_pos = 0; raw_pos < children.GetRawCount(); raw_pos++) {
+				if (raw_pos < children.GetTypedFieldCount() && children.TypedFieldValue(raw_pos).IsMissing()) {
+					continue;
+				}
+				object_keys.push_back(children.RawKey(raw_pos));
 			}
 			std::sort(object_keys.begin(), object_keys.end());
 			type_str = "OBJECT(";
@@ -59,8 +60,7 @@ static void VariantTypeofFunction(DataChunk &input, ExpressionState &state, Vect
 			type_str += ")";
 		} else {
 			D_ASSERT(type == VariantLogicalType::ARRAY);
-			auto nested_data = VariantUtils::DecodeNestedData(variant, i, 0);
-			type_str = StringUtil::Format("ARRAY(%d)", nested_data.child_count);
+			type_str = StringUtil::Format("ARRAY(%d)", root.GetArrayChildren().size());
 		}
 		result_data.WriteValue(string_t(type_str.c_str()));
 	}
