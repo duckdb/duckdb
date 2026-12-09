@@ -27,7 +27,7 @@ public:
 	ColumnRefExpression(Identifier column_name, const BindingAlias &alias);
 	//! Only specify the column name, the table name will be derived later
 	explicit ColumnRefExpression(Identifier column_name);
-	//! Retains the supplied name vector; pass a non-const rvalue to transfer its storage.
+	//! Takes the names by value so callers can move the vector into the expression.
 	explicit ColumnRefExpression(vector<Identifier> column_names);
 
 public:
