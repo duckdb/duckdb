@@ -807,7 +807,7 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 }
 #endif
 
-TEST_CASE("Test that relative extension directories resolve against the working directory", "[api]") {
+TEST_CASE("Test relative extension directories", "[api]") {
 	auto &fs = TestLocalFileSystem();
 	auto extension = fs.JoinPath(TestBuildDirectory(), "test/extension/explicit_extension_schema.duckdb_extension");
 	if (!fs.FileExists(extension)) {
@@ -815,7 +815,7 @@ TEST_CASE("Test that relative extension directories resolve against the working 
 	}
 	extension = LocalFileSystem().MakePathAbsolute(extension, "");
 	// the relative directories are relative to the working directory; the test environment restores it
-	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("relative_dirs"), "");
+	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("rel_dirs"), "");
 	fs.CreateDirectoriesRecursive(test_directory);
 	TestChangeDirectory(test_directory);
 	auto working_directory = FileSystem::GetWorkingDirectory();
@@ -825,12 +825,12 @@ TEST_CASE("Test that relative extension directories resolve against the working 
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 
-	REQUIRE_NO_FAIL(con.Query("SET extension_directory = './relative_install'"));
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = './rel_install'"));
 	REQUIRE_NO_FAIL(con.Query("INSTALL '" + extension + "'"));
-	REQUIRE(fs.DirectoryExists(fs.JoinPath(working_directory, "relative_install")));
+	REQUIRE(fs.DirectoryExists(fs.JoinPath(working_directory, "rel_install")));
 	REQUIRE_NO_FAIL(con.Query("SET extension_directory = ''"));
 
-	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./relative_missing', './relative_install']"));
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./rel_missing', './rel_install']"));
 	REQUIRE_NO_FAIL(con.Query("LOAD explicit_extension_schema"));
 	REQUIRE(CHECK_COLUMN(
 	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'"), 0,
@@ -848,7 +848,7 @@ TEST_CASE("Test that relative extension directories resolve against the working 
 	INFO(error);
 	REQUIRE(fs.IsPathAbsolute(missing_path));
 	REQUIRE(StringUtil::StartsWith(missing_path, working_directory));
-	REQUIRE(StringUtil::Contains(missing_path, "relative_missing"));
+	REQUIRE(StringUtil::Contains(missing_path, "rel_missing"));
 }
 
 // One "extension|repository|result|previous version|current version|error" string per row
