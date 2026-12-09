@@ -400,6 +400,78 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_pending_completes.csv', columns={'v': 'V
 NULL
 b
 
+# a parallel read splits the pair of an open quote across a buffer boundary
+statement ok
+COPY (SELECT encode(repeat('pp' || chr(13) || chr(10), 255) || '"ab' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_split.csv' (FORMAT BLOB);
+
+foreach buffer_size 1024 1025 2048
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_pending_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size={buffer_size});
+----
+258
+
+endloop
+
+# padding reads stay parallel when a listed break ends a record inside quotes
+statement ok
+COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b,c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_pad.csv' (FORMAT BLOB);
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_pending_pad.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', unterminated_quote='null_at_line_end', column_count_mismatch='pad');
+----
+NULL	NULL
+b	c
+
+# an escaped carriage return pends like an in-quote one
+statement ok
+COPY (SELECT encode('"a\' || chr(13) || 'b"' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_escape.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_pending_escape.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+a<CR>b
+c
+
+# the final row of a file is read against max_line_size without a terminator it does not have
+statement ok
+COPY (SELECT encode('1234567' || chr(10) || 'abcdefghijk')) TO '{TEST_DIR}/rule_eof_size.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_size.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=16, max_line_size=8, parallel=false);
+----
+<REGEX>:.*Maximum line size.*
+
+statement ok
+COPY (SELECT encode('1234567' || chr(10) || 'abcdefgh')) TO '{TEST_DIR}/rule_eof_fits.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_fits.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=16, max_line_size=8, parallel=false) ORDER BY ALL;
+----
+1234567
+abcdefgh
+
+# comments stay comments after a closing quote and a literal pair under the toggle rules
+statement ok
+COPY (SELECT encode('"a"#x' || chr(10))) TO '{TEST_DIR}/rule_toggle_comment.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_comment.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', comment='#', embedded_quotes='{embedded_quotes}');
+----
+a
+
+endloop
+
+statement ok
+COPY (SELECT encode('ab""#x' || chr(10))) TO '{TEST_DIR}/rule_pair_comment.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_pair_comment.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', comment='#', embedded_quotes='doubled_toggle');
+----
+ab"
+
 # under the toggle alone a doubled quote is two toggles, each kept by the position rule
 statement ok
 COPY (SELECT '1,a""b,2' AS line) TO '{TEST_DIR}/rule_two_toggles.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');

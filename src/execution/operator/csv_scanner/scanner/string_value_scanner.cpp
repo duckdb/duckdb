@@ -47,7 +47,6 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
       null_padding(state_machine.options.null_padding.GetValue()),
       ignore_errors(state_machine.options.ignore_errors.GetValue()),
       tolerate_extra_columns(state_machine.options.IgnoreExtraColumns()),
-      allow_unescaped_quotes(state_machine.state_machine_options.allow_unescaped_quotes.GetValue()),
       allow_unterminated_quotes(state_machine.state_machine_options.UnterminatedAsValue()),
       line_record_rows(state_machine.state_machine_options.LineRecords()),
       embedded_quote_fields(state_machine.state_machine_options.ToggleQuotes()),
@@ -958,17 +957,21 @@ void StringValueResult::StoreLinePosition() {
 	}
 }
 
-bool StringValueResult::AddRowInternal() {
+bool StringValueResult::AddRowInternal(bool has_terminator) {
 	units_before_field = 0;
 	LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
-	return AddRowInternal(current_line_start);
+	return AddRowInternal(current_line_start, has_terminator);
 }
 
-bool StringValueResult::AddRowInternal(LinePosition line_end, bool check_line_size) {
+bool StringValueResult::AddRowInternal(LinePosition line_end, bool has_terminator) {
 	idx_t current_line_size = line_end - current_line_position.end;
+	if (!has_terminator && current_line_size > 0) {
+		// the size spans terminator to terminator, and the final row of a file has none of its own to count
+		current_line_size--;
+	}
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = line_end;
-	if (check_line_size && current_line_size > state_machine.options.maximum_line_size.GetValue()) {
+	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
 	if (!state_machine.options.null_padding.GetValue()) {
@@ -1063,7 +1066,7 @@ void StringValueResult::SetLastPositionAfterNewline(const idx_t buffer_pos) {
 	}
 }
 
-bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos) {
+bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos, bool has_terminator) {
 	if (result.last_position.buffer_pos <= buffer_pos) {
 		// We add the value
 		if (result.line_record_rows && result.RecordEndsInsideQuotes()) {
@@ -1093,7 +1096,7 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 	}
 
 	// We add the value
-	return result.AddRowInternal();
+	return result.AddRowInternal(has_terminator);
 }
 
 bool StringValueResult::AddRowWithoutValue(StringValueResult &result, const idx_t buffer_pos) {
@@ -1522,7 +1525,6 @@ void StringValueScanner::ProcessExtraRow() {
 			}
 			break;
 		case CSVState::QUOTED_NEW_LINE:
-		case CSVState::QUOTED_CARRIAGE_RETURN:
 			result.quoted_new_line = true;
 			result.NullPaddingQuotedNewlineCheck();
 			iterator.pos.buffer_pos++;
@@ -2090,7 +2092,6 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			// does not start a row and must not be finished
 			const LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
 			                               result.buffer_size};
-			// the row's bytes already fit the buffers, and it has no terminator the line size would count
 			result.AddRowInternal(line_end, false);
 			lines_read++;
 		}
@@ -2103,7 +2104,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);
 		} else {
-			result.AddRow(result, previous_buffer_handle->actual_size);
+			result.AddRow(result, previous_buffer_handle->actual_size, false);
 		}
 		lines_read++;
 	} else if (result.FileEndsInsideQuotes() && !result.allow_unterminated_quotes && !result.RecordEndsInsideQuotes()) {
@@ -2132,7 +2133,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 				// AddRow then only ends the row
 				result.AddOpenQuotedValue(previous_buffer_handle->actual_size);
 			}
-			result.AddRow(result, previous_buffer_handle->actual_size);
+			result.AddRow(result, previous_buffer_handle->actual_size, false);
 		}
 		lines_read++;
 	}
@@ -2410,6 +2411,11 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 	switch (before) {
 	case CSVState::CARRIAGE_RETURN:
 		if (!ends_row) {
+			if (state_machine->dialect_options.state_machine_options.LineRecords()) {
+				// under line records the pair ends a record wherever it lies, so its line feed is the boundary
+				// itself, also when the carriage return sits in the scanner before
+				return CSVState::QUOTED_CARRIAGE_RETURN;
+			}
 			// the scanner before this one reads on past the pair, the search starts behind its line feed
 			iterator.pos.buffer_pos++;
 			return CSVState::RECORD_SEPARATOR;

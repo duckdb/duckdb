@@ -206,8 +206,6 @@ public:
 	const bool ignore_errors;
 	//! Fields beyond the last column are ignored rather than an error
 	const bool tolerate_extra_columns;
-	//! Content after a closing quote is tolerated rather than an error
-	const bool allow_unescaped_quotes;
 	//! A quote that is never closed reads as a value rather than an error
 	const bool allow_unterminated_quotes;
 	//! Whether a line break ends the record even inside quotes, reading a field left open as NULL
@@ -295,7 +293,7 @@ public:
 	//! Adds a Value to the result
 	static inline void AddValue(StringValueResult &result, const idx_t buffer_pos);
 	//! Adds a Row to the result
-	static inline bool AddRow(StringValueResult &result, const idx_t buffer_pos);
+	static inline bool AddRow(StringValueResult &result, const idx_t buffer_pos, bool has_terminator = true);
 	//! Whether the current column is not projected, so its value needs no reading
 	static inline bool CanSkipValue(const StringValueResult &result) {
 		return result.projecting_columns && result.cur_col_id < result.number_of_columns &&
@@ -318,9 +316,9 @@ public:
 	void StartLineAfterEmptyLine();
 	//! Whether the carriage return the iterator is on opens a \r\n pair, assumed when it ends its buffer
 	bool CarriageReturnPair() const;
-	inline bool AddRowInternal();
+	inline bool AddRowInternal(bool has_terminator = true);
 	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
-	bool AddRowInternal(LinePosition line_end, bool check_line_size = true);
+	bool AddRowInternal(LinePosition line_end, bool has_terminator = true);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Whether the record ended while a quote was still open, under line records

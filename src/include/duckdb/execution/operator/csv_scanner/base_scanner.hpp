@@ -812,7 +812,6 @@ protected:
 				skipper.SkipToStop(state_machine->transition_array.skip_standard, to_pos, iterator.pos.buffer_pos);
 				break;
 			case CSVState::QUOTED_NEW_LINE:
-			case CSVState::QUOTED_CARRIAGE_RETURN:
 				T::QuotedNewLine(result);
 				iterator.pos.buffer_pos++;
 				break;
