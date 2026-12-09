@@ -783,11 +783,6 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
 }
 
-bool TableFunctionMultiFileWrapper::SupportsPendingInput(const MultiFileBindData &bind_data) const {
-	// CreateFunction rejects a function that implements part of it
-	return settings.try_claim_batch;
-}
-
 //! The bind data of a file the scan reads, which describes how its files are read - if a file was bound
 static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
@@ -797,6 +792,17 @@ static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_da
 		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
 	}
 	return file_bind_data;
+}
+
+bool TableFunctionMultiFileWrapper::SupportsPendingInput(const MultiFileBindData &bind_data) const {
+	// CreateFunction rejects a function that implements part of it
+	if (!settings.try_claim_batch) {
+		return false;
+	}
+	if (settings.reads_front_to_back) {
+		return settings.reads_front_to_back(GetFileBindData(bind_data).get());
+	}
+	return GetReadAheadType(bind_data) == MultiFileReadAhead::NONE;
 }
 
 MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {

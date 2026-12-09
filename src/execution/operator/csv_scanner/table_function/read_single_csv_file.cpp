@@ -487,6 +487,17 @@ static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> 
 	        csv_data.buffer_manager->HasPredictableBufferRanges());
 }
 
+//! A compressed, piped or re-encoded file is read front to back: its buffers are not addressed by the size of the
+//! file. Without auto detection no file was opened when the scan is planned, and it may be such a file. A file with
+//! known buffer ranges never reports pending input, so claiming across files costs it nothing
+static bool ReadSingleCSVFileReadsFrontToBack(optional_ptr<const FunctionData> bind_data) {
+	if (!bind_data) {
+		return false;
+	}
+	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
+	return !csv_data.buffer_manager || !csv_data.buffer_manager->HasKnownBufferRanges();
+}
+
 //! A compressed file holds its decompressed buffers and its decoder while it is open: a plain one is read again instead
 static idx_t ReadSingleCSVFileOpenFileMemory(ClientContext &context, const FunctionData &bind_data,
                                              const OpenFileInfo &file) {
@@ -645,6 +656,7 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.claim_batch = ReadSingleCSVFileClaimBatch;
 	settings.finish_batch = ReadSingleCSVFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
+	settings.reads_front_to_back = ReadSingleCSVFileReadsFrontToBack;
 	settings.open_file_memory = ReadSingleCSVFileOpenFileMemory;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
 	settings.try_claim_batch = ReadSingleCSVFileTryClaimBatch;

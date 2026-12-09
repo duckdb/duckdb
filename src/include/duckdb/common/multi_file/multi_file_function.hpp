@@ -1116,7 +1116,13 @@ public:
 			return;
 		}
 		const auto type = bind_data.interface->GetReadAheadType(bind_data);
-		if (type == MultiFileReadAhead::NONE) {
+		// The files of an unordered scan that are read front to back are claimed from all at once, see
+		// ClaimNextJobConcurrent: reading ahead hands out the parts of one file after the other
+		const bool pending_input = input.execution_order == PipelineExecutionOrder::UNORDERED &&
+		                           input.max_threads > 1 &&
+		                           gstate.file_list.GetExpandResult() == FileExpandResult::MULTIPLE_FILES &&
+		                           bind_data.interface->SupportsPendingInput(bind_data);
+		if (type == MultiFileReadAhead::NONE || pending_input) {
 			gstate.scheduling = MultiFileScheduling::DIRECT;
 			return;
 		}

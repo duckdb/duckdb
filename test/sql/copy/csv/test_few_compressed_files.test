@@ -222,6 +222,18 @@ COPY (SELECT i, repeat('x', 200) AS h FROM range(900000, 1000000) t(i)) TO '{TES
 statement ok
 COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(10) t(i)) TO '{TEST_DIR}/few_tiny.csv.gz' (COMPRESSION gzip)
 
+# Files of many gzip members that state their sizes (BGZF), 30000 and 50000 members of "1\n2\n". Their buffers are
+# decoded on their own by the scans that need them, so their parts do not wait for input. A file of one member is
+# read next to them
+statement ok
+COPY (SELECT from_hex(repeat('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16904000000', 30000))) TO '{TEST_DIR}/few_members_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT from_hex(repeat('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16904000000', 50000))) TO '{TEST_DIR}/few_members_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT 3 FROM range(40000)) TO '{TEST_DIR}/few_one_member.csv.gz' (HEADER false, COMPRESSION gzip)
+
 foreach threads 2 8
 
 statement ok
@@ -280,6 +292,18 @@ FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}
               columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=false, skip=50001, buffer_size=100000)
 ----
 150000	26249925000
+
+# files whose buffers are decoded on their own, around one that is decoded in order
+query III
+SELECT v, count(*), sum(v)
+FROM read_csv(['{TEST_DIR}/few_members_0.csv.gz', '{TEST_DIR}/few_one_member.csv.gz',
+               '{TEST_DIR}/few_members_1.csv.gz'], auto_detect=false, header=false, columns={'v': 'INTEGER'},
+              buffer_size=4096)
+GROUP BY v ORDER BY v
+----
+1	80000	80000
+2	80000	160000
+3	40000	120000
 
 # a file of one buffer between files of many
 query II

@@ -1083,6 +1083,8 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 		CSVReaderOptions options;
 		// 4 MB of CSV in buffers of 512 KB
 		options.buffer_size_option = 512 * 1024;
+		// a file in another encoding than UTF-8 is read front to back by a CSVSequentialBufferManager
+		options.encoding = "latin-1";
 		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
 		buffer_manager->StartScan(false);
 		const auto generation = buffer_manager->ScanGeneration();
@@ -1160,6 +1162,130 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 		next_listener.reset();
 		buffer_manager->StartScan(false);
 		REQUIRE(buffer_manager->GetBuffer(1));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("A compressed CSV file that is decoded in order tells its listener and stays within its window",
+          "[api][csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// a part is a buffer with buffers of this size: parts start in two buffers
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	auto path = TestCreatePath("pending_input_block_reader.csv.gz");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
+	                          "' (COMPRESSION gzip)"));
+
+	struct CountingListener : public InputListener {
+		void InputAdvanced() override {
+			advanced++;
+		}
+		void InputReleased() override {
+			released++;
+		}
+		atomic<idx_t> advanced {0};
+		atomic<idx_t> released {0};
+	};
+	auto listener = make_shared_ptr<CountingListener>();
+	auto next_listener = make_shared_ptr<CountingListener>();
+
+	con.BeginTransaction();
+	{
+		CSVReaderOptions options;
+		// 6 MB of CSV in buffers of 512 KB. One gzip member: a buffer is decoded once the one before it was
+		options.buffer_size_option = 512 * 1024;
+		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
+		REQUIRE(buffer_manager->HasPredictableBufferRanges());
+		idx_t actual_size;
+		bool is_last;
+
+		// without a listener the scan is not held to a window: its scans decode what they need
+		buffer_manager->StartScan(false);
+		REQUIRE(buffer_manager->InScanWindow(7));
+
+		buffer_manager->StartScan(false);
+		const auto generation = buffer_manager->ScanGeneration();
+		buffer_manager->SetReadListener(listener);
+		REQUIRE(buffer_manager->ScanWindowBuffers() == 2);
+
+		// nothing is decoded when the file is opened: the first part waits for the first buffer
+		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(0, actual_size, is_last));
+		REQUIRE_FALSE(buffer_manager->IsBufferAvailable(0));
+		CSVIterator boundary;
+		boundary.SetCurrentBoundaryToPosition(false, options);
+		REQUIRE(boundary.PendingBuffer(*buffer_manager, options) == optional_idx(0));
+		REQUIRE(buffer_manager->ReadAhead(0, generation));
+		REQUIRE(listener->advanced == 1);
+		REQUIRE(buffer_manager->TryGetBufferInfo(0, actual_size, is_last));
+		REQUIRE(actual_size == 512 * 1024);
+		REQUIRE_FALSE(is_last);
+		// it reaches the end of its buffer, and is scanned into the next one
+		REQUIRE(boundary.PendingBuffer(*buffer_manager, options) == optional_idx(1));
+
+		REQUIRE(buffer_manager->ReadAhead(1, generation));
+		REQUIRE(listener->advanced == 2);
+		REQUIRE_FALSE(boundary.PendingBuffer(*buffer_manager, options).IsValid());
+		// asked for again, it is not decoded again, and nothing behind it is
+		REQUIRE(buffer_manager->ReadAhead(1, generation));
+		REQUIRE(listener->advanced == 2);
+		REQUIRE_FALSE(buffer_manager->IsBufferAvailable(2));
+		// nor is a buffer that is not the next one, or one an earlier scan asked for
+		REQUIRE(buffer_manager->ReadAhead(3, generation));
+		REQUIRE(buffer_manager->ReadAhead(2, generation - 1));
+		REQUIRE(listener->advanced == 2);
+		REQUIRE_FALSE(buffer_manager->IsBufferAvailable(2));
+
+		// Parts start in the first two buffers. The third is decoded for the rows that end there, the fourth is not
+		REQUIRE(buffer_manager->InScanWindow(1));
+		REQUIRE_FALSE(buffer_manager->InScanWindow(2));
+		REQUIRE(buffer_manager->ReadAhead(2, generation));
+		REQUIRE(listener->advanced == 3);
+		REQUIRE(buffer_manager->ReadAhead(3, generation));
+		REQUIRE(listener->advanced == 3);
+		REQUIRE_FALSE(buffer_manager->IsBufferAvailable(3));
+		REQUIRE(listener->released == 0);
+
+		// the parts of the first buffer are done: the window moves on by one buffer
+		{ CSVBufferUsage first_usage(*buffer_manager, 0); }
+		REQUIRE(listener->released == 1);
+		// the size of a buffer that was returned is still known: the part behind its last one waits for its buffer
+		REQUIRE(buffer_manager->TryGetBufferInfo(0, actual_size, is_last));
+		REQUIRE(actual_size == 512 * 1024);
+		REQUIRE_FALSE(is_last);
+		REQUIRE(buffer_manager->InScanWindow(2));
+		REQUIRE_FALSE(buffer_manager->InScanWindow(3));
+		REQUIRE(buffer_manager->ReadAhead(3, generation));
+		REQUIRE(listener->advanced == 4);
+		REQUIRE(buffer_manager->ReadAhead(4, generation));
+		REQUIRE(listener->advanced == 4);
+
+		// a scanner whose row is longer than a part decodes the buffer it reads on into, and the listener is told
+		REQUIRE(buffer_manager->GetBuffer(4));
+		REQUIRE(listener->advanced == 5);
+		REQUIRE(buffer_manager->GetBuffer(4));
+		REQUIRE(listener->advanced == 5);
+
+		// The next scan of the file. The listener of the earlier one is not told, a request of the earlier scan
+		// decodes nothing, and a buffer the earlier scan returns late is kept
+		buffer_manager->StartScan(false);
+		buffer_manager->SetReadListener(next_listener);
+		buffer_manager->ResetBuffer(1, generation);
+		REQUIRE(next_listener->released == 0);
+		REQUIRE(buffer_manager->TryGetBufferInfo(1, actual_size, is_last));
+		REQUIRE(buffer_manager->ReadAhead(5, generation));
+		REQUIRE_FALSE(buffer_manager->IsBufferAvailable(5));
+
+		// to the end of the file
+		idx_t buffer_idx = 5;
+		while (buffer_manager->GetBuffer(buffer_idx)) {
+			buffer_idx++;
+		}
+		REQUIRE(buffer_idx >= 11);
+		REQUIRE(buffer_manager->Done());
+		REQUIRE(buffer_manager->IsBufferAvailable(buffer_idx + 1));
+		REQUIRE(next_listener->advanced >= buffer_idx - 5);
+		REQUIRE(listener->advanced == 5);
+		REQUIRE(listener->released == 1);
 	}
 	con.Rollback();
 }

@@ -146,6 +146,10 @@ optional_idx CSVIterator::PendingBuffer(CSVBufferManager &buffer_manager,
 	if (!is_set || buffer_manager.HasKnownBufferRanges()) {
 		return optional_idx();
 	}
+	if (!buffer_manager.IsBufferAvailable(boundary.buffer_idx)) {
+		// a file that is decoded in blocks has not decoded its first one when it was opened without sniffing it
+		return boundary.buffer_idx;
+	}
 	return UnreadBufferBehind(buffer_manager, boundary.buffer_idx, boundary.buffer_pos, BytesPerThread(reader_options));
 }
 
@@ -156,7 +160,17 @@ optional_idx CSVIterator::NextBuffer(CSVBufferManager &buffer_manager, const CSV
 	idx_t buffer_actual_size;
 	bool is_last_buffer;
 	if (!buffer_manager.TryGetBufferInfo(boundary.buffer_idx, buffer_actual_size, is_last_buffer)) {
-		return optional_idx();
+		if (!buffer_manager.HasPredictableBufferRanges()) {
+			return optional_idx();
+		}
+		// A buffer that is decoded on its own is handed out before it is decoded. As in Next, it is full unless
+		// the file is known to end in it
+		const auto extent = buffer_manager.GetBufferExtent(boundary.buffer_idx);
+		if (!extent.exists) {
+			return optional_idx();
+		}
+		buffer_actual_size = extent.size;
+		is_last_buffer = extent.is_last;
 	}
 	switch (PlanNext(buffer_actual_size, is_last_buffer, BytesPerThread(reader_options))) {
 	case CSVNextBoundary::NONE:

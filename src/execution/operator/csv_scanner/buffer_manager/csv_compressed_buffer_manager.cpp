@@ -20,13 +20,13 @@ bool CSVCompressedBufferManager::HasPredictableBufferRanges() const {
 
 shared_ptr<CSVBufferHandle> CSVCompressedBufferManager::GetBuffer(const idx_t buffer_idx) {
 	shared_ptr<CSVBufferHandle> result;
-	TryGetBuffer(buffer_idx, nullptr, result);
+	TryGetBuffer(buffer_idx, nullptr, &result);
 	return result;
 }
 
 bool CSVCompressedBufferManager::TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state) {
 	shared_ptr<CSVBufferHandle> result;
-	return TryGetBuffer(buffer_idx, &interrupt_state, result);
+	return TryGetBuffer(buffer_idx, &interrupt_state, &result);
 }
 
 bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result) {
@@ -51,17 +51,31 @@ bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_pt
 
 bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
                                               optional_ptr<const InterruptState> interrupt_state,
-                                              shared_ptr<CSVBufferHandle> &result) {
+                                              optional_ptr<shared_ptr<CSVBufferHandle>> result) {
+	return TryDecodeBuffer(buffer_idx, interrupt_state, result);
+}
+
+bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
+                                                 optional_ptr<const InterruptState> interrupt_state,
+                                                 optional_ptr<shared_ptr<CSVBufferHandle>> result) {
+	//! Whether there is nothing left to do, with the lock held. A caller that does not use the buffer only needs
+	//! it to be decoded
+	const auto finished = [&]() {
+		if (result) {
+			return TryPinDecoded(buffer_idx, *result);
+		}
+		return IsDecoded(buffer_idx);
+	};
 	shared_ptr<CSVBuffer> buffer;
 	// every thread that decodes into the buffer pins it: once it is decoded, only the handles of its users pin it
 	shared_ptr<CSVBufferHandle> decode_pin;
 	{
 		lock_guard<mutex> guard(main_mutex);
-		if (NeededAgain(buffer_idx)) {
+		if (result && NeededAgain(buffer_idx)) {
 			// a scan only needs a buffer until it releases it: another scan of the file started, e.g. a recursive CTE
 			ResetDecoded();
 		}
-		if (TryPinDecoded(buffer_idx, result)) {
+		if (finished()) {
 			return true;
 		}
 		auto entry = pending.find(buffer_idx);
@@ -74,7 +88,7 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 		// threads that need the buffer at the same time decode into the buffer of the first one
 		auto allocated = make_shared_ptr<CSVBuffer>(context, buffer_size, buffer_idx);
 		lock_guard<mutex> guard(main_mutex);
-		if (TryPinDecoded(buffer_idx, result)) {
+		if (finished()) {
 			return true;
 		}
 		buffer = pending.emplace(buffer_idx, std::move(allocated)).first->second;
@@ -84,14 +98,132 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	if (!reader.TryDecode(buffer_idx, decode_pin->handle.GetDataMutable(), interrupt_state, size)) {
 		return false;
 	}
-	lock_guard<mutex> guard(main_mutex);
-	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
-		FinishBuffer(buffer_idx, std::move(buffer), size);
+	shared_ptr<InputListener> listener;
+	{
+		lock_guard<mutex> guard(main_mutex);
+		if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
+			FinishBuffer(buffer_idx, std::move(buffer), size);
+			if (reading_ahead == optional_idx(buffer_idx)) {
+				// the threads that are woken now can ask for the next buffer
+				reading_ahead = optional_idx();
+			}
+			listener = read_listener.lock();
+		}
+		if (!finished()) {
+			throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
+		}
 	}
-	if (!TryPinDecoded(buffer_idx, result)) {
-		throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
+	if (listener) {
+		// whoever decoded the buffer: a scan that waits for it does not have to know. Called without our lock, the
+		// listener reschedules tasks
+		listener->InputAdvanced();
 	}
 	return true;
+}
+
+bool CSVCompressedBufferManager::IsDecoded(const idx_t buffer_idx) const {
+	return buffer_idx < decoded.size() && decoded[buffer_idx];
+}
+
+bool CSVCompressedBufferManager::TryGetBufferInfo(const idx_t buffer_idx, idx_t &actual_size, bool &is_last_buffer) {
+	lock_guard<mutex> guard(main_mutex);
+	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
+		actual_size = cached_buffers[buffer_idx]->GetBufferSize();
+		is_last_buffer = cached_buffers[buffer_idx]->IsCSVFileLastBuffer();
+		return true;
+	}
+	if (!IsDecoded(buffer_idx) || PastLastBuffer(buffer_idx)) {
+		return false;
+	}
+	// Decoded, and returned by the scans of its parts before the next part was asked for. The reader knows its size.
+	// Without it the next part would be handed out whether its buffer was decoded or not, and its scan would wait
+	// for a scan of the buffer before to decode that one
+	const auto extent = reader.GetBlockExtent(buffer_idx);
+	actual_size = extent.size;
+	is_last_buffer = extent.is_last || end_buffer == optional_idx(buffer_idx + 1);
+	return true;
+}
+
+bool CSVCompressedBufferManager::IsBufferAvailable(const idx_t buffer_idx) {
+	lock_guard<mutex> guard(main_mutex);
+	if (done || PastLastBuffer(buffer_idx) || IsDecoded(buffer_idx)) {
+		return true;
+	}
+	// A buffer that is decoded on its own is decoded by the scans that need it, several at a time. Only the buffers
+	// that continue the decoder of the buffer before them are waited for
+	return reader.DecodesIndependently(buffer_idx);
+}
+
+bool CSVCompressedBufferManager::ReadAhead(const idx_t buffer_idx, const idx_t scan_generation_p) {
+	{
+		lock_guard<mutex> guard(main_mutex);
+		if (scan_generation_p != scan_generation) {
+			return true;
+		}
+		if (reading_ahead.IsValid()) {
+			return false;
+		}
+		if (done || PastLastBuffer(buffer_idx) || IsDecoded(buffer_idx)) {
+			// decoded meanwhile
+			return true;
+		}
+		if (BehindScanWindow(buffer_idx, ScanWindowStart())) {
+			return true;
+		}
+		reading_ahead = buffer_idx;
+	}
+	//! The threads that were told that another thread decodes wait for the listener to be told. TryGetBuffer does
+	//! that when it decodes the buffer. It is done here when the buffer was not decoded: the read failed
+	const auto finish = [&]() {
+		shared_ptr<InputListener> listener;
+		{
+			lock_guard<mutex> guard(main_mutex);
+			if (reading_ahead != optional_idx(buffer_idx)) {
+				return;
+			}
+			reading_ahead = optional_idx();
+			listener = read_listener.lock();
+		}
+		if (listener) {
+			listener->InputAdvanced();
+		}
+	};
+	try {
+		// not pinned: the scans of the buffer may have decoded and returned it by the time we get to it
+		TryGetBuffer(buffer_idx, nullptr, nullptr);
+	} catch (...) {
+		finish();
+		throw;
+	}
+	finish();
+	return true;
+}
+
+void CSVCompressedBufferManager::SetReadListener(const weak_ptr<InputListener> &listener,
+                                                 const idx_t first_scan_buffer_p) {
+	lock_guard<mutex> guard(main_mutex);
+	SetScanWindow(listener, first_scan_buffer_p, true);
+}
+
+idx_t CSVCompressedBufferManager::ScanWindowStart() {
+	window_start = MaxValue(window_start, first_scan_buffer);
+	while (window_start < cached_buffers.size() && !cached_buffers[window_start] && window_start < decoded.size() &&
+	       decoded[window_start]) {
+		window_start++;
+	}
+	return window_start;
+}
+
+bool CSVCompressedBufferManager::InScanWindow(const idx_t buffer_idx) {
+	lock_guard<mutex> guard(main_mutex);
+	return StartsInScanWindow(buffer_idx, ScanWindowStart());
+}
+
+void CSVCompressedBufferManager::StartScan(bool per_file_single_threaded_p) {
+	lock_guard<mutex> guard(main_mutex);
+	StartScanLocked(per_file_single_threaded_p);
+	// the buffers an earlier scan asked to release are not released behind this scan
+	reset_when_possible.clear();
 }
 
 void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size) {
@@ -179,6 +311,7 @@ void CSVCompressedBufferManager::ResetDecoded() {
 	done = false;
 	end_buffer = optional_idx();
 	counted_progress = 0;
+	window_start = 0;
 	file_handle->Reset();
 }
 
@@ -235,6 +368,7 @@ void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t
 		reset_when_possible.erase(cur_buffer);
 		cur_buffer++;
 	}
+	ScanWindowMoved();
 }
 
 bool CSVCompressedBufferManager::Done() const {
