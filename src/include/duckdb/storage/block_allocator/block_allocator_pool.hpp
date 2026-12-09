@@ -28,7 +28,7 @@ class BlockAllocatorPool {
 	friend class AllocationCache;
 
 public:
-	enum class ReclaimMode { FORCE, DECAY, OPPORTUNISTIC };
+	enum class ReclaimMode { FORCE, DECAY };
 	enum class BackingPolicy { FULL_SLOT, SPARSE };
 
 	BlockAllocatorPool(idx_t block_size, idx_t pool_size, idx_t shard_count, BackingPolicy backing_policy);

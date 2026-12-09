@@ -16,12 +16,15 @@ add_library_unity(
   duckdb_external_file_cache.cpp
   external_resource_types.cpp
   external_resources.cpp
+  duckdb_file_systems.cpp
   duckdb_functions.cpp
   duckdb_keywords.cpp
   duckdb_log.cpp
   duckdb_log_contexts.cpp
+  duckdb_log_sink_types.cpp
   duckdb_log_types.cpp
   duckdb_index_types.cpp
+  duckdb_storage_extensions.cpp
   duckdb_indexes.cpp
   duckdb_live_query_metrics.cpp
   duckdb_memory.cpp

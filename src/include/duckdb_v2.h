@@ -604,6 +604,9 @@ typedef enum DUCKDB_V2_ERROR {
 	//! Serializing or deserializing a database object failed.
 	DUCKDB_V2_ERROR_DATABASE_SERIALIZATION = 6007,
 
+	//! Data that should be valid is not, e.g. a stored string that is not valid UTF-8.
+	DUCKDB_V2_ERROR_DATABASE_CORRUPTION = 6008,
+
 	//! A settings-related error occurred (e.g. setting an unknown option).
 	DUCKDB_V2_ERROR_CONFIGURATION_SETTINGS = 7001,
 
@@ -688,6 +691,12 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_KEY {
 	 * `FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_*` values. Defaults to `YES`.
 	 */
 	DUCKDB_V2_FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT = 196864,
+
+	/*!
+	 * Table only. How the rows of the function are named in a query. Accepts the
+	 * `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_*` values. Defaults to `TABLE`.
+	 */
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE = 327680,
 	DUCKDB_V2_FUNCTION_PROPERTY_KEY_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_KEY;
 
@@ -742,6 +751,15 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
 
 	//! The aggregate's result is not affected by a DISTINCT modifier.
 	DUCKDB_V2_FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_NO = 196865,
+
+	//! The function returns a table: an alias names the table, as in `FROM f() t` (default).
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE = 327680,
+
+	/*!
+	 * The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	 * single column names that column, so `FROM f() t` lets `t` refer to the value.
+	 */
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET = 327681,
 	DUCKDB_V2_FUNCTION_PROPERTY_VALUE_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_VALUE;
 
@@ -1664,6 +1682,27 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create(duckdb_v2_instance_hand
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v2_context_handle ctx,
                                                                         duckdb_v2_connection_handle *out_conn,
                                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Checks whether the query of a context was interrupted, e.g. by `duckdb_v2_connection_interrupt()` or because it ran
+ * past the `max_execution_time` setting.
+ *
+ * A callback that runs for a long time without returning, such as one that generates many rows for a single input,
+ * calls this now and then so that the query can be canceled. Returns `ERROR_RUNTIME_INTERRUPT` when the query was
+ * interrupted: the callback then reports that error and returns. The check is cheap and does not block.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param context The context of the query to check.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_interrupt_check(duckdb_v2_context_handle context,
+                                                               duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -13251,6 +13290,29 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Narrows the statistics of the result as the engine does for a function without a stats callback: from the bounds of
+ * the arguments, through the monotonicity declared with `duckdb_v2_scalar_function_set_argument_monotonicity()`.
+ *
+ * The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that is
+ * wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the arguments
+ * first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not when an
+ * argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The stats info handle.
+ * @param propagated Receives whether the result statistics were narrowed.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_propagate_monotone_bounds(
+    duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Registers the scalar function, making it available for use in SQL queries.
  *
  * The function is registered on the connection's database, visible to every connection, in the connection's
@@ -15513,6 +15575,33 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Retrieves the cost the binder assigns to converting `source_type` to `target_type` on its own, or -1 when it does not
+ * convert them implicitly.
+ *
+ * A cast that implements a conversion the engine already knows, e.g. one that applies a time zone, passes this to
+ * `duckdb_v2_cast_function_set_implicit_cast_cost()` to keep the binder's choices between implicit casts as they are.
+ * The rules of the engine are not part of the API: they change between versions, which is why they are read rather than
+ * copied. The cost includes the casts registered on the factory's database so far.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param factory The factory of the database to read the cost from.
+ * @param source_type The type to cast from. Borrowed for the call only.
+ * @param target_type The type to cast to. Borrowed for the call only.
+ * @param cost Receives the cost, or -1.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_get_implicit_cast_cost(duckdb_v2_factory_handle factory,
+                                                                   duckdb_v2_logical_type_handle source_type,
+                                                                   duckdb_v2_logical_type_handle target_type,
+                                                                   int64_t *cost, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Destroys the cast function, releasing its resources.
  *
  * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
@@ -16334,11 +16423,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_get_signature(duckdb_v2_ta
 /*!
  * Sets a property on the table function.
  *
- * Only `FUNCTION_PROPERTY_STABILITY` is supported for table functions; any other key, a key that is not valid for table
- * functions, or a value that does not belong to `key` results in an error. A table function defaults to
- * `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that
- * repeated executions with the same bound data and input rows return equivalent rows within one query and have no
- * observable side effects, which allows the optimizer to share identical scans.
+ * Table functions support `FUNCTION_PROPERTY_STABILITY` and `FUNCTION_PROPERTY_TABLE_RETURN_TYPE`; any other key, a key
+ * that is not valid for table functions, or a value that does not belong to `key` results in an error. A table function
+ * defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY`
+ * promises that repeated executions with the same bound data and input rows return equivalent rows within one query and
+ * have no observable side effects, which allows the optimizer to share identical scans.
+ * `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a single-column call name its column, as for PostgreSQL's
+ * set-returning functions such as `generate_series`.
  *
  * history:
  * - unstable: v2.0.0
@@ -17301,13 +17392,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_to_string_set(duckdb_v2_ta
  * `duckdb_v2_operator_destroy()`; it may be handed to several functions. Calling this again replaces the operator.
  *
  * Registration rejects a function with an operator that also has a data source, or a callback that is part of scanning:
- * init global, init local, progress, metrics, filter pushdown, partition data, partitioning and claim batch callbacks,
- * projection pushdown and virtual columns. The operator itself carries the init and finalize callbacks. For
- * `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional parameters, since the table is the only
- * positional argument; registration adds it. It may declare named parameters, which are constant arguments of the call
- * as usual. Such a function cannot be overloaded, and its operator cannot have a finalize callback when it is called
- * with a table that is correlated with an outer query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a
- * finalize callback.
+ * init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection
+ * pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A progress callback is
+ * allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare
+ * positional parameters, since the table is the only positional argument; registration adds it. It may declare named
+ * parameters, which are constant arguments of the call as usual. Such a function cannot be overloaded, and its operator
+ * cannot have a finalize callback when it is called with a table that is correlated with an outer query. For
+ * `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
  *
  * history:
  * - unstable: v2.0.0
