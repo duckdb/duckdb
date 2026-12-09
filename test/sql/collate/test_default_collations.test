@@ -50,6 +50,24 @@ SELECT len(regexp_extract_all(json_serialize_plan('SELECT max(s, 2) FROM collate
 ----
 1
 
+# min/max keep the input type, the default collation is only recorded in the state
+query TT
+SELECT typeof(max(s)), typeof(max(s, 2)) FROM collate_test
+----
+VARCHAR	VARCHAR[]
+
+# a serializer round trip rebinds the collated key without collating it again
+statement ok
+SET debug_verify_serializer=true
+
+query I
+SELECT len(regexp_extract_all(json_serialize_plan('SELECT max(s) FROM collate_test')::VARCHAR, '"collations","nocase"'))
+----
+1
+
+statement ok
+SET debug_verify_serializer=false
+
 # rebinding an exported state applies exactly the recorded collations, so a binary state does not
 # get the session default on top and a collated state applies its recorded collation once
 statement ok
@@ -83,3 +101,18 @@ SELECT len(regexp_extract_all(json_serialize_plan('EXECUTE collated_top')::VARCH
        len(regexp_extract_all(json_serialize_plan('EXECUTE collated_top')::VARCHAR, 'nocase\('))
 ----
 1	0
+
+# the recorded default collation does not depend on how the setting is spelled
+statement ok
+SET default_collation='NOCASE'
+
+statement ok
+CREATE TEMP TABLE upper_states AS SELECT max(s) EXPORT_STATE st FROM collate_test
+
+statement ok
+RESET default_collation
+
+query T
+SELECT finalize(combine(a.st, b.st)) FROM upper_states a, (SELECT max(s COLLATE nocase) EXPORT_STATE st FROM collate_test) b
+----
+WöRlD

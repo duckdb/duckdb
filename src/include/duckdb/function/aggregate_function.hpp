@@ -76,6 +76,10 @@ public:
 	CollationType GetCollationType() const {
 		return arguments_collated ? CollationType::EXPLICIT_COLLATIONS : CollationType::ALL_COLLATIONS;
 	}
+	//! Whether the arguments are the collation keys of an earlier bind
+	bool ArgumentsCollated() const {
+		return arguments_collated;
+	}
 
 private:
 	BoundAggregateFunction &bound_function;

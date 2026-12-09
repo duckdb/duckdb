@@ -323,7 +323,7 @@ LogicalType CollationBinding::ApplyDefaultCollation(ClientContext &context, cons
 	    IsBinaryCollation(collation)) {
 		return type;
 	}
-	return LogicalType::VARCHAR_COLLATION(std::move(collation));
+	return LogicalType::VARCHAR_COLLATION(StringUtil::Lower(collation));
 }
 
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,

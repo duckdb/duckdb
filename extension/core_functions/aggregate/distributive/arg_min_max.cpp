@@ -71,7 +71,7 @@ struct ArgMinMaxState {
 	static constexpr const char *STATE_NAMES[] = {"arg", "by"};
 	//! Both values are exported with the corresponding runtime types of the bound function - e.g. the argument
 	//! can be a DATE or BLOB value instead of the physical type it is stored as
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateTypedValue<A, StateReturnType>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateTypedValue<A, StateInputType<0>>>,
 	                                                     OptionalStateType<StateTypedValue<B, StateInputType<1>>>>>;
 
 	A arg;
@@ -96,10 +96,10 @@ struct ArgMinMaxState {
 };
 
 //! State for the vector arg_min/arg_max variants: the argument is stored as a binary sort key, while the "by"
-//! value is typed - exported with the return type and the second argument type of the bound function respectively.
+//! value is typed - exported with the first and the second argument type of the bound function respectively.
 template <OrderType ORDER, class B>
 struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateInputType<0>, ORDER>>,
 	                                                     OptionalStateType<StateTypedValue<B, StateInputType<1>>>>>;
 };
 
@@ -107,9 +107,17 @@ struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
 //! sort keys.
 template <OrderType ORDER>
 struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateInputType<0>, ORDER>>,
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
+
+//! Collates the "by" argument, unless it is the collation key of an earlier bind
+static void PushKeyCollation(BindAggregateFunctionInput &input) {
+	if (!input.ArgumentsCollated()) {
+		ExpressionBinder::PushStoredCollation(input.GetClientContext(), input.GetArguments()[1],
+		                                      CollationType::ALL_COLLATIONS);
+	}
+}
 
 template <class COMPARATOR>
 struct ArgMinMaxBase {
@@ -207,10 +215,9 @@ struct ArgMinMaxBase {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushStoredCollation(context, arguments[1], input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -374,10 +381,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushStoredCollation(context, arguments[1], input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -940,7 +946,6 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 
 template <ArgMinMaxNullHandling NULL_HANDLING, bool NULLS_LAST, class COMPARATOR>
 unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
-	auto &context = input.GetClientContext();
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 	for (auto &arg : arguments) {
@@ -948,7 +953,7 @@ unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
 			throw ParameterNotResolvedException();
 		}
 	}
-	ExpressionBinder::PushStoredCollation(context, arguments[1], input.GetCollationType());
+	PushKeyCollation(input);
 	function.GetArguments()[0] = arguments[0]->GetReturnType();
 	function.GetArguments()[1] = arguments[1]->GetReturnType();
 

@@ -186,8 +186,8 @@ public:
 	                          CollationType type = CollationType::ALL_COLLATIONS);
 	//! Like PushCollation, but also records the default collation in the type of the stored value
 	static bool PushStoredCollation(ClientContext &context, unique_ptr<Expression> &source, CollationType type);
-	//! Records the default collation in the type of the stored value without pushing collation functions
-	static void StoreDefaultCollation(ClientContext &context, unique_ptr<Expression> &source, CollationType type);
+	//! Returns the type with the default collation recorded, as the state of an aggregate stores it
+	static LogicalType GetStoredCollationType(ClientContext &context, const LogicalType &type, CollationType collation);
 	static void TestCollation(ClientContext &context, const string &collation);
 
 	//! The query scopes an expression can be resolved against, innermost first: this binder followed by
