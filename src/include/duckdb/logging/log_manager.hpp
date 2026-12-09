@@ -197,6 +197,14 @@ public:
 	DUCKDB_API optional_ptr<const LogType> LookupLogType(const string &type);
 	DUCKDB_API void RegisterDefaultLogTypes();
 
+	//! While one is alive, the log entries of this thread are dropped. A file sink probes its files while it or the
+	//! LogManager is locked, and the file system or HTTP entries of a probe would wait for that lock
+	class SuppressLogEntries {
+	public:
+		SuppressLogEntries();
+		~SuppressLogEntries();
+	};
+
 protected:
 	RegisteredLoggingContext RegisterLoggingContextInternal(const LoggingContext &context);
 

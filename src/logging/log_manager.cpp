@@ -7,7 +7,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/path.hpp"
 
@@ -372,8 +371,22 @@ RegisteredLoggingContext LogManager::RegisterLoggingContextInternal(const Loggin
 	return {context_id, context};
 }
 
+//! The number of LogManager::SuppressLogEntries alive on this thread
+static thread_local idx_t suppressed_log_entries = 0;
+
+LogManager::SuppressLogEntries::SuppressLogEntries() {
+	suppressed_log_entries++;
+}
+
+LogManager::SuppressLogEntries::~SuppressLogEntries() {
+	suppressed_log_entries--;
+}
+
 void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogLevel log_level, const char *log_message,
                                const RegisteredLoggingContext &context) {
+	if (suppressed_log_entries > 0) {
+		return;
+	}
 	// a warning that a sink accepts is an error instead
 	const bool warning_is_error =
 	    log_level == LogLevel::LOG_WARNING && Settings::Get<WarningsAsErrorsSetting>(db_instance);
@@ -960,6 +973,7 @@ void LogManager::VerifyLogFilesInternal(const string &sink_name, const LogSink &
 
 void LogManager::VerifyLogFilesWritableInternal(const string &sink_name, const LogSink &sink,
                                                 const vector<LogSinkFile> &files) {
+	SuppressLogEntries suppress;
 	// a file an enabled sink has open is not opened here: closing it would release the lock that sink holds on it
 	unordered_set<string> open_identities;
 	unordered_set<string> open_file_ids;

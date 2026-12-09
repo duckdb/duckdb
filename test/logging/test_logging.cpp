@@ -13,6 +13,8 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/csv_writer.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -1646,4 +1648,51 @@ TEST_CASE("Test a delimiter change keeps the other CSV writer options of a file 
 		}
 	}
 	REQUIRE(newlines >= 2);
+}
+
+//! A file system for the paths with fallback_stats in them, whose GetStatsIfExists is the default one, which opens the
+//! file and so logs it
+class FallbackStatsFileSystem : public LocalFileSystem {
+public:
+	string GetName() const override {
+		return "FallbackStatsFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::Contains(path, "fallback_stats");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+		return BaseFileSystem::GetStatsIfExists(context, file);
+	}
+};
+
+TEST_CASE("Test a file sink probes its files without logging them", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto path = TestCreatePath("fallback_stats_logs.csv");
+	auto dir = TestCreatePath("fallback_stats_dir");
+	// the files exist, so the probes open them
+	REQUIRE_NO_FAIL(
+	    con.Query("CALL enable_log_sink('flat', type := 'file', log_types := [''], config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CALL enable_log_sink('normalized', type := 'file', log_types := [''], config := {path: '" + dir + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('before')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('flat')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('normalized')"));
+	REQUIRE(fs.FileExists(fs.JoinPath(dir, "duckdb_log_contexts.csv")));
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(make_uniq<FallbackStatsFileSystem>());
+
+	// enabling a sink probes its file while the LogManager is locked, and flushing one probes its contexts file
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('FileSystem')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('flat')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('normalized')"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('after')"));
+	db.instance->GetLogManager().Flush();
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('flat')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('normalized')"));
+	auto result = con.Query("SELECT count(*) FROM duckdb_logs('normalized') WHERE message = 'after'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }

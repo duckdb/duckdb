@@ -130,7 +130,8 @@ public:
 	                                                    LoggingTargetTable table);
 
 	//! CONFIGURATION
-	//! Applies the options of the config. Throws without changing the sink if it cannot apply one of them
+	//! Applies the options of the config, or throws. A built-in sink applies a config whole or not at all, a subclass
+	//! may already have applied its own options when the base class refuses one
 	DUCKDB_API virtual void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
 	//! Throws if UpdateConfig would refuse the config, without changing the sink. A sink that refuses options
 	//! overrides it, the default takes any config. A registered BufferingLogSink, or a subclass of one, does not refuse

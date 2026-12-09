@@ -137,7 +137,7 @@ CALL disable_logging();
 # we flush these buffers after every query anyways
 
 statement ok
-CALL enable_logging(['FileSystem'], sink='stdout', sink_config={'buffer_size': 1000000}); 
+CALL enable_logging(['FileSystem'], sink='stdout', sink_config={'buffer_size': 1000000});
 
 statement ok
 CALL disable_logging();

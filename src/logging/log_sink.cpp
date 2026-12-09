@@ -655,6 +655,7 @@ shared_ptr<unordered_set<idx_t>> FileLogSink::GetWrittenLoggingContextsInternal(
 	// the context ids start over with each database, so only the contexts that the sinks of this database wrote to the
 	// file count, unless the file changed since: it may no longer have them, e.g. it was truncated or deleted
 	try {
+		LogManager::SuppressLogEntries suppress;
 		auto stats = db.GetFileSystem().GetStatsIfExists(path);
 		auto version_tag = stats ? stats->version_tag : string();
 		return db.GetLogManager().GetWrittenLoggingContexts(GetLogFilePathIdentity(db, path), version_tag);
@@ -791,6 +792,7 @@ static string GetLogFileId(DatabaseInstance &db, const string &path) {
 
 vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	string path;
 	bool normalize;
 	GetConfigPathInternal(config, path, normalize);

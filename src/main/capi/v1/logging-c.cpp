@@ -52,7 +52,6 @@ public:
 		}
 	}
 
-	//! Hands the extra data back to the caller, who deletes it
 	//! Gives up ownership of the extra data: a failed registration leaves it owned by the C API handle
 	void DisownExtraData() {
 		extra_data = nullptr;
