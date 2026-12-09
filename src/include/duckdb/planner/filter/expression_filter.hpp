@@ -113,6 +113,8 @@ public:
 	static bool IsRootOptionalExpression(const Expression &expr);
 	//! Child of a root optional filter wrapper
 	static optional_ptr<const Expression> GetOptionalFilterChild(const Expression &expr);
+	//! Copies shared bind data before returning the child for editing.
+	static optional_ptr<Expression> GetOptionalFilterChildMutable(Expression &expr);
 	//! Check if a table filter tree is entirely optional filter semantics
 	static bool IsOptionalFilter(const TableFilter &filter);
 	//! Check if the root of a table filter tree is an optional filter wrapper

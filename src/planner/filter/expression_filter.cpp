@@ -1191,21 +1191,32 @@ bool ExpressionFilter::IsRootOptionalExpression(const Expression &expr) {
 	return IsOptionalExpressionInternal(expr, false, true);
 }
 
-optional_ptr<const Expression> ExpressionFilter::GetOptionalFilterChild(const Expression &expr) {
+template <class EXPR, class GET_BIND_DATA>
+static optional_ptr<EXPR> OptionalFilterChild(EXPR &expr, GET_BIND_DATA get_bind_data) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;
 	}
-	auto &func = expr.Cast<BoundFunctionExpression>();
-	if (!IsOptionalInternalFunction(func) || !func.BindInfo()) {
+	auto &func = expr.template Cast<BoundFunctionExpression>();
+	if (!func.BindInfo()) {
 		return nullptr;
 	}
 	if (func.Function().GetName() == OptionalFilterScalarFun::NAME) {
-		return func.BindInfo()->Cast<OptionalFilterFunctionData>().child_filter_expr.get();
+		return get_bind_data(func).template Cast<OptionalFilterFunctionData>().child_filter_expr.get();
 	}
 	if (func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME) {
-		return func.BindInfo()->Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr.get();
+		return get_bind_data(func).template Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr.get();
 	}
 	return nullptr;
+}
+
+optional_ptr<const Expression> ExpressionFilter::GetOptionalFilterChild(const Expression &expr) {
+	return OptionalFilterChild(
+	    expr, [](const BoundFunctionExpression &func) -> const FunctionData & { return *func.BindInfo(); });
+}
+
+optional_ptr<Expression> ExpressionFilter::GetOptionalFilterChildMutable(Expression &expr) {
+	return OptionalFilterChild(
+	    expr, [](BoundFunctionExpression &func) -> FunctionData & { return func.BindInfoMutable().write(); });
 }
 
 bool ExpressionFilter::IsOptionalFilter(const TableFilter &filter) {

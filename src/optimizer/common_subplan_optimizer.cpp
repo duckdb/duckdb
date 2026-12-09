@@ -11,10 +11,10 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 
@@ -126,23 +126,13 @@ enum class ConversionType {
 	RESTORE_ORIGINAL,
 };
 
-static optional_ptr<Expression> GetMutableOptionalPredicate(BoundFunctionExpression &function) {
-	auto &data = function.BindInfoMutable().write();
-	if (function.Function().GetName() == OptionalFilterScalarFun::NAME) {
-		return data.Cast<OptionalFilterFunctionData>().child_filter_expr.get();
-	}
-	return data.Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr.get();
-}
-
 static void ClearPrivatePredicateMetadata(Expression &expression) {
 	expression.SetAlias(Identifier());
 	expression.SetQueryLocation(QueryLocation());
 	ExpressionIterator::EnumerateChildren(expression, [&](Expression &child) { ClearPrivatePredicateMetadata(child); });
-	if (ExpressionFilter::IsRootOptionalExpression(expression)) {
-		auto predicate = GetMutableOptionalPredicate(expression.Cast<BoundFunctionExpression>());
-		if (predicate) {
-			ClearPrivatePredicateMetadata(*predicate);
-		}
+	auto predicate = ExpressionFilter::GetOptionalFilterChildMutable(expression);
+	if (predicate) {
+		ClearPrivatePredicateMetadata(*predicate);
 	}
 }
 
@@ -581,7 +571,7 @@ private:
 			optional_filter_bindings.emplace_back(function, std::move(function.BindInfoMutable()));
 			function.BindInfoMutable() = std::move(copy);
 			// Private references index the optional function's arguments, so only clear their metadata.
-			ClearPrivatePredicateMetadata(*GetMutableOptionalPredicate(function));
+			ClearPrivatePredicateMetadata(*ExpressionFilter::GetOptionalFilterChildMutable(function));
 		}
 		if (expr_p->IsVolatile()) {
 			can_materialize = false;
