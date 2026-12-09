@@ -22,6 +22,11 @@
 #include "duckdb/common/thread.hpp"
 #endif
 
+#ifdef __linux__
+#include <cerrno>
+#include <sched.h>
+#endif
+
 #include <cinttypes>
 #include <cstdio>
 
@@ -751,7 +756,7 @@ void DBConfig::CheckLock(const Identifier &name) {
 	throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
 }
 
-idx_t DBConfig::GetSystemMaxThreads() {
+static idx_t GetSystemCPUCount() {
 #ifdef DUCKDB_NO_THREADS
 	return 1;
 #else
@@ -768,6 +773,50 @@ idx_t DBConfig::GetSystemMaxThreads() {
 	return MaxValue<idx_t>(physical_cores, 1);
 #endif
 #endif
+}
+
+#if defined(__linux__) && !defined(DUCKDB_NO_THREADS)
+static optional_idx GetAffinityCPUCount() {
+#if defined(CPU_ALLOC) && defined(CPU_COUNT_S)
+	// The kernel mask can be wider than cpu_set_t on machines with many CPUs
+	static constexpr int32_t MAX_CPU_CAPACITY = 1 << 22;
+	for (int32_t capacity = CPU_SETSIZE; capacity <= MAX_CPU_CAPACITY; capacity *= 2) {
+		cpu_set_t *mask = CPU_ALLOC(capacity);
+		if (!mask) {
+			return optional_idx();
+		}
+
+		const idx_t bytes = CPU_ALLOC_SIZE(capacity);
+		if (sched_getaffinity(0, bytes, mask) == 0) {
+			const auto count = CPU_COUNT_S(bytes, mask);
+			CPU_FREE(mask);
+			return count > 0 ? optional_idx(NumericCast<idx_t>(count)) : optional_idx();
+		}
+
+		if (errno != EINVAL) {
+			CPU_FREE(mask);
+			return optional_idx();
+		}
+
+		CPU_FREE(mask);
+	}
+#endif
+	return optional_idx();
+}
+#endif
+
+idx_t DBConfig::GetSystemMaxThreads() {
+	idx_t cpu_count = GetSystemCPUCount();
+
+#if defined(__linux__) && !defined(DUCKDB_NO_THREADS)
+	// Worker threads inherit the calling thread's CPU affinity.
+	optional_idx affinity_cpus = GetAffinityCPUCount();
+	if (affinity_cpus.IsValid()) {
+		return MinValue(cpu_count, affinity_cpus.GetIndex());
+	}
+#endif
+
+	return cpu_count;
 }
 
 static idx_t AsyncThreadsForThreads(idx_t threads) {
@@ -814,8 +863,7 @@ idx_t DBConfig::GetSystemAvailableMemory() {
 	} else if (slurm_mem_per_cpu) {
 		auto mem_per_cpu = ParseMemoryLimitSlurm(slurm_mem_per_cpu);
 		if (mem_per_cpu.IsValid()) {
-			idx_t num_threads = GetSystemMaxThreads();
-			return mem_per_cpu.GetIndex() * num_threads;
+			return mem_per_cpu.GetIndex() * GetSystemCPUCount();
 		}
 	}
 

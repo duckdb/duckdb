@@ -11,6 +11,13 @@
 
 #include <thread>
 
+#ifdef __linux__
+#include <cerrno>
+#include <cstdlib>
+#include <future>
+#include <sched.h>
+#endif
+
 using namespace duckdb;
 
 void run_query_multiple_times(duckdb::unique_ptr<string> query, duckdb::unique_ptr<Connection> con) {
@@ -120,6 +127,74 @@ TEST_CASE("Test external threads", "[api]") {
 	REQUIRE(NumericCast<idx_t>(Settings::Get<ThreadsSetting>(config)) == DBConfig().GetSystemMaxThreads());
 	REQUIRE(db.NumberOfThreads() == DBConfig().GetSystemMaxThreads());
 }
+
+#if defined(__linux__) && !defined(DUCKDB_NO_THREADS) && defined(CPU_ALLOC) && defined(CPU_COUNT_S)
+TEST_CASE("Test default threads are limited by CPU affinity", "[api]") {
+	static constexpr idx_t MAX_CPU_CAPACITY = 1 << 22;
+	vector<cpu_set_t> original_mask(1);
+	idx_t bytes = sizeof(cpu_set_t);
+
+	while (sched_getaffinity(0, bytes, original_mask.data()) != 0) {
+		const auto error = errno;
+		REQUIRE(error == EINVAL);
+		REQUIRE(bytes * 8 < MAX_CPU_CAPACITY);
+		original_mask.resize(original_mask.size() * 2);
+		bytes = original_mask.size() * sizeof(cpu_set_t);
+	}
+
+	const auto available = NumericCast<idx_t>(CPU_COUNT_S(bytes, original_mask.data()));
+	REQUIRE(available > 0);
+	const idx_t max_test_cpus = MinValue<idx_t>(available, 2);
+	const auto cpu_count = GENERATE_COPY(range(idx_t(1), max_test_cpus + 1));
+	const bool explicit_threads = GENERATE(false, true);
+	CAPTURE(cpu_count, explicit_threads);
+
+	vector<cpu_set_t> selected_mask(original_mask.size());
+	CPU_ZERO_S(bytes, selected_mask.data());
+	idx_t selected = 0;
+	for (idx_t cpu = 0; cpu < bytes * 8 && selected < cpu_count; cpu++) {
+		if (CPU_ISSET_S(cpu, bytes, original_mask.data())) {
+			CPU_SET_S(cpu, bytes, selected_mask.data());
+			selected++;
+		}
+	}
+
+	DBConfig config;
+	if (explicit_threads) {
+		config.SetOptionByName("threads", Value::BIGINT(4));
+		config.SetOptionByName("async_threads", Value::BIGINT(1));
+		// Also bypass automatic HTTP pool sizing so it cannot populate the default thread count.
+		config.SetOptionByName("http_client_pool_capacity", Value::UBIGINT(16));
+	}
+	const char *slurm_cpus = std::getenv("SLURM_CPUS_ON_NODE");
+	optional<string> previous;
+	if (slurm_cpus) {
+		previous.emplace(slurm_cpus);
+	}
+	optional<DuckDB> db;
+	auto opener = std::async(std::launch::async, [&] {
+		// Use a fixed CPU budget so the test only varies the opener's affinity.
+		if (sched_setaffinity(0, bytes, selected_mask.data()) != 0 || setenv("SLURM_CPUS_ON_NODE", "2", 1) != 0) {
+			return errno;
+		}
+		db.emplace(nullptr, &config);
+		return 0;
+	});
+	opener.wait();
+	const int restored = previous ? setenv("SLURM_CPUS_ON_NODE", previous->c_str(), 1) : unsetenv("SLURM_CPUS_ON_NODE");
+	REQUIRE(restored == 0);
+	REQUIRE(opener.get() == 0);
+
+	Connection con(*db);
+	REQUIRE(db->NumberOfThreads() == (explicit_threads ? 4 : cpu_count));
+
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE(db->NumberOfThreads() == 4);
+
+	REQUIRE_NO_FAIL(con.Query("RESET threads"));
+	REQUIRE(db->NumberOfThreads() == cpu_count);
+}
+#endif
 
 #ifndef DUCKDB_NO_THREADS
 namespace {
