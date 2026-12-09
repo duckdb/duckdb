@@ -2,53 +2,22 @@
 
 namespace duckdb {
 
-void MinMaxNFinalizeShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
-                           idx_t offset, const MinMaxNSharedOps &ops) {
-	// We only expect bind data from arg_max, otherwise nulls last is the default
-	const bool nulls_last =
-	    input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true;
-
-	UnifiedVectorFormat state_format;
-	state_vector.ToUnifiedFormat(state_format);
-
-	const auto states = UnifiedVectorFormat::GetData<data_ptr_t>(state_format);
-
+static idx_t MinMaxNReserveEntries(Vector &result, idx_t new_entries) {
 	const auto old_len = ListVector::GetListSize(result);
-
-	// Count the number of new entries
-	idx_t new_entries = 0;
-	for (idx_t i = 0; i < count; i++) {
-		const auto state_idx = state_format.sel->get_index(i);
-		new_entries += ops.heap_size(states[state_idx]);
-	}
-
-	// Resize the list vector to fit the new entries
 	ListVector::Reserve(result, old_len + new_entries);
+	return old_len;
+}
 
-	auto result_data = FlatVector::Writer<list_entry_t>(result, count, offset);
-	auto &child_data = ListVector::GetChildMutable(result);
+MinMaxNFinalizeOutput::MinMaxNFinalizeOutput(AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
+                                             idx_t offset, idx_t new_entries_p)
+    // We only expect bind data from arg_max, otherwise nulls last is the default
+    : nulls_last(input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true),
+      child_data(ListVector::GetChildMutable(result)), current_offset(0), new_entries(new_entries_p),
+      old_len(MinMaxNReserveEntries(result, new_entries)), result_data(result, count, offset) {
+	current_offset = old_len;
+}
 
-	idx_t current_offset = old_len;
-	vector<idx_t> sorted_slots;
-	for (idx_t i = 0; i < count; i++) {
-		const auto state_idx = state_format.sel->get_index(i);
-		const auto state = states[state_idx];
-
-		const auto heap_size = ops.heap_size(state);
-		if (heap_size == 0) {
-			result_data.WriteNull();
-			continue;
-		}
-
-		// Add the entries to the list vector
-		list_entry_t list_entry;
-		list_entry.offset = current_offset;
-		list_entry.length = heap_size;
-		result_data.WriteValue(list_entry);
-
-		ops.write_sorted_slots(state, child_data, current_offset, sorted_slots, nulls_last);
-	}
-
+void MinMaxNFinalizeOutput::Finish(Vector &result) {
 	D_ASSERT(current_offset == old_len + new_entries);
 	ListVector::SetListSize(result, current_offset);
 	result.Verify();

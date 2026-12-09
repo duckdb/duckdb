@@ -13,6 +13,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/create_sort_key.hpp"
@@ -521,15 +522,12 @@ struct MinMaxFixedValueOrNull {
 //------------------------------------------------------------------------------
 // MinMaxN Operation (common for both ArgMinMaxN and MinMaxN)
 //------------------------------------------------------------------------------
-//! Per-state accessors for the shared (non-template) finalize/export drivers
+//! Per-state accessors for the shared (non-template) export driver
 struct MinMaxNSharedOps {
 	//! Number of entries in the state's heap; 0 when the state is uninitialized
 	idx_t (*heap_size)(const_data_ptr_t state);
 	//! Capacity (n) of the state's heap; only called on states with a non-empty heap
 	idx_t (*heap_capacity)(const_data_ptr_t state);
-	//! Writes the heap's slots in sorted order into child_data, advancing current_offset
-	void (*write_sorted_slots)(data_ptr_t state, Vector &child_data, idx_t &current_offset, vector<idx_t> &sorted_slots,
-	                           bool nulls_last);
 	//! Exports the heap's slots in heap order into entries, advancing entry_idx
 	void (*export_slots)(const_data_ptr_t state, Vector &entries, idx_t &entry_idx, bool nulls_last);
 };
@@ -593,9 +591,37 @@ private:
 	idx_t entry_count = 0;
 };
 
-//! Shared drivers: every heap/entry type runs the same scaffolding, only the slot accessors differ
-void MinMaxNFinalizeShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
-                           idx_t offset, const MinMaxNSharedOps &ops);
+//! The shared part of a finalize: the result list, reserved for the new entries, and its writers. The per-row loops
+//! stay with the heap type, so the slot reads inline
+class MinMaxNFinalizeOutput {
+public:
+	MinMaxNFinalizeOutput(AggregateFinalizeInputData &input_data, Vector &result, idx_t count, idx_t offset,
+	                      idx_t new_entries);
+
+	//! Writes a NULL result for a state without entries
+	void WriteNull() {
+		result_data.WriteNull();
+	}
+	//! Writes the list entry of a state with heap_size entries, which the caller then appends to child_data
+	void WriteList(idx_t heap_size) {
+		result_data.WriteValue(list_entry_t(current_offset, heap_size));
+	}
+	//! Sets the list size once all entries are written
+	void Finish(Vector &result);
+
+public:
+	const bool nulls_last;
+	Vector &child_data;
+	idx_t current_offset;
+	vector<idx_t> sorted_slots;
+
+private:
+	const idx_t new_entries;
+	const idx_t old_len;
+	VectorWriter<list_entry_t> result_data;
+};
+
+//! Shared driver: every heap/entry type runs the same scaffolding, only the slot accessors differ
 void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
                               idx_t offset, const MinMaxNSharedOps &ops);
 
@@ -650,15 +676,36 @@ struct MinMaxNOperation {
 
 	template <class STATE>
 	static const MinMaxNSharedOps &GetSharedOps() {
-		static constexpr MinMaxNSharedOps OPS = {HeapSize<STATE>, HeapCapacity<STATE>, WriteSortedSlots<STATE>,
-		                                         ExportSlots<STATE>};
+		static constexpr MinMaxNSharedOps OPS = {HeapSize<STATE>, HeapCapacity<STATE>, ExportSlots<STATE>};
 		return OPS;
 	}
 
 	template <class STATE>
 	static void Finalize(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
 	                     idx_t offset) {
-		MinMaxNFinalizeShared(state_vector, input_data, result, count, offset, GetSharedOps<STATE>());
+		UnifiedVectorFormat state_format;
+		state_vector.ToUnifiedFormat(state_format);
+		const auto states = UnifiedVectorFormat::GetData<data_ptr_t>(state_format);
+
+		// Count the number of new entries
+		idx_t new_entries = 0;
+		for (idx_t i = 0; i < count; i++) {
+			new_entries += HeapSize<STATE>(states[state_format.sel->get_index(i)]);
+		}
+
+		MinMaxNFinalizeOutput output(input_data, result, count, offset, new_entries);
+		for (idx_t i = 0; i < count; i++) {
+			const auto state = states[state_format.sel->get_index(i)];
+			const auto heap_size = HeapSize<STATE>(state);
+			if (heap_size == 0) {
+				output.WriteNull();
+				continue;
+			}
+			output.WriteList(heap_size);
+			WriteSortedSlots<STATE>(state, output.child_data, output.current_offset, output.sorted_slots,
+			                        output.nulls_last);
+		}
+		output.Finish(result);
 	}
 
 	static bool IgnoreNull() {
