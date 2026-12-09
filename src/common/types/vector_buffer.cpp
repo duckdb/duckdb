@@ -106,7 +106,7 @@ void VectorBuffer::Verify(const LogicalType &type, const SelectionVector &sel, i
 
 void VectorBuffer::VerifyInternal(const LogicalType &type, const SelectionVector &sel, idx_t count) const {
 	if (sel.IsSet()) {
-		for (idx_t i = 0; i < Size(); i++) {
+		for (idx_t i = 0; i < count; i++) {
 			if (sel.get_index(i) >= Size()) {
 				throw InternalException("Selection vector entry %d out of range for vector of size %d",
 				                        sel.get_index(i), Size());

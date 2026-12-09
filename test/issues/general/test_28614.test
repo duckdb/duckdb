@@ -4,43 +4,43 @@
 
 # Cast a constant LIST whose child vector holds more entries than the list to an ARRAY.
 
-query I sort
-SELECT o.a
-FROM (VALUES (0), (1), (2), (3)) AS o(a)
-WHERE (
-    SELECT COUNT(*)
+query II
+SELECT o.a, (
+    SELECT list(x ORDER BY x NULLS FIRST)
     FROM (
-        SELECT DISTINCT TRY_CAST(test_vector AS INT[2])
+        SELECT DISTINCT TRY_CAST(test_vector AS INT[2]) AS x
         FROM TEST_VECTOR_TYPES(NULL::INT[])
         WHERE o.a >= 0
     ) AS s
-) = 3;
+)
+FROM (VALUES (0), (1), (2), (3)) AS o(a)
+ORDER BY o.a;
 ----
-0
-1
-2
-3
+0	[NULL, [-2147483648, 2147483647], [3, 5]]
+1	[NULL, [-2147483648, 2147483647], [3, 5]]
+2	[NULL, [-2147483648, 2147483647], [3, 5]]
+3	[NULL, [-2147483648, 2147483647], [3, 5]]
 
 # Same query with optimizer disabled
 statement ok
 PRAGMA disable_optimizer;
 
-query I sort
-SELECT o.a
-FROM (VALUES (0), (1), (2), (3)) AS o(a)
-WHERE (
-    SELECT COUNT(*)
+query II
+SELECT o.a, (
+    SELECT list(x ORDER BY x NULLS FIRST)
     FROM (
-        SELECT DISTINCT TRY_CAST(test_vector AS INT[2])
+        SELECT DISTINCT TRY_CAST(test_vector AS INT[2]) AS x
         FROM TEST_VECTOR_TYPES(NULL::INT[])
         WHERE o.a >= 0
     ) AS s
-) = 3;
+)
+FROM (VALUES (0), (1), (2), (3)) AS o(a)
+ORDER BY o.a;
 ----
-0
-1
-2
-3
+0	[NULL, [-2147483648, 2147483647], [3, 5]]
+1	[NULL, [-2147483648, 2147483647], [3, 5]]
+2	[NULL, [-2147483648, 2147483647], [3, 5]]
+3	[NULL, [-2147483648, 2147483647], [3, 5]]
 
 statement ok
 PRAGMA enable_optimizer;
