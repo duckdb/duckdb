@@ -210,11 +210,11 @@ void StringColumnReader::Plain(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
                                idx_t result_offset, Vector &result) {
 	ReferenceBlock(result, plain_data, GetBufferManager());
 	ResultGuard result_guard(*this, result);
-	// Large dictionaries are decoded in a single call. Check this buffer once without changing the data page state.
-	const bool large_ascii_batch = num_values > STANDARD_VECTOR_SIZE &&
-	                               string_column_type == StringColumnType::VARCHAR &&
-	                               PlainRemainderIsASCII(plain_data->GetCurrentLoc(), plain_data->GetRemaining());
-	if (large_ascii_batch || PlainDataIsASCII(*plain_data)) {
+	// The dictionary is decoded in one call before a data page sets the encoding.
+	const bool ascii_dictionary = GetEncoding() == ColumnEncoding::INVALID &&
+	                              string_column_type == StringColumnType::VARCHAR &&
+	                              PlainRemainderIsASCII(plain_data->GetCurrentLoc(), plain_data->GetRemaining());
+	if (ascii_dictionary || PlainDataIsASCII(*plain_data)) {
 		PlainTemplated<string_t, PlainConversion<false>>(*plain_data, defines, num_values, result_offset, result);
 	} else {
 		PlainTemplated<string_t, PlainConversion<true>>(*plain_data, defines, num_values, result_offset, result);
