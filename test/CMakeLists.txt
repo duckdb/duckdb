@@ -79,14 +79,8 @@ endif()
 
 if(${ENABLE_UNITTEST_CPP_TESTS})
   if(TARGET parquet_extension)
-    duckdb_add_test_bundle(
-      parquet_dbp_tests
-      SOURCES
-      parquet/test_dbp_decoder.cpp
-      LINK_LIBRARIES
-      parquet_extension
-      duckdb_mbedtls
-      duckdb_zstd)
+    duckdb_add_test_bundle(parquet_dbp_tests SOURCES
+                           parquet/test_dbp_decoder.cpp)
     target_include_directories(
       parquet_dbp_tests_loadable_extension
       PRIVATE "${PROJECT_SOURCE_DIR}/extension/parquet/include")
