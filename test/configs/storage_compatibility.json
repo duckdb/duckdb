@@ -23,7 +23,8 @@
     {
       "reason": "Older versions cannot read the types of the tables left behind by the test.",
       "paths": [
-        "test/sql/index/art/create_index_time_zone_dependent.test"
+        "test/sql/index/art/create_index_time_zone_dependent.test",
+        "test/sql/export/export_empty_names.test"
       ]
     },
     {
