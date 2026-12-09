@@ -94,6 +94,45 @@ CREATE MACRO old.um(x UNION("" INTEGER, b INTEGER)) AS x;
 ----
 <REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
 
+# an empty union_extract or struct_extract key, which older engines reject when binding
+statement ok
+CREATE TABLE old.u(u UNION("" INTEGER, b INTEGER), s STRUCT(b INTEGER, "" INTEGER));
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT u.union_extract('') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX ui ON old.u(union_extract(u, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT struct_extract(s, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX si ON old.u(struct_extract(s, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# non-empty keys and subscripts, which can also extract from a MAP, are stored
+statement ok
+CREATE VIEW old.vu AS SELECT union_extract(u, 'b') AS x FROM old.u;
+
+statement ok
+CREATE INDEX ui ON old.u(union_extract(u, 'b'));
+
+statement ok
+CREATE VIEW old.vm AS SELECT MAP {'': 1}[''] AS x;
+
 # renaming a column that a stored expression references to an empty name
 statement ok
 CREATE TABLE old.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
@@ -170,6 +209,11 @@ query II
 SELECT "", b FROM old.rt;
 ----
 4	5
+
+query I
+SELECT x FROM old.vm;
+----
+1
 
 statement ok
 DETACH old;
@@ -259,6 +303,21 @@ CREATE VIEW new.v10 AS SELECT "" FROM new.e e1 JOIN new.e e2 USING ("");
 
 statement ok
 CREATE MACRO new.um(x UNION("" INTEGER, b INTEGER)) AS x;
+
+statement ok
+CREATE TABLE new.u(u UNION("" INTEGER, b INTEGER), s STRUCT(b INTEGER, "" INTEGER));
+
+statement ok
+CREATE VIEW new.vu AS SELECT union_extract(u, '') AS x, struct_extract(s, '') AS y FROM new.u;
+
+statement ok
+CREATE INDEX ui ON new.u(union_extract(u, ''));
+
+statement ok
+CREATE INDEX si ON new.u(struct_extract(s, ''));
+
+statement ok
+INSERT INTO new.u VALUES (union_value("" := 7), {'b': 1, '': 2});
 
 statement ok
 CREATE TABLE new.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
@@ -353,6 +412,15 @@ query I
 SELECT union_tag(new.um(union_value(b := 2)));
 ----
 b
+
+statement ok
+INSERT INTO new.u VALUES (union_value(b := 1), {'b': 3, '': 4});
+
+query II
+SELECT x, y FROM new.vu ORDER BY y;
+----
+7	2
+NULL	4
 
 query II
 SELECT "", g FROM new.gt;

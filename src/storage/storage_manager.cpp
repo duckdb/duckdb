@@ -9,6 +9,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -505,14 +506,32 @@ static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
 	return false;
 }
 
+//! Whether the function is a union_extract or struct_extract with an empty constant key, which older engines reject
+static bool HasEmptyExtractKey(const FunctionExpression &function) {
+	auto &name = function.FunctionName();
+	if (!(name == "union_extract" || name == "struct_extract")) {
+		return false;
+	}
+	// the key is the last argument, a method call such as u.union_extract('') holds only the key
+	auto &arguments = function.GetArguments();
+	if (arguments.empty() || arguments.size() > 2 ||
+	    arguments.back().GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &literal = arguments.back().GetExpression().Cast<ConstantExpression>().GetLiteral();
+	return literal.kind == LiteralKind::STRING && literal.text.empty();
+}
+
 //! Whether the expression itself (not its children) holds an empty alias, member, column or argument name
 static bool HasEmptyName(const ParsedExpression &expr) {
 	if (IsEmptyName(expr.GetAlias())) {
 		return true;
 	}
 	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::FUNCTION:
-		return HasEmptyArgumentName(expr.Cast<FunctionExpression>().GetArguments());
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		return HasEmptyArgumentName(function.GetArguments()) || HasEmptyExtractKey(function);
+	}
 	case ExpressionClass::WINDOW:
 		return HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
 	case ExpressionClass::COLUMN_REF:
