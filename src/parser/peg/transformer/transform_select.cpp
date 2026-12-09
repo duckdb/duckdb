@@ -667,10 +667,9 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestJoinBare(
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestValuesRef(PEGTransformer &transformer,
+                                                                      const optional<Identifier> &table_alias_colon,
                                                                       unique_ptr<SelectStatement> values_clause) {
-	auto subquery_ref = make_uniq<SubqueryRef>(std::move(values_clause));
-	subquery_ref->lateral = SubqueryLateralType::IMPLICIT;
-	return std::move(subquery_ref);
+	return TransformValuesRef(transformer, table_alias_colon, std::move(values_clause), {}, {});
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
@@ -684,40 +683,24 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableSubquery(PEGTransformer &transformer,
+                                                                          const optional<Identifier> &table_alias_colon,
                                                                           const optional<bool> &lateral,
                                                                           unique_ptr<TableRef> subquery_reference) {
-	subquery_reference->Cast<SubqueryRef>().lateral =
-	    lateral.value_or(false) ? SubqueryLateralType::EXPLICIT : SubqueryLateralType::IMPLICIT;
-	return subquery_reference;
+	return TransformTableSubquery(transformer, table_alias_colon, lateral, std::move(subquery_reference), {}, {});
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestBaseTableRef(
-    PEGTransformer &transformer, unique_ptr<BaseTableRef> base_table_name, optional<unique_ptr<AtClause>> at_clause,
+    PEGTransformer &transformer, const optional<Identifier> &table_alias_colon,
+    unique_ptr<BaseTableRef> base_table_name, optional<unique_ptr<AtClause>> at_clause,
     optional<unique_ptr<SampleOptions>> sample_clause) {
-	if (at_clause) {
-		base_table_name->at_clause = std::move(*at_clause);
-	}
-	if (sample_clause) {
-		base_table_name->sample = std::move(*sample_clause);
-	}
-	return std::move(base_table_name);
+	return TransformBaseTableRef(transformer, table_alias_colon, std::move(base_table_name), {}, std::move(at_clause),
+	                             std::move(sample_clause));
 }
 
-unique_ptr<TableRef>
-PEGTransformerFactory::TransformNearestParensTableRef(PEGTransformer &transformer, unique_ptr<TableRef> table_ref,
-                                                      optional<unique_ptr<SampleOptions>> sample_clause) {
-	if (!sample_clause) {
-		return table_ref;
-	}
-	auto select_statement = make_uniq<SelectStatement>();
-	auto select_node = make_uniq<SelectNode>();
-	select_node->select_list.push_back(make_uniq<StarExpression>());
-	select_node->from_table = std::move(table_ref);
-	select_statement->node = std::move(select_node);
-	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
-	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
-	subquery->sample = std::move(*sample_clause);
-	return std::move(subquery);
+unique_ptr<TableRef> PEGTransformerFactory::TransformNearestParensTableRef(
+    PEGTransformer &transformer, const optional<Identifier> &table_alias_colon, unique_ptr<TableRef> table_ref,
+    optional<unique_ptr<SampleOptions>> sample_clause) {
+	return TransformParensTableRef(transformer, table_alias_colon, std::move(table_ref), {}, std::move(sample_clause));
 }
 
 bool PEGTransformerFactory::TransformNearestApprox(PEGTransformer &transformer) {

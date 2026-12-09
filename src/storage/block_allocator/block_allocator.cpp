@@ -1,4 +1,5 @@
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/storage/block_allocator/sharded_allocator_queue.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -59,8 +60,21 @@ struct BlockAllocatorConfig {
 	static constexpr idx_t MAX_FLUSH_BLOCKS = 64;
 };
 
-static idx_t RetentionTimeMillis() {
-	return NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+static idx_t RetentionTimeMillis() noexcept {
+	const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+	return now < 0 ? 0 : static_cast<idx_t>(now);
+}
+
+BlockAllocatorQueryActivity::BlockAllocatorQueryActivity(BlockAllocator &allocator_p) : allocator(allocator_p) {
+	annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	allocator.active_queries.fetch_add(1, std::memory_order_release);
+}
+
+BlockAllocatorQueryActivity::~BlockAllocatorQueryActivity() {
+	annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	D_ASSERT(allocator.active_queries.load(std::memory_order_relaxed) > 0);
+	allocator.last_query_end_ms.store(RetentionTimeMillis(), std::memory_order_relaxed);
+	allocator.active_queries.fetch_sub(1, std::memory_order_release);
 }
 
 static uint64_t PackRetentionBucket(const uint32_t epoch, const uint32_t count) {
@@ -701,10 +715,6 @@ public:
 		auto pool = GetPool(size);
 		return pool && pool->IsInPool(pointer);
 	}
-	bool HasSparseBacking(const_data_ptr_t pointer, idx_t size) const {
-		auto pool = GetPool(size);
-		return pool && pool->backing_granularity < pool->block_size && pool->IsInPool(pointer);
-	}
 	bool TryResizeInPlace(const_data_ptr_t pointer, idx_t old_size, idx_t size) {
 		auto pool = GetPool(old_size);
 		if (!pool || pool.get() != GetPool(size).get() || !pool->IsInPool(pointer)) {
@@ -1273,7 +1283,14 @@ idx_t BlockAllocatorPool::GetBackingSize(idx_t size) const {
 
 bool BlockAllocatorPool::TrimBacking(data_ptr_t pointer, idx_t size) const {
 	const auto retained = GetBackingSize(size);
-	return retained == block_size || OnDeallocation(pointer + retained, block_size - retained);
+	if (retained == block_size) {
+		return true;
+	}
+	// A previous huge allocation may have advised pages that the smaller prefix no longer owns.
+	if (!DisableHugePages(pointer, block_size)) {
+		return false;
+	}
+	return OnDeallocation(pointer + retained, block_size - retained);
 }
 
 data_ptr_t BlockAllocatorPool::TryAllocate(idx_t size) const {
@@ -1405,10 +1422,10 @@ static idx_t GetHugePageSize() {
 }
 #endif
 
-static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCache &allocation_cache) {
+static void AdviseHugePages(data_ptr_t pointer, idx_t size) {
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
 	static constexpr idx_t MIN_ADVISE_SIZE = 8ULL * 1024 * 1024;
-	if (size >= MIN_ADVISE_SIZE && !allocation_cache.HasSparseBacking(pointer, size)) {
+	if (size >= MIN_ADVISE_SIZE) {
 		static const idx_t huge_page_size = GetHugePageSize();
 		if (huge_page_size != 0 && size / huge_page_size >= 4) {
 			const auto base = reinterpret_cast<uintptr_t>(pointer);
@@ -1423,7 +1440,7 @@ static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCach
 
 data_ptr_t BlockAllocator::AllocateHugeData(const idx_t size) const {
 	auto pointer = AllocateData(size);
-	AdviseHugePages(pointer, size, *allocation_cache);
+	AdviseHugePages(pointer, size);
 	return pointer;
 }
 
@@ -1461,10 +1478,15 @@ public:
 
 	TaskExecutionResult Execute(TaskExecutionMode mode) override {
 		using FlushState = BlockAllocator::FlushState;
+		annotated_lock_guard<annotated_mutex> activity_guard(allocator.query_activity_lock);
 		{
 			annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
 			D_ASSERT(allocator.flush_state == FlushState::SCHEDULED ||
 			         allocator.flush_state == FlushState::RESCHEDULE_REQUESTED);
+			if (!allocator.CanPurgeIdleMemory()) {
+				allocator.flush_state = FlushState::IDLE;
+				return TaskExecutionResult::TASK_FINISHED;
+			}
 			if (!remaining_blocks.IsValid()) {
 				allocator.flush_state = FlushState::SCHEDULED;
 			}
@@ -1547,6 +1569,10 @@ void BlockAllocator::ThreadIdle() const {
 	auto scheduler_ref = scheduler;
 	try {
 		ReturnThreadLocalBlocks();
+		annotated_lock_guard<annotated_mutex> activity_guard(query_activity_lock);
+		if (!CanPurgeIdleMemory()) {
+			return;
+		}
 		if (!scheduler_ref || !TryScheduleFlush(*scheduler_ref)) {
 			const auto mode = scheduler_ref ? ReclaimMode::DECAY : ReclaimMode::FORCE;
 			FlushPool(optional_idx(), optional_idx(), mode);
@@ -1602,10 +1628,22 @@ static idx_t AllocationCacheIdleCutoff() {
 }
 
 bool BlockAllocator::HasReclaimableMemory() const {
+	if (!CanPurgeIdleMemory()) {
+		return false;
+	}
 	annotated_lock_guard<annotated_mutex> guard(pool->flush_lock);
 	return pool->GetReclaimableBlockCount(ReclaimMode::DECAY) > 0 ||
 	       allocation_cache->GetCachedMemory(AllocationCacheIdleCutoff()) > 0 ||
 	       estimated_unflushed_memory.load(std::memory_order_relaxed) > 0;
+}
+
+bool BlockAllocator::CanPurgeIdleMemory() const noexcept {
+	if (active_queries.load(std::memory_order_acquire) != 0) {
+		return false;
+	}
+	const auto last_end = last_query_end_ms.load(std::memory_order_relaxed);
+	const auto now = RetentionTimeMillis();
+	return last_end == 0 || (now >= last_end && now - last_end >= AllocatorCacheRetention::DECAY_MS);
 }
 
 idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) const noexcept {
@@ -1616,6 +1654,10 @@ idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) c
 	    &fallback_freed, mode);
 	estimated_unflushed_memory.fetch_add(fallback_freed, std::memory_order_relaxed);
 	return freed;
+}
+
+idx_t BlockAllocator::GetLargeCachedMemory() const {
+	return allocation_cache->GetCachedMemory();
 }
 
 void BlockAllocator::TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit) const noexcept {
@@ -1690,6 +1732,9 @@ bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memo
 }
 
 void BlockAllocator::FlushDeallocated() const noexcept {
+	if (!CanPurgeIdleMemory()) {
+		return;
+	}
 	const auto deallocated = estimated_unflushed_memory.exchange(0, std::memory_order_relaxed);
 	if (deallocated > 0) {
 		FlushFallbackAllocator(deallocated);
@@ -1791,6 +1836,9 @@ bool BlockAllocatorPool::FreeContiguousBlocks(const uint32_t block_id_start,
 	const auto pointer = GetPointer(block_id_start);
 	const auto num_blocks = block_id_end_including - block_id_start + 1;
 	const auto size = num_blocks * block_size;
+	if (backing_granularity < block_size && !DisableHugePages(pointer, size)) {
+		return false;
+	}
 	return OnDeallocation(pointer, size);
 }
 

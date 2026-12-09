@@ -14,13 +14,15 @@ CREATE TABLE customer AS SELECT i AS ck, i % 25 AS nk FROM range(10000) t(i);
 statement ok
 CREATE TABLE prices AS SELECT i % 10000 AS ticker, i AS ts, i::DOUBLE AS px FROM range(2000000) t(i);
 
+# The list-valued aggregate keeps its side wider, so the RIGHT delim join sinks
+# the dictionary-producing input even when both sides have the same row estimate.
 query II
-EXPLAIN SELECT count(*), count(DISTINCT nm), count(v) FROM (SELECT b.nm, (SELECT arg_max(p.px, p.ts) FROM prices p WHERE p.ticker = b.ck AND p.ts <= b.ck2) AS v FROM (SELECT c.ck, c.ck + 1 AS ck2, CASE WHEN c.ck < 5000 OR random() < 0 THEN n.n_name ELSE 'other' END AS nm FROM customer c JOIN nation n ON c.nk = n.nk) b WHERE b.ck2 > 0);
+EXPLAIN SELECT count(*), count(DISTINCT nm), count(v) FROM (SELECT b.nm, (SELECT arg_max(p.px, p.ts, 1) FROM prices p WHERE p.ticker = b.ck AND p.ts <= b.ck2) AS v FROM (SELECT c.ck, c.ck + 1 AS ck2, CASE WHEN c.ck < 5000 OR random() < 0 THEN n.n_name ELSE 'other' END AS nm FROM customer c JOIN nation n ON c.nk = n.nk) b WHERE b.ck2 > 0);
 ----
 physical_plan	<REGEX>:.*Right Delim Join.*
 
 # the CASE forwards the dictionary of n_name for some chunks, and produces flat vectors for others
 query III
-SELECT count(*), count(DISTINCT nm), count(v) FROM (SELECT b.nm, (SELECT arg_max(p.px, p.ts) FROM prices p WHERE p.ticker = b.ck AND p.ts <= b.ck2) AS v FROM (SELECT c.ck, c.ck + 1 AS ck2, CASE WHEN c.ck < 5000 OR random() < 0 THEN n.n_name ELSE 'other' END AS nm FROM customer c JOIN nation n ON c.nk = n.nk) b WHERE b.ck2 > 0);
+SELECT count(*), count(DISTINCT nm), count(v) FROM (SELECT b.nm, (SELECT arg_max(p.px, p.ts, 1) FROM prices p WHERE p.ticker = b.ck AND p.ts <= b.ck2) AS v FROM (SELECT c.ck, c.ck + 1 AS ck2, CASE WHEN c.ck < 5000 OR random() < 0 THEN n.n_name ELSE 'other' END AS nm FROM customer c JOIN nation n ON c.nk = n.nk) b WHERE b.ck2 > 0);
 ----
 10000	6	10000

@@ -1,0 +1,124 @@
+# name: test/parquet/plain_ascii_page_validation.test
+# description: Plain string validation across ASCII, Unicode, long-length and nullable pages
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE strings AS
+SELECT i AS id, i % 100 AS k, CASE
+    WHEN i % 31 = 0 THEN NULL
+    WHEN i % 127 = 0 THEN ''
+    WHEN i IN (17, 6145, 22529) THEN 'ascii' || chr(0) || 'payload'
+    WHEN i BETWEEN 8192 AND 16383 AND i % 3 = 0 THEN 'é漢😀' || i::VARCHAR
+    WHEN i BETWEEN 8192 AND 16383 AND i % 3 = 1 THEN repeat('long', 50) || i::VARCHAR
+    ELSE 'ascii payload ' || i::VARCHAR
+END AS s
+FROM range(24577) t(i);
+
+foreach version v1 v2
+
+statement ok
+COPY strings TO '{TEMP_DIR}/strings_{version}.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION '{version}', DICTIONARY_SIZE_LIMIT 0, ROW_GROUP_SIZE 8192);
+
+# The v2 half also checks the DLBA consumer of the shared string validation helper.
+query I
+SELECT count(*) FROM parquet_metadata('{TEMP_DIR}/strings_{version}.parquet')
+WHERE path_in_schema = 's' AND encodings !=
+    CASE WHEN '{version}' = 'v1' THEN 'PLAIN' ELSE 'DELTA_LENGTH_BYTE_ARRAY' END;
+----
+0
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM '{TEMP_DIR}/strings_{version}.parquet' EXCEPT ALL SELECT * FROM strings)
+    UNION ALL
+    (SELECT * FROM strings EXCEPT ALL SELECT * FROM '{TEMP_DIR}/strings_{version}.parquet')
+);
+----
+0
+
+foreach cutoff 0 1 2 10 12 13 25 50 99
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM '{TEMP_DIR}/strings_{version}.parquet' WHERE k < {cutoff}
+     EXCEPT ALL SELECT * FROM strings WHERE k < {cutoff})
+    UNION ALL
+    (SELECT * FROM strings WHERE k < {cutoff}
+     EXCEPT ALL SELECT * FROM '{TEMP_DIR}/strings_{version}.parquet' WHERE k < {cutoff})
+);
+----
+0
+
+endloop
+
+endloop
+
+# Several pages share one reader in one row group. A later page must not inherit
+# the first page's successful ASCII check; each page spans multiple vectors.
+statement ok
+COPY (
+    SELECT CASE WHEN i = 23384 THEN from_hex('C3') ELSE 'ascii'::BLOB END AS s
+    FROM range(24577) t(i)
+) TO '{TEMP_DIR}/invalid_after_ascii.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v1, DICTIONARY_SIZE_LIMIT 0,
+ ROW_GROUP_SIZE 122880, DATA_PAGE_SIZE_LIMIT 65536);
+
+statement error
+SELECT bit_xor(hash(s)) FROM read_parquet('{TEMP_DIR}/invalid_after_ascii.parquet', binary_as_string=true);
+----
+is not valid UTF8
+
+query I
+SELECT sum(length(s)) FROM read_parquet(
+    '{TEMP_DIR}/invalid_after_ascii.parquet', binary_as_string=true, utf8_validation='replace'
+);
+----
+122881
+
+query I
+SELECT sum(length(s)) FROM read_parquet(
+    '{TEMP_DIR}/invalid_after_ascii.parquet', binary_as_string=true, utf8_validation='ignore'
+);
+----
+122880
+
+# A single BYTE_STREAM_SPLIT page of 6144 required FIXED_LEN_BYTE_ARRAY(16) values.
+# Each decoded batch has its own buffer: two ASCII batches must not bless the third.
+# The first byte lane has C3 at row 4500; the other 15 lanes are all ASCII 'b'.
+# The compact-Thrift header/footer describe this uncompressed page and its single column.
+statement ok
+COPY (SELECT from_hex('5041523115001580800C1580800C2C1580601512150615060000')
+    || repeat('a', 4500)::BLOB || from_hex('C3') || repeat('a', 1643)::BLOB
+    || repeat('b', 92160)::BLOB
+    || from_hex('1502192C4806736368656D61150200150E1520150018017300168060191C191C26081C150E19151219180173150016806016AC800C16AC800C2608000016AC800C16806000004600000050415231')
+) TO '{TEMP_DIR}/bss_ascii_batches.parquet' (FORMAT BLOB);
+
+query T
+SELECT encodings FROM parquet_metadata('{TEMP_DIR}/bss_ascii_batches.parquet');
+----
+BYTE_STREAM_SPLIT
+
+statement error
+SELECT bit_xor(hash(s)) FROM read_parquet('{TEMP_DIR}/bss_ascii_batches.parquet', binary_as_string=true);
+----
+is not valid UTF8
+
+query I
+SELECT sum(length(s)) FROM read_parquet(
+    '{TEMP_DIR}/bss_ascii_batches.parquet', binary_as_string=true, utf8_validation='replace'
+);
+----
+98304
+
+query I
+SELECT sum(length(s)) FROM read_parquet(
+    '{TEMP_DIR}/bss_ascii_batches.parquet', binary_as_string=true, utf8_validation='ignore'
+);
+----
+98303

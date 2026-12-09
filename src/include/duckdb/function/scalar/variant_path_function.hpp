@@ -65,6 +65,8 @@ private:
 	                         const idx_t count, const WRITE_FUNCTION &write_fn) {
 		const VectorIterator<VectorVariantType> variants(input);
 
+		vector<TypedFieldLookup> lookups(path.size());
+
 		result.Initialize(VectorDataInitialization::UNINITIALIZED, count);
 		auto row_writer = FlatVector::Writer<RESULT_TYPE>(result, count);
 
@@ -74,7 +76,7 @@ private:
 				continue;
 			}
 
-			write_fn(ResolvePath(variants[row_idx], path), row_writer);
+			write_fn(ResolvePath(variants[row_idx], path, lookups), row_writer);
 		}
 	}
 
@@ -84,6 +86,10 @@ private:
 	                        const WRITE_FUNCTION &write_fn) {
 		const VectorIterator<VectorVariantType> variants(input);
 		const auto &paths = info.paths;
+		vector<vector<TypedFieldLookup>> lookups(paths.size());
+		for (idx_t path_idx = 0; path_idx < paths.size(); path_idx++) {
+			lookups[path_idx].resize(paths[path_idx].size());
+		}
 
 		result.Initialize(VectorDataInitialization::UNINITIALIZED, count);
 		auto result_writer = FlatVector::Writer<VectorListType<RESULT_TYPE>>(result, count);
@@ -96,7 +102,7 @@ private:
 				continue;
 			}
 
-			ResolvePaths(variants[row_idx], info, selected);
+			ResolvePaths(variants[row_idx], info, lookups, selected);
 
 			idx_t path_idx = 0;
 			for (auto &path_writer : result_writer.WriteList(paths.size())) {
@@ -106,9 +112,19 @@ private:
 		}
 	}
 
+	//! Where a key is among the typed fields of a shredded object. The typed fields are the same for every row of a
+	//! vector, so they are only searched again when they change.
+	struct TypedFieldLookup {
+		optional_ptr<const ShreddedVariantIterator> typed_fields;
+		//! The typed field named after the key, if any. A key is either a typed field or a leftover field.
+		optional_idx field;
+
+		void Update(const ShreddedVariantIterator &typed_fields_p, const string_t &key);
+	};
+
 	//! Resolves every path for 'root' into 'selected', the single key paths in one pass over the children of the object
 	static void ResolvePaths(const VariantNode &root, const VariantPathBindData &info,
-	                         vector<optional<VariantNode>> &selected);
+	                         vector<vector<TypedFieldLookup>> &lookups, vector<optional<VariantNode>> &selected);
 
 	//! Returns the element at a 0-based index of an ARRAY, negative indexes count from the end. Returns nullopt if the
 	//! node is not an ARRAY or the index is out of range.
@@ -116,8 +132,10 @@ private:
 
 	//! Walks the VARIANT using a path, which may be either (partially) shredded or unshredded. Returns nullopt if the
 	//! path is missing in the VARIANT, and the present value with VariantNode otherwise.
-	static optional<VariantNode> ResolvePath(VariantNode node, const vector<VariantPathComponent> &path) {
-		for (const auto &component : path) {
+	static optional<VariantNode> ResolvePath(VariantNode node, const vector<VariantPathComponent> &path,
+	                                         vector<TypedFieldLookup> &lookups) {
+		for (idx_t component_idx = 0; component_idx < path.size(); component_idx++) {
+			const auto &component = path[component_idx];
 			if (node.IsNull() || node.IsMissing()) {
 				return {};
 			}
@@ -135,21 +153,43 @@ private:
 				return {};
 			}
 
-			bool found = false;
-			for (const auto &[key, value] : node.GetObjectChildren()) {
-				if (key == component.key) {
-					node = value;
-					found = true;
-					break;
-				}
-			}
-
-			if (!found) {
+			const string_t key(component.key.c_str(), NumericCast<uint32_t>(component.key.size()));
+			auto child = ResolveKey(node.GetObjectChildren(), key, lookups[component_idx]);
+			if (!child) {
 				return {};
 			}
+			node = *child;
 		}
 
 		return node;
+	}
+
+	//! Returns the value of the first field named 'key', or nullopt if the object has none
+	static optional<VariantNode> ResolveKey(const VariantObjectIterator &children, const string_t &key,
+	                                        TypedFieldLookup &lookup) {
+		idx_t raw_pos = 0;
+		const auto typed_fields = children.GetTypedFields();
+		if (typed_fields) {
+			if (lookup.typed_fields != typed_fields) {
+				lookup.Update(*typed_fields, key);
+			}
+			if (lookup.field.IsValid()) {
+				auto value = children.TypedFieldValue(lookup.field.GetIndex());
+				if (value.IsMissing()) {
+					return {};
+				}
+				return value;
+			}
+			raw_pos = children.GetTypedFieldCount();
+		}
+		//! leftover and unshredded fields are never missing
+		for (const auto raw_count = children.GetRawCount(); raw_pos < raw_count; raw_pos++) {
+			const auto entry = children.RawEntry(raw_pos);
+			if (entry.key == key) {
+				return entry.value;
+			}
+		}
+		return {};
 	}
 };
 } // namespace duckdb
