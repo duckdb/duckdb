@@ -1297,6 +1297,7 @@ struct NullableScanGlobal {
 	std::atomic<int64_t> position {0};
 };
 
+//! The rows a thread claims at most per call, if the output chunk holds that many
 constexpr int64_t NULLABLE_CLAIM_ROWS = 64;
 std::atomic<int64_t> nullable_rows_produced {0};
 
@@ -1331,13 +1332,15 @@ void NullableScanExec(TableFunction::ExecInput &input) {
 	auto *out = vector.GetDataMutable<int64_t>();
 	idx_t produced = 0;
 	std::vector<idx_t> null_rows;
+	// Capped by the capacity, so a tiny STANDARD_VECTOR_SIZE still splits the scan into many claims
+	const auto claim = std::min<int64_t>(NULLABLE_CLAIM_ROWS, static_cast<int64_t>(chunk.GetCapacity()));
 	// A claim the accepted filter leaves empty is followed by the next one: no rows ends the scan of this thread
 	while (produced == 0) {
-		const auto start = global.position.fetch_add(NULLABLE_CLAIM_ROWS);
+		const auto start = global.position.fetch_add(claim);
 		if (start >= bind.count) {
 			break;
 		}
-		const auto end = std::min<int64_t>(start + NULLABLE_CLAIM_ROWS, bind.count);
+		const auto end = std::min<int64_t>(start + claim, bind.count);
 		for (auto row = start; row < end; row++) {
 			const bool is_null = row % 3 == 0;
 			if (bind.bound >= 0 && (is_null || row >= bind.bound)) {
