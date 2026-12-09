@@ -1363,7 +1363,13 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetColumnComment(ClientContext &context
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		// WAL replay skips binding defaults/check expressions, so preserve existing dependencies
+		// instead of replacing them with an incomplete list.
+		bound_create_info->Base().dependencies = dependencies;
+	} else {
+		SetAlterDependencies(context, *bound_create_info, info);
+	}
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
