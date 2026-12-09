@@ -4651,7 +4651,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_as_view(duckdb_v2_file_listi
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns how many entries the listing has. Valid indices for the entry getters are [0, count).
+ * Returns how many entries the listing has. Valid indices for the entry getters are `[0, count)`.
  *
  * history:
  * - unstable: v2.0.0
