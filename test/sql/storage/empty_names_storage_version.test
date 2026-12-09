@@ -239,6 +239,24 @@ CREATE TABLE v1.s3(l STRUCT(a STRUCT("" INTEGER, b INTEGER))[]);
 ----
 STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
 
+statement error
+CREATE TYPE v1.ty1 AS STRUCT("" INTEGER, b INTEGER);
+----
+STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TYPE v1.ty2 AS STRUCT(a STRUCT("" INTEGER, b INTEGER))[];
+----
+STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement ok
+CREATE TYPE v1.ty3 AS STRUCT(b INTEGER, "" INTEGER);
+
+statement error
+CREATE TABLE v1.g(i INTEGER, s STRUCT("" INTEGER, b INTEGER) GENERATED ALWAYS AS ({'': i, 'b': i}));
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
 statement ok
 DETACH v1;
 
@@ -247,6 +265,9 @@ ATTACH '{TEST_DIR}/empty_names_storage_first_member_v2.0.0.db' AS v2 (STORAGE_VE
 
 statement ok
 CREATE TABLE v2.s1 AS SELECT {'': 2, 'b': 3} AS s;
+
+statement ok
+CREATE TYPE v2.ty1 AS STRUCT("" INTEGER, b INTEGER);
 
 statement ok
 DETACH v2;
@@ -258,6 +279,11 @@ query TII
 SELECT typeof(s), s."", s.b FROM v2.s1;
 ----
 STRUCT("" INTEGER, b INTEGER)	2	3
+
+query I
+SELECT struct_extract(row(1, 2)::v2.ty1, 'b');
+----
+2
 
 statement ok
 DETACH v2;

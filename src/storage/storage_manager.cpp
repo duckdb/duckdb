@@ -585,11 +585,18 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 		    StringUtil::Format("STRUCT or UNION %s with empty member names", subject),
 		    EMPTY_MEMBER_NAMES_VERSION_ADDED));
 	}
-	if (!ContainsAllEmptyNamesStruct(type)) {
-		return;
+	if (ContainsAllEmptyNamesStruct(type)) {
+		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+		    StringUtil::Format("STRUCT %s with only empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
 	}
-	throw InvalidInputException(GetUnsupportedPriorToVersionReason(
-	    StringUtil::Format("STRUCT %s with only empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	// v1.x engines read a STRUCT whose first member name is empty as unnamed
+	if (GetStorageVersion() < StorageVersion::V2_0_0 && TypeVisitor::Contains(type, [](const LogicalType &child) {
+		    return child.id() == LogicalTypeId::STRUCT && child.HasParameters() &&
+		           StructType::GetChildCount(child) > 0 && StructType::GetChildName(child, 0).empty();
+	    })) {
+		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+		    StringUtil::Format("STRUCT %s with an empty first member name", subject), StorageVersion::V2_0_0));
+	}
 }
 
 void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const {
@@ -598,6 +605,8 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 	}
 	// a work list instead of recursion, the expression tree is user data
 	vector<reference<const ParsedExpression>> work;
+	// the cast targets are checked last, so their empty member names are first reported as names
+	vector<reference<const TypeExpression>> cast_targets;
 	work.emplace_back(expression);
 	while (!work.empty()) {
 		auto &expr = work.back().get();
@@ -608,7 +617,7 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 		switch (expr.GetExpressionClass()) {
 		case ExpressionClass::CAST: {
 			auto &cast = expr.Cast<CastExpression>();
-			CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(cast.TargetType()), "casts");
+			cast_targets.emplace_back(cast.TargetType());
 			// the target's STRUCT member names are the aliases of the type expression's children
 			work.emplace_back(cast.TargetType());
 			break;
@@ -621,6 +630,9 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+	for (auto &target : cast_targets) {
+		CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(target.get()), "casts");
 	}
 }
 
