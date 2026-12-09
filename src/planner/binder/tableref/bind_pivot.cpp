@@ -908,11 +908,11 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 
 	vector<Identifier> select_names;
 	for (auto &col_expr : all_columns) {
-		if (col_expr->GetExpressionType() != ExpressionType::COLUMN_REF) {
+		auto column_entry = Binder::GetResolvedColumnExpression(*col_expr);
+		if (!column_entry) {
 			throw InternalException("Unexpected child of pivot source - not a ColumnRef");
 		}
-		auto &columnref = col_expr->Cast<ColumnRefExpression>();
-		auto &column_name = columnref.GetColumnName();
+		auto column_name = column_entry->Cast<ColumnRefExpression>().GetColumnName();
 		auto entry = handled_columns.find(column_name);
 		if (entry == handled_columns.end()) {
 			// not handled - add to the set of regularly selected columns

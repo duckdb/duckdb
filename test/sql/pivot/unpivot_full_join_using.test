@@ -1,0 +1,45 @@
+# name: test/sql/pivot/unpivot_full_join_using.test
+# description: UNPIVOT over the USING column of a FULL JOIN (#30042)
+# group: [pivot]
+
+statement ok
+CREATE TABLE l AS SELECT * FROM (VALUES ('x', 1), ('y', 2)) t(key, va);
+
+statement ok
+CREATE TABLE r AS SELECT * FROM (VALUES ('x', 1), ('z', 4)) t(key, vb);
+
+query TTI
+FROM l FULL JOIN r USING (key) UNPIVOT (v FOR side IN (va, vb)) ORDER BY ALL;
+----
+x	va	1
+x	vb	1
+y	va	2
+z	vb	4
+
+query TTI
+FROM l NATURAL FULL JOIN r UNPIVOT INCLUDE NULLS (v FOR side IN (va, vb)) ORDER BY ALL;
+----
+x	va	1
+x	vb	1
+y	va	2
+y	vb	NULL
+z	va	NULL
+z	vb	4
+
+query TTI
+UNPIVOT (FROM l FULL JOIN r USING (key)) ON va, vb INTO NAME side VALUE v ORDER BY ALL;
+----
+x	va	1
+x	vb	1
+y	va	2
+z	vb	4
+
+# unpivot the USING column itself
+query ITT
+SELECT va, name, value FROM l FULL JOIN r USING (key) UNPIVOT (value FOR name IN (key, CAST(vb AS VARCHAR))) ORDER BY ALL;
+----
+1	key	x
+1	vb	1
+2	key	y
+NULL	key	z
+NULL	vb	4
