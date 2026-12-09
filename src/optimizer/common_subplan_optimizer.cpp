@@ -36,7 +36,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <type_traits>
 
 namespace duckdb {
@@ -2689,7 +2688,7 @@ private:
 
 	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table, or of the default
 	//! row group size where the table is not known. The row group size is the one that the table is attached with,
-	//! which its row groups need not have: where they can be read, the tasks are counted from them (VaryingScanRows)
+	//! which its row groups need not have, so where they can be read the tasks are counted from them (VaryingScanRows)
 	static double ScanTasks(const LogicalGet &get, double rows) {
 		double task_rows = DEFAULT_ROW_GROUP_SIZE;
 		auto table = get.GetTable();
