@@ -11,6 +11,7 @@
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
+#include "duckdb/optimizer/matcher/expression_type_matcher.hpp"
 #include "duckdb/optimizer/matcher/function_matcher.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -109,6 +110,10 @@ bool ParseStrictSignedInt32(const string &s, idx_t pos, idx_t len, int32_t &out)
 
 StrftimeSimplificationRule::StrftimeSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
 	auto op = make_uniq<ComparisonExpressionMatcher>();
+	vector<ExpressionType> types;
+	types.emplace_back(ExpressionType::COMPARE_EQUAL);
+	types.emplace_back(ExpressionType::COMPARE_NOTEQUAL);
+	op->expr_type = make_uniq<ManyExpressionTypeMatcher>(types);
 	op->policy = SetMatcher::Policy::UNORDERED;
 
 	auto func = make_uniq<FunctionExpressionMatcher>();
@@ -128,9 +133,7 @@ unique_ptr<Expression> StrftimeSimplificationRule::Apply(LogicalOperator &op, ve
                                                          bool &changes_made, bool is_root) {
 	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
 	auto cmp_type = comparison.GetExpressionType();
-	if (cmp_type != ExpressionType::COMPARE_EQUAL && cmp_type != ExpressionType::COMPARE_NOTEQUAL) {
-		return nullptr;
-	}
+	D_ASSERT(cmp_type == ExpressionType::COMPARE_EQUAL || cmp_type == ExpressionType::COMPARE_NOTEQUAL);
 
 	auto &left = BoundComparisonExpression::Left(comparison);
 	auto &right = BoundComparisonExpression::Right(comparison);
@@ -141,32 +144,16 @@ unique_ptr<Expression> StrftimeSimplificationRule::Apply(LogicalOperator &op, ve
 		return nullptr;
 	}
 
-	// Identify strftime() and foldable RHS directly from comparison operands (avoids relying on UNORDERED binding
-	// slots).
-	auto is_strftime = [](const Expression &expr) {
-		return expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-		       expr.Cast<BoundFunctionExpression>().Function().GetName() == "strftime" &&
-		       expr.Cast<BoundFunctionExpression>().GetChildren().size() == 2;
-	};
-	const BoundFunctionExpression *strftime_ptr = nullptr;
-	const Expression *rhs_ptr = nullptr;
-	if (is_strftime(left) && right.IsFoldable()) {
-		strftime_ptr = &left.Cast<BoundFunctionExpression>();
-		rhs_ptr = &right;
-	} else if (is_strftime(right) && left.IsFoldable()) {
-		strftime_ptr = &right.Cast<BoundFunctionExpression>();
-		rhs_ptr = &left;
-	} else {
-		return nullptr;
-	}
-	auto &strftime_expr = *strftime_ptr;
-	auto &rhs_expr = *rhs_ptr;
+	// SetMatcher::MatchRecursive populates bindings in matcher order regardless of operand order:
+	// bindings[1] is the strftime() call, bindings[2] and bindings[3] are its arguments, and bindings[4] is the
+	// foldable constant.
+	auto &arg0 = bindings[2].get();
+	auto &arg1 = bindings[3].get();
+	auto &rhs_expr = bindings[4].get();
 
 	// strftime supports both (data, format) and (format, data) argument orders.
 	const Expression *col_expr_ptr = nullptr;
 	const Expression *fmt_expr_ptr = nullptr;
-	auto &arg0 = *strftime_expr.GetChildren()[0];
-	auto &arg1 = *strftime_expr.GetChildren()[1];
 	auto t0 = arg0.GetReturnType().id();
 	auto t1 = arg1.GetReturnType().id();
 	if ((t0 == LogicalTypeId::DATE || t0 == LogicalTypeId::TIMESTAMP) && t1 == LogicalTypeId::VARCHAR &&
@@ -198,9 +185,7 @@ unique_ptr<Expression> StrftimeSimplificationRule::Apply(LogicalOperator &op, ve
 
 	const auto &fmt_str = StringValue::Get(fmt_val);
 	const auto &target_str = StringValue::Get(rhs_val);
-	if (target_str == "infinity" || target_str == "-infinity") {
-		return nullptr;
-	}
+	// Special values like "infinity"/"-infinity" contain no year digits and are rejected by ParseStrictSignedInt32.
 
 	StrftimeFormatInspector inspector;
 	if (!StrTimeFormat::ParseFormatSpecifier(fmt_str, inspector).empty()) {
@@ -265,9 +250,7 @@ unique_ptr<Expression> StrftimeSimplificationRule::Apply(LogicalOperator &op, ve
 			pos += 2;
 		}
 	}
-	if (pos != target_str.size()) {
-		return nullptr;
-	}
+	D_ASSERT(pos == target_str.size());
 
 	int32_t year = parts[0];
 	int32_t month = parts[1];

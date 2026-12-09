@@ -21,8 +21,9 @@ namespace duckdb {
 //!   strftime(d, '%Y-%m-%d') = '2025-10-15' ->  d = DATE '2025-10-15'
 //!
 //! Supported formats are any literal-delimited combination containing a contiguous prefix of
-//! fixed-width calendar specifiers starting at %Y: {%Y, %m, %d, %H, %M, %S} (each at most once,
-//! in any order, including %x / %c which expand to those specifiers).
+//! calendar specifiers starting at %Y: {%Y, %m, %d, %H, %M, %S} (each at most once, in any order,
+//! including %x / %c which expand to those specifiers). Only %Y is variable-width (derived from
+//! the constant's length); all other supported specifiers have fixed width 2.
 //!
 //! Ordering comparisons (<, <=, >, >=) are intentionally NOT rewritten because strftime() is not
 //! globally order-preserving across the full DATE/TIMESTAMP domain (e.g. year 10000 formats as
