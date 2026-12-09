@@ -1024,3 +1024,41 @@ TEST_CASE("GetTableNames keeps the optional macro limit for unknown-width unpack
 	auto discarded = con.Query(keep_first);
 	REQUIRE(CHECK_COLUMN(discarded, 0, {2}));
 }
+
+TEST_CASE("GetTableNames follows MERGE and ON CONFLICT actions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE dst(id INTEGER PRIMARY KEY, a INTEGER); INSERT INTO dst VALUES (1, 0); "
+	    "CREATE TABLE src(id INTEGER, a INTEGER); INSERT INTO src VALUES (1, 2), (2, 3); "
+	    "CREATE TABLE cond_t(v INTEGER); CREATE TABLE set_t(v INTEGER); CREATE TABLE ins_t(v INTEGER); "
+	    "CREATE TABLE conflict_dst(id INTEGER PRIMARY KEY, a INTEGER); INSERT INTO conflict_dst VALUES (1, 0); "
+	    "CREATE TABLE conflict_set(v INTEGER); INSERT INTO conflict_set VALUES (7); "
+	    "CREATE TABLE conflict_cond(v INTEGER); INSERT INTO conflict_cond VALUES (1); "
+	    "CREATE MACRO conflict_value() AS (SELECT max(v) FROM conflict_set); "
+	    "CREATE MACRO conflict_filter() AS (SELECT count(*) FROM conflict_cond) > 0"));
+
+	const char *merge = "MERGE INTO dst USING src ON dst.id = src.id "
+	                    "WHEN MATCHED AND (SELECT count(*) FROM cond_t) = 0 "
+	                    "THEN UPDATE SET a = (SELECT coalesce(max(v), 9) FROM set_t) "
+	                    "WHEN NOT MATCHED THEN INSERT VALUES (src.id, (SELECT coalesce(max(v), 8) FROM ins_t))";
+	const char *upsert = "INSERT INTO conflict_dst VALUES (1, 2) ON CONFLICT (id) "
+	                     "DO UPDATE SET a = conflict_value() WHERE conflict_filter()";
+	const unordered_set<string> merge_names {"cond_t", "dst", "ins_t", "set_t", "src"};
+	const unordered_set<string> upsert_names {"conflict_cond", "conflict_dst", "conflict_set"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(merge, qualified) == merge_names);
+		CHECK(con.GetTableNames(upsert, qualified) == upsert_names);
+	}
+	auto before_merge = con.Query("SELECT a FROM dst ORDER BY id");
+	REQUIRE(CHECK_COLUMN(before_merge, 0, {0}));
+	auto before_upsert = con.Query("SELECT a FROM conflict_dst ORDER BY id");
+	REQUIRE(CHECK_COLUMN(before_upsert, 0, {0}));
+
+	REQUIRE_NO_FAIL(con.Query(merge));
+	auto merged = con.Query("SELECT a FROM dst ORDER BY id");
+	REQUIRE(CHECK_COLUMN(merged, 0, {9, 8}));
+	REQUIRE_NO_FAIL(con.Query(upsert));
+	auto upserted = con.Query("SELECT a FROM conflict_dst ORDER BY id");
+	REQUIRE(CHECK_COLUMN(upserted, 0, {7}));
+}
