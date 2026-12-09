@@ -1,5 +1,6 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
 
 namespace duckdb::capiv2 {
 
@@ -50,12 +52,66 @@ struct CV2VirtualFileSystemConfig {
 
 class CV2VirtualFileSystem;
 
+static optional_ptr<ClientContext> &ConnectionOperationClient() {
+	static thread_local optional_ptr<ClientContext> client;
+	return client;
+}
+
+CV2FileSystemOperation::CV2FileSystemOperation(const CV2FileSystem &slot) : previous(ConnectionOperationClient()) {
+	ConnectionOperationClient() = slot.of_connection ? slot.query.TryGetClientContext() : nullptr;
+}
+
+CV2FileSystemOperation::CV2FileSystemOperation() : previous(ConnectionOperationClient()) {
+	ConnectionOperationClient() = nullptr;
+}
+
+CV2FileSystemOperation::~CV2FileSystemOperation() {
+	ConnectionOperationClient() = previous;
+}
+
+optional_ptr<ClientContext> CV2FileSystemOperation::ConnectionClient() {
+	return ConnectionOperationClient();
+}
+
+// The context of an operation the engine performs for a client while it holds the client's lock: in a query, or as
+// one ends. A call through it uses the active transaction, or after a commit runs in one of its own, without taking
+// the lock again. While a transaction ends no other can begin, so a call that needs one fails.
+class CV2EngineOperationContext final : public CV2Context {
+public:
+	explicit CV2EngineOperationContext(ClientContext &context) : CV2Context(context) {
+	}
+
+	void WithContext(const std::function<void(ClientContext &)> &fn) override {
+		auto &transaction = context.transaction;
+		if (transaction.HasActiveTransaction() || !transaction.IsAutoCommit()) {
+			fn(context);
+			return;
+		}
+		if (transaction.IsEnding()) {
+			// What the registered states are told when a transaction ends cannot begin another.
+			throw TransactionException("No transaction is active while a transaction ends, and none can begin to "
+			                           "serve a call through the context of a file system callback");
+		}
+		transaction.BeginTransaction();
+		try {
+			fn(context);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			transaction.Rollback(error);
+			throw;
+		}
+		transaction.Commit();
+	}
+};
+
 // What every callback receives about the operation it serves: the context when there is one, and the way back to
 // the file system.
 class CV2VirtualFileSystemInfo {
 public:
 	optional_ptr<Context> context;
 	optional_ptr<CV2VirtualFileSystem> owner;
+	//! Whether the operation came through a connection's file system, decided when it reached this file system.
+	bool from_connection = false;
 	//! The client context as a handle, built the first time a callback asks for it.
 	unique_ptr<CV2Context> context_handle;
 
@@ -65,12 +121,11 @@ public:
 			return nullptr;
 		}
 		if (!context_handle) {
-			// Outside a query and a transaction, e.g. an open through a connection's file system, a call through the
-			// handle runs in a transaction of its own.
-			if (client->transaction.HasActiveTransaction()) {
-				context_handle = make_uniq<CV2CallbackContext>(*client);
-			} else {
+			// Only a caller outside the client's queries may take the client's lock: the engine already holds it.
+			if (from_connection) {
 				context_handle = make_uniq<CV2ConnectionContext>(*client);
+			} else {
+				context_handle = make_uniq<CV2EngineOperationContext>(*client);
 			}
 		}
 		return Convert(context_handle.get());
@@ -158,6 +213,8 @@ template <class FN>
 static CV2ErrorInfo VfsTryInvokeCallback(FN &&fn) {
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
+	// What the callback does is not the operation that reached this file system.
+	CV2FileSystemOperation callback_operation;
 	fn(err_ptr);
 	return err;
 }
@@ -651,6 +708,8 @@ private:
 		CV2VirtualFileSystemInfo info;
 		info.context = context;
 		info.owner = this;
+		auto connection_client = CV2FileSystemOperation::ConnectionClient();
+		info.from_connection = context && connection_client && context->TryGetClientContext() == connection_client;
 		return info;
 	}
 

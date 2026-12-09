@@ -1206,6 +1206,90 @@ TEST_CASE("V2 virtual file system: an open through a connection's file system ca
 	REQUIRE(mem.secret_lookups > lookups);
 }
 
+TEST_CASE("V2 virtual file system: the profiler's output open can look up secrets", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.open_looks_up_secret = true;
+	RegisterMemFs(fx.conn, mem);
+	ExecSQL(fx.conn, "SET enable_profiling = 'json'");
+	ExecSQL(fx.conn, "SET profiling_output = 'mem://profile.json'");
+	// The output is opened after the commit, while the engine holds the client's lock.
+	ExecSQL(fx.conn, "SELECT 42");
+	REQUIRE(mem.secret_lookups == 1);
+	REQUIRE(mem.last_open_had_context);
+	REQUIRE(!mem.files["mem://profile.json"].empty());
+	ExecSQL(fx.conn, "SET enable_profiling = 'no_output'");
+}
+
+namespace {
+
+struct CommitOpener {
+	std::atomic<int> opens {0};
+	//! What the last open returned.
+	std::atomic<DUCKDB_V2_ERROR> last_code {DUCKDB_V2_ERROR_NONE};
+};
+
+void OpenOnCommit(duckdb_v2_context_handle context, void *user_data) {
+	auto &opener = *static_cast<CommitOpener *>(user_data);
+	duckdb_v2_file_system_handle fs = nullptr;
+	duckdb_v2_file_handle file = nullptr;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto code = duckdb_v2_context_get_file_system(context, &fs, &err);
+	if (code == DUCKDB_V2_ERROR_NONE) {
+		code = VfsTryOpen(fs, "mem://commit.csv", {DUCKDB_V2_FILE_FLAG_READ}, &file, &err);
+	}
+	duckdb_v2_error_info_destroy(&err);
+	duckdb_v2_file_destroy(&file);
+	opener.last_code = code;
+	opener.opens++;
+}
+
+void InitCommitOpener(duckdb_v2_context_handle, void *init_user_data, duckdb_v2_context_state_handle state,
+                      duckdb_v2_error_info_handle *err) {
+	duckdb_v2_opaque data = {init_user_data, nullptr, nullptr};
+	duckdb_v2_context_state_set_user_data(state, &data, err);
+	duckdb_v2_context_state_set_transaction_commit_callback(state, OpenOnCommit, err);
+}
+
+} // namespace
+
+TEST_CASE("V2 virtual file system: an open as a transaction commits does not hang", "[capi_v2][vfs]") {
+	MemFs mem;
+	// Outlives the connection, whose state points to it.
+	CommitOpener opener;
+	EnvFixture fx;
+	mem.files["mem://commit.csv"] = CSV_A;
+	RegisterMemFs(fx.conn, mem);
+	auto key = std::string_view("opens_on_commit");
+	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key.data(), key.size(), InitCommitOpener, &opener,
+	                                                 nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	// The commit callbacks run with the client's lock held, after the autocommit query ended.
+	ExecSQL(fx.conn, "SELECT 42");
+	REQUIRE(opener.opens == 1);
+	REQUIRE(opener.last_code == DUCKDB_V2_ERROR_NONE);
+	// And while the query of an explicit COMMIT is active.
+	ExecSQL(fx.conn, "BEGIN TRANSACTION");
+	ExecSQL(fx.conn, "SELECT 42");
+	ExecSQL(fx.conn, "COMMIT");
+	REQUIRE(opener.opens == 2);
+	REQUIRE(opener.last_code == DUCKDB_V2_ERROR_NONE);
+
+	// No transaction can begin while one ends, so a secret lookup fails, and the open with it.
+	mem.open_looks_up_secret = true;
+	ExecSQL(fx.conn, "SELECT 42");
+	REQUIRE(opener.opens == 3);
+	REQUIRE(opener.last_code == DUCKDB_V2_ERROR_DATABASE_TRANSACTION);
+	REQUIRE(mem.secret_lookups == 0);
+	ExecSQL(fx.conn, "BEGIN TRANSACTION");
+	ExecSQL(fx.conn, "COMMIT");
+	REQUIRE(opener.opens == 4);
+	REQUIRE(opener.last_code == DUCKDB_V2_ERROR_DATABASE_TRANSACTION);
+	// The connection is still usable.
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://commit.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+}
+
 TEST_CASE("V2 virtual file system: without a file stat the open reports the file", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;

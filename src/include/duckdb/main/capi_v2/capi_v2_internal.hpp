@@ -348,6 +348,24 @@ public:
 
 	FileSystem &fs;
 	Context &query;
+	//! Whether it is the file system of a connection's context, which is used outside the connection's queries.
+	bool of_connection = false;
+};
+
+//! While alive, marks the file system operations of the calling thread as made through `slot`. A registered file
+//! system gives its callbacks the connection's context only for an operation marked with a connection's file system.
+class CV2FileSystemOperation {
+public:
+	explicit CV2FileSystemOperation(const CV2FileSystem &slot);
+	//! Clears the mark, for what the engine does while a callback runs.
+	CV2FileSystemOperation();
+	~CV2FileSystemOperation();
+
+	//! The client whose connection's file system the calling thread is operating through, if any.
+	static optional_ptr<ClientContext> ConnectionClient();
+
+private:
+	optional_ptr<ClientContext> previous;
 };
 
 //! An instance handle: a DuckDB instance, built from its startup options when the handle is created.
@@ -465,6 +483,7 @@ public:
 class CV2ConnectionContext final : public CV2Context {
 public:
 	explicit CV2ConnectionContext(ClientContext &context) : CV2Context(context) {
+		file_system.of_connection = true;
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {

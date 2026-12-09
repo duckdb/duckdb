@@ -241,7 +241,8 @@ functions:
       Borrows the file system of a connection.
 
       Paths are resolved with the connection's settings and secrets, and file I/O is attributed to its running query, as
-      through `[[context_get_file_system]]` in a callback.
+      through `[[context_get_file_system]]` in a callback. It is for use outside the connection's queries: a callback of
+      a query on the connection uses the file system of the context it receives instead.
 
       The returned handle is borrowed: it is valid only for as long as the connection is, and must not be destroyed.
     role: getter

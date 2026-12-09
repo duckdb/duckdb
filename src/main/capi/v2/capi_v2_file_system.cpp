@@ -126,6 +126,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_open(duckdb_v2_file_system_handle file_sys
 	*out_file_handle = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		if (!flags || flag_count == 0) {
 			throw duckdb::InvalidInputException(
 			    "No flags were passed, so the open cannot say whether the file is being read or written.");
@@ -170,6 +171,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_stat(duckdb_v2_file_system_handle file_sys
 	*exists = false;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto engine_metadata =
 		    slot.fs.GetStatsIfExists(duckdb::OpenFileInfo(duckdb::string(Convert(path, path_length))));
 		if (!engine_metadata) {
@@ -194,6 +196,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_list(duckdb_v2_file_system_handle file_sys
 	*listing = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto p = duckdb::string(Convert(path, path_length));
 		auto result = duckdb::make_uniq<CV2FileListing>();
 		auto found = slot.fs.ListFiles(p, [&](duckdb::OpenFileInfo &info) { result->Add(info); });
@@ -214,6 +217,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_create_directory(duckdb_v2_file_system_han
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		slot.fs.CreateDirectoryExtended(duckdb::string(Convert(path, path_length)),
 		                                {duckdb::CreateDirectoryMode::RECURSIVE});
 	});
@@ -225,6 +229,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_remove_directory(duckdb_v2_file_system_han
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto p = duckdb::string(Convert(path, path_length));
 		if (slot.fs.RemoveDirectoryExtended(p, {duckdb::RemoveDirectoryMode::RECURSIVE})) {
 			return;
@@ -242,8 +247,11 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_exists(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_ARG(file_system);
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	DUCKDB_CHECK_ARG(out_exists);
-	return WithErrorHandler(
-	    err, [&]() { *out_exists = Convert(file_system)->fs.FileExists(duckdb::string(Convert(path, path_length))); });
+	return WithErrorHandler(err, [&]() {
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		*out_exists = slot.fs.FileExists(duckdb::string(Convert(path, path_length)));
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_system_path_is_remote(duckdb_v2_file_system_handle file_system, const char *path,
@@ -263,7 +271,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_expand(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	DUCKDB_CHECK_ARG(sink);
 	return WithErrorHandler(err, [&]() {
-		auto expanded = Convert(file_system)->fs.ExpandPath(duckdb::string(Convert(path, path_length)));
+		duckdb::string expanded;
+		{
+			auto &slot = *Convert(file_system);
+			CV2FileSystemOperation operation(slot);
+			expanded = slot.fs.ExpandPath(duckdb::string(Convert(path, path_length)));
+		}
 		InvokeTextSink(sink, expanded, user_data);
 	});
 }
@@ -276,7 +289,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_glob(duckdb_v2_file_system_handle fil
 	DUCKDB_CHECK_STR_ARG(pattern, pattern_length);
 	DUCKDB_CHECK_ARG(callback);
 	return WithErrorHandler(err, [&]() {
-		auto matches = Convert(file_system)->fs.Glob(duckdb::string(Convert(pattern, pattern_length)));
+		duckdb::vector<duckdb::OpenFileInfo> matches;
+		{
+			auto &slot = *Convert(file_system);
+			CV2FileSystemOperation operation(slot);
+			matches = slot.fs.Glob(duckdb::string(Convert(pattern, pattern_length)));
+		}
 		for (auto &match : matches) {
 			CV2ErrorInfo info;
 			auto handle = Convert(&info);
@@ -295,9 +313,10 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_move(duckdb_v2_file_system_handle fil
 	DUCKDB_CHECK_STR_ARG(source, source_length);
 	DUCKDB_CHECK_STR_ARG(target, target_length);
 	return WithErrorHandler(err, [&]() {
-		Convert(file_system)
-		    ->fs.MoveFile(duckdb::string(Convert(source, source_length)),
-		                  duckdb::string(Convert(target, target_length)));
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		slot.fs.MoveFile(duckdb::string(Convert(source, source_length)),
+		                 duckdb::string(Convert(target, target_length)));
 	});
 }
 
@@ -307,7 +326,9 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_remove(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_ARG(file_system);
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
-		auto removed = Convert(file_system)->fs.TryRemoveFile(duckdb::string(Convert(path, path_length)));
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		auto removed = slot.fs.TryRemoveFile(duckdb::string(Convert(path, path_length)));
 		if (out_removed) {
 			*out_removed = removed;
 		}

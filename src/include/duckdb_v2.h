@@ -3679,7 +3679,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_instance_get_file_system(duckdb_v2_instan
  * Borrows the file system of a connection.
  *
  * Paths are resolved with the connection's settings and secrets, and file I/O is attributed to its running query, as
- * through `duckdb_v2_context_get_file_system()` in a callback.
+ * through `duckdb_v2_context_get_file_system()` in a callback. It is for use outside the connection's queries: a
+ * callback of a query on the connection uses the file system of the context it receives instead.
  *
  * The returned handle is borrowed: it is valid only for as long as the connection is, and must not be destroyed.
  *
@@ -17047,11 +17048,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * Retrieves the context of the query performing the operation, if there is one.
  *
  * The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
- * from a query receives the query's context. One through `duckdb_v2_connection_get_file_system()` outside a query
- * receives the connection's context: a call through it joins the connection's transaction, or runs in one of its own
- * when there is none. The open of a file the engine shares between clients, such as an attached database or its WAL,
- * returns null, since that file outlives the query that opens it, and so does an operation that no client performs,
- * such as one through `duckdb_v2_vfs_info_get_file_system()`.
+ * the engine performs for a query receives the query's context, also one as the query ends, such as writing its
+ * profile: a call through it uses the query's transaction, or one of its own once that has ended. An operation through
+ * `duckdb_v2_connection_get_file_system()` receives the connection's context: a call through it joins the connection's
+ * transaction, or runs in one of its own when there is none. That file system is for use outside the connection's
+ * queries: a callback of a query on the connection uses the file system of the context it receives instead. The open of
+ * a file the engine shares between clients, such as an attached database or its WAL, returns null, since that file
+ * outlives the query that opens it, and so does an operation that no client performs, such as one through
+ * `duckdb_v2_vfs_info_get_file_system()`.
  *
  * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
  *
