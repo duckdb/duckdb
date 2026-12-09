@@ -1,0 +1,151 @@
+# name: test/sql/multi_file/multi_file_column_statistics_readers.test
+# description: The column_statistics option of the CSV and JSON readers over a file
+# group: [multi_file]
+
+require json
+
+# These readers keep no statistics, so nothing reads what the option gives. The scan still binds the option to its
+# columns: a valid entry leaves the result as it is, and an entry that is wrong is refused when the scan binds
+statement ok
+COPY (SELECT i::BIGINT AS a, 'v' || i AS b FROM range(5) r(i)) TO '{TEST_DIR}/column_stats_readers.csv' (FORMAT csv, HEADER);
+
+foreach reader read_csv read_csv_auto
+
+query II
+SELECT a, b FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'min': '0', 'max': '4', 'count': '5', 'null_count': '0'}, '"b"': MAP {'null_count': '0'}})
+ORDER BY a;
+----
+0	v0
+1	v1
+2	v2
+3	v3
+4	v4
+
+query I
+SELECT b FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'min': '0', 'max': '4', 'count': '5', 'null_count': '0'}})
+WHERE a >= 3 ORDER BY a;
+----
+v3
+v4
+
+# a count that is no count
+statement error
+SELECT a, b FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'min': '0', 'max': '4', 'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of 'a' must be a count, got 'many'
+
+# a column the file does not have
+statement error
+SELECT a, b FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'null_count': '0'}, 'c': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'c' names no column of the scan
+
+# ... by the bind of the scan, so also where the statement is not run
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'min': '0', 'max': '4', 'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of 'a' must be a count, got 'many'
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.csv',
+    column_statistics := MAP {'a': MAP {'null_count': '0'}, 'c': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'c' names no column of the scan
+
+endloop
+
+# The JSON readers that give the columns of the objects: a column and a field of a struct
+statement ok
+COPY (SELECT i::BIGINT AS a, {'x': i + 10} AS s FROM range(5) r(i)) TO '{TEST_DIR}/column_stats_readers.json' (FORMAT json);
+
+foreach reader read_json read_json_auto read_ndjson read_ndjson_auto
+
+query II
+SELECT a, s FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'a': MAP {'min': '0', 'max': '4', 'count': '5', 'null_count': '0'}, '"s"."x"': MAP {'min': '10', 'max': '14'}})
+ORDER BY a;
+----
+0	{'x': 10}
+1	{'x': 11}
+2	{'x': 12}
+3	{'x': 13}
+4	{'x': 14}
+
+query I
+SELECT a FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'"s"."x"': MAP {'min': '10', 'max': '14'}})
+WHERE s.x >= 13 ORDER BY a;
+----
+3
+4
+
+statement error
+SELECT a, s FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'"s"."x"': MAP {'min': '10', 'max': '14', 'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of '"s"."x"' must be a count, got 'many'
+
+statement error
+SELECT a, s FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'a': MAP {'null_count': '0'}, 'c': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'c' names no column of the scan
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'"s"."x"': MAP {'min': '10', 'max': '14', 'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of '"s"."x"' must be a count, got 'many'
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'a': MAP {'null_count': '0'}, 'c': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'c' names no column of the scan
+
+endloop
+
+# The JSON readers that give each object whole, as their one column "json"
+foreach reader read_json_objects read_ndjson_objects read_json_objects_auto
+
+query I
+SELECT json FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'json': MAP {'count': '5', 'null_count': '0'}})
+ORDER BY json::VARCHAR;
+----
+{"a":0,"s":{"x":10}}
+{"a":1,"s":{"x":11}}
+{"a":2,"s":{"x":12}}
+{"a":3,"s":{"x":13}}
+{"a":4,"s":{"x":14}}
+
+statement error
+SELECT json FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'json': MAP {'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of 'json' must be a count, got 'many'
+
+statement error
+SELECT json FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'json': MAP {'null_count': '0'}, 'a': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'a' names no column of the scan
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'json': MAP {'count': 'many'}});
+----
+Invalid Input Error: column_statistics: 'count' of 'json' must be a count, got 'many'
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_readers.json',
+    column_statistics := MAP {'json': MAP {'null_count': '0'}, 'a': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'a' names no column of the scan
+
+endloop
