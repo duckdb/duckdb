@@ -1224,17 +1224,20 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+	vector<shared_ptr<IndexEntry>> index_entries;
 	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-			continue;
-		}
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
-		{
-			auto index = entry->GetReadHandle<ART>();
-			index_scan = TryScanIndex(index, column_list, input, filter_set, row_ids);
+		index_entries.push_back(std::move(entry));
+	}
+
+	for (const auto &entry : index_entries) {
+		auto index = entry->TryGetReadHandle<ART>();
+		if (!index) {
+			continue;
 		}
+		index_scan = TryScanIndex(*index, column_list, input, filter_set, row_ids);
 		if (index_scan) {
 			// found an index - break
 			break;

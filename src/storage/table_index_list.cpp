@@ -166,7 +166,7 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 	D_ASSERT(delete_indexes.Empty());
 	D_ASSERT(append_indexes.Empty());
 
-	annotated_lock_guard lock(index_entries_lock);
+	annotated_shared_lock lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
 		entry->InitializeLocalIndexes(delete_indexes, append_indexes);
 	}
