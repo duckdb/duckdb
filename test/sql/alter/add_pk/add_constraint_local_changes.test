@@ -17,14 +17,14 @@ INSERT INTO tbl SELECT range + 10, range FROM range(5000)
 statement ok
 ALTER TABLE tbl ADD PRIMARY KEY (i)
 
-# the local rows are covered by the new constraint: the violation is found at commit
-statement ok
-INSERT INTO tbl VALUES (11, 0)
-
+# the local rows are covered by the new constraint: the duplicate is refused
 statement error
-COMMIT
+INSERT INTO tbl VALUES (11, 0)
 ----
 <REGEX>:.*duplicate key.*
+
+statement ok
+ROLLBACK
 
 query II
 SELECT count(*), sum(i) FROM tbl

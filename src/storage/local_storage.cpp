@@ -4,6 +4,7 @@
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
@@ -965,6 +966,80 @@ void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, cons
 	}
 	auto flush_key = storage->LockShared();
 	storage->GetCollection().VerifyNewConstraint(context, transaction, parent, constraint);
+}
+
+void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry) {
+	if (!index_entry.IsUnique()) {
+		// only constraint indexes have transaction-local indexes
+		return;
+	}
+	vector<column_t> column_ids;
+	{
+		auto index = index_entry.GetReadHandle<BoundIndex>();
+		column_ids = index->GetColumnIds();
+	}
+	vector<StorageIndex> storage_ids;
+	for (auto column_id : column_ids) {
+		storage_ids.emplace_back(column_id);
+	}
+	// the bound expressions of the index refer to all table columns: a table chunk references the scanned columns
+	const auto table_types = table.GetTypes();
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(table_types);
+	auto reference_columns = [&](DataChunk &chunk) {
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			table_chunk.data[column_ids[i]].Reference(chunk.data[i]);
+		}
+	};
+	const auto index_oid = index_entry.GetIndexOid();
+	auto storage = table_manager.GetStorage(table);
+	auto initialize_local_indexes = [&]() {
+		if (!storage->GetDeleteIndexes().FindEntry(index_oid)) {
+			index_entry.InitializeLocalIndexes(storage->GetDeleteIndexes(), storage->GetAppendIndexes());
+		}
+	};
+
+	// the keys of the committed rows that the transaction deleted
+	if (transaction.GetUndoProperties().has_deletes) {
+		table.ScanTransactionDeletes(transaction, storage_ids, [&](DataChunk &chunk, Vector &row_ids) {
+			if (!storage) {
+				storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
+			}
+			initialize_local_indexes();
+			auto delete_entry = storage->GetDeleteIndexes().FindEntry(index_oid);
+			reference_columns(chunk);
+			delete_entry->AppendToDeleteIndexes(table_chunk, row_ids);
+		});
+	}
+	if (!storage) {
+		return;
+	}
+	initialize_local_indexes();
+
+	// the rows the transaction appended; a deferred constraint has no append index
+	auto append_entry = storage->GetAppendIndexes().FindEntry(index_oid);
+	auto &collection = storage->GetCollection();
+	if (!append_entry || collection.GetTotalRows() == 0) {
+		return;
+	}
+	auto flush_key = storage->LockShared();
+	auto scan_ids = storage_ids;
+	scan_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	vector<LogicalType> scan_types;
+	for (auto column_id : column_ids) {
+		scan_types.push_back(table_types[column_id]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+	TableScanState scan_state;
+	scan_state.Initialize(scan_ids);
+	collection.InitializeScan(context.GetContext(), scan_state.table_state, scan_ids, nullptr);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(Allocator::Get(table.db), scan_types);
+	while (scan_state.table_state.Scan(transaction, scan_chunk)) {
+		reference_columns(scan_chunk);
+		append_entry->Append(table_chunk, scan_chunk.data.back());
+		scan_chunk.Reset();
+	}
 }
 
 } // namespace duckdb

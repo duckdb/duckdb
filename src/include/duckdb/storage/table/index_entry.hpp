@@ -201,8 +201,6 @@ public:
 	static void MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &deltas);
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
-	//! Adds only the transaction-local delete index.
-	void InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const;
 
 public:
 	//! Acquire shared access to a stable physical index.

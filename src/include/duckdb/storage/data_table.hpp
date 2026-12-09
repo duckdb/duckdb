@@ -270,6 +270,9 @@ public:
 
 	//! Scans the next chunk for the CREATE INDEX operator, as of the build commit when building in place
 	bool CreateIndexScan(TableScanState &state, DataChunk &result, optional_ptr<const IndexEntry> build);
+	//! Calls back with the committed rows that the transaction deleted (the given columns) and their row ids
+	void ScanTransactionDeletes(DuckTransaction &transaction, const vector<StorageIndex> &column_ids,
+	                            const std::function<void(DataChunk &chunk, Vector &row_ids)> &callback);
 	//! Initialize constraint verification state
 	unique_ptr<ConstraintState> InitializeConstraintState(TableCatalogEntry &table,
 	                                                      const vector<unique_ptr<BoundConstraint>> &bound_constraints);

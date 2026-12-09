@@ -146,10 +146,6 @@ void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableInd
 	InitializeLocalIndexesInternal(delete_indexes, &append_indexes);
 }
 
-void IndexEntry::InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, nullptr);
-}
-
 void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
                                                 optional_ptr<TableIndexList> append_indexes) const {
 	auto entry_lock = lock.GetSharedLock();

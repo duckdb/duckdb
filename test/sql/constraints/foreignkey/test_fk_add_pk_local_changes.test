@@ -8,7 +8,7 @@ CREATE TABLE p(i INTEGER);
 statement ok
 INSERT INTO p VALUES (1);
 
-# the transaction inserted into the table before it added the key
+# the transaction inserted into the table before it added the key: the inserted row is a valid parent
 statement ok
 BEGIN TRANSACTION
 
@@ -20,44 +20,9 @@ ALTER TABLE p ADD PRIMARY KEY (i);
 
 statement ok
 CREATE TABLE c(i INTEGER REFERENCES p(i));
-
-statement error
-INSERT INTO c VALUES (2);
-----
-<REGEX>:.*TransactionContext Error.*Cannot verify the foreign key constraint.*
-
-statement ok
-ROLLBACK
-
-# the instance is still usable
-query I
-SELECT i FROM p
-----
-1
-
-# once the key is committed the foreign key is verified as usual
-statement ok
-BEGIN TRANSACTION
-
-statement ok
-INSERT INTO p VALUES (2);
-
-statement ok
-ALTER TABLE p ADD PRIMARY KEY (i);
-
-statement ok
-CREATE TABLE c(i INTEGER REFERENCES p(i));
-
-statement ok
-COMMIT
 
 statement ok
 INSERT INTO c VALUES (1), (2), (NULL);
-
-statement error
-INSERT INTO c VALUES (3);
-----
-<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
 
 query I
 SELECT i FROM c ORDER BY ALL
@@ -65,6 +30,75 @@ SELECT i FROM c ORDER BY ALL
 1
 2
 NULL
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM c ORDER BY ALL
+----
+1
+2
+NULL
+
+statement error
+INSERT INTO c VALUES (3);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+# a key that is not a parent is refused before the key is committed as well
+statement ok
+CREATE TABLE p2(i INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p2 VALUES (3);
+
+statement ok
+ALTER TABLE p2 ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c2(i INTEGER REFERENCES p2(i));
+
+statement ok
+INSERT INTO c2 VALUES (3);
+
+statement error
+INSERT INTO c2 VALUES (4);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*key "i: 4" does not exist.*
+
+statement ok
+ROLLBACK
+
+# the parent of a local child row cannot be deleted
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p2 VALUES (3);
+
+statement ok
+ALTER TABLE p2 ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c2(i INTEGER REFERENCES p2(i));
+
+statement ok
+INSERT INTO c2 VALUES (3);
+
+statement error
+DELETE FROM p2 WHERE i = 3;
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+ROLLBACK
+
+statement ok
+DROP TABLE p2;
 
 statement ok
 DROP TABLE c;
@@ -88,23 +122,85 @@ ALTER TABLE p ADD PRIMARY KEY (i);
 statement ok
 CREATE TABLE c(i INTEGER REFERENCES p(i));
 
-statement error
+statement ok
 INSERT INTO c VALUES (1);
+
+statement error
+INSERT INTO c VALUES (2);
 ----
-<REGEX>:.*TransactionContext Error.*Cannot verify the foreign key constraint.*
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
 
 statement ok
 ROLLBACK
 
+# the instance is still usable, nothing of the transaction remains
 query I
 SELECT count(*) FROM p
 ----
 0
 
+statement error
+SELECT * FROM c
+----
+<REGEX>:.*Catalog Error.*
+
+# a local parent row that the transaction deletes after it added the key is no parent anymore
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement ok
+DELETE FROM p WHERE i = 2;
+
+statement error
+INSERT INTO c VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement ok
+DELETE FROM p WHERE i = 2;
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM p), (SELECT list(i ORDER BY i) FROM c)
+----
+[1]	[1]
+
+statement ok
+DROP TABLE c;
+
 statement ok
 DROP TABLE p;
 
-# the transaction deleted a row before it added the key: the deleted key must not be accepted as a parent
+# the transaction deleted a committed row before it added the key: the deleted key is no parent
 statement ok
 CREATE TABLE p(i INTEGER, j INTEGER UNIQUE);
 
@@ -126,7 +222,7 @@ CREATE TABLE c(i INTEGER REFERENCES p(i));
 statement error
 INSERT INTO c VALUES (1);
 ----
-<REGEX>:.*TransactionContext Error.*Cannot verify the foreign key constraint.*
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*key "i: 1" does not exist.*
 
 statement ok
 ROLLBACK
@@ -144,17 +240,201 @@ statement ok
 CREATE TABLE c(i INTEGER REFERENCES p(i));
 
 statement ok
-COMMIT
-
-statement ok
 INSERT INTO c VALUES (2);
 
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM c WHERE i NOT IN (SELECT i FROM p)
+----
+0
+
 statement error
-INSERT INTO c VALUES (3);
+INSERT INTO c VALUES (1);
 ----
 <REGEX>:.*Constraint Error.*Violates foreign key constraint.*
 
 statement error
 DELETE FROM p WHERE i = 2;
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+DROP TABLE c;
+
+statement ok
+DROP TABLE p;
+
+# the same without another key on the table: the transaction had no storage of its own for the table
+statement ok
+CREATE TABLE p(i INTEGER);
+
+statement ok
+INSERT INTO p VALUES (1), (2), (3);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p WHERE i IN (1, 3);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement error
+INSERT INTO c VALUES (3);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*key "i: 3" does not exist.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p WHERE i IN (1, 3);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement ok
+INSERT INTO c VALUES (2);
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM c WHERE i NOT IN (SELECT i FROM p)
+----
+0
+
+statement ok
+DROP TABLE c;
+
+statement ok
+DROP TABLE p;
+
+# deletes and inserts before the key, a UNIQUE key instead of a primary key, and a key of two columns
+statement ok
+CREATE TABLE p(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO p VALUES (1, 1), (2, 2);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p WHERE i = 1;
+
+statement ok
+INSERT INTO p VALUES (3, 3), (1, 4);
+
+statement ok
+ALTER TABLE p ADD UNIQUE (i, j);
+
+statement ok
+CREATE TABLE c(i INTEGER, j INTEGER, FOREIGN KEY (i, j) REFERENCES p(i, j));
+
+statement error
+INSERT INTO c VALUES (1, 1);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p WHERE i = 1;
+
+statement ok
+INSERT INTO p VALUES (3, 3), (1, 4);
+
+statement ok
+ALTER TABLE p ADD UNIQUE (i, j);
+
+statement ok
+CREATE TABLE c(i INTEGER, j INTEGER, FOREIGN KEY (i, j) REFERENCES p(i, j));
+
+statement ok
+INSERT INTO c VALUES (2, 2), (3, 3), (1, 4);
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM c ANTI JOIN p USING (i, j)
+----
+0
+
+statement ok
+DROP TABLE c;
+
+statement ok
+DROP TABLE p;
+
+# duplicates among the rows the transaction inserted are refused when the key is added
+statement ok
+CREATE TABLE p(i INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p VALUES (1), (1);
+
+statement error
+ALTER TABLE p ADD PRIMARY KEY (i);
+----
+<REGEX>:.*Constraint Error.*duplicate key "1".*
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM p
+----
+0
+
+# many local parent rows, more than one vector, and the key committed afterwards works as usual
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO p SELECT range FROM range(5000);
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE c(i INTEGER REFERENCES p(i));
+
+statement ok
+INSERT INTO c SELECT range FROM range(0, 5000, 7);
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i NOT IN (SELECT i FROM p)) FROM c
+----
+715	0
+
+statement ok
+INSERT INTO c VALUES (4999);
+
+statement error
+INSERT INTO c VALUES (5000);
 ----
 <REGEX>:.*Constraint Error.*Violates foreign key constraint.*

@@ -555,6 +555,75 @@ void DataTable::RebuildIndexes() {
 	});
 }
 
+void DataTable::ScanTransactionDeletes(DuckTransaction &transaction, const vector<StorageIndex> &column_ids,
+                                       const std::function<void(DataChunk &chunk, Vector &row_ids)> &callback) {
+	auto &types = row_groups->GetTypes();
+	auto scan_column_ids = column_ids;
+	scan_column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	vector<LogicalType> scan_types;
+	for (auto &column_id : column_ids) {
+		scan_types.push_back(types[column_id.GetPrimaryIndex()]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+	vector<StorageIndex> row_id_column;
+	row_id_column.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+
+	// the rows the transaction deleted are scanned when its deletes are omitted, but not under its snapshot
+	Context &context = db.GetContext();
+	TableScanState deleted_state;
+	deleted_state.Initialize(scan_column_ids);
+	row_groups->InitializeScan(context, deleted_state.table_state, scan_column_ids, nullptr);
+	ScanOptions deleted_options {TransactionData(transaction)};
+	deleted_options.delete_type = DeletedScanType::OMIT_COMMITTED_DELETES;
+	TableScanState visible_state;
+	visible_state.Initialize(row_id_column);
+	row_groups->InitializeScan(context, visible_state.table_state, row_id_column, nullptr);
+
+	auto &allocator = Allocator::Get(db);
+	DataChunk deleted_chunk;
+	deleted_chunk.Initialize(allocator, scan_types);
+	DataChunk visible_chunk;
+	visible_chunk.Initialize(allocator, {LogicalType::ROW_TYPE});
+	idx_t visible_pos = 0;
+	bool visible_done = false;
+	// both scans deliver their rows in row id order: a row of the first scan missing from the second is deleted
+	auto next_visible = [&](row_t &row_id) {
+		while (!visible_done) {
+			if (visible_pos < visible_chunk.size()) {
+				row_id = FlatVector::GetData<row_t>(visible_chunk.data[0])[visible_pos];
+				return true;
+			}
+			visible_chunk.Reset();
+			visible_pos = 0;
+			visible_done = !visible_state.table_state.Scan(transaction, visible_chunk);
+		}
+		return false;
+	};
+	SelectionVector deleted_sel(STANDARD_VECTOR_SIZE);
+	while (deleted_state.table_state.Scan(deleted_options, deleted_chunk)) {
+		deleted_chunk.Flatten();
+		auto row_ids = FlatVector::GetData<row_t>(deleted_chunk.data.back());
+		idx_t deleted_count = 0;
+		for (idx_t i = 0; i < deleted_chunk.size(); i++) {
+			row_t visible_row_id;
+			while (next_visible(visible_row_id) && visible_row_id < row_ids[i]) {
+				visible_pos++;
+			}
+			if (next_visible(visible_row_id) && visible_row_id == row_ids[i]) {
+				visible_pos++;
+				continue;
+			}
+			deleted_sel.set_index(deleted_count++, i);
+		}
+		if (deleted_count > 0) {
+			deleted_chunk.Slice(deleted_sel, deleted_count);
+			deleted_chunk.Flatten();
+			callback(deleted_chunk, deleted_chunk.data.back());
+		}
+		deleted_chunk.Reset();
+	}
+}
+
 void DataTable::VerifyIndexBuffers() const {
 	info->VerifyIndexBuffers();
 }
@@ -845,15 +914,9 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	bool local_error = false;
 	auto local_verification = sibling_storage != nullptr;
 	if (local_verification) {
+		// a deferred key has no transaction-local index: its rows are verified when committing
 		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		if (!local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type)) {
-			// The key was added after the transaction changed the table, so it has no transaction-local index and
-			// the rows the transaction inserted or deleted cannot be verified.
-			throw TransactionException(
-			    "Cannot verify the foreign key constraint: the key of table %s was added in this transaction "
-			    "after the transaction changed the table. Commit the transaction that adds the key first.",
-			    data_table.GetTableName());
-		}
+		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
 	}
 
 	// Local constraint verification.

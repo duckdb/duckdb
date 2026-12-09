@@ -1,0 +1,176 @@
+# name: test/sql/index/test_unique_index_after_local_changes.test
+# description: A unique index created after the transaction changed the table sees the rows the transaction inserted and deleted
+# group: [index]
+
+statement ok
+CREATE TABLE t(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 1), (2, 2), (3, 3);
+
+# a key the transaction inserted before the index cannot be inserted again
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO t VALUES (4, 4);
+
+statement ok
+CREATE UNIQUE INDEX ti ON t(i);
+
+statement error
+INSERT INTO t VALUES (4, 40);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*4.*
+
+statement ok
+ROLLBACK
+
+# a committed key is refused as before
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO t VALUES (4, 4);
+
+statement ok
+CREATE UNIQUE INDEX ti ON t(i);
+
+statement error
+INSERT INTO t VALUES (2, 20);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*2.*
+
+statement ok
+ROLLBACK
+
+# a key the transaction deleted before the index can be inserted again, a local row deleted after frees its key
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM t WHERE i = 1;
+
+statement ok
+INSERT INTO t VALUES (4, 4);
+
+statement ok
+CREATE UNIQUE INDEX ti ON t(i);
+
+statement ok
+INSERT INTO t VALUES (1, 10);
+
+statement ok
+DELETE FROM t WHERE i = 4;
+
+statement ok
+INSERT INTO t VALUES (4, 41);
+
+statement ok
+COMMIT
+
+query II
+SELECT i, j FROM t ORDER BY i
+----
+1	10
+2	2
+3	3
+4	41
+
+statement error
+INSERT INTO t VALUES (1, 11);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*1.*
+
+# duplicates among the rows the transaction inserted are refused when the index is created
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO t VALUES (5, 5), (6, 5);
+
+statement error
+CREATE UNIQUE INDEX tj ON t(j);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*5.*
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM t
+----
+4
+
+# a transaction that only deleted from the table, with no other key on the column
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM t WHERE i = 2;
+
+statement ok
+CREATE UNIQUE INDEX tj ON t(j);
+
+statement error
+INSERT INTO t VALUES (8, 3);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*3.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM t WHERE i = 2;
+
+statement ok
+CREATE UNIQUE INDEX tj ON t(j);
+
+statement ok
+INSERT INTO t VALUES (7, 2);
+
+statement ok
+COMMIT
+
+query II
+SELECT i, j FROM t ORDER BY i
+----
+1	10
+3	3
+4	41
+7	2
+
+# the changes of a transaction that rolls back after creating the index leave no trace
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM t WHERE i = 3;
+
+statement ok
+INSERT INTO t VALUES (9, 9);
+
+statement ok
+CREATE UNIQUE INDEX tij ON t(i, j);
+
+statement ok
+INSERT INTO t VALUES (3, 30);
+
+statement ok
+ROLLBACK
+
+query II
+SELECT i, j FROM t ORDER BY i
+----
+1	10
+3	3
+4	41
+7	2
+
+statement error
+INSERT INTO t VALUES (3, 31);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*3.*

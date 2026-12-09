@@ -265,6 +265,9 @@ public:
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
 
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
+	//! Gives an index that the transaction added after it changed the table the transaction-local indexes it would
+	//! have had: they hold the rows the transaction appended and the keys it deleted
+	void InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry);
 
 	DuckTransaction &GetTransaction() const {
 		return transaction;

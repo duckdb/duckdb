@@ -12,17 +12,18 @@ statement ok
 INSERT INTO o VALUES (11);
 
 statement ok
-BEGIN TRANSACTION
-
-statement ok
 INSERT INTO tbl VALUES (11, 1);
 
 statement ok
-ALTER TABLE tbl ADD PRIMARY KEY (i);
+BEGIN TRANSACTION
 
-# the rows the transaction wrote before the ALTER are verified at commit: the duplicate is accepted until then
+# the rows the transaction wrote before the ALTER are verified against the committed rows at commit: the duplicate of
+# a committed row is accepted until then
 statement ok
 INSERT INTO tbl VALUES (11, 2);
+
+statement ok
+ALTER TABLE tbl ADD PRIMARY KEY (i);
 
 query II
 SELECT i, j FROM tbl ORDER BY j
@@ -83,7 +84,7 @@ EXPLAIN SELECT DISTINCT i FROM tbl
 ----
 physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
 
-# the same with both rows written before the ALTER, and with a UNIQUE constraint
+# both rows written before the ALTER are verified against each other when the key is added
 statement ok
 CREATE TABLE tbl2(i INTEGER NOT NULL, j INTEGER);
 
@@ -93,18 +94,13 @@ BEGIN TRANSACTION
 statement ok
 INSERT INTO tbl2 VALUES (11, 1), (11, 2);
 
-statement ok
-ALTER TABLE tbl2 ADD UNIQUE (i);
-
-query I
-SELECT DISTINCT i FROM tbl2
-----
-11
-
 statement error
-COMMIT
+ALTER TABLE tbl2 ADD UNIQUE (i);
 ----
 <REGEX>:.*duplicate key.*
+
+statement ok
+ROLLBACK
 
 # a transaction that wrote to the table after the key was added is verified at the INSERT: the key is used
 statement ok
