@@ -808,7 +808,7 @@ TEST_CASE("Test that a loaded extension cannot be loaded again from another repo
 	REQUIRE(StringUtil::Contains(core->GetError(), "cannot also be loaded from repository 'core'"));
 }
 
-TEST_CASE("Test that a loaded extension matches the spelling and identity of its repository", "[api]") {
+TEST_CASE("Test that a loaded extension matches its repository by name and identity", "[api]") {
 	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
 	auto repository_directory = TestCreatePath("li_repo");
 	auto &fs = TestLocalFileSystem();
@@ -866,7 +866,7 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	};
 
 	SECTION("a repository is matched by its normalized name") {
-		auto db = stage(TestCreatePath("li_private"), "private", UserRepositoryInstallInfo("private", version));
+		auto db = stage(TestCreatePath("li_p"), "private", UserRepositoryInstallInfo("private", version));
 		Connection con(*db);
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
 		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
@@ -879,7 +879,7 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 
 	SECTION("built-in repositories that share the core keys are still different origins") {
 		auto db =
-		    stage_flat("li_core", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
+		    stage_flat("li_c", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
 		Connection con(*db);
 		require_error(con, "LOAD " + name + " FROM core_nightly", "was not installed from repository 'core_nightly'");
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
@@ -895,8 +895,8 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 
 	SECTION("an install that only recorded the url is matched through the url") {
-		auto db = stage_flat("li_url", ExtensionInstallMode::REPOSITORY, "",
-		                     ExtensionRepository::CORE_NIGHTLY_REPOSITORY_URL);
+		auto db =
+		    stage_flat("li_u", ExtensionInstallMode::REPOSITORY, "", ExtensionRepository::CORE_NIGHTLY_REPOSITORY_URL);
 		Connection con(*db);
 		require_error(con, "LOAD " + name + " FROM core", "was not installed from repository 'core'");
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
@@ -905,7 +905,7 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 
 	SECTION("a custom path install is not an install from core") {
-		auto db = stage_flat("li_custom", ExtensionInstallMode::CUSTOM_PATH, "", "");
+		auto db = stage_flat("li_x", ExtensionInstallMode::CUSTOM_PATH, "", "");
 		Connection con(*db);
 		for (auto repository : {"core", "core_nightly"}) {
 			require_error(con, "LOAD " + name + " FROM " + repository,
