@@ -372,7 +372,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	}
 	auto setof_column_name = ApplyPostgresSetofAliasCompatibility(table_function, ref, return_names);
 	for (idx_t i = 0; i < return_names.size(); i++) {
-		if (return_names[i].empty()) {
+		if (!return_names[i].IsSet()) {
 			return_names[i] = Identifier("C" + to_string(i));
 		}
 	}
