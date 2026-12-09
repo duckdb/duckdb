@@ -40,8 +40,47 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 
 void CSVBufferManager::StartScan(bool per_file_single_threaded_p) {
 	lock_guard<mutex> parallel_lock(main_mutex);
+	StartScanLocked(per_file_single_threaded_p);
+}
+
+void CSVBufferManager::StartScanLocked(bool per_file_single_threaded_p) {
 	per_file_single_threaded = per_file_single_threaded_p;
 	scan_generation++;
+	// the earlier scan is not told about what this one reads
+	read_listener.reset();
+	windowed_scan = false;
+	first_scan_buffer = 0;
+	window_start = 0;
+}
+
+void CSVBufferManager::SetScanWindow(const weak_ptr<InputListener> &listener, const idx_t first_scan_buffer_p,
+                                     const bool release_skipped) {
+	read_listener = listener;
+	windowed_scan = true;
+	scan_window_buffers = ScanWindowBuffersForThreads();
+	first_scan_buffer = first_scan_buffer_p;
+	window_start = 0;
+	if (!release_skipped) {
+		return;
+	}
+	for (idx_t buffer_idx = 0; buffer_idx < first_scan_buffer && buffer_idx < cached_buffers.size(); buffer_idx++) {
+		cached_buffers[buffer_idx].reset();
+	}
+}
+
+void CSVBufferManager::ScanWindowMoved() {
+	if (!windowed_scan) {
+		return;
+	}
+	const auto listener = read_listener.lock();
+	if (listener) {
+		listener->InputReleased();
+	}
+}
+
+idx_t CSVBufferManager::ScanWindowBuffers() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return windowed_scan ? scan_window_buffers : ScanWindowBuffersForThreads();
 }
 
 idx_t CSVBufferManager::ScanGeneration() const {
