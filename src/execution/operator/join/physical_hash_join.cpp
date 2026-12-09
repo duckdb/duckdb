@@ -1196,7 +1196,16 @@ private:
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
 		if (!sink.external) {
-			sink.hash_table->TryEnableExactMembershipLookup();
+			auto &ht = *sink.hash_table;
+			const auto bitmap_size = ht.TryEnableExactMembershipLookup();
+			if (bitmap_size.IsValid()) {
+				const auto bucket_size = ht.PointerTableSize(ht.Count());
+				D_ASSERT(bucket_size <= sink.total_size);
+				sink.total_size = sink.total_size - bucket_size + bitmap_size.GetIndex();
+				sink.temporary_memory_state->SetMinimumReservation(sink.total_size);
+				sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(sink.context.GetContext(),
+				                                                                  sink.total_size);
+			}
 		}
 
 		// Both finalize paths finish writing the chains before reaching here,
@@ -1491,6 +1500,9 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 		min = filter_min_max->data[0].GetValue(0);
 		max = filter_min_max->data[1].GetValue(0);
+		if (!use_perfect_hash) {
+			ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+		}
 		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
 		                                 sink.global_filter_state.get());
 	}
