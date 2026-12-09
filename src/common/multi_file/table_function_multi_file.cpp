@@ -8,6 +8,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -399,12 +400,30 @@ optional_idx TableFunctionFileReader::GetScanAffinity(LocalTableFunctionState &l
 
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
                                           LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+	TableFunctionInput caller(nullptr, nullptr, nullptr);
+	return ScanOrPark(context, gstate, lstate_p, chunk, caller);
+}
+
+AsyncResult TableFunctionFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate,
+                                                LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                                                const TableFunctionInput &caller) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
-	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
+	// the multi file reader drives the async results itself - the wrapped function can only park the calling task
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
+	if (caller.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && caller.interrupt_state &&
+	    caller.interrupt_state->CanCallback()) {
+		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+		input.interrupt_state = caller.interrupt_state;
+	}
 	function.function(context, input, chunk);
+	if (input.async_result.GetResultType() == AsyncResultType::BLOCKED) {
+		if (input.async_result.HasTasks() || chunk.size() > 0) {
+			throw InternalException("TableFunctionFileReader: a wrapped table function can only park the calling task");
+		}
+		return std::move(input.async_result);
+	}
 	if (!lstate.batch_metrics_collected || chunk.size() == 0) {
 		// the file may already have been finished while this batch was scanned, so what the scan counted is collected
 		// here - once the first scan of the batch has run (Parquet counts a row group then), and again when the batch
@@ -701,20 +720,35 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
 }
 
-MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
-	if (!settings.supports_read_ahead || !settings.schedule_io) {
-		return MultiFileReadAhead::NONE;
-	}
+//! The bind data of a file the scan reads, which describes how its files are read - if a file was bound
+static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	auto file_bind_data = data.options.schema_bind_data;
 	if (!file_bind_data && !bind_data.union_readers.empty()) {
 		// the schema was combined from the files rather than taken from one of them - ask the first of them
 		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
 	}
+	return file_bind_data;
+}
+
+MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
+	if (!settings.supports_read_ahead || !settings.schedule_io) {
+		return MultiFileReadAhead::NONE;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
 	if (!settings.supports_read_ahead(file_bind_data.get())) {
 		return MultiFileReadAhead::NONE;
 	}
 	return settings.get_scan_affinity ? MultiFileReadAhead::AFFINITY : MultiFileReadAhead::ORDERED;
+}
+
+idx_t TableFunctionMultiFileWrapper::GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+                                                       const OpenFileInfo &file) const {
+	if (!settings.open_file_memory) {
+		return 0;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
+	return file_bind_data ? settings.open_file_memory(context, *file_bind_data, file) : 0;
 }
 
 void TableFunctionMultiFileWrapper::FinishReading(ClientContext &context, GlobalTableFunctionState &,

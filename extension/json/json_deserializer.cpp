@@ -263,6 +263,20 @@ double JsonDeserializer::ReadDouble() {
 	return yyjson_get_real(val);
 }
 
+Identifier JsonDeserializer::ReadIdentifier() {
+	auto val = GetNextValue();
+	if (yyjson_is_null(val)) {
+		return Identifier("");
+	}
+	if (!yyjson_is_str(val)) {
+		ThrowTypeError(val, "string");
+	}
+	if (yyjson_get_len(val) == 0) {
+		return Identifier();
+	}
+	return Identifier(string(yyjson_get_str(val), yyjson_get_len(val)));
+}
+
 string JsonDeserializer::ReadString() {
 	auto val = GetNextValue();
 	if (!yyjson_is_str(val)) {

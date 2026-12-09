@@ -322,10 +322,15 @@ string GetCandidateAlias(const BindingAlias &main_alias, const BindingAlias &new
 }
 
 vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, ErrorData &out_error) {
+	vector<reference<Binding>> matching_bindings;
+	if (alias.IsEmptyName()) {
+		// relations cannot have an empty name
+		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+		return matching_bindings;
+	}
 	if (!alias.IsSet()) {
 		throw InternalException("BindingAlias is not set");
 	}
-	vector<reference<Binding>> matching_bindings;
 	for (auto &binding : bindings_list) {
 		if (binding->GetBindingAlias().Matches(alias)) {
 			matching_bindings.push_back(*binding);
@@ -558,11 +563,11 @@ string CandidateColumnMessage(const vector<Identifier> &candidate_columns, const
 
 void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
                                                vector<unique_ptr<ParsedExpression>> &new_select_list) {
-	if (bindings_list.empty() && expr.RelationName().empty()) {
+	if (bindings_list.empty() && !expr.RelationName().IsSet()) {
 		throw BinderException("* expression without FROM clause!");
 	}
 	StarBindState star_state(new_select_list);
-	if (expr.RelationName().empty()) {
+	if (!expr.RelationName().IsSet()) {
 		// SELECT * case
 		// bind all expressions of each table in-order
 		reference_set_t<UsingColumnSet> handled_using_columns;
@@ -701,7 +706,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		if (star_state.excluded_qualified_columns.find(excluded) == star_state.excluded_qualified_columns.end()) {
 			auto candidate_str = CandidateColumnMessage(star_state.candidate_columns, excluded.column);
 			throw BinderException("Column %s in EXCLUDE list not found in %s%s", excluded.ToDisplayString(),
-			                      expr.RelationName().empty() ? "FROM clause" : expr.RelationName().c_str(),
+			                      !expr.RelationName().IsSet() ? "FROM clause" : expr.RelationName().c_str(),
 			                      candidate_str);
 		}
 	}
@@ -711,8 +716,8 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		if (star_state.excluded_columns.find(entry.first) == star_state.excluded_columns.end()) {
 			auto candidate_str = CandidateColumnMessage(star_state.candidate_columns, entry.first);
 			throw BinderException("Column %s in REPLACE list not found in %s%s", entry.first,
-			                      expr.RelationName().empty() ? string("FROM clause")
-			                                                  : expr.RelationName().GetIdentifierName(),
+			                      !expr.RelationName().IsSet() ? string("FROM clause")
+			                                                   : expr.RelationName().GetIdentifierName(),
 			                      candidate_str);
 		}
 	}
