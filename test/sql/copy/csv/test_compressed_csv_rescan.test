@@ -1,0 +1,49 @@
+# name: test/sql/copy/csv/test_compressed_csv_rescan.test
+# description: A compressed CSV file that is scanned again, by a recursive CTE, is decoded again
+# group: [csv]
+
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/recurse_probe.csv.gz' (HEADER false, COMPRESSION gzip)
+
+query I
+WITH RECURSIVE t(i) AS (
+    SELECT 0
+    UNION ALL
+    SELECT i + v FROM t, read_single_csv_file('{TEST_DIR}/recurse_probe.csv.gz', header=false, columns={'v': 'INTEGER'})
+    WHERE i < 3
+)
+SELECT list(i ORDER BY i) FROM t
+----
+[0, 1, 2, 3]
+
+query I
+WITH RECURSIVE t(i) AS (
+    SELECT 0
+    UNION ALL
+    SELECT i + v FROM t, read_csv('{TEST_DIR}/recurse_probe.csv.gz', header=false, columns={'v': 'INTEGER'})
+    WHERE i < 3
+)
+SELECT list(i ORDER BY i) FROM t
+----
+[0, 1, 2, 3]
+
+# a file of several buffers, which are released while it is scanned
+statement ok
+COPY (SELECT i FROM range(100000) t(i)) TO '{TEST_DIR}/recurse_big.csv.gz' (HEADER false, COMPRESSION gzip)
+
+query I
+WITH RECURSIVE t(i, s) AS (
+    SELECT 0, 0::HUGEINT
+    UNION ALL
+    SELECT i + 1, (SELECT sum(v) FROM read_single_csv_file('{TEST_DIR}/recurse_big.csv.gz', header=false, columns={'v': 'BIGINT'}, buffer_size=65536))
+    FROM t WHERE i < 3
+)
+SELECT list(s ORDER BY i) FROM t
+----
+[0, 4999950000, 4999950000, 4999950000]
+
+# the database stays usable
+query I
+SELECT count(*) FROM read_single_csv_file('{TEST_DIR}/recurse_big.csv.gz', header=false, columns={'v': 'BIGINT'})
+----
+100000
