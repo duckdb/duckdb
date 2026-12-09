@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
@@ -17,9 +18,11 @@
 
 #include <chrono>
 #include <cerrno>
+#include <cinttypes>
 #include <condition_variable>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <new>
 #include <thread>
@@ -106,6 +109,14 @@ public:
 	}
 	static idx_t Deallocated(const BlockAllocator &allocator) {
 		return allocator.estimated_unflushed_memory.load(std::memory_order_relaxed);
+	}
+	static idx_t ActiveQueries(const BlockAllocator &allocator) {
+		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+		return allocator.active_queries;
+	}
+	static void SetQueryEndTime(BlockAllocator &allocator, idx_t last_end_ms = 0) {
+		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+		allocator.last_query_end_ms = last_end_ms;
 	}
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
 		return allocator.pool->IsInPool(pointer);
@@ -248,6 +259,39 @@ private:
 	cpu_set_t original;
 	bool valid;
 };
+#endif
+
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_NOHUGEPAGE)
+static idx_t HugePageAdviceBytes(std::istream &maps, uintptr_t begin, uintptr_t end) {
+	std::string line;
+	uintptr_t start = 0, stop = 0;
+	idx_t bytes = 0;
+	while (std::getline(maps, line)) {
+		uintptr_t parsed_start, parsed_stop;
+		if (sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR, &parsed_start, &parsed_stop) == 2) {
+			start = parsed_start;
+			stop = parsed_stop;
+			continue;
+		}
+		if (line.find("VmFlags:") == 0 && line.find(" hg") != std::string::npos) {
+			const auto low = MaxValue(start, begin);
+			const auto high = MinValue(stop, end);
+			bytes += high > low ? high - low : 0;
+		}
+	}
+	return bytes;
+}
+
+static idx_t ExpectedHugePageAdvice(data_ptr_t pointer, idx_t size) {
+	idx_t huge_page_size = 0;
+	std::ifstream huge_pages("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+	huge_pages >> huge_page_size;
+	if (size < 8ULL * 1024 * 1024 || huge_page_size == 0 || size / huge_page_size < 4) {
+		return 0;
+	}
+	const auto offset = (huge_page_size - reinterpret_cast<uintptr_t>(pointer) % huge_page_size) % huge_page_size;
+	return (size - offset) / huge_page_size * huge_page_size;
+}
 #endif
 
 struct AllocationCacheTestData : PrivateAllocatorData {
@@ -1112,6 +1156,79 @@ TEST_CASE("BlockAllocator purges trimmed allocations below the threshold when id
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
 }
 
+TEST_CASE("BlockAllocator idle purges wait for query activity to decay", "[api][block_allocator]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	Allocator fallback;
+	BlockAllocator allocator(fallback, 65536, 0);
+	auto pointer = allocator.AllocateData(SIZE);
+	allocator.FreeData(pointer, SIZE);
+	CHECK_FALSE(allocator.TryFlushDeallocated(64 * SIZE, 0));
+	REQUIRE(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	{
+		BlockAllocatorQueryActivity activity(allocator);
+		allocator.ThreadIdle();
+		CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	}
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator, NumericLimits<idx_t>::Maximum());
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
+}
+
+TEST_CASE("BlockAllocator query activity follows result lifetime and errors", "[api][block_allocator]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	auto failed = con.Query("SELECT error('expected failure')");
+	REQUIRE(failed->HasError());
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	{
+		auto result = con.Submit("SELECT i FROM range(100000) t(i)");
+		REQUIRE_NO_FAIL(*result);
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 1);
+		Connection other(db);
+		REQUIRE_NO_FAIL(other.Query("SELECT 1"));
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 1);
+		result->Close();
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	}
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+}
+
+TEST_CASE("Active query caches remain available until pressure or idle decay", "[api][block_allocator]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	Allocator fallback;
+	BlockAllocator allocator(fallback, 65536, 0);
+	{
+		BlockAllocatorQueryActivity activity(allocator);
+		auto pointer = allocator.AllocateData(SIZE);
+		memset(pointer, 42, SIZE);
+		allocator.FreeData(pointer, SIZE);
+		allocator.ThreadIdle();
+		CHECK(allocator.GetCachedMemory() == SIZE);
+		auto reused = allocator.AllocateData(SIZE);
+		REQUIRE(reused == pointer);
+		CHECK(reused[SIZE - 1] == 42);
+		allocator.FreeData(reused, SIZE);
+		allocator.FlushForAllocation(SIZE, 0);
+		CHECK(allocator.GetCachedMemory() == 0);
+		CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
+		pointer = allocator.AllocateData(SIZE);
+		allocator.FreeData(pointer, SIZE);
+	}
+	allocator.ThreadIdle();
+	CHECK(allocator.GetCachedMemory() == SIZE);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
+	allocator.ThreadIdle();
+	CHECK(allocator.GetCachedMemory() == 0);
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("BlockAllocator purges trimmed allocations while other threads free", "[api][block_allocator]") {
 	constexpr idx_t SIZE = 2 * 1024 * 1024;
@@ -1663,6 +1780,21 @@ TEST_CASE("Size-class buffer allocations account for their retained backing", "[
 }
 
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+TEST_CASE("Huge-page advice parsing preserves mapping bounds across smaps counters",
+          "[api][allocation_cache][sparse_backing]") {
+	std::istringstream maps("1000-9000 rw-p 00000000 00:00 0\n"
+	                        "Anonymous:             16 kB\n"
+	                        "AnonHugePages:          0 kB\n"
+	                        "FilePmdMapped:          0 kB\n"
+	                        "VmFlags: rd wr mr mw me ac hg\n"
+	                        "b000-f000 rw-p 00000000 00:00 0\n"
+	                        "Anonymous:             16 kB\n"
+	                        "AnonHugePages:          0 kB\n"
+	                        "FilePmdMapped:          0 kB\n"
+	                        "VmFlags: rd wr mr mw me ac hg\n");
+	CHECK(HugePageAdviceBytes(maps, 0x3000, 0x7000) == 0x4000);
+}
+
 TEST_CASE("Sparse size-class backing discards reused tails without discarding the prefix",
           "[api][allocation_cache][sparse_backing]") {
 	const auto capacity = GENERATE(idx_t(512 * 1024), idx_t(16 * 1024 * 1024));
@@ -1672,13 +1804,16 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 	AllocationCacheTestAffinity affinity;
 	const auto cpus = affinity.CPUs();
 	REQUIRE_FALSE(cpus.empty());
-	REQUIRE(affinity.Pin(cpus.front()));
+	const auto last_cpu = GENERATE(false, true);
+	REQUIRE(affinity.Pin(last_cpu ? cpus.back() : cpus.front()));
 	atomic<idx_t> fallback_bytes {0};
 	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
 	                   make_uniq<AllocationCacheTestData>(fallback_bytes));
 	auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
-	// Virtual reservation only: retain the 16 MiB class even with the maximum 256 ownership shards.
-	BlockAllocator allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 1024ULL * 1024 * 1024 * 1024);
+	const auto shards = BlockAllocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 0).GetFallbackShardCount();
+	const idx_t classes = capacity == 512 * 1024 ? 1 : 6;
+	// Reserve at least two usable slots per shard in the requested class.
+	BlockAllocator allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 8 * classes * 3 * capacity * shards);
 	idx_t current_size = capacity;
 	auto release = [&](data_ptr_t pointer) {
 		allocator.FreeData(pointer, current_size);
@@ -1687,6 +1822,11 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 	REQUIRE(allocator.GetAllocationShard(owned.get(), capacity).IsValid());
 	memset(owned.get(), 42, capacity);
 	const auto first = owned.get();
+	const auto advised = [&](idx_t begin, idx_t end) {
+		std::ifstream maps("/proc/self/smaps");
+		const auto base = reinterpret_cast<uintptr_t>(first);
+		return HugePageAdviceBytes(maps, base + begin, base + end);
+	};
 	const auto resident = [&](data_ptr_t pointer) {
 		vector<unsigned char> pages(capacity / page_size);
 		REQUIRE(mincore(pointer, capacity, pages.data()) == 0);
@@ -1697,6 +1837,7 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 		return bytes;
 	};
 	REQUIRE(resident(first) == capacity);
+	REQUIRE(advised(0, capacity) == ExpectedHugePageAdvice(first, capacity));
 	SECTION("Reuse preserves the prefix and drops only whole tail pages") {
 		owned.reset();
 		REQUIRE(allocator.GetCachedMemory() == capacity);
@@ -1708,21 +1849,70 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 		CHECK(owned.get()[size - 1] == 42);
 		// The page containing the requested end must not be discarded.
 		CHECK(owned.get()[backing - 1] == 42);
-		// AllocateHuge must not override the sparse pool's no-huge-page policy.
-		std::ifstream maps("/proc/self/smaps");
-		std::string line;
-		bool in_mapping = false;
-		bool no_huge_pages = false;
-		while (std::getline(maps, line)) {
-			unsigned long start, end;
-			if (sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2) {
-				in_mapping = uintptr_t(owned.get()) >= start && uintptr_t(owned.get()) < end;
-			} else if (in_mapping && line.find("VmFlags:") == 0) {
-				no_huge_pages = line.find(" nh") != std::string::npos;
-				break;
-			}
+		CHECK(advised(0, backing) == ExpectedHugePageAdvice(first, size));
+		CHECK(advised(backing, capacity) == 0);
+	}
+	SECTION("Ordinary reuse clears advice before discarding the former huge allocation's tail") {
+		owned.reset();
+		current_size = size;
+		owned.reset(allocator.AllocateData(size));
+		REQUIRE(owned.get() == first);
+		CHECK(advised(0, capacity) == 0);
+		CHECK(resident(first) == backing);
+		CHECK(first[size - 1] == 42);
+	}
+	SECTION("Reclaimed slots clear advice before smaller allocations reuse them") {
+		auto release_other = [&](data_ptr_t pointer) {
+			allocator.FreeData(pointer, capacity);
+		};
+		const auto home = allocator.GetAllocationShard(first, capacity);
+		// The final shard has no guard slot.
+		const idx_t local_slots = home.GetIndex() + 1 == shards ? 3 : 2;
+		vector<unique_ptr<data_t, decltype(release_other)>> others;
+		for (idx_t i = 1; i < local_slots; i++) {
+			others.emplace_back(allocator.AllocateData(capacity), release_other);
+			REQUIRE(allocator.GetAllocationShard(others.back().get(), capacity) == home);
 		}
-		CHECK(no_huge_pages);
+		owned.reset();
+		allocator.FlushAll();
+		REQUIRE(allocator.GetCachedMemory() == 0);
+		CHECK(advised(0, capacity) == 0);
+		CHECK(resident(first) == 0);
+		current_size = size;
+		bool huge = false;
+		SECTION("Ordinary allocation") {
+			owned.reset(allocator.AllocateData(size));
+		}
+		SECTION("Huge allocation") {
+			owned.reset(BlockAllocatorTestHelper::AllocateHuge(allocator, size));
+			huge = true;
+		}
+		REQUIRE(owned.get() == first);
+		memset(owned.get(), 84, size);
+		CHECK(resident(first) == backing);
+		CHECK(advised(backing, capacity) == 0);
+		CHECK(advised(0, backing) == (huge ? ExpectedHugePageAdvice(first, size) : 0));
+	}
+	SECTION("Failed reclamation retains cached ownership and accounting") {
+		owned.reset();
+		auto locked = first + backing;
+		if (syscall(SYS_mlock, locked, page_size) != 0) {
+			WARN("Cannot lock a page to inject a discard failure");
+			return;
+		}
+		auto unlock = [&](data_ptr_t pointer) {
+			syscall(SYS_munlock, pointer, page_size);
+		};
+		unique_ptr<data_t, decltype(unlock)> lock(locked, unlock);
+		allocator.FlushAll();
+		CHECK(allocator.GetCachedMemory() == capacity);
+		CHECK(resident(first) >= page_size);
+		CHECK(locked[0] == 42);
+		lock.reset();
+		allocator.FlushAll();
+		CHECK(allocator.GetCachedMemory() == 0);
+		CHECK(resident(first) == 0);
+		CHECK(advised(0, capacity) == 0);
 	}
 	SECTION("Failed trimming retains cached ownership and accounting") {
 		owned.reset();
@@ -2795,6 +2985,7 @@ TEST_CASE("BlockAllocator idle workers wait for fresh backing to expire", "[api]
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
 	BlockAllocatorAsyncGate gate(scheduler);
 	REQUIRE(gate.WaitUntilBlocked());
+	auto activity = make_uniq<BlockAllocatorQueryActivity>(allocator);
 	vector<data_ptr_t> blocks;
 	for (idx_t i = 0; i < BlockAllocatorTestHelper::UsableBlocks(allocator); i++) {
 		auto block = allocator.AllocateData(DEFAULT_BLOCK_ALLOC_SIZE);
@@ -2808,6 +2999,10 @@ TEST_CASE("BlockAllocator idle workers wait for fresh backing to expire", "[api]
 	CHECK(scheduler.GetNumberOfTasks() == 0);
 	CHECK(BlockAllocatorTestHelper::FreeBlocks(allocator) == BlockAllocatorTestHelper::UsableBlocks(allocator));
 	gate.Release();
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	CHECK_FALSE(BlockAllocatorTestHelper::Drained(allocator));
+	activity.reset();
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 	while (!BlockAllocatorTestHelper::Drained(allocator) && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));

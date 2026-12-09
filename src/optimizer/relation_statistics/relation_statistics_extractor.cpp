@@ -111,6 +111,101 @@ bool RelationStatsExtractor::MapProjectionGroups(LogicalOperator &op, vector<idx
 	return true;
 }
 
+optional_ptr<LogicalOperator> RelationStatsExtractor::GetGroupingCTEDefinition(const LogicalCTERef &ref) {
+	auto definition = GetCTEDefinition(ref);
+	if (!definition || group_input_layouts.GetColumnCount(*definition) != ref.chunk_types.size()) {
+		return nullptr;
+	}
+	return definition;
+}
+
+optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups) {
+	D_ASSERT(!groups.empty());
+	optional_ptr<LogicalComparisonJoin> join;
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		join = op.Cast<LogicalComparisonJoin>();
+		if (join->join_type != JoinType::INNER && join->join_type != JoinType::LEFT &&
+		    join->join_type != JoinType::RIGHT && join->join_type != JoinType::OUTER) {
+			return {};
+		}
+	}
+	auto left_count = join && !join->left_projection_map.empty() ? join->left_projection_map.size()
+	                                                             : group_input_layouts.GetColumnCount(*op.children[0]);
+	idx_t child_index = groups[0] < left_count ? 0 : 1;
+	for (auto index : groups) {
+		if ((index < left_count ? 0 : 1) != child_index) {
+			return {};
+		}
+	}
+	for (auto &index : groups) {
+		index -= child_index == 0 ? 0 : left_count;
+		if (join) {
+			auto &projection = child_index == 0 ? join->left_projection_map : join->right_projection_map;
+			if (!projection.empty()) {
+				if (index >= projection.size()) {
+					return {};
+				}
+				index = projection[index].GetIndex();
+			}
+		}
+	}
+	return optional_idx(child_index);
+}
+
+optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(LogicalOperator &input,
+                                                                              vector<idx_t> groups) {
+	if (groups.size() < 2) {
+		return {};
+	}
+	ScopedCTEDefinitions scope(local_cte_scope, GetCTEScope());
+	optional_ptr<LogicalOperator> current = input;
+	bool has_join = false;
+	bool null_extended = false;
+	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
+	for (idx_t visited = 0; current && visited < MAX_VISITED_OPERATORS; visited++) {
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
+			if (!MapProjectionGroups(*current, groups)) {
+				return {};
+			}
+			current = *current->children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && current->children.size() == 2) {
+			scope.Push(*current);
+			current = *current->children[1];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			current = GetGroupingCTEDefinition(current->Cast<LogicalCTERef>());
+		} else if (current->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		           current->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			auto child = MapJoinGroups(*current, groups);
+			if (!child.IsValid()) {
+				return {};
+			}
+			has_join = true;
+			if (current->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto type = current->Cast<LogicalComparisonJoin>().join_type;
+				null_extended |= child.GetIndex() == 0 ? IsRightOuterJoin(type) : IsLeftOuterJoin(type);
+			}
+			current = *current->children[child.GetIndex()];
+		} else {
+			if (!has_join) {
+				return {};
+			}
+			auto stats = Extract(*current);
+			if (!stats) {
+				return {};
+			}
+			for (auto index : groups) {
+				if (index >= stats->columns.size()) {
+					return {};
+				}
+			}
+			// Multiple outer joins still introduce only the same all-NULL grouping tuple.
+			auto rows = stats->GetCardinality();
+			return null_extended ? rows + CardinalityValue(1) : rows;
+		}
+	}
+	return {};
+}
+
 static optional<CardinalityValue> EstimateLeafGroups(const RelationStats &stats, const vector<idx_t> &groups) {
 	auto estimate = MinValue(stats.cardinality, CardinalityValue(1));
 	for (auto index : groups) {
@@ -137,9 +232,8 @@ RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> 
 	    MapProjectionGroups(op, groups)) {
 		inputs.emplace_back(*op.children[0], std::move(groups));
 	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &ref = op.Cast<LogicalCTERef>();
-		auto definition = GetCTEDefinition(ref);
-		if (!definition || group_input_layouts.Get(*definition)->bindings.size() != ref.chunk_types.size()) {
+		auto definition = GetGroupingCTEDefinition(op.Cast<LogicalCTERef>());
+		if (!definition) {
 			estimate.cardinality = {};
 		} else {
 			inputs.emplace_back(*definition, std::move(groups));
@@ -149,7 +243,7 @@ RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> 
 	} else if (op.type == LogicalOperatorType::LOGICAL_UNION) {
 		estimate.has_union = true;
 		for (auto &child : op.children) {
-			if (group_input_layouts.Get(*child)->bindings.size() != op.Cast<LogicalSetOperation>().column_count) {
+			if (group_input_layouts.GetColumnCount(*child) != op.Cast<LogicalSetOperation>().column_count) {
 				estimate.cardinality = {};
 				inputs.clear();
 				break;

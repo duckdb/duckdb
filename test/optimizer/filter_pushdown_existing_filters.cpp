@@ -79,7 +79,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(shared_function.GetChildren().size() == 2);
 	REQUIRE(shared_function.GetChildren()[0]->Cast<BoundReferenceExpression>().Index() == 1);
 	REQUIRE(shared_function.GetChildren()[1]->Cast<BoundReferenceExpression>().Index() == 0);
-	REQUIRE(shared_filter->column_indexes.size() == 3);
+	REQUIRE(shared_filter->GetColumnIndexes().size() == 3);
 	REQUIRE(ExpandOptionalFilterExpression(shared_function)->Equals(*expected));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*shared_filter->expr,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
@@ -524,7 +524,7 @@ TEST_CASE("Stored hint layouts survive unrelated projection changes", "[optimize
 	REQUIRE(get.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
 	auto &retained = get.table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>();
 	REQUIRE(retained.expr.get() == mapped.get());
-	REQUIRE(retained.column_indexes ==
+	REQUIRE(retained.GetColumnIndexes() ==
 	        vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(2), ProjectionIndex(2)});
 	REQUIRE(get.table_filters.GetFilterByColumnIndex(ProjectionIndex(2)).Cast<ExpressionFilter>().expr.get() ==
 	        unary.get());
@@ -1115,10 +1115,10 @@ TEST_CASE("Repeated multi-column pushdown retains projection mappings and its re
 		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
 		REQUIRE(plan->expressions.size() == 1);
 		REQUIRE(plan->expressions[0]->Equals(*expected_residual));
-		auto &multi = scan.table_filters.GetMultiColumnFilters();
+		auto multi = scan.table_filters.GetMultiColumnFilters();
 		REQUIRE(multi.size() == 1);
 		auto &filter = multi[0]->Cast<ExpressionFilter>();
-		REQUIRE(filter.column_indexes == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
+		REQUIRE(filter.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 		REQUIRE(ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter));
 		auto &expr = ExpressionFilter::GetOptionalFilterChild(*filter.expr)->Cast<BoundFunctionExpression>();
 		REQUIRE(BoundComparisonExpression::Left(expr).Cast<BoundReferenceExpression>().Index() == 0);
