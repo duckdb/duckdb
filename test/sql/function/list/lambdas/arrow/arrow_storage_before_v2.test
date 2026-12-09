@@ -242,7 +242,10 @@ SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
 
 # The same macro argument can be a lambda in one use and a JSON arrow in another.
 statement ok
-CREATE MACRO preserve_forwarded_arrow(d, arg) AS
+ATTACH ':memory:' AS forwarded_macros;
+
+statement ok
+CREATE MACRO forwarded_macros.main.preserve_forwarded_arrow(d, arg) AS
     struct_pack(a := invoke(arg1 := (d -> 'a'), "lambda" := arg), b := arg);
 
 statement ok
@@ -250,7 +253,7 @@ ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
 
 statement ok
 CREATE VIEW mixed.forwarded AS
-    SELECT memory.main.preserve_forwarded_arrow(d := doc, arg := (x -> 'b')) AS result
+    SELECT forwarded_macros.main.preserve_forwarded_arrow(d := doc, arg := (x -> 'b')) AS result
     FROM mixed.docs;
 
 query T
@@ -271,6 +274,9 @@ b:9
 
 statement ok
 DETACH mixed;
+
+statement ok
+DETACH forwarded_macros;
 
 statement ok
 ATTACH '{TEST_DIR}/mixed_arrows_v12.db' AS v12 (STORAGE_VERSION 'v1.2.0');
