@@ -82,7 +82,7 @@ endloop
 
 # Leading and trailing gaps, adjacent selected rows across vector boundaries, and a partial final vector.
 statement ok
-CREATE TABLE string_edges AS SELECT i, i % 2048 IN (0, 2047) AS keep,
+CREATE TABLE string_edges AS SELECT i, i % 4096 IN (5, 2047, 2048) AS keep,
     CASE WHEN i % 7 = 0 THEN '' ELSE repeat('🦆', 1 + i % 17) || i::VARCHAR END AS s
 FROM range(8321) t(i);
 

@@ -62,6 +62,21 @@ void CheckIntegerBatches(idx_t count, idx_t miniblock_size, uint8_t width, int64
 		expected.push_back(static_cast<T>(value));
 	}
 	const idx_t requests[] = {1, 3, 4, 5, 31, 32, 33, 127, 128, 129, 2048};
+	// The first GetBatch returns the header value and can reconstruct grouped deltas in the same call.
+	for (idx_t first_read : {idx_t(5), idx_t(129), count}) {
+		if (first_read > count) {
+			continue;
+		}
+		DbpDecoder decoder(bytes.data(), bytes.size());
+		auto output = make_unsafe_uniq_array<T>(count);
+		decoder.GetBatch<T>(data_ptr_cast(output.get()), first_read);
+		decoder.GetBatch<T>(data_ptr_cast(output.get() + first_read), count - first_read);
+		for (idx_t i = 0; i < count; i++) {
+			REQUIRE(output[i] == expected[i]);
+		}
+		decoder.Finalize();
+		REQUIRE(decoder.BytesConsumed() == bytes.size());
+	}
 	for (bool skip : {false, true}) {
 		DbpDecoder decoder(bytes.data(), bytes.size());
 		auto output = make_unsafe_uniq_array<T>(count);
