@@ -27,6 +27,13 @@ struct HandleVectorCastError {
 	static RESULT_TYPE Operation(const string &error_message, MASK_TYPE &mask, idx_t idx,
 	                             VectorTryCastData &cast_data) {
 		HandleCastError::AssignError(error_message, cast_data.parameters);
+		return Operation<RESULT_TYPE>(mask, idx, cast_data);
+	}
+
+	//! Marks row idx as failed without a message: for a cast that already recorded its error (see
+	//! CastParameters::NeedsErrorMessage) the message would be discarded, so callers skip building it
+	template <class RESULT_TYPE, class MASK_TYPE>
+	static RESULT_TYPE Operation(MASK_TYPE &mask, idx_t idx, VectorTryCastData &cast_data) {
 		cast_data.all_converted = false;
 		mask.SetInvalid(idx);
 		return NullValue<RESULT_TYPE>();
