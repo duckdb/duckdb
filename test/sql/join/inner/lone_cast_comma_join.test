@@ -1,0 +1,148 @@
+# name: test/sql/join/inner/lone_cast_comma_join.test
+# description: Optimize a counted cast equality while preserving lazy evaluation for streaming joins
+# group: [inner]
+
+# A streaming consumer can stop before the next string reaches the cast.
+statement ok
+SET threads=1;
+CREATE TABLE repeated_keys AS SELECT 0::INTEGER AS k FROM range(65536);
+CREATE TABLE late_bad(s VARCHAR);
+INSERT INTO late_bad VALUES ('0'), ('bad');
+
+query I
+SELECT k FROM repeated_keys, late_bad WHERE k=s::INTEGER LIMIT 1;
+----
+0
+
+statement error
+SELECT count(*) FROM repeated_keys, late_bad WHERE k=s::INTEGER;
+----
+Could not convert string 'bad'
+
+statement ok
+CREATE TABLE numbers(k INTEGER, tag VARCHAR);
+CREATE TABLE strings(s VARCHAR, tag VARCHAR);
+INSERT INTO strings VALUES ('bad', 'invalid');
+
+query I
+SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
+----
+0
+
+statement ok
+INSERT INTO numbers VALUES (NULL, 'null');
+
+statement error
+SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
+----
+Could not convert string 'bad'
+
+statement ok
+INSERT INTO numbers VALUES (1, 'one'), (1, 'another'), (5, 'five');
+
+statement error
+SELECT count(*) FROM strings s, numbers n WHERE CAST(s.s AS INTEGER) = n.k;
+----
+Could not convert string 'bad'
+
+statement ok
+DELETE FROM strings;
+INSERT INTO strings VALUES ('01', 'p'), ('1', 'q'), ('4', 'missing'), (NULL, 'null');
+
+query I
+SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
+----
+4
+
+query I
+SELECT count(*) FROM strings s, numbers n WHERE CAST(s.s AS INTEGER) = n.k;
+----
+4
+
+query TITT rowsort
+SELECT s.tag, n.k, s.s, n.tag FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
+----
+p	1	01	another
+p	1	01	one
+q	1	1	another
+q	1	1	one
+
+query ITT rowsort
+SELECT n.k, s.tag, n.tag FROM strings s, numbers n WHERE CAST(s.s AS INTEGER) = n.k;
+----
+1	p	another
+1	p	one
+1	q	another
+1	q	one
+
+statement ok
+CREATE TABLE wide AS SELECT 3000000000::BIGINT AS k;
+INSERT INTO strings VALUES ('3000000000', 'bigint');
+
+query I
+SELECT count(*) FROM strings, wide WHERE s::BIGINT = wide.k;
+----
+1
+
+query T
+SELECT tag FROM strings, wide WHERE s::BIGINT = wide.k;
+----
+bigint
+
+statement error
+SELECT count(*) FROM strings, numbers WHERE s::INTEGER = numbers.k;
+----
+Could not convert string '3000000000'
+
+query I
+SELECT count(*) FROM (SELECT * FROM numbers WHERE regexp_matches(k::VARCHAR, '[A-Z]')) n, strings
+WHERE n.k = strings.s::INTEGER;
+----
+0
+
+statement error
+SELECT count(*) FROM (SELECT * FROM numbers WHERE regexp_matches(k::VARCHAR, '[0-9]')) n, strings
+WHERE n.k = strings.s::INTEGER;
+----
+Could not convert string '3000000000'
+
+query I
+SELECT count(*) FROM numbers n, strings s WHERE TRY_CAST(s.s AS INTEGER) = n.k;
+----
+4
+
+# Check the physical strategy with join optimization enabled.
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM (SELECT * FROM numbers WHERE regexp_matches(k::VARCHAR, '[A-Z]')) n, strings
+WHERE n.k = strings.s::INTEGER;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*
+
+# Two fallible keys have no safe build side.
+query I
+SELECT count(*) FROM strings s, (SELECT * FROM strings WHERE regexp_matches(tag, '^absent$')) empty_strings
+WHERE s.s::INTEGER = empty_strings.s::INTEGER;
+----
+0
+
+# A count above a streaming LIMIT still sees only the first match.
+query I
+SELECT count(*) FROM (SELECT k FROM repeated_keys, late_bad WHERE k=s::INTEGER LIMIT 1) matched;
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k FROM repeated_keys, late_bad WHERE k=s::INTEGER LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*

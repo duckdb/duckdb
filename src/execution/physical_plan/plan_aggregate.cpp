@@ -8,6 +8,18 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
+#include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -263,10 +275,116 @@ static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate 
 	return true;
 }
 
+static bool IsPlainCountStar(const LogicalAggregate &op) {
+	if (!op.groups.empty() || op.grouping_sets.size() > 1 || !op.grouping_functions.empty() ||
+	    op.expressions.size() != 1) {
+		return false;
+	}
+	auto &aggr = op.expressions.front()->Cast<BoundAggregateExpression>();
+	return aggr.GetChildren().empty() && !aggr.GetFilter() && !aggr.GetOrderBys() && !aggr.IsDistinct() &&
+	       aggr.StateExportMode() == AggregateStateExportMode::NONE &&
+	       aggr.Function().GetCallbacks() == CountStarFun::GetFunction().GetCallbacks();
+}
+
+static bool IsSafeCastJoinScan(const PhysicalOperator &op, table_function_t base_scan) {
+	if (op.type != PhysicalOperatorType::TABLE_SCAN) {
+		return false;
+	}
+	auto &scan = op.Cast<PhysicalTableScan>();
+	if (scan.function.function != base_scan || scan.dynamic_filters || scan.extra_info.sample_options) {
+		return false;
+	}
+	bool safe = true;
+	if (scan.table_filters) {
+		scan.table_filters->VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			if (filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+				safe = false;
+				return;
+			}
+			auto &expr = *filter.Cast<ExpressionFilter>().expr;
+			safe &= !ExpressionBarrier::Required(expr) && !ExpressionBarrier::Contains(expr);
+		});
+	}
+	return safe;
+}
+
+static optional_ptr<PhysicalOperator> TryPlanCountCastJoin(PhysicalPlanGenerator &planner, ClientContext &context,
+                                                           LogicalAggregate &op, PhysicalOperator &input) {
+	if (input.type != PhysicalOperatorType::FILTER || op.children[0]->type != LogicalOperatorType::LOGICAL_FILTER) {
+		return nullptr;
+	}
+	auto &filter = input.Cast<PhysicalFilter>();
+	auto &cross = filter.children[0].get();
+	if (cross.type != PhysicalOperatorType::CROSS_PRODUCT || !IsPlainCountStar(op)) {
+		return nullptr;
+	}
+	auto &expr = *filter.expression;
+	if (!BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL ||
+	    Settings::Get<DebugDisableOptimizerSetting>(context) ||
+	    Optimizer::OptimizerDisabled(context, OptimizerType::JOIN_ORDER)) {
+		return nullptr;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	auto &left = BoundComparisonExpression::Left(comparison);
+	auto &right = BoundComparisonExpression::Right(comparison);
+	const bool cast_on_left = BoundCastExpression::IsCast(left);
+	auto &cast_key = cast_on_left ? left : right;
+	auto &plain_key = cast_on_left ? right : left;
+	if (!BoundCastExpression::IsCast(cast_key) || plain_key.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return nullptr;
+	}
+	auto &cast = cast_key.Cast<BoundFunctionExpression>();
+	auto &type = cast.GetReturnType();
+	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast) ||
+	    (type != LogicalType::INTEGER && type != LogicalType::BIGINT)) {
+		return nullptr;
+	}
+	auto &raw = BoundCastExpression::Child(cast);
+	if (raw.GetExpressionClass() != ExpressionClass::BOUND_REF || raw.GetReturnType() != LogicalType::VARCHAR ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(raw.GetReturnType(), type)) {
+		return nullptr;
+	}
+	auto width = cross.children[0].get().GetTypes().size();
+	auto &text_ref = raw.Cast<BoundReferenceExpression>();
+	auto &key_ref = plain_key.Cast<BoundReferenceExpression>();
+	const bool probe_on_right = text_ref.Index() >= width;
+	if (probe_on_right == (key_ref.Index() >= width)) {
+		return nullptr;
+	}
+	auto &probe = cross.children[probe_on_right ? 1 : 0].get();
+	auto &build = cross.children[probe_on_right ? 0 : 1].get();
+	auto base_scan = TableScanFunction::GetFunction().function;
+	if (!IsSafeCastJoinScan(probe, base_scan) || !IsSafeCastJoinScan(build, base_scan)) {
+		return nullptr;
+	}
+
+	// Retain NULL build keys so only an empty build skips the cast. Exclude NULL probes to preserve SQL equality.
+	auto text = text_ref.WithIndex(text_ref.Index() - (probe_on_right ? width : 0));
+	vector<unique_ptr<Expression>> predicates;
+	predicates.push_back(
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, text->Copy()));
+	auto &nonnull = planner.Make<PhysicalFilter>(probe.GetTypes(), std::move(predicates), probe.estimated_cardinality);
+	nonnull.children.push_back(probe);
+	auto probe_key = cast.Copy();
+	BoundCastExpression::ChildMutable(probe_key->Cast<BoundFunctionExpression>()) = std::move(text);
+	vector<JoinCondition> conditions;
+	conditions.emplace_back(std::move(probe_key), key_ref.WithIndex(key_ref.Index() - (probe_on_right ? 0 : width)),
+	                        ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	LogicalComparisonJoin layout(JoinType::INNER);
+	layout.types = probe.GetTypes();
+	layout.types.insert(layout.types.end(), build.GetTypes().begin(), build.GetTypes().end());
+	return planner.Make<PhysicalHashJoin>(layout, nonnull, build, std::move(conditions), JoinType::INNER,
+	                                      filter.estimated_cardinality);
+}
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	D_ASSERT(op.children.size() == 1);
 
 	reference<PhysicalOperator> plan = CreatePlanRecursive(*op.children[0]);
+	// A plain count exhausts its input. A streaming consumer could stop before a later cast fails.
+	if (auto join = TryPlanCountCastJoin(*this, context, op, plan.get())) {
+		plan = *join;
+	}
 	// the ungrouped aggregate evaluates its filters directly; grouped aggregates need them as payload columns
 	const bool ungrouped = op.groups.empty() && op.grouping_sets.size() <= 1;
 	plan = ExtractAggregateExpressions(plan, op.expressions, op.groups, op.grouping_sets, !ungrouped);
