@@ -11,16 +11,17 @@ require parquet
 # optional group t = 8 { optional group b (LIST) = 9 { repeated int32 array = 10; } }
 # optional group ll (LIST) = 11 { repeated group array (LIST) = 12 { repeated int32 array = 13; } }
 # optional group m (MAP) = 14 { repeated group key_value = 15 { required binary key (STRING) = 16; optional int32 value = 17; } }
-query IIIIII
+# optional group l3 (LIST) = 18 { repeated group list = 19 { optional int32 element = 20; } }
+query IIIIIII
 SELECT * FROM 'data/parquet-testing/two_level_list_field_ids.parquet' ORDER BY id
 ----
-1	[1, 2]	[{'x': 1, 'y': a}, {'x': 2, 'y': b}]	{'b': [5]}	[[1, 2], []]	{k1=1, k2=NULL}
-2	[]	[]	{'b': []}	[]	{}
-3	NULL	NULL	NULL	NULL	NULL
-4	[3]	[{'x': NULL, 'y': c}]	{'b': NULL}	[[3]]	{k3=3}
+1	[1, 2]	[{'x': 1, 'y': a}, {'x': 2, 'y': b}]	{'b': [5]}	[[1, 2], []]	{k1=1, k2=NULL}	[1, NULL, 2]
+2	[]	[]	{'b': []}	[]	{}	[]
+3	NULL	NULL	NULL	NULL	NULL	NULL
+4	[3]	[{'x': NULL, 'y': c}]	{'b': NULL}	[[3]]	{k3=3}	[3]
 
 # the field id of a list is the one of the LIST group, the field id of its elements is the one of the repeated field
-query IIIIII
+query IIIIIII
 SELECT * FROM read_parquet('data/parquet-testing/two_level_list_field_ids.parquet', schema = MAP {
 	1: {name: 'i', type: 'INTEGER', default_value: NULL, children: NULL},
 	2: {name: 'ints', type: 'INTEGER[]', default_value: NULL, children: MAP {
@@ -37,16 +38,18 @@ SELECT * FROM read_parquet('data/parquet-testing/two_level_list_field_ids.parque
 			13: {name: 'element', type: 'INTEGER', default_value: NULL, children: NULL}}}}},
 	14: {name: 'map', type: 'MAP(VARCHAR, INTEGER)', default_value: NULL, children: MAP {
 		16: {name: 'key', type: 'VARCHAR', default_value: NULL, children: NULL},
-		17: {name: 'value', type: 'INTEGER', default_value: NULL, children: NULL}}}
+		17: {name: 'value', type: 'INTEGER', default_value: NULL, children: NULL}}},
+	18: {name: 'three_level', type: 'INTEGER[]', default_value: NULL, children: MAP {
+		20: {name: 'element', type: 'INTEGER', default_value: NULL, children: NULL}}}
 }) ORDER BY i
 ----
-1	[1, 2]	[{'x2': 1, 'y2': a}, {'x2': 2, 'y2': b}]	{'b2': [5]}	[[1, 2], []]	{k1=1, k2=NULL}
-2	[]	[]	{'b2': []}	[]	{}
-3	NULL	NULL	NULL	NULL	NULL
-4	[3]	[{'x2': NULL, 'y2': c}]	{'b2': NULL}	[[3]]	{k3=3}
+1	[1, 2]	[{'x2': 1, 'y2': a}, {'x2': 2, 'y2': b}]	{'b2': [5]}	[[1, 2], []]	{k1=1, k2=NULL}	[1, NULL, 2]
+2	[]	[]	{'b2': []}	[]	{}	[]
+3	NULL	NULL	NULL	NULL	NULL	NULL
+4	[3]	[{'x2': NULL, 'y2': c}]	{'b2': NULL}	[[3]]	{k3=3}	[3]
 
-# the field ids of the elements and of the key_value group do not refer to the lists and the map
-query IIIIII
+# the field ids of the elements and of the key_value and list groups do not refer to the lists and the map
+query IIIIIII
 SELECT * FROM read_parquet('data/parquet-testing/two_level_list_field_ids.parquet', schema = MAP {
 	1: {name: 'i', type: 'INTEGER', default_value: NULL, children: NULL},
 	3: {name: 'ints', type: 'INTEGER[]', default_value: NULL, children: NULL},
@@ -55,10 +58,11 @@ SELECT * FROM read_parquet('data/parquet-testing/two_level_list_field_ids.parque
 		10: {name: 'b', type: 'INTEGER[]', default_value: NULL, children: NULL}}},
 	11: {name: 'lists', type: 'INTEGER[][]', default_value: NULL, children: MAP {
 		13: {name: 'element', type: 'INTEGER[]', default_value: NULL, children: NULL}}},
-	15: {name: 'map', type: 'MAP(VARCHAR, INTEGER)', default_value: NULL, children: NULL}
+	15: {name: 'map', type: 'MAP(VARCHAR, INTEGER)', default_value: NULL, children: NULL},
+	19: {name: 'three_level', type: 'INTEGER[]', default_value: NULL, children: NULL}
 }) ORDER BY i
 ----
-1	NULL	NULL	{'b': NULL}	[NULL, NULL]	NULL
-2	NULL	NULL	{'b': NULL}	[]	NULL
-3	NULL	NULL	NULL	NULL	NULL
-4	NULL	NULL	{'b': NULL}	[NULL]	NULL
+1	NULL	NULL	{'b': NULL}	[NULL, NULL]	NULL	NULL
+2	NULL	NULL	{'b': NULL}	[]	NULL	NULL
+3	NULL	NULL	NULL	NULL	NULL	NULL
+4	NULL	NULL	{'b': NULL}	[NULL]	NULL	NULL

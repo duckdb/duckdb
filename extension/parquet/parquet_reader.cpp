@@ -1360,8 +1360,7 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		result = std::move(child_schemas[0]);
 		result.name = s_ele.name;
 		if (is_list || is_map) {
-			// the collapsed LIST or MAP group is this column, also when the group is repeated and the column becomes
-			// the element of the list below
+			// the collapsed LIST or MAP group gives the field id, also when it becomes a list element below
 			result.parent_schema_index = this_idx;
 		}
 	}
@@ -1449,9 +1448,7 @@ MultiFileColumnDefinition ParquetReader::ParseColumnDefinition(const FileMetaDat
 	D_ASSERT(element.schema_index.IsValid());
 	auto &column_schema = file_meta_data.schema[element.schema_index.GetIndex()];
 
-	// a LIST or MAP group is collapsed into its only child, so the column keeps the schema index of that child. The
-	// field id of the column is the one of the group: in a two-level list the child is the repeated element, which
-	// has a field id of its own
+	// the field id of a collapsed LIST or MAP group, with the id of its child as the fallback
 	optional_ptr<const SchemaElement> parent_column_schema;
 	if (element.parent_schema_index.IsValid()) {
 		parent_column_schema = file_meta_data.schema[element.parent_schema_index.GetIndex()];
