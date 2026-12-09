@@ -237,11 +237,13 @@ struct BignumDecimalScaleOperator {
 		auto rescaled =
 		    DecimalHelper<bignum_t>::Rescale(data.rescale_state, input, data.source_scale, data.target_scale);
 		if (data.check_width && !DecimalHelper<bignum_t>::FitsWidth(rescaled, data.target_width)) {
-			return HandleVectorCastError::OperationLazy<RESULT_TYPE>([&] {
-				StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-				                                Decimal::ToString(input, data.source_width, data.source_scale),
-				                                data.result.GetType().ToString());
-			}, mask, idx, data.vector_cast_data);
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    [&] {
+				    return StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
+				                              Decimal::ToString(input, data.source_width, data.source_scale),
+				                              data.result.GetType().ToString());
+			    },
+			    mask, idx, data.vector_cast_data);
 		}
 		if constexpr (std::is_same<RESULT_TYPE, bignum_t>::value) {
 			return bignum_t(StringVector::AddStringOrBlob(data.result, rescaled.data));

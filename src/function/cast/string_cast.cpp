@@ -406,10 +406,12 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 		}
 
 		if (!VectorStringToList::SplitStringList(source_data[idx], child_data, total, varchar_vector)) {
-			HandleVectorCastError::OperationLazy<string_t>([&] {
-				return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
-				                                source_data[idx].GetString(), result.GetType().ToString());
-			}, result_mask, i, vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>(
+			    [&] {
+				    return StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+				                              source_data[idx].GetString(), result.GetType().ToString());
+			    },
+			    result_mask, i, vector_cast_data);
 		}
 	}
 	D_ASSERT(total == child_count);
