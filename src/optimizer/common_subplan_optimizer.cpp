@@ -9,10 +9,12 @@
 #include "duckdb/common/arena_containers/arena_unordered_map.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -111,39 +113,14 @@ static bool CanShareSubplanExpression(const Expression &expr) {
 	return !unsafe;
 }
 
-//! Types of which two values are equal exactly when they are the same value. Left out: types with values that
-//! compare equal but are not the same (FLOAT and DOUBLE: 0.0 and -0.0; INTERVAL, TIME WITH TIME ZONE), collated
-//! strings and nested types.
+//! Types of which two values are equal only when they are the same value, collated strings excluded
 static bool EqualityIsIdentity(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::DECIMAL:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::UUID:
-	case LogicalTypeId::BLOB:
-	case LogicalTypeId::ENUM:
-		return true;
-	case LogicalTypeId::VARCHAR:
-		return StringType::GetCollation(type).empty();
-	default:
+	if (!BoundComparisonExpression::EqualityPreservesValueRepresentation(type)) {
 		return false;
 	}
+	return !TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty();
+	});
 }
 
 //! Whether every constant of the expression has a type whose equality is identity: expressions that differ only in
