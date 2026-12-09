@@ -23,7 +23,6 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/types/decimal.hpp"
-#include "duckdb/common/types/variant_comparison.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -311,30 +310,6 @@ bool StoredKeyTypeMatches(const LogicalType &stored, const LogicalType &bound) {
 	       DecimalType::GetScale(stored) == DecimalType::GetScale(bound);
 }
 
-//! Why the stored VARIANT keys of an index cannot be matched by the variant_comparator keys this engine computes,
-//! empty when they can
-string DescribeVariantKeyEncodingDifference(const vector<unique_ptr<Expression>> &keys,
-                                            const IndexStorageInfo &storage_info) {
-	bool has_variant_key = false;
-	for (auto &key : keys) {
-		has_variant_key = has_variant_key || key->GetReturnType().id() == LogicalTypeId::VARIANT;
-	}
-	if (!has_variant_key) {
-		return string();
-	}
-	auto entry = storage_info.options.find(ART::VARIANT_KEY_ENCODING_OPTION);
-	if (entry == storage_info.options.end()) {
-		return "the index does not record the encoding version of its stored VARIANT keys";
-	}
-	auto version = entry->second.GetValue<uint64_t>();
-	if (version != VARIANT_COMPARATOR_ENCODING_VERSION) {
-		return StringUtil::Format(
-		    "the stored VARIANT keys have encoding version %llu, this engine computes version %llu", version,
-		    VARIANT_COMPARATOR_ENCODING_VERSION);
-	}
-	return string();
-}
-
 //! Why the stored keys of an index stored from the storage version of wide decimals on cannot be matched by the keys
 //! its expressions compute now, empty when they can. The stored keys are encoded from the types the expressions were
 //! bound to, which the index records: an expression that binds to another type now (the result type of a function is
@@ -370,11 +345,23 @@ string DescribeStoredKeyTypeDifference(const UnboundIndex &unbound_index, const 
 	if (unbound_index.GetIndexType() != ART::TYPE_NAME) {
 		return string();
 	}
-	return DescribeVariantKeyEncodingDifference(keys, storage_info);
+	vector<LogicalType> key_types;
+	for (auto &key : keys) {
+		key_types.push_back(key->GetReturnType());
+	}
+	return ART::DescribeVariantKeyEncodingDifference(key_types, storage_info);
 }
 
 void ThrowMismatchedStoredKeyType(const UnboundIndex &unbound_index, const string &difference) {
 	auto &name = unbound_index.GetIndexName();
+	if (unbound_index.GetCreateInfo().internal) {
+		throw BinderException(
+		    "Cannot bind index %s of a constraint on table %s: %s, so the stored keys cannot be matched with the keys "
+		    "this engine computes. Copy the rows into a new table with the constraint; until then writes to the "
+		    "table and writes that check a foreign key against it fail, as does a CHECKPOINT after writes replayed "
+		    "from the write-ahead log",
+		    name, unbound_index.GetTableName(), difference);
+	}
 	throw BinderException(
 	    "Cannot bind index %s on table %s: %s, so the stored keys cannot be matched with the keys this "
 	    "engine computes. DROP INDEX %s and CREATE it again; until then writes to the table fail, as does "

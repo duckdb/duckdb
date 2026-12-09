@@ -3,6 +3,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/settings.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -155,6 +156,11 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		// We create a new ART.
 		storage_version = db.GetStorageManager().GetStorageVersion();
 		return;
+	}
+	// The keys of a bound ART are the keys this engine computes: it checkpoints them with its encoding version.
+	auto encoding_difference = DescribeVariantKeyEncodingDifference(logical_types, info);
+	if (!encoding_difference.empty()) {
+		throw InternalException("Cannot load index %s as an ART: %s", name, encoding_difference);
 	}
 
 	if (info.root_block_ptr.IsValid()) {
@@ -812,6 +818,27 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 	return delete_count;
 }
 
+string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types, const IndexStorageInfo &info) {
+	bool has_variant_key = false;
+	for (auto &type : key_types) {
+		has_variant_key = has_variant_key || type.id() == LogicalTypeId::VARIANT;
+	}
+	if (!has_variant_key) {
+		return string();
+	}
+	auto entry = info.options.find(VARIANT_KEY_ENCODING_OPTION);
+	if (entry == info.options.end()) {
+		return "the index does not record the encoding version of its stored VARIANT keys";
+	}
+	auto version = entry->second.GetValue<uint64_t>();
+	if (version != VARIANT_COMPARATOR_ENCODING_VERSION) {
+		return StringUtil::Format(
+		    "the stored VARIANT keys have encoding version %llu, this engine computes version %llu", version,
+		    VARIANT_COMPARATOR_ENCODING_VERSION);
+	}
+	return string();
+}
+
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
 	return HasLegacyGeometryKey(logical_types, storage_version);
@@ -1202,7 +1229,12 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 	}
 	for (auto &type : logical_types) {
 		if (type.id() == LogicalTypeId::VARIANT) {
-			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(VARIANT_COMPARATOR_ENCODING_VERSION);
+			// a test can record another version, as if another engine had computed the keys
+			auto version = Settings::Get<DebugVariantKeyEncodingVersionSetting>(db.GetDatabase());
+			if (version == 0) {
+				version = VARIANT_COMPARATOR_ENCODING_VERSION;
+			}
+			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(version);
 			break;
 		}
 	}

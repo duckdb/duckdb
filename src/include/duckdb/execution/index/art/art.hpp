@@ -175,6 +175,10 @@ public:
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
+	//! Why the stored VARIANT keys of an ART with these key types cannot be matched by the variant_comparator keys
+	//! this engine computes, empty when they can
+	static string DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types,
+	                                                   const IndexStorageInfo &info);
 
 	//! Verifies the nodes.
 	void Verify(IndexLock &l) override DUCKDB_REQUIRES(l);
