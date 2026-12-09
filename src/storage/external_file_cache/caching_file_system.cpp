@@ -482,10 +482,11 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 	}
 
 	auto acquire_blocks = [&](CachedFile &file, idx_t file_size) {
-		const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(file.path);
-		const idx_t min_block_size = MinValue(external_file_cache.GetCacheMinBlockSize(file.path), max_block_size);
+		const idx_t max_block_size = ExternalFileCache::GetCacheMaxBlockSize(context, file.path);
+		const idx_t min_block_size =
+		    MinValue(ExternalFileCache::GetCacheMinBlockSize(context, file.path), max_block_size);
 		auto request_sizing = flags.GetRequestSizing();
-		switch (Settings::Get<ExternalFileCacheRequestSizingSetting>(db)) {
+		switch (Settings::Get<ExternalFileCacheRequestSizingSetting>(context)) {
 		case ExternalFileCacheRequestSizing::GRID:
 			request_sizing = RequestSizing::BY_CACHE;
 			break;
@@ -640,13 +641,13 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 }
 
 void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
-	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(path.path);
+	const idx_t max_block_size = ExternalFileCache::GetCacheMaxBlockSize(context, path.path);
 	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
 	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
 	const bool exact_uncached =
 	    !external_file_cache.IsEnabled() &&
-	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
+	    Settings::Get<ExternalFileCacheRequestSizingSetting>(context) == ExternalFileCacheRequestSizing::EXACT;
 	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() ||
 	    single_threaded || exact_uncached) {
 		ReadAndRecord(context, buffer, nr_bytes, location);
@@ -817,7 +818,7 @@ idx_t CachingFileHandle::CountCachedBlocks(idx_t location, idx_t nr_bytes) {
 	}
 	auto current_cached_file = EnsureCachedFileCurrent();
 	return ExternalFileCache::CountSmallAvailableBlocks(*current_cached_file, location, nr_bytes,
-	                                                    external_file_cache.GetCacheMaxBlockSize(path.path));
+	                                                    ExternalFileCache::GetCacheMaxBlockSize(context, path.path));
 }
 
 bool CachingFileHandle::IsCached(idx_t location, idx_t nr_bytes) {

@@ -1,0 +1,113 @@
+# name: test/sql/storage/external_file_cache/external_file_cache_session_block_size.test
+# description: The external file cache block size settings can be set per session
+# group: [external_file_cache]
+
+require parquet
+
+# the cache skips local files unless forced, these tests exercise it with local files
+statement ok
+set cache_local_files=true;
+
+statement ok
+set enable_external_file_cache=true;
+
+# hashes do not compress, so the parquet reader issues reads that are much larger than the block sizes used below
+statement ok
+copy (select hash(range) h from range(100000)) to '{TEST_DIR}/session_block_size_a.parquet';
+
+statement ok
+copy (select hash(range) h from range(100000)) to '{TEST_DIR}/session_block_size_b.parquet';
+
+statement ok con1
+set session external_file_cache_local_max_block_size=4096;
+
+query I con1
+select current_setting('external_file_cache_local_max_block_size');
+----
+4096
+
+query I con2
+select current_setting('external_file_cache_local_max_block_size');
+----
+16384
+
+query I con1
+select count(distinct h) from '{TEST_DIR}/session_block_size_a.parquet';
+----
+100000
+
+query I con2
+select count(distinct h) from '{TEST_DIR}/session_block_size_b.parquet';
+----
+100000
+
+# con1 split its reads at its session block size, con2 used the global one
+query II
+select max(nr_bytes) <= 4096, count(*) > 1 from duckdb_external_file_cache() where path like '%session_block_size_a.parquet';
+----
+true	true
+
+query II
+select max(nr_bytes) > 4096, max(nr_bytes) <= 16384 from duckdb_external_file_cache() where path like '%session_block_size_b.parquet';
+----
+true	true
+
+# blocks cached with another block size are reused when reading with the session block size
+query I con1
+select count(distinct h) from '{TEST_DIR}/session_block_size_b.parquet';
+----
+100000
+
+statement ok con1
+reset session external_file_cache_local_max_block_size;
+
+query I con1
+select current_setting('external_file_cache_local_max_block_size');
+----
+16384
+
+# without a scope these settings are still set globally
+statement ok con1
+set external_file_cache_remote_max_block_size=1048576;
+
+query I con2
+select current_setting('external_file_cache_remote_max_block_size');
+----
+1048576
+
+statement ok con2
+set global external_file_cache_remote_max_block_size=4194304;
+
+statement ok con2
+set session external_file_cache_remote_max_block_size=65536;
+
+query II con1
+select current_setting('external_file_cache_remote_max_block_size'), current_setting('external_file_cache_remote_min_block_size');
+----
+4194304	4096
+
+query I con2
+select current_setting('external_file_cache_remote_max_block_size');
+----
+65536
+
+statement ok con2
+set session external_file_cache_remote_min_block_size=8192;
+
+statement ok con2
+set session external_file_cache_request_sizing='GRID';
+
+query II con2
+select current_setting('external_file_cache_remote_min_block_size'), current_setting('external_file_cache_request_sizing');
+----
+8192	GRID
+
+query II con1
+select current_setting('external_file_cache_remote_min_block_size'), current_setting('external_file_cache_request_sizing');
+----
+4096	AUTO
+
+statement error con2
+set session external_file_cache_remote_max_block_size=3;
+----
+block size must be a power of two

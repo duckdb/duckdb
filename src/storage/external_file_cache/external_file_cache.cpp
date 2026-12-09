@@ -5,6 +5,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -89,20 +90,36 @@ private:
 	shared_ptr<CachedFile> cached_file;
 };
 
-idx_t ExternalFileCache::GetCacheMaxBlockSize(const string &path) const {
-	auto &db = buffer_manager.GetDatabase();
+template <class SOURCE>
+static idx_t GetMaxBlockSizeInternal(const SOURCE &source, const string &path) {
 	if (FileSystem::IsRemoteFile(path)) {
-		return Settings::Get<ExternalFileCacheRemoteMaxBlockSizeSetting>(db);
+		return Settings::Get<ExternalFileCacheRemoteMaxBlockSizeSetting>(source);
 	}
-	return Settings::Get<ExternalFileCacheLocalMaxBlockSizeSetting>(db);
+	return Settings::Get<ExternalFileCacheLocalMaxBlockSizeSetting>(source);
 }
 
-idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
+template <class SOURCE>
+static idx_t GetMinBlockSizeInternal(const SOURCE &source, const string &path) {
 	if (!FileSystem::IsRemoteFile(path)) {
 		return 1;
 	}
-	auto &db = buffer_manager.GetDatabase();
-	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(db);
+	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(source);
+}
+
+idx_t ExternalFileCache::GetCacheMaxBlockSize(const string &path) const {
+	return GetMaxBlockSizeInternal(buffer_manager.GetDatabase(), path);
+}
+
+idx_t ExternalFileCache::GetCacheMaxBlockSize(const Context &context, const string &path) {
+	return GetMaxBlockSizeInternal(context, path);
+}
+
+idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
+	return GetMinBlockSizeInternal(buffer_manager.GetDatabase(), path);
+}
+
+idx_t ExternalFileCache::GetCacheMinBlockSize(const Context &context, const string &path) {
+	return GetMinBlockSizeInternal(context, path);
 }
 
 bool ExternalFileCache::ShouldCacheFile(const string &path) const {
