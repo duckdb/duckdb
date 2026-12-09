@@ -188,6 +188,8 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	}
 	registered = false;
 	spilling = false;
+	detached_count = 0;
+	detached_tuple_bytes = 0;
 	partitioning = RadixHTConfig::LocalState();
 	size_after_abandon = 0;
 	adaptivity.Reset();
@@ -277,8 +279,28 @@ void RadixPartitionedHashTable::PopulateGroupChunk(DataChunk &group_chunk, DataC
 	group_chunk.Verify();
 }
 
-static void AcquireHTData(RadixHTLocalSinkState &lstate) {
-	lstate.data->Add(lstate.ht->AcquireData());
+void RadixHTLocalSinkState::AcquireData(optional_idx next_radix_bits) {
+	data->Add(ht->AcquireData(next_radix_bits));
+	detached_count = 0;
+	detached_tuple_bytes = 0;
+	partitioning.reported_materialized_rows = 0;
+}
+
+void RadixHTLocalSinkState::AdvanceRadixBits(idx_t radix_bits) {
+	D_ASSERT(!spilling && ht->Count() == 0 && radix_bits > ht->GetRadixBits());
+	const auto count = GetMaterializedCount();
+	const auto tuple_bytes = detached_tuple_bytes + ht->GetTupleAllocationSize();
+	AcquireData(radix_bits);
+	detached_count = count;
+	detached_tuple_bytes = tuple_bytes;
+}
+
+idx_t RadixHTLocalSinkState::GetMaterializedCount() const {
+	return detached_count + ht->GetMaterializedCount();
+}
+
+idx_t RadixHTLocalSinkState::GetSizeInBytes() const {
+	return ht->GetSizeInBytes() + (spilling ? 0 : detached_tuple_bytes);
 }
 
 static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
@@ -340,7 +362,7 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	if (lstate.spilling) {
 		return arena_size * RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
 	}
-	if (ht.GetMaterializedCount() == 0) {
+	if (lstate.GetMaterializedCount() == 0) {
 		// Combine moved the rows out, no more chunks follow
 		return arena_size;
 	}
@@ -351,12 +373,12 @@ bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &
 	return ArenaDemand(lstate) > GetThreadLimit();
 }
 
-idx_t RadixHTGlobalSinkState::SpillableSize(GroupedAggregateHashTable &ht) const {
-	const auto total_size = ht.GetSizeInBytes();
+idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
+	const auto total_size = lstate.GetSizeInBytes();
 	if (spill_plan) {
 		return total_size;
 	}
-	return total_size - MinValue(total_size, ht.GetAggregateAllocator()->AllocationSize());
+	return total_size - MinValue(total_size, lstate.ht->GetAggregateAllocator()->AllocationSize());
 }
 
 // Whether this thread's aggregate states should be exported to spillable storage
@@ -400,7 +422,7 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
 		// abandoning duplicates nothing that cannot spill
 		return true;
 	}
-	const auto spillable_size = gstate.SpillableSize(ht);
+	const auto spillable_size = gstate.SpillableSize(lstate);
 	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Preserve growth opportunities when spilling rows would reclaim little compared with the arena.
 	const auto growth_limit =
@@ -440,21 +462,24 @@ static bool AdaptPartitioning(ClientContext &context, RadixHTGlobalSinkState &gs
 	auto &ht = *lstate.ht;
 	// The old pointer table stays allocated while the next chunk doubles it.
 	const auto resize_size = ht.ResizeRequired(STANDARD_VECTOR_SIZE) ? ht.GetResizeCapacity() * sizeof(ht_entry_t) : 0;
-	UpdateSinkReservation(context, gstate, lstate, ht.GetSizeInBytes() + resize_size);
+	UpdateSinkReservation(context, gstate, lstate, lstate.GetSizeInBytes() + resize_size);
 	config.ObserveMaterializedRows(lstate.partitioning, ht);
 	bool abandoned = false;
-	if (gstate.SpillableSize(ht) + resize_size > SpillableLimit(gstate, ht)) {
+	if (gstate.SpillableSize(lstate) + resize_size > SpillableLimit(gstate, ht)) {
 		config.SetRadixBitsToExternal();
 		lstate.PrepareForSpill(gstate);
-		ht.SetRadixBits(config.GetRadixBits());
-		AcquireHTData(lstate);
+		lstate.AcquireData(config.GetRadixBits());
 		abandoned = true;
 	}
 	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		return abandoned;
 	}
-	// Ordinary growth changes policy only. Completion owns physical alignment.
 	config.AdaptToData(ht);
+	const auto radix_bits = config.GetRadixBits();
+	if (!gstate.external && ht.Count() == 0 && radix_bits > ht.GetRadixBits()) {
+		// Keep prior partitions at their physical width. New rows use the wider layout immediately.
+		lstate.AdvanceRadixBits(radix_bits);
+	}
 	return abandoned;
 }
 
@@ -484,7 +509,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	ht.AddChunk(group_chunk, payload_input, filter);
 
 	// Row width and aggregate state size can increase without filling the pointer table.
-	const auto total_size = ht.GetSizeInBytes();
+	const auto total_size = lstate.GetSizeInBytes();
 	UpdateSinkReservation(context.client, gstate, lstate, total_size);
 	const auto memory_pressure = MemoryPressure(gstate, lstate, ht, total_size);
 	if (!memory_pressure &&
@@ -507,17 +532,16 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 			// State pressure also makes the sink external: the finalize phase processes one
 			// partition at a time, so the partitions must shrink to fit their states in memory
 			gstate.config.SetRadixBitsToExternal();
-			ht.SetRadixBits(gstate.config.GetRadixBits());
 		}
 		gstate.any_abandoned = true;
 		lstate.PrepareForSpill(gstate);
-		AcquireHTData(lstate);
+		lstate.AcquireData(gstate.config.GetRadixBits());
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
 		abandoned = true;
 	}
 	if (abandoned) {
-		lstate.size_after_abandon = gstate.SpillableSize(ht);
+		lstate.size_after_abandon = gstate.SpillableSize(lstate);
 	}
 
 	// TODO: combine early and often
@@ -532,11 +556,11 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 
 	auto &ht = *lstate.ht;
-	UpdateSinkReservation(context.client, gstate, lstate, ht.GetSizeInBytes());
+	UpdateSinkReservation(context.client, gstate, lstate, lstate.GetSizeInBytes());
 	gstate.config.ObserveMaterializedRows(lstate.partitioning, ht);
 	gstate.config.AdaptToData(ht);
 	lstate.combined_group_count = ht.Count();
-	AcquireHTData(lstate);
+	lstate.AcquireData();
 	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);

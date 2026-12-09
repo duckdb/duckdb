@@ -74,7 +74,7 @@ public:
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
-	idx_t SpillableSize(GroupedAggregateHashTable &ht) const;
+	idx_t SpillableSize(const RadixHTLocalSinkState &lstate) const;
 
 public:
 	//! Query context and memory reservation.
@@ -145,6 +145,14 @@ public:
 	void ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate);
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
 
+	//! Detach native rows or start appending new rows at a wider radix width.
+	void AcquireData(optional_idx next_radix_bits = optional_idx());
+	void AdvanceRadixBits(idx_t radix_bits);
+
+	//! Include earlier native rows when estimating growth and memory pressure.
+	idx_t GetMaterializedCount() const;
+	idx_t GetSizeInBytes() const;
+
 public:
 	//! Thread-local HT that is re-used after abandoning
 	unique_ptr<GroupedAggregateHashTable> ht;
@@ -168,6 +176,11 @@ public:
 
 	//! Native and exported local contributions at their actual widths.
 	unique_ptr<RadixHTData> data;
+
+private:
+	//! Native rows detached during in-memory partition growth.
+	idx_t detached_count = 0;
+	idx_t detached_tuple_bytes = 0;
 };
 
 } // namespace duckdb

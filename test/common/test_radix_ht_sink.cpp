@@ -206,6 +206,28 @@ TEST_CASE("A reused aggregate sink sizes its pointer table from the combined gro
 	}
 }
 
+TEST_CASE("New aggregate input adopts a wider radix layout after abandonment", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "count(*)");
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &local = fixture.Local();
+	auto &ht = *local.ht;
+	const auto old_bits = ht.GetRadixBits();
+	const auto tuple_bytes = ht.GetTupleAllocationSize();
+	fixture.Global().config.SetRadixBits(old_bits + 1);
+	local.local_sink_capacity = STANDARD_VECTOR_SIZE;
+	fixture.Sink();
+	REQUIRE(ht.GetRadixBits() > old_bits);
+	REQUIRE(local.data->MaximumRadixBits() == old_bits);
+	REQUIRE(local.GetSizeInBytes() == ht.GetSizeInBytes() + tuple_bytes);
+	REQUIRE(local.GetMaterializedCount() == STANDARD_VECTOR_SIZE);
+	local.local_sink_capacity = ht.Capacity();
+	fixture.Sink();
+	REQUIRE(local.GetMaterializedCount() == 2 * idx_t(STANDARD_VECTOR_SIZE));
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount(Value::BIGINT(3)) == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Aggregate publication leaves earlier contributions at their physical width", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "count(*)");
 	fixture.Keys(0, STANDARD_VECTOR_SIZE, 128);
@@ -1306,9 +1328,8 @@ TEST_CASE("Aggregate memory accounting tracks hits and replacement tuple storage
 	REQUIRE(narrow_size < wide_size);
 
 	ht.Abandon();
-	ht.SetRadixBits(ht.GetRadixBits() + 1);
 	const auto populated_size = ht.GetSizeInBytes();
-	auto old_data = ht.AcquireData();
+	auto old_data = ht.AcquireData(ht.GetRadixBits() + 1);
 	idx_t detached_count = 0;
 	for (auto &input : old_data) {
 		detached_count += input.data->Rows().Count();

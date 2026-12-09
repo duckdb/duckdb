@@ -162,11 +162,12 @@ public:
 	const PartitionedTupleData &GetPartitionedData() const;
 	//! Retained tuple blocks, allocator metadata, aggregate arena, and pointer table.
 	idx_t GetSizeInBytes() const;
+	idx_t GetTupleAllocationSize() const;
 	idx_t GetMaterializedCount() const;
 	idx_t GetMaterializedSize() const;
 
 	//! Transfer the materialized states and their arena lifetimes to owned contributions.
-	vector<AggregateDataPartition> AcquireData();
+	vector<AggregateDataPartition> AcquireData(optional_idx next_radix_bits = optional_idx());
 	//! Retain an arena before importing states that can reference it.
 	void RetainAllocator(shared_ptr<ArenaAllocator> allocator);
 	shared_ptr<ArenaAllocator> GetAggregateAllocator();
@@ -187,7 +188,6 @@ public:
 	void ClearPointerTable();
 
 	//! Partition width for new materialized rows.
-	void SetRadixBits(idx_t radix_bits);
 	idx_t GetRadixBits() const;
 
 	//! Read-only adaptivity observations; mutations follow the HT's lifecycle.

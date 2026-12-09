@@ -173,16 +173,21 @@ const PartitionedTupleData &GroupedAggregateHashTable::GetPartitionedData() cons
 }
 
 idx_t GroupedAggregateHashTable::GetSizeInBytes() const {
+	return GetTupleAllocationSize() + aggregate_allocator->AllocationSize() + hash_map.GetSize();
+}
+
+idx_t GroupedAggregateHashTable::GetTupleAllocationSize() const {
 	const auto materialized_count = GetMaterializedCount();
 	if (!tuple_size_cache.count.IsValid() || tuple_size_cache.count.GetIndex() != materialized_count) {
 		tuple_size_cache.size = partitioned_data->GetAllocatedSizeInBytes() +
 		                        (unpartitioned_data ? unpartitioned_data->GetAllocatedSizeInBytes() : 0);
 		tuple_size_cache.count = materialized_count;
 	}
-	return tuple_size_cache.size + aggregate_allocator->AllocationSize() + hash_map.GetSize();
+	return tuple_size_cache.size;
 }
 
-vector<AggregateDataPartition> GroupedAggregateHashTable::AcquireData() {
+vector<AggregateDataPartition> GroupedAggregateHashTable::AcquireData(optional_idx next_radix_bits) {
+	const auto replacement_bits = next_radix_bits.IsValid() ? next_radix_bits.GetIndex() : radix_bits;
 	// Prepare replacement storage and owners before detaching either physical collection.
 	partitioned_data->FlushAppendState(*state.partitioned_append_state);
 	partitioned_data->Unpin();
@@ -191,14 +196,14 @@ vector<AggregateDataPartition> GroupedAggregateHashTable::AcquireData() {
 		unpartitioned_data->Unpin();
 	}
 	auto partitioned_replacement = make_uniq<RadixPartitionedTupleData>(
-	    buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, radix_bits, layout_ptr->ColumnCount() - 1, context);
+	    buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, replacement_bits, layout_ptr->ColumnCount() - 1, context);
 	auto partitioned_append = make_uniq<PartitionedTupleDataAppendState>();
 	partitioned_append->compute_reverse_partition_sel = true;
 	partitioned_replacement->InitializeAppendState(*partitioned_append, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 	unique_ptr<PartitionedTupleData> unpartitioned_replacement;
 	auto unpartitioned_append = make_uniq<PartitionedTupleDataAppendState>();
 	unpartitioned_append->compute_reverse_partition_sel = true;
-	if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+	if (replacement_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
 		unpartitioned_replacement = make_uniq<RadixPartitionedTupleData>(
 		    buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, 0, layout_ptr->ColumnCount() - 1, context);
 		unpartitioned_replacement->InitializeAppendState(*unpartitioned_append,
@@ -232,6 +237,7 @@ vector<AggregateDataPartition> GroupedAggregateHashTable::AcquireData() {
 	if (unpartitioned_data) {
 		detach(*unpartitioned_data);
 	}
+	radix_bits = replacement_bits;
 	partitioned_data = std::move(partitioned_replacement);
 	unpartitioned_data = std::move(unpartitioned_replacement);
 	state.partitioned_append_state = std::move(partitioned_append);
@@ -415,10 +421,6 @@ void GroupedAggregateHashTable::VerifyEntries(const Vector &group_hashes_v, cons
 
 void GroupedAggregateHashTable::ClearPointerTable() {
 	std::fill_n(entries, capacity, ht_entry_t());
-}
-
-void GroupedAggregateHashTable::SetRadixBits(idx_t radix_bits_p) {
-	radix_bits = radix_bits_p;
 }
 
 idx_t GroupedAggregateHashTable::GetRadixBits() const {
