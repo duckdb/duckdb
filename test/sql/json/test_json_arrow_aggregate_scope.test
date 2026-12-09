@@ -25,6 +25,14 @@ SELECT (SELECT max(coalesce(j -> 'a', '0'))) FROM t;
 ----
 2
 
+# The inner expression can also refer to an outer group containing a JSON arrow.
+query TT
+SELECT lower(j -> 'a') AS g, (SELECT lower(j -> 'a')) AS r
+FROM t GROUP BY lower(j -> 'a') ORDER BY g;
+----
+1	1
+2	2
+
 # References in aggregate modifiers also determine the owner.
 query I
 SELECT (SELECT count(*) FILTER (WHERE (j -> 'a') = '1')) FROM t;
