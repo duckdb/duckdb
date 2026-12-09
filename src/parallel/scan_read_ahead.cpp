@@ -10,6 +10,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/scan_affinity_queue.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -184,8 +185,50 @@ ReadAheadOpenFile::ReadAheadOpenFile() {
 	++OpenFileCount();
 }
 
+ReadAheadOpenFile::ReadAheadOpenFile(shared_ptr<ReadAheadOpenFileMemory> reservation_p, idx_t memory_p)
+    : reservation(std::move(reservation_p)), memory(memory_p) {
+	++OpenFileCount();
+}
+
 ReadAheadOpenFile::~ReadAheadOpenFile() {
 	--OpenFileCount();
+	if (reservation) {
+		reservation->Release(memory);
+	}
+}
+
+ReadAheadOpenFileMemory::ReadAheadOpenFileMemory(ClientContext &context_p) : context(context_p) {
+}
+
+ReadAheadOpenFileMemory::~ReadAheadOpenFileMemory() {
+}
+
+bool ReadAheadOpenFileMemory::TryCharge(idx_t memory, bool force) {
+	lock_guard<mutex> guard(lock);
+	if (!memory_state) {
+		memory_state = TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext());
+		memory_state->SetMinimumReservation(0);
+		memory_state->SetZero();
+	}
+	memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), charged + memory);
+	if (!force && memory_state->GetReservation() < charged + memory) {
+		memory_state->SetRemainingSize(charged);
+		return false;
+	}
+	charged += memory;
+	return true;
+}
+
+void ReadAheadOpenFileMemory::Release(idx_t memory) {
+	lock_guard<mutex> guard(lock);
+	D_ASSERT(memory_state && charged >= memory);
+	charged -= memory;
+	if (charged == 0) {
+		memory_state->SetZero();
+	} else {
+		// the reservation shrinks with the next charge
+		memory_state->SetRemainingSize(charged);
+	}
 }
 
 idx_t ReadAheadOpenFile::Count() {
@@ -221,7 +264,7 @@ ScanReadAhead::ScanReadAhead(ClientContext &context, ScanReadAheadPolicy policy,
       job_window(JobWindow(policy, read_ahead_depth, scan_concurrency)), memory_governor(std::move(memory_governor_p)),
       open_window(MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() * 2,
                                   memory_governor ? 0 : read_ahead_depth)),
-      open_file_budget(GetOpenFileBudget(context)),
+      open_file_budget(GetOpenFileBudget(context)), open_file_memory(make_shared_ptr<ReadAheadOpenFileMemory>(context)),
       affinity(policy == ScanReadAheadPolicy::AFFINITY ? make_uniq<ScanAffinityQueue>(shard_count) : nullptr) {
 	D_ASSERT(read_ahead_depth > 0);
 	if (affinity && memory_governor) {
@@ -715,6 +758,16 @@ void ScanReadAhead::ScheduleFileOpen(std::function<void()> open_fn, std::functio
 
 bool ScanReadAhead::CanScheduleOpen(idx_t files_ahead) const {
 	return prefetch_enabled && files_ahead < open_window && ReadAheadOpenFile::Count() < open_file_budget;
+}
+
+shared_ptr<ReadAheadOpenFile> ScanReadAhead::TryReserveOpen(idx_t memory, bool force) {
+	if (memory == 0) {
+		return make_shared_ptr<ReadAheadOpenFile>();
+	}
+	if (!open_file_memory->TryCharge(memory, force)) {
+		return nullptr;
+	}
+	return make_shared_ptr<ReadAheadOpenFile>(open_file_memory, memory);
 }
 
 bool ScanReadAhead::TryRunPendingTask() {

@@ -29,7 +29,7 @@ statement ok
 SET explain_output = 'OPTIMIZED_ONLY';
 
 # price > 100 is FALSE or NULL from statistics. In filter context it cannot make the OR pass, so the
-# address-only predicate is pushed below the join before the large IN clause becomes a MARK join.
+# address-only predicate moves below the inner join, where IN can be rewritten to a MARK join.
 query II
 EXPLAIN SELECT count(*)
 FROM filter_context_address address
@@ -38,7 +38,7 @@ WHERE substring(zip, 1, 5) IN ('10000', '30000', '40000', '50000', '60000', '700
 	OR state = 'CA'
 	OR price > 100;
 ----
-logical_opt	<REGEX>:.*INNER.*IN \(\.\.\.\).*MARK.*filter_context_address.*
+logical_opt	<REGEX>:.*INNER.*IN \(\.\.\.\).*state = 'CA'.*MARK.*substring.*filter_context_address.*
 
 query II
 EXPLAIN SELECT count(*)
@@ -78,7 +78,7 @@ WHERE substring(zip, 1, 5) IN ('10000', '30000', '40000', '50000', '60000', '700
 	OR state = 'CA'
 	OR price > 100;
 ----
-logical_opt	<REGEX>:.*INNER.*IN \(\.\.\.\).*MARK.*filter_context_address.*
+logical_opt	<REGEX>:.*INNER.*IN \(\.\.\.\).*state = 'CA'.*MARK.*substring.*filter_context_address.*
 
 query I
 SELECT count(*)
