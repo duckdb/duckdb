@@ -1,9 +1,16 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 
 namespace duckdb {
@@ -37,9 +44,65 @@ void FilterPushdown::ExtractFilterBindings(const Expression &expr, vector<Column
 	    expr, [&](const BoundColumnRefExpression &colref) { bindings.push_back(colref.Binding()); });
 }
 
+static void PushCountFilterIntoPreservedInput(LogicalAggregate &aggr) {
+	if (aggr.children[0]->type != LogicalOperatorType::LOGICAL_FILTER) {
+		return;
+	}
+	auto &filter = aggr.children[0]->Cast<LogicalFilter>();
+	if (filter.expressions.size() != 1 || filter.HasProjectionMap() ||
+	    filter.children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || !aggr.IsPlainCountStar()) {
+		return;
+	}
+	auto &join = filter.children[0]->Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::LEFT && join.join_type != JoinType::MARK && join.join_type != JoinType::SINGLE) {
+		return;
+	}
+	auto &predicate = *filter.expressions.front();
+	if (!predicate.CanThrow() || predicate.IsVolatile() || predicate.HasSubquery() ||
+	    ExpressionBarrier::Contains(predicate)) {
+		return;
+	}
+	const auto base_scan = TableScanFunction::GetFunction().function;
+	for (auto &input : join.children) {
+		if (input->type != LogicalOperatorType::LOGICAL_GET) {
+			return;
+		}
+		auto &get = input->Cast<LogicalGet>();
+		if (get.function.function != base_scan || get.table_filters.HasFilters() || get.dynamic_filters ||
+		    get.extra_info.sample_options || get.has_pushed_projection) {
+			return;
+		}
+	}
+	unordered_set<TableIndex> bindings;
+	LogicalJoin::GetExpressionBindings(predicate, bindings);
+	if (bindings.size() != 1 || *bindings.begin() != join.children[0]->Cast<LogicalGet>().table_index) {
+		return;
+	}
+	// Filtering first must not suppress an observable ON expression or a SINGLE cardinality error.
+	bool observable = false;
+	LogicalOperatorVisitor::EnumerateExpressions(join, [&](unique_ptr<Expression> *expr) {
+		observable |= ExpressionBarrier::Required(**expr) || ExpressionBarrier::Contains(**expr);
+	});
+	if (observable) {
+		return;
+	}
+	if (join.join_type == JoinType::SINGLE) {
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
+		if (!properties.HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {
+			return;
+		}
+	}
+	// Every left row reaches this count. Keep the predicate on that input alone.
+	auto join_op = std::move(filter.children[0]);
+	filter.children[0] = std::move(join.children[0]);
+	join.children[0] = std::move(aggr.children[0]);
+	aggr.children[0] = std::move(join_op);
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 	auto &aggr = op->Cast<LogicalAggregate>();
+	PushCountFilterIntoPreservedInput(aggr);
 
 	// pushdown into AGGREGATE and GROUP BY
 	// we cannot push expressions that refer to the aggregate

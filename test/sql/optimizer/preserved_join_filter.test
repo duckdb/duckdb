@@ -1,0 +1,76 @@
+# name: test/sql/optimizer/preserved_join_filter.test
+# description: Preserve the evaluation domain of a fallible filter on the preserved side of a join
+# group: [optimizer]
+
+statement ok
+CREATE TABLE fact AS SELECT i::INTEGER k, (i % 10)::VARCHAR s FROM range(1000) t(i);
+CREATE TABLE dim(k INTEGER PRIMARY KEY);
+INSERT INTO dim SELECT i FROM range(100) t(i);
+
+query I
+SELECT count(*) FROM fact LEFT JOIN dim USING (k) WHERE s::INTEGER=5;
+----
+100
+
+# The null-supplying input can contain invalid cast operands that never match.
+statement ok
+CREATE TABLE left_keys(s VARCHAR);
+CREATE TABLE right_keys(s VARCHAR);
+INSERT INTO left_keys VALUES ('5'), ('0'), (NULL);
+INSERT INTO right_keys VALUES ('5'), ('5'), ('bad');
+
+query I
+SELECT count(*) FROM left_keys l LEFT JOIN right_keys r ON l.s=r.s WHERE l.s::INTEGER=5;
+----
+2
+
+statement ok
+SET threads=1;
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='join_elimination,unused_columns';
+
+# A limit can finish on the first preserved row before the next cast is reached.
+statement ok
+CREATE TABLE streaming AS SELECT i::INTEGER k, CASE WHEN i=1 THEN 'bad' ELSE '5' END s FROM range(65536) t(i);
+CREATE TABLE duplicates AS SELECT 0::INTEGER k FROM range(65536);
+
+query I
+SELECT streaming.k FROM streaming LEFT JOIN duplicates USING (k) WHERE s::INTEGER=5 LIMIT 1;
+----
+0
+
+# Filtering away row 0 before this SINGLE join would suppress the cardinality error.
+statement error
+SELECT count(*) FROM fact f JOIN BY (TYPE SINGLE) duplicates d ON f.k=d.k WHERE s::INTEGER=5;
+----
+More than one row returned by a subquery
+
+# The ON expression must still see rows removed by the WHERE predicate.
+statement error
+SELECT count(*) FROM fact f LEFT JOIN dim d ON CASE WHEN f.k=0 THEN error('observable ON') ELSE f.k END=d.k
+WHERE s::INTEGER=5;
+----
+observable ON
+
+statement ok
+CREATE SEQUENCE visits;
+
+query I
+SELECT count(*) FROM fact f LEFT JOIN dim d ON (f.k+nextval('visits'))=d.k WHERE s::INTEGER=5;
+----
+100
+
+query I
+SELECT currval('visits');
+----
+1000
+
+# A plain count consumes the entire preserved input; the PRIMARY KEY proves SINGLE cannot fail.
+foreach jointype LEFT MARK SINGLE
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact f JOIN BY (TYPE {jointype}) dim d ON f.k=d.k WHERE s::INTEGER=5;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*fact"[^}]*"Filters": "[^"]*CAST\(s AS INTEGER\) = 5.*
+
+endloop
