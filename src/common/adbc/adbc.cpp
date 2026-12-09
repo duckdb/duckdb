@@ -1,30 +1,44 @@
 #include "duckdb/common/adbc/adbc.hpp"
 #include "duckdb/common/adbc/adbc-init.hpp"
 
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/adbc/options.h"
+#include "duckdb/common/adbc/single_batch_array_stream.hpp"
+#include "duckdb/common/adbc/wrappers.hpp"
+#include "duckdb/common/arrow/nanoarrow/nanoarrow.hpp"
 
 #include "duckdb.h"
+#ifndef DUCKDB_V2_API_ALLOW_UNSTABLE
+#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
+#endif
+#include "duckdb_v2.h"
+
+// The driver still reaches into the engine for the pieces below, which the C API does not cover yet: the Arrow result
+// stream, the transaction state of a connection, the names and types of a converted Arrow schema, turning a vector
+// cell into a value, and the progress bar settings.
 #include "duckdb/common/arrow/arrow_format.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
-#include "duckdb/common/arrow/nanoarrow/nanoarrow.hpp"
-#include "duckdb/main/query_parameters.hpp"
-#include "duckdb/main/query_result_stream.hpp"
-
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/mutex.hpp"
+#include "duckdb/function/table/arrow.hpp"
+#include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
-#include "duckdb/main/valid_checker.hpp"
+#include "duckdb/main/query_parameters.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/common/adbc/options.h"
-#include "duckdb/common/adbc/single_batch_array_stream.hpp"
-#include "duckdb/function/table/arrow.hpp"
-#include "duckdb/common/adbc/wrappers.hpp"
+#include "duckdb/main/valid_checker.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <sstream>
 #include <stdlib.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 static void ReleaseError(struct AdbcError *error);
 static void ReleaseErrorWithDuckDBDetails(struct AdbcError *error);
 static void ReleaseStreamErrorDetails(struct AdbcError *error);
@@ -36,9 +50,121 @@ struct DuckDBErrorDetails {
 	std::vector<std::pair<std::string, std::string>> entries;
 };
 
-#include <string.h>
+namespace duckdb_adbc {
 
-#include "duckdb/parser/keyword_helper.hpp"
+//! Owns an ArrowSchema and releases it when it goes out of scope
+struct OwnedArrowSchema {
+	OwnedArrowSchema() {
+		schema.release = nullptr;
+	}
+	~OwnedArrowSchema() {
+		Reset();
+	}
+	OwnedArrowSchema(const OwnedArrowSchema &) = delete;
+	OwnedArrowSchema &operator=(const OwnedArrowSchema &) = delete;
+
+	void Reset() {
+		if (schema.release) {
+			schema.release(&schema);
+		}
+		schema.release = nullptr;
+	}
+
+	ArrowSchema schema;
+};
+
+//! Owns an ArrowArray and releases it when it goes out of scope
+struct OwnedArrowArray {
+	OwnedArrowArray() {
+		array.length = 0;
+		array.release = nullptr;
+	}
+	~OwnedArrowArray() {
+		Reset();
+	}
+	OwnedArrowArray(const OwnedArrowArray &) = delete;
+	OwnedArrowArray &operator=(const OwnedArrowArray &) = delete;
+
+	void Reset() {
+		if (array.release) {
+			array.release(&array);
+		}
+		array.length = 0;
+		array.release = nullptr;
+	}
+
+	ArrowArray array;
+};
+
+static bool IsSpace(char c) {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+static std::string ToLowerAscii(std::string text) {
+	for (auto &c : text) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c + ('a' - 'A'));
+		}
+	}
+	return text;
+}
+
+//! The text as a SQL string literal
+static std::string QuoteLiteral(const char *text) {
+	std::string result = "'";
+	for (auto p = text; *p; p++) {
+		if (*p == '\'') {
+			result += '\'';
+		}
+		result += *p;
+	}
+	result += '\'';
+	return result;
+}
+
+//! The name as a SQL identifier, quoted only where the engine requires it. A name the engine refuses, which is one
+//! that is not valid UTF-8, is quoted here instead, so that the statement it ends up in reports the problem.
+static std::string QuoteIdentifier(const std::string &name) {
+	idx_t length = 0;
+	if (duckdb_v2_identifier_render_quoted(name.c_str(), name.size(), nullptr, 0, &length, nullptr) ==
+	    DUCKDB_V2_ERROR_NONE) {
+		std::string result(length + 1, '\0');
+		if (duckdb_v2_identifier_render_quoted(name.c_str(), name.size(), &result[0], result.size(), &length,
+		                                       nullptr) == DUCKDB_V2_ERROR_NONE) {
+			result.resize(length);
+			return result;
+		}
+	}
+	std::string result = "\"";
+	for (auto c : name) {
+		if (c == '"') {
+			result += '"';
+		}
+		result += c;
+	}
+	result += '"';
+	return result;
+}
+
+//! Fills the placeholders of a query template in order. A placeholder is %s, and %% stands for a percent sign.
+static std::string FormatQuery(const char *query_template, const std::vector<std::string> &arguments) {
+	std::string result;
+	size_t next_argument = 0;
+	for (auto p = query_template; *p; p++) {
+		if (p[0] == '%' && p[1] == 's' && next_argument < arguments.size()) {
+			result += arguments[next_argument++];
+			p++;
+		} else if (p[0] == '%' && p[1] == '%') {
+			result += '%';
+			p++;
+		} else {
+			result += *p;
+		}
+	}
+	return result;
+}
+
+} // namespace duckdb_adbc
 
 // We must leak the symbols of the init function
 AdbcStatusCode duckdb_adbc_init(int version, void *driver, struct AdbcError *error) {
@@ -139,15 +265,15 @@ struct DuckDBAdbcStatementWrapper {
 	uint64_t plan_length;
 	//! The number of this statement's last execution on its connection, 0 until it first executes. Read by the
 	//! progress options from any thread.
-	duckdb::atomic<uint64_t> execution {0};
+	std::atomic<uint64_t> execution {0};
 	//! Whether that execution ran to completion. Only meaningful once it is no longer the running one.
-	duckdb::atomic<bool> completed {false};
+	std::atomic<bool> completed {false};
 	//! The highest progress seen, packed with the execution it was measured for, so that a reading taken just before
 	//! a new execution started cannot raise the floor of that new execution. See PackProgress().
-	duckdb::atomic<uint64_t> progress_floor {0};
+	std::atomic<uint64_t> progress_floor {0};
 	//! Set when the connection is released while this statement still exists: `connection` and `conn_wrapper` dangle
 	//! from then on, and the progress options must not follow them.
-	duckdb::atomic<bool> connection_released {false};
+	std::atomic<bool> connection_released {false};
 };
 
 struct DuckDBAdbcStreamWrapper {
@@ -160,11 +286,11 @@ struct DuckDBAdbcStreamWrapper {
 	duckdb::unique_ptr<duckdb::QueryResultStream<duckdb::ArrowFormat>> stream;
 	//! A result the driver completed before handing it out, which no later statement on the connection affects
 	duckdb::unique_ptr<duckdb::QueryResult> result;
-	duckdb::ArrowSchemaWrapper schema;
+	OwnedArrowSchema schema;
 	//! What draining collected, handed out before the error it ran into, if any
 	duckdb::vector<duckdb::unique_ptr<duckdb::ArrowArrayWrapper>> materialized;
 	//! Serializes a reader with a drain or a close; per stream, so neither blocks another stream's reader
-	duckdb::mutex fetch_mutex;
+	std::mutex fetch_mutex;
 	idx_t materialized_index = 0;
 	char *last_error = nullptr;
 	AdbcStatusCode status_code = ADBC_STATUS_OK;
@@ -215,16 +341,16 @@ private:
 	bool completed = false;
 };
 
-static bool IsCancellation(duckdb::optional_ptr<duckdb::DuckDBAdbcConnectionWrapper> conn_wrapper,
-                           duckdb::ExceptionType type) {
-	return type == duckdb::ExceptionType::INTERRUPT && conn_wrapper && conn_wrapper->cancel_requested;
+static bool IsCancellation(duckdb::DuckDBAdbcConnectionWrapper *conn_wrapper, duckdb_error_type type) {
+	return type == DUCKDB_ERROR_INTERRUPT && conn_wrapper && conn_wrapper->cancel_requested;
 }
 
 static void SetStreamError(DuckDBAdbcStreamWrapper &wrapper, const duckdb::ErrorData &error) {
+	auto error_type = duckdb::ErrorTypeToC(error.Type());
 	free(wrapper.last_error);
 	wrapper.last_error = strdup(error.Message().c_str());
 	wrapper.status_code =
-	    IsCancellation(wrapper.conn_wrapper, error.Type()) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
+	    IsCancellation(wrapper.conn_wrapper, error_type) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
 	wrapper.adbc_error.message = wrapper.last_error;
 	wrapper.adbc_error.vendor_code = ADBC_ERROR_VENDOR_CODE_PRIVATE_DATA;
 	delete static_cast<DuckDBErrorDetails *>(wrapper.adbc_error.private_data);
@@ -232,7 +358,7 @@ static void SetStreamError(DuckDBAdbcStreamWrapper &wrapper, const duckdb::Error
 	wrapper.adbc_error.release = nullptr;
 	auto *details = new (std::nothrow) DuckDBErrorDetails();
 	if (details) {
-		details->entries.emplace_back("duckdb:error_type", DuckDBErrorTypeToString(duckdb::ErrorTypeToC(error.Type())));
+		details->entries.emplace_back("duckdb:error_type", DuckDBErrorTypeToString(error_type));
 		wrapper.adbc_error.private_data = details;
 		wrapper.adbc_error.release = ::ReleaseStreamErrorDetails;
 	}
@@ -262,7 +388,7 @@ static duckdb::unique_ptr<duckdb::ArrowArrayWrapper> FetchArray(DuckDBAdbcStream
 
 //! Drains the stream into `materialized`; an error ends the drain and is recorded on the wrapper
 static void MaterializeStream(DuckDBAdbcStreamWrapper &wrapper) {
-	const duckdb::lock_guard<duckdb::mutex> guard(wrapper.fetch_mutex);
+	const std::lock_guard<std::mutex> guard(wrapper.fetch_mutex);
 	if (!wrapper.stream) {
 		return;
 	}
@@ -288,11 +414,9 @@ static void MaterializeStream(DuckDBAdbcStreamWrapper &wrapper) {
 	}
 }
 
-static void CopySchema(const ArrowSchema &source, duckdb::ArrowSchemaWrapper &target) {
-	if (target.arrow_schema.release) {
-		target.arrow_schema.release(&target.arrow_schema);
-	}
-	if (duckdb_nanoarrow::ArrowSchemaDeepCopy(&source, &target.arrow_schema) != NANOARROW_OK) {
+static void CopySchema(const ArrowSchema &source, OwnedArrowSchema &target) {
+	target.Reset();
+	if (duckdb_nanoarrow::ArrowSchemaDeepCopy(&source, &target.schema) != NANOARROW_OK) {
 		throw duckdb::OutOfMemoryException("Failed to copy the Arrow schema of the result");
 	}
 }
@@ -332,8 +456,9 @@ static AdbcStatusCode ExecuteArrow(duckdb::PreparedStatementWrapper &prepared, D
 		error_data = duckdb::ErrorData("Unknown error in Execute");
 	}
 	SetError(error, error_data.Message());
-	AppendDuckDBErrorDetails(error, duckdb::ErrorTypeToC(error_data.Type()));
-	return IsCancellation(out.conn_wrapper, error_data.Type()) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INVALID_ARGUMENT;
+	auto error_type = duckdb::ErrorTypeToC(error_data.Type());
+	AppendDuckDBErrorDetails(error, error_type);
+	return IsCancellation(out.conn_wrapper, error_type) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INVALID_ARGUMENT;
 }
 
 static AdbcStatusCode QueryInternal(struct AdbcConnection *connection, struct ArrowArrayStream *out, const char *query,
@@ -471,11 +596,11 @@ AdbcStatusCode DatabaseSetOption(struct AdbcDatabase *database, const char *key,
 		if (suffix_pos != std::string::npos) {
 			file_path.erase(suffix_pos);
 		}
-		if (duckdb::StringUtil::StartsWith(file_path, "//")) {
+		if (file_path.compare(0, 2, "//") == 0) {
 			auto path_start = file_path.find('/', 2);
 			std::string authority =
 			    (path_start == std::string::npos) ? file_path.substr(2) : file_path.substr(2, path_start - 2);
-			auto authority_lc = duckdb::StringUtil::Lower(authority);
+			auto authority_lc = ToLowerAscii(authority);
 			if (path_start == std::string::npos) {
 				// Accept file://foo as a relative path for compatibility (e.g., arrow-adbc recipe driver example).
 				file_path = (authority_lc.empty() || authority_lc == "localhost") ? std::string() : authority;
@@ -635,10 +760,10 @@ AdbcStatusCode ConnectionGetTableSchema(struct AdbcConnection *connection, const
 
 	std::string query = "SELECT * FROM ";
 	if (catalog != nullptr && strlen(catalog) > 0) {
-		query += duckdb::SQLIdentifier(catalog) + ".";
+		query += QuoteIdentifier(catalog) + ".";
 	}
-	query += duckdb::SQLIdentifier(db_schema) + ".";
-	query += duckdb::SQLIdentifier(table_name) + " LIMIT 0;";
+	query += QuoteIdentifier(db_schema) + ".";
+	query += QuoteIdentifier(table_name) + " LIMIT 0;";
 
 	auto success = QueryInternal(connection, &arrow_stream, query.c_str(), error);
 	if (success != ADBC_STATUS_OK) {
@@ -666,14 +791,43 @@ static AdbcStatusCode ExecuteQuery(duckdb::DuckDBAdbcConnectionWrapper &conn_wra
 	// The connection refuses a statement while one of its streams is open
 	conn_wrapper.MaterializeStreams();
 	ExecutionProgressGuard progress_guard(&conn_wrapper, nullptr);
-	auto conn = reinterpret_cast<duckdb::Connection *>(conn_wrapper.connection);
-	auto res = conn->Query(query);
-	if (res->HasError()) {
-		auto error_message = "Failed to execute query \"" + std::string(query) + "\": " + res->GetError();
+	duckdb_result res = {};
+	if (duckdb_query(conn_wrapper.connection, query, &res) != DuckDBSuccess) {
+		auto message = duckdb_result_error(&res);
+		auto error_message =
+		    "Failed to execute query \"" + std::string(query) + "\": " + (message ? message : "Unknown error");
+		duckdb_destroy_result(&res);
 		SetError(error, error_message);
 		return ADBC_STATUS_INTERNAL;
 	}
+	duckdb_destroy_result(&res);
 	return ADBC_STATUS_OK;
+}
+
+//! Reads the VARCHAR at `row` of a vector into `out`. Returns false for a NULL.
+static bool ReadVarchar(duckdb_vector vector, idx_t row, std::string &out) {
+	auto validity = duckdb_vector_get_validity(vector);
+	if (validity && !duckdb_validity_row_is_valid(validity, row)) {
+		return false;
+	}
+	auto &value = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector))[row];
+	out.assign(duckdb_string_t_data(&value), duckdb_string_t_length(value));
+	return true;
+}
+
+//! Reads the first value of a result with a single VARCHAR column into `out`. Returns false if the result has no
+//! rows, or the value is NULL.
+static bool FetchSingleVarchar(duckdb_result &result, std::string &out) {
+	if (duckdb_column_count(&result) != 1 || duckdb_column_type(&result, 0) != DUCKDB_TYPE_VARCHAR) {
+		return false;
+	}
+	auto chunk = duckdb_fetch_chunk(result);
+	if (!chunk) {
+		return false;
+	}
+	bool found = duckdb_data_chunk_get_size(chunk) > 0 && ReadVarchar(duckdb_data_chunk_get_vector(chunk, 0), 0, out);
+	duckdb_destroy_data_chunk(&chunk);
+	return found;
 }
 
 //! The engine turns a COMMIT of a transaction that an earlier error invalidated into a rollback that reports success,
@@ -731,7 +885,7 @@ static AdbcStatusCode ConnectionSetOptionCurrentValue(duckdb::DuckDBAdbcConnecti
 		SetError(error, "Connection is not initialized");
 		return ADBC_STATUS_INVALID_STATE;
 	}
-	std::string query = sql_prefix + duckdb::SQLIdentifier(value);
+	std::string query = sql_prefix + QuoteIdentifier(value);
 	return ExecuteQuery(*conn_wrapper, query.c_str(), error);
 }
 
@@ -1106,7 +1260,7 @@ static void *AllocManualBuffer(struct ArrowArray *array, idx_t buffer_idx, size_
 }
 
 // Fills a utf8 array node from `values` (no NULL entries).
-static AdbcStatusCode BuildManualVarcharArray(struct ArrowArray *array, const duckdb::vector<duckdb::string> &values,
+static AdbcStatusCode BuildManualVarcharArray(struct ArrowArray *array, const std::vector<std::string> &values,
                                               struct AdbcError *error) {
 	auto count = values.size();
 	auto status = InitManualArrayNode(array, 3, 0, error);
@@ -1217,7 +1371,7 @@ namespace {
 struct GetInfoEntry {
 	uint32_t info_name;
 	int8_t type_id;
-	duckdb::string string_value;
+	std::string string_value;
 	int64_t int64_value;
 };
 } // namespace
@@ -1292,7 +1446,7 @@ static AdbcStatusCode BuildGetInfoSchema(struct ArrowSchema &schema, struct Adbc
 
 // Assembles the GetInfo batch from resolved entries. The caller releases
 // `array` on failure.
-static AdbcStatusCode BuildGetInfoArray(struct ArrowArray &array, const duckdb::vector<GetInfoEntry> &entries,
+static AdbcStatusCode BuildGetInfoArray(struct ArrowArray &array, const std::vector<GetInfoEntry> &entries,
                                         struct AdbcError *error) {
 	auto count = entries.size();
 
@@ -1333,8 +1487,8 @@ static AdbcStatusCode BuildGetInfoArray(struct ArrowArray &array, const duckdb::
 		SetError(error, "Failed to allocate union buffers for GetInfo result");
 		return ADBC_STATUS_INTERNAL;
 	}
-	duckdb::vector<duckdb::string> string_values;
-	duckdb::vector<int64_t> int64_values;
+	std::vector<std::string> string_values;
+	std::vector<int64_t> int64_values;
 	for (idx_t i = 0; i < count; i++) {
 		auto &entry = entries[i];
 		type_ids[i] = entry.type_id;
@@ -1399,7 +1553,7 @@ static AdbcStatusCode BuildGetInfoArray(struct ArrowArray &array, const duckdb::
 		SetError(error, "Failed to allocate union buffers for GetInfo result");
 		return ADBC_STATUS_INTERNAL;
 	}
-	status = BuildManualVarcharArray(list_child->children[0], duckdb::vector<duckdb::string>(), error);
+	status = BuildManualVarcharArray(list_child->children[0], std::vector<std::string>(), error);
 	if (status != ADBC_STATUS_OK) {
 		return status;
 	}
@@ -1472,9 +1626,9 @@ AdbcStatusCode ConnectionGetInfo(struct AdbcConnection *connection, const uint32
 	// DuckDB's Arrow export cannot produce; the batch is built manually
 	// below instead of going through QueryInternal. Resolve the requested
 	// codes into entries first, ignoring unrecognized codes.
-	duckdb::vector<GetInfoEntry> entries;
+	std::vector<GetInfoEntry> entries;
 	for (size_t i = 0; i < length; i++) {
-		auto code = duckdb::NumericCast<uint32_t>(requested_codes[i]);
+		auto code = requested_codes[i];
 		auto info_code = ConvertToInfoCode(code);
 		switch (info_code) {
 		case AdbcInfoCode::VENDOR_NAME:
@@ -1494,8 +1648,7 @@ AdbcStatusCode ConnectionGetInfo(struct AdbcConnection *connection, const uint32
 			entries.push_back({(uint32_t)ADBC_INFO_DRIVER_ARROW_VERSION, 0, "(unknown)", 0});
 			break;
 		case AdbcInfoCode::DRIVER_ADBC_VERSION:
-			entries.push_back(
-			    {(uint32_t)ADBC_INFO_DRIVER_ADBC_VERSION, 2, duckdb::string(), (int64_t)ADBC_VERSION_1_1_0});
+			entries.push_back({(uint32_t)ADBC_INFO_DRIVER_ADBC_VERSION, 2, std::string(), (int64_t)ADBC_VERSION_1_1_0});
 			break;
 		case AdbcInfoCode::UNRECOGNIZED:
 			// Unrecognized codes are not an error, just ignored
@@ -1574,8 +1727,7 @@ AdbcStatusCode ConnectionRelease(struct AdbcConnection *connection, struct AdbcE
 		// Detach active streams and statements before deleting conn_wrapper to avoid dangling pointers
 		conn_wrapper->DetachAndClearStreams();
 		conn_wrapper->DetachAndClearStatements();
-		auto conn = reinterpret_cast<duckdb::Connection *>(conn_wrapper->connection);
-		duckdb_disconnect(reinterpret_cast<duckdb_connection *>(&conn));
+		duckdb_disconnect(&conn_wrapper->connection);
 		delete conn_wrapper;
 		connection->private_data = nullptr;
 	}
@@ -1589,7 +1741,7 @@ static int get_schema(struct ArrowArrayStream *stream, struct ArrowSchema *out) 
 		return DuckDBError;
 	}
 	auto &result_wrapper = *static_cast<DuckDBAdbcStreamWrapper *>(stream->private_data);
-	if (duckdb_nanoarrow::ArrowSchemaDeepCopy(&result_wrapper.schema.arrow_schema, out) != NANOARROW_OK) {
+	if (duckdb_nanoarrow::ArrowSchemaDeepCopy(&result_wrapper.schema.schema, out) != NANOARROW_OK) {
 		return DuckDBError;
 	}
 	return DuckDBSuccess;
@@ -1602,7 +1754,7 @@ static int get_next(struct ArrowArrayStream *stream, struct ArrowArray *out) {
 	out->release = nullptr;
 	auto &result_wrapper = *static_cast<DuckDBAdbcStreamWrapper *>(stream->private_data);
 	// A statement on the same connection drains or closes this stream from its own thread; serialize with it
-	const duckdb::lock_guard<duckdb::mutex> guard(result_wrapper.fetch_mutex);
+	const std::lock_guard<std::mutex> guard(result_wrapper.fetch_mutex);
 	if (result_wrapper.materialized_index < result_wrapper.materialized.size()) {
 		auto array = std::move(result_wrapper.materialized[result_wrapper.materialized_index++]);
 		array->MoveTo(*out);
@@ -1650,7 +1802,7 @@ const char *get_last_error(struct ArrowArrayStream *stream) {
 		return nullptr;
 	}
 	auto result_wrapper = reinterpret_cast<DuckDBAdbcStreamWrapper *>(stream->private_data);
-	const duckdb::lock_guard<duckdb::mutex> guard(result_wrapper->fetch_mutex);
+	const std::lock_guard<std::mutex> guard(result_wrapper->fetch_mutex);
 	return result_wrapper->last_error;
 }
 
@@ -1663,7 +1815,7 @@ const AdbcError *ErrorFromArrayStream(struct ArrowArrayStream *stream, AdbcStatu
 		return nullptr;
 	}
 	auto result_wrapper = reinterpret_cast<DuckDBAdbcStreamWrapper *>(stream->private_data);
-	const duckdb::lock_guard<duckdb::mutex> guard(result_wrapper->fetch_mutex);
+	const std::lock_guard<std::mutex> guard(result_wrapper->fetch_mutex);
 	if (!result_wrapper->last_error) {
 		return nullptr;
 	}
@@ -1699,15 +1851,15 @@ static std::string BuildCreateTableSQL(const char *catalog, const char *schema, 
 	// the table is automatically placed in the temp catalog.
 	if (!temporary) {
 		if (catalog) {
-			create_table << duckdb::SQLIdentifier(catalog) << ".";
+			create_table << QuoteIdentifier(catalog) << ".";
 		}
 		if (schema) {
-			create_table << duckdb::SQLIdentifier(schema) << ".";
+			create_table << QuoteIdentifier(schema) << ".";
 		}
 	}
-	create_table << duckdb::SQLIdentifier(table_name) << " (";
+	create_table << QuoteIdentifier(table_name) << " (";
 	for (idx_t i = 0; i < types.size(); i++) {
-		create_table << duckdb::SQLIdentifier(names[i]);
+		create_table << QuoteIdentifier(names[i]);
 		create_table << " " << types[i].ToString();
 		if (i + 1 < types.size()) {
 			create_table << ", ";
@@ -1717,9 +1869,8 @@ static std::string BuildCreateTableSQL(const char *catalog, const char *schema, 
 	return create_table.str();
 }
 
-AdbcStatusCode Ingest(duckdb_connection connection,
-                      duckdb::optional_ptr<duckdb::DuckDBAdbcConnectionWrapper> conn_wrapper, const char *catalog,
-                      const char *table_name, const char *schema, struct ArrowArrayStream *input,
+AdbcStatusCode Ingest(duckdb_connection connection, duckdb::DuckDBAdbcConnectionWrapper *conn_wrapper,
+                      const char *catalog, const char *table_name, const char *schema, struct ArrowArrayStream *input,
                       struct AdbcError *error, IngestionMode ingestion_mode, bool temporary, int64_t *rows_affected) {
 	if (!connection) {
 		SetError(error, "Missing connection object");
@@ -1775,10 +1926,8 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 		// actual catalog for file-based databases.
 		duckdb_result cat_result = {};
 		if (duckdb_query(connection, "SELECT current_catalog()", &cat_result) == DuckDBSuccess) {
-			char *val = duckdb_value_varchar(&cat_result, 0, 0);
-			if (val) {
-				resolved_catalog = val;
-				duckdb_free(val);
+			if (!FetchSingleVarchar(cat_result, resolved_catalog)) {
+				resolved_catalog.clear();
 			}
 			effective_catalog = !resolved_catalog.empty() ? resolved_catalog.c_str() : "memory";
 		} else {
@@ -1790,11 +1939,11 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 		}
 	}
 
-	duckdb::ArrowSchemaWrapper arrow_schema_wrapper;
+	OwnedArrowSchema arrow_schema;
 	ConvertedSchemaWrapper out_types;
 
-	input->get_schema(input, &arrow_schema_wrapper.arrow_schema);
-	auto res = duckdb_schema_from_arrow(connection, &arrow_schema_wrapper.arrow_schema, out_types.GetPtr());
+	input->get_schema(input, &arrow_schema.schema);
+	auto res = duckdb_schema_from_arrow(connection, &arrow_schema.schema, out_types.GetPtr());
 	if (res) {
 		SetError(error, duckdb_error_data_message(res));
 		AppendDuckDBErrorDetails(error, res);
@@ -1815,7 +1964,7 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 		if (duckdb_query(connection, sql.c_str(), &result) == DuckDBError) {
 			const char *error_msg = duckdb_result_error(&result);
 			bool already_exists = error_msg && std::string(error_msg).find("already exists") != std::string::npos;
-			bool interrupted = IsCancellation(conn_wrapper, duckdb::ErrorTypeFromC(duckdb_result_error_type(&result)));
+			bool interrupted = IsCancellation(conn_wrapper, duckdb_result_error_type(&result));
 			SetError(error, error_msg);
 			AppendDuckDBErrorDetails(error, duckdb_result_error_type(&result));
 			duckdb_destroy_result(&result);
@@ -1843,7 +1992,7 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 			auto err = duckdb_result_error(&result);
 			SetError(error, err);
 			AppendDuckDBErrorDetails(error, duckdb_result_error_type(&result));
-			bool interrupted = IsCancellation(conn_wrapper, duckdb::ErrorTypeFromC(duckdb_result_error_type(&result)));
+			bool interrupted = IsCancellation(conn_wrapper, duckdb_result_error_type(&result));
 			duckdb_destroy_result(&result);
 			return interrupted ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
 		}
@@ -1858,7 +2007,7 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 			auto err = duckdb_result_error(&result);
 			SetError(error, err);
 			AppendDuckDBErrorDetails(error, duckdb_result_error_type(&result));
-			bool interrupted = IsCancellation(conn_wrapper, duckdb::ErrorTypeFromC(duckdb_result_error_type(&result)));
+			bool interrupted = IsCancellation(conn_wrapper, duckdb_result_error_type(&result));
 			duckdb_destroy_result(&result);
 			return interrupted ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
 		}
@@ -1884,22 +2033,20 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 		} else {
 			SetError(error, missing_table_error);
 		}
-		bool interrupted =
-		    IsCancellation(conn_wrapper, duckdb::ErrorTypeFromC(duckdb_error_data_error_type(error_data)));
+		bool interrupted = IsCancellation(conn_wrapper, duckdb_error_data_error_type(error_data));
 		AppendDuckDBErrorDetails(error, error_data);
 		duckdb_destroy_error_data(&error_data);
 		return interrupted ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
 	};
-	duckdb::ArrowArrayWrapper arrow_array_wrapper;
+	OwnedArrowArray arrow_array;
 
 	// Initialize rows_affected counter if requested
 	int64_t affected = 0;
 
-	input->get_next(input, &arrow_array_wrapper.arrow_array);
-	while (arrow_array_wrapper.arrow_array.release) {
+	input->get_next(input, &arrow_array.array);
+	while (arrow_array.array.release) {
 		DataChunkWrapper out_chunk;
-		auto res = duckdb_data_chunk_from_arrow(connection, &arrow_array_wrapper.arrow_array, out_types.Get(),
-		                                        &out_chunk.chunk);
+		auto res = duckdb_data_chunk_from_arrow(connection, &arrow_array.array, out_types.Get(), &out_chunk.chunk);
 		if (res) {
 			SetError(error, duckdb_error_data_message(res));
 			AppendDuckDBErrorDetails(error, res);
@@ -1907,14 +2054,13 @@ AdbcStatusCode Ingest(duckdb_connection connection,
 		}
 		// Count rows for rows_affected, if a chunk was produced
 		if (out_chunk.chunk) {
-			auto *chunk = reinterpret_cast<duckdb::DataChunk *>(out_chunk.chunk);
-			affected += static_cast<int64_t>(chunk->size());
+			affected += static_cast<int64_t>(duckdb_data_chunk_get_size(out_chunk.chunk));
 		}
 		if (duckdb_append_data_chunk(appender.Get(), out_chunk.chunk) != DuckDBSuccess) {
 			return appender_error();
 		}
-		arrow_array_wrapper = duckdb::ArrowArrayWrapper();
-		input->get_next(input, &arrow_array_wrapper.arrow_array);
+		arrow_array.Reset();
+		input->get_next(input, &arrow_array.array);
 	}
 	// The appender writes the rows it still holds when it closes, so a failure there must fail the ingestion
 	if (duckdb_appender_close(appender.Get()) != DuckDBSuccess) {
@@ -2058,7 +2204,7 @@ AdbcStatusCode StatementExecuteSchema(struct AdbcStatement *statement, struct Ar
 	std::vector<duckdb_logical_type> types(count);
 	std::vector<std::string> owned_names;
 	owned_names.reserve(count);
-	duckdb::vector<const char *> names(count);
+	std::vector<const char *> names(count);
 
 	for (idx_t i = 0; i < count; i++) {
 		types[i] = duckdb_prepared_statement_column_logical_type(wrapper->statement, i);
@@ -2105,16 +2251,15 @@ AdbcStatusCode StatementGetParameterSchema(struct AdbcStatement *statement, stru
 	// TODO: we might want to cache this, but then we need to return a deep copy anyways.., so I'm not sure if that
 	// would be worth the extra management
 
-	auto prepared_wrapper = reinterpret_cast<duckdb::PreparedStatementWrapper *>(wrapper->statement);
-	if (!prepared_wrapper || !prepared_wrapper->statement) {
+	if (!wrapper->statement) {
 		SetError(error, "Invalid prepared statement wrapper");
 		return ADBC_STATUS_INVALID_ARGUMENT;
 	}
-	auto count = prepared_wrapper->statement->GetParameterCount();
+	auto count = duckdb_nparams(wrapper->statement);
 	std::vector<duckdb_logical_type> types(count);
 	std::vector<std::string> owned_names;
 	owned_names.reserve(count);
-	duckdb::vector<const char *> names(count);
+	std::vector<const char *> names(count);
 
 	for (idx_t i = 0; i < count; i++) {
 		// FIXME: we don't support named parameters yet, but when we do, this needs to be updated
@@ -2224,7 +2369,7 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 		return ADBC_STATUS_OK;
 	}
 
-	duckdb::unique_ptr<DuckDBAdbcStreamWrapper> stream_wrapper(new (std::nothrow) DuckDBAdbcStreamWrapper());
+	std::unique_ptr<DuckDBAdbcStreamWrapper> stream_wrapper(new (std::nothrow) DuckDBAdbcStreamWrapper());
 	if (!stream_wrapper) {
 		SetError(error, "Allocation error");
 		return ADBC_STATUS_INVALID_ARGUMENT;
@@ -2235,16 +2380,15 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 	auto &prepared = *reinterpret_cast<duckdb::PreparedStatementWrapper *>(wrapper->statement);
 	int64_t affected = -1;
 	// Only process the stream if there are parameters to bind
-	auto prepared_statement_params = prepared.statement->GetParameterCount();
+	auto prepared_statement_params = duckdb_nparams(wrapper->statement);
 	if (has_stream && prepared_statement_params > 0) {
 		// A stream was bound to the statement, use that to bind parameters
 		ArrowArrayStream stream = wrapper->ingestion_stream;
 		ConvertedSchemaWrapper out_types;
-		duckdb::ArrowSchemaWrapper arrow_schema_wrapper;
-		stream.get_schema(&stream, &arrow_schema_wrapper.arrow_schema);
+		OwnedArrowSchema arrow_schema;
+		stream.get_schema(&stream, &arrow_schema.schema);
 		try {
-			auto res =
-			    duckdb_schema_from_arrow(wrapper->connection, &arrow_schema_wrapper.arrow_schema, out_types.GetPtr());
+			auto res = duckdb_schema_from_arrow(wrapper->connection, &arrow_schema.schema, out_types.GetPtr());
 			if (res) {
 				SetError(error, duckdb_error_data_message(res));
 				AppendDuckDBErrorDetails(error, res);
@@ -2255,15 +2399,15 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 			return ADBC_STATUS_INTERNAL;
 		}
 
-		duckdb::ArrowArrayWrapper arrow_array_wrapper;
+		OwnedArrowArray arrow_array;
 
-		stream.get_next(&stream, &arrow_array_wrapper.arrow_array);
+		stream.get_next(&stream, &arrow_array.array);
 
-		while (arrow_array_wrapper.arrow_array.release) {
+		while (arrow_array.array.release) {
 			// This is a valid arrow array, let's make it into a data chunk
 			DataChunkWrapper out_chunk;
-			auto res_conv = duckdb_data_chunk_from_arrow(wrapper->connection, &arrow_array_wrapper.arrow_array,
-			                                             out_types.Get(), &out_chunk.chunk);
+			auto res_conv = duckdb_data_chunk_from_arrow(wrapper->connection, &arrow_array.array, out_types.Get(),
+			                                             &out_chunk.chunk);
 			if (res_conv) {
 				SetError(error, duckdb_error_data_message(res_conv));
 				AppendDuckDBErrorDetails(error, res_conv);
@@ -2274,22 +2418,25 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 				SetError(error, "Please provide a non-empty chunk to be bound");
 				return ADBC_STATUS_INVALID_ARGUMENT;
 			}
-			auto chunk = reinterpret_cast<duckdb::DataChunk *>(out_chunk.chunk);
-			if (chunk->size() == 0) {
+			auto chunk_size = duckdb_data_chunk_get_size(out_chunk.chunk);
+			auto column_count = duckdb_data_chunk_get_column_count(out_chunk.chunk);
+			if (chunk_size == 0) {
 				SetError(error, "Please provide a non-empty chunk to be bound");
 				return ADBC_STATUS_INVALID_ARGUMENT;
 			}
-			if (chunk->size() != 1) {
+			if (chunk_size != 1) {
 				// TODO: add support for binding multiple rows
 				SetError(error, "Binding multiple rows at once is not supported yet");
 				return ADBC_STATUS_NOT_IMPLEMENTED;
 			}
-			if (chunk->ColumnCount() > prepared_statement_params) {
+			if (column_count > prepared_statement_params) {
 				SetError(error, "Input data has more column than prepared statement has parameters");
 				return ADBC_STATUS_INVALID_ARGUMENT;
 			}
 			duckdb_clear_bindings(wrapper->statement);
-			for (idx_t col_idx = 0; col_idx < chunk->ColumnCount(); col_idx++) {
+			// The C API has no function that reads a vector cell as a value yet
+			auto chunk = reinterpret_cast<duckdb::DataChunk *>(out_chunk.chunk);
+			for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 				auto val = chunk->GetValue(col_idx, 0);
 				auto duck_val = reinterpret_cast<duckdb_value>(&val);
 				auto res = duckdb_bind_value(wrapper->statement, 1 + col_idx, duck_val);
@@ -2304,8 +2451,8 @@ AdbcStatusCode StatementExecuteQuery(struct AdbcStatement *statement, struct Arr
 			if (status != ADBC_STATUS_OK) {
 				return status;
 			}
-			arrow_array_wrapper = duckdb::ArrowArrayWrapper();
-			stream.get_next(&stream, &arrow_array_wrapper.arrow_array);
+			arrow_array.Reset();
+			stream.get_next(&stream, &arrow_array.array);
 		}
 		if (!stream_wrapper->stream && !stream_wrapper->result) {
 			SetError(error, "Please provide a non-empty chunk to be bound");
@@ -2376,7 +2523,7 @@ AdbcStatusCode StatementSetSqlQuery(struct AdbcStatement *statement, const char 
 	}
 
 	auto query_len = strlen(query);
-	if (std::all_of(query, query + query_len, duckdb::StringUtil::CharacterIsSpace)) {
+	if (std::all_of(query, query + query_len, IsSpace)) {
 		SetError(error, "No statements found");
 		return ADBC_STATUS_INVALID_ARGUMENT;
 	}
@@ -2426,16 +2573,17 @@ AdbcStatusCode StatementSetSqlQuery(struct AdbcStatement *statement, const char 
 			return adbc_status;
 		}
 		// Execute
-		duckdb_arrow out_result;
-		res = duckdb_execute_prepared_arrow(statement_internal, &out_result);
+		duckdb_result out_result = {};
+		res = duckdb_execute_prepared(statement_internal, &out_result);
 		if (res != DuckDBSuccess) {
-			SetError(error, duckdb_query_arrow_error(out_result));
-			duckdb_destroy_arrow(&out_result);
+			auto message = duckdb_result_error(&out_result);
+			SetError(error, message ? message : "Failed to execute statement");
+			duckdb_destroy_result(&out_result);
 			duckdb_destroy_prepare(&statement_internal);
 			duckdb_destroy_extracted(&extracted_statements);
 			return ADBC_STATUS_INVALID_ARGUMENT;
 		}
-		duckdb_destroy_arrow(&out_result);
+		duckdb_destroy_result(&out_result);
 		duckdb_destroy_prepare(&statement_internal);
 	}
 
@@ -2585,7 +2733,7 @@ AdbcStatusCode StatementSetOption(struct AdbcStatement *statement, const char *k
 			return ADBC_STATUS_INVALID_ARGUMENT;
 		}
 	}
-	duckdb::stringstream ss;
+	std::stringstream ss;
 	ss << "Statement Set Option " << key << " is not yet accepted by DuckDB";
 	SetError(error, ss.str());
 	return ADBC_STATUS_INVALID_ARGUMENT;
@@ -2802,7 +2950,7 @@ AdbcStatusCode StatementSetOptionDouble(struct AdbcStatement *statement, const c
 
 std::string createFilter(const char *input) {
 	if (input) {
-		return duckdb::SQLString::ToString(input);
+		return QuoteLiteral(input);
 	}
 	return "'%'";
 }
@@ -2820,7 +2968,7 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 		for (int i = 0; table_type[i]; ++i) {
 			if ((strcmp(table_type[i], "LOCAL TABLE") != 0) && (strcmp(table_type[i], "BASE TABLE") != 0) &&
 			    (strcmp(table_type[i], "VIEW") != 0)) {
-				duckdb::stringstream ss;
+				std::stringstream ss;
 				ss << "Table type must be \"LOCAL TABLE\", \"BASE TABLE\" or "
 				   << "\"VIEW\": \"" << table_type[i] << "\"";
 				SetError(error, ss.str());
@@ -2838,7 +2986,7 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 	switch (depth) {
 	case ADBC_OBJECT_DEPTH_CATALOGS:
 		// Return metadata on catalogs.
-		query = duckdb::StringUtil::Format(R"(
+		query = FormatQuery(R"(
 				SELECT
 					catalog_name,
 					[]::STRUCT(
@@ -2880,11 +3028,11 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 				WHERE catalog_name LIKE %s
 				GROUP BY catalog_name
 				)",
-		                                   catalog_filter);
+		                    {catalog_filter});
 		break;
 	case ADBC_OBJECT_DEPTH_DB_SCHEMAS:
 		// Return metadata on catalogs and schemas.
-		query = duckdb::StringUtil::Format(R"(
+		query = FormatQuery(R"(
 				WITH db_schemas AS (
 					SELECT
 						catalog_name,
@@ -2936,11 +3084,11 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 				WHERE catalog_name LIKE %s
 				GROUP BY catalog_name
 				)",
-		                                   db_schema_filter, catalog_filter);
+		                    {db_schema_filter, catalog_filter});
 		break;
 	case ADBC_OBJECT_DEPTH_TABLES:
 		// Return metadata on catalogs, schemas, and tables.
-		query = duckdb::StringUtil::Format(R"(
+		query = FormatQuery(R"(
 				WITH tables AS (
 					SELECT
 						table_catalog catalog_name,
@@ -3004,11 +3152,11 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 				WHERE catalog_name LIKE %s
 				GROUP BY catalog_name
 				)",
-		                                   table_name_filter, table_type_condition, db_schema_filter, catalog_filter);
+		                    {table_name_filter, table_type_condition, db_schema_filter, catalog_filter});
 		break;
 	case ADBC_OBJECT_DEPTH_COLUMNS:
 		// Return metadata on catalogs, schemas, tables, and columns.
-		query = duckdb::StringUtil::Format(R"(
+		query = FormatQuery(R"(
 				WITH columns AS (
 					SELECT
 						table_catalog,
@@ -3178,8 +3326,8 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 				WHERE catalog_name LIKE %s
 				GROUP BY catalog_name
 				)",
-		                                   column_name_filter, column_name_filter, table_name_filter,
-		                                   table_type_condition, db_schema_filter, catalog_filter);
+		                    {column_name_filter, column_name_filter, table_name_filter, table_type_condition,
+		                     db_schema_filter, catalog_filter});
 		break;
 	default:
 		SetError(error, "Invalid value of Depth");
@@ -3292,24 +3440,24 @@ namespace {
 // Row-count statistics grouped as catalog -> schema -> table, mirroring the
 // nesting of the GetStatistics result schema.
 struct StatisticsTableEntry {
-	duckdb::string table_name;
+	std::string table_name;
 	uint64_t row_count;
 };
 struct StatisticsSchemaGroup {
-	duckdb::string name;
-	duckdb::vector<StatisticsTableEntry> tables;
+	std::string name;
+	std::vector<StatisticsTableEntry> tables;
 };
 struct StatisticsCatalogGroup {
-	duckdb::string name;
-	duckdb::vector<StatisticsSchemaGroup> schemas;
+	std::string name;
+	std::vector<StatisticsSchemaGroup> schemas;
 };
 } // namespace
 
 // Assembles the nested GetStatistics batch. The caller releases `array` on
 // failure.
 static AdbcStatusCode BuildGetStatisticsArray(struct ArrowArray &array,
-                                              const duckdb::vector<StatisticsCatalogGroup> &catalogs,
-                                              idx_t schema_count, idx_t stat_count, struct AdbcError *error) {
+                                              const std::vector<StatisticsCatalogGroup> &catalogs, idx_t schema_count,
+                                              idx_t stat_count, struct AdbcError *error) {
 	auto catalog_count = catalogs.size();
 
 	// Root struct: one row per catalog.
@@ -3319,9 +3467,9 @@ static AdbcStatusCode BuildGetStatisticsArray(struct ArrowArray &array,
 	}
 	array.length = static_cast<int64_t>(catalog_count);
 
-	duckdb::vector<duckdb::string> catalog_names;
-	duckdb::vector<duckdb::string> schema_names;
-	duckdb::vector<duckdb::string> table_names;
+	std::vector<std::string> catalog_names;
+	std::vector<std::string> schema_names;
+	std::vector<std::string> table_names;
 	for (auto &catalog : catalogs) {
 		catalog_names.push_back(catalog.name);
 		for (auto &schema_group : catalog.schemas) {
@@ -3522,12 +3670,11 @@ AdbcStatusCode ConnectionGetStatistics(struct AdbcConnection *connection, const 
 	}
 	// The connection refuses a query while a streaming result is open.
 	conn_wrapper->MaterializeStreams();
-	auto conn = reinterpret_cast<duckdb::Connection *>(conn_wrapper->connection);
 
 	// DuckDB only exposes cheap row-count estimates, so statistics are always
 	// returned with statistic_is_approximate = true; the spec allows returning
 	// approximate values regardless of the `approximate` argument.
-	auto query = duckdb::StringUtil::Format(R"(
+	auto query = FormatQuery(R"(
 		SELECT database_name, schema_name, table_name, estimated_size
 		FROM duckdb_tables()
 		WHERE NOT internal
@@ -3536,40 +3683,65 @@ AdbcStatusCode ConnectionGetStatistics(struct AdbcConnection *connection, const 
 			AND table_name LIKE %s
 		ORDER BY database_name, schema_name, table_name
 	)",
-	                                        createFilter(catalog), createFilter(db_schema), createFilter(table_name));
-	auto result = conn->Query(query);
-	if (result->HasError()) {
-		SetError(error, result->GetError());
+	                         {createFilter(catalog), createFilter(db_schema), createFilter(table_name)});
+	duckdb_result result = {};
+	if (duckdb_query(conn_wrapper->connection, query.c_str(), &result) != DuckDBSuccess) {
+		auto message = duckdb_result_error(&result);
+		SetError(error, message ? message : "Failed to query the table statistics");
+		duckdb_destroy_result(&result);
+		return ADBC_STATUS_INTERNAL;
+	}
+	if (duckdb_column_count(&result) != 4 || duckdb_column_type(&result, 0) != DUCKDB_TYPE_VARCHAR ||
+	    duckdb_column_type(&result, 1) != DUCKDB_TYPE_VARCHAR ||
+	    duckdb_column_type(&result, 2) != DUCKDB_TYPE_VARCHAR || duckdb_column_type(&result, 3) != DUCKDB_TYPE_BIGINT) {
+		duckdb_destroy_result(&result);
+		SetError(error, "Unexpected column types in the table statistics");
 		return ADBC_STATUS_INTERNAL;
 	}
 
-	duckdb::vector<StatisticsCatalogGroup> catalogs;
+	std::vector<StatisticsCatalogGroup> catalogs;
 	idx_t schema_count = 0;
 	idx_t stat_count = 0;
-	auto rows = result->Collection().GetRows();
-	for (idx_t row_idx = 0; row_idx < result->RowCount(); row_idx++) {
-		auto size_value = rows.GetValue(3, row_idx);
-		if (size_value.IsNull()) {
-			continue;
+	while (true) {
+		auto chunk = duckdb_fetch_chunk(result);
+		if (!chunk) {
+			break;
 		}
-		auto estimated_size = size_value.GetValue<int64_t>();
-		if (estimated_size < 0) {
-			continue;
+		auto row_count = duckdb_data_chunk_get_size(chunk);
+		auto catalog_vector = duckdb_data_chunk_get_vector(chunk, 0);
+		auto schema_vector = duckdb_data_chunk_get_vector(chunk, 1);
+		auto table_vector = duckdb_data_chunk_get_vector(chunk, 2);
+		auto size_vector = duckdb_data_chunk_get_vector(chunk, 3);
+		auto size_validity = duckdb_vector_get_validity(size_vector);
+		auto sizes = static_cast<int64_t *>(duckdb_vector_get_data(size_vector));
+		for (idx_t row_idx = 0; row_idx < row_count; row_idx++) {
+			if (size_validity && !duckdb_validity_row_is_valid(size_validity, row_idx)) {
+				continue;
+			}
+			auto estimated_size = sizes[row_idx];
+			if (estimated_size < 0) {
+				continue;
+			}
+			std::string catalog_name;
+			std::string schema_name;
+			std::string current_table;
+			ReadVarchar(catalog_vector, row_idx, catalog_name);
+			ReadVarchar(schema_vector, row_idx, schema_name);
+			ReadVarchar(table_vector, row_idx, current_table);
+			if (catalogs.empty() || catalogs.back().name != catalog_name) {
+				catalogs.push_back({catalog_name, {}});
+			}
+			auto &catalog_group = catalogs.back();
+			if (catalog_group.schemas.empty() || catalog_group.schemas.back().name != schema_name) {
+				catalog_group.schemas.push_back({schema_name, {}});
+				schema_count++;
+			}
+			catalog_group.schemas.back().tables.push_back({current_table, static_cast<uint64_t>(estimated_size)});
+			stat_count++;
 		}
-		auto catalog_name = rows.GetValue(0, row_idx).GetValue<duckdb::string>();
-		auto schema_name = rows.GetValue(1, row_idx).GetValue<duckdb::string>();
-		auto current_table = rows.GetValue(2, row_idx).GetValue<duckdb::string>();
-		if (catalogs.empty() || catalogs.back().name != catalog_name) {
-			catalogs.push_back({catalog_name, {}});
-		}
-		auto &catalog_group = catalogs.back();
-		if (catalog_group.schemas.empty() || catalog_group.schemas.back().name != schema_name) {
-			catalog_group.schemas.push_back({schema_name, {}});
-			schema_count++;
-		}
-		catalog_group.schemas.back().tables.push_back({current_table, static_cast<uint64_t>(estimated_size)});
-		stat_count++;
+		duckdb_destroy_data_chunk(&chunk);
 	}
+	duckdb_destroy_result(&result);
 
 	struct ArrowSchema schema;
 	memset(&schema, 0, sizeof(schema));
@@ -3622,7 +3794,7 @@ AdbcStatusCode ConnectionGetStatisticNames(struct AdbcConnection *connection, st
 	if (status != ADBC_STATUS_OK) {
 		return status;
 	}
-	status = BuildManualVarcharArray(array.children[0], duckdb::vector<duckdb::string>(), error);
+	status = BuildManualVarcharArray(array.children[0], std::vector<std::string>(), error);
 	if (status != ADBC_STATUS_OK) {
 		return status;
 	}
@@ -3658,12 +3830,12 @@ struct AdbcErrorDetail ErrorGetDetail(const struct AdbcError *error, int index) 
 } // namespace duckdb_adbc
 
 void duckdb::DuckDBAdbcConnectionWrapper::RegisterStream(duckdb_adbc::DuckDBAdbcStreamWrapper *stream) {
-	const duckdb::lock_guard<duckdb::mutex> guard(stream_mutex);
+	const std::lock_guard<std::mutex> guard(stream_mutex);
 	active_streams.push_back(stream);
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::UnregisterStream(duckdb_adbc::DuckDBAdbcStreamWrapper *stream) {
-	const duckdb::lock_guard<duckdb::mutex> guard(stream_mutex);
+	const std::lock_guard<std::mutex> guard(stream_mutex);
 	auto it = std::find(active_streams.begin(), active_streams.end(), stream);
 	if (it != active_streams.end()) {
 		active_streams.erase(it);
@@ -3671,7 +3843,7 @@ void duckdb::DuckDBAdbcConnectionWrapper::UnregisterStream(duckdb_adbc::DuckDBAd
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::MaterializeStreams() {
-	const duckdb::lock_guard<duckdb::mutex> guard(stream_mutex);
+	const std::lock_guard<std::mutex> guard(stream_mutex);
 	for (auto *result_wrapper : active_streams) {
 		if (!result_wrapper) {
 			continue;
@@ -3681,12 +3853,12 @@ void duckdb::DuckDBAdbcConnectionWrapper::MaterializeStreams() {
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::CloseStreams(const char *reason) {
-	const duckdb::lock_guard<duckdb::mutex> guard(stream_mutex);
+	const std::lock_guard<std::mutex> guard(stream_mutex);
 	for (auto *result_wrapper : active_streams) {
 		if (!result_wrapper) {
 			continue;
 		}
-		const duckdb::lock_guard<duckdb::mutex> fetch_guard(result_wrapper->fetch_mutex);
+		const std::lock_guard<std::mutex> fetch_guard(result_wrapper->fetch_mutex);
 		if (!result_wrapper->stream) {
 			continue;
 		}
@@ -3700,12 +3872,12 @@ void duckdb::DuckDBAdbcConnectionWrapper::CloseStreams(const char *reason) {
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::RegisterStatement(duckdb_adbc::DuckDBAdbcStatementWrapper *statement) {
-	const duckdb::lock_guard<duckdb::mutex> guard(statement_mutex);
+	const std::lock_guard<std::mutex> guard(statement_mutex);
 	statements.push_back(statement);
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::UnregisterStatement(duckdb_adbc::DuckDBAdbcStatementWrapper *statement) {
-	const duckdb::lock_guard<duckdb::mutex> guard(statement_mutex);
+	const std::lock_guard<std::mutex> guard(statement_mutex);
 	auto it = std::find(statements.begin(), statements.end(), statement);
 	if (it != statements.end()) {
 		statements.erase(it);
@@ -3713,7 +3885,7 @@ void duckdb::DuckDBAdbcConnectionWrapper::UnregisterStatement(duckdb_adbc::DuckD
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::DetachAndClearStatements() {
-	const duckdb::lock_guard<duckdb::mutex> guard(statement_mutex);
+	const std::lock_guard<std::mutex> guard(statement_mutex);
 	for (auto *statement : statements) {
 		if (statement) {
 			statement->connection_released = true;
@@ -3732,7 +3904,7 @@ void duckdb::DuckDBAdbcConnectionWrapper::FinishExecution(duckdb_adbc::DuckDBAdb
 	if (!statement) {
 		return;
 	}
-	const duckdb::lock_guard<duckdb::mutex> guard(statement_mutex);
+	const std::lock_guard<std::mutex> guard(statement_mutex);
 	if (std::find(statements.begin(), statements.end(), statement) == statements.end()) {
 		// The statement was released while its result was still open.
 		return;
@@ -3743,7 +3915,7 @@ void duckdb::DuckDBAdbcConnectionWrapper::FinishExecution(duckdb_adbc::DuckDBAdb
 }
 
 void duckdb::DuckDBAdbcConnectionWrapper::DetachAndClearStreams() {
-	const duckdb::lock_guard<duckdb::mutex> guard(stream_mutex);
+	const std::lock_guard<std::mutex> guard(stream_mutex);
 	for (auto *stream_wrapper : active_streams) {
 		if (stream_wrapper) {
 			stream_wrapper->conn_wrapper = nullptr;

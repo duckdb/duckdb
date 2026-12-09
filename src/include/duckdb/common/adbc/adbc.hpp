@@ -10,7 +10,7 @@
 
 #include "duckdb/common/adbc/adbc.h"
 
-#include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb.h"
 
 #include <string>
 
