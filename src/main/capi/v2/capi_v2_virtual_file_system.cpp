@@ -10,8 +10,6 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
 
-#include <typeinfo>
-
 namespace duckdb::capiv2 {
 
 struct CV2VirtualFileSystemCallbacks {
