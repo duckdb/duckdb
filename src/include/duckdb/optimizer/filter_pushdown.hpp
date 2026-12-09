@@ -28,7 +28,8 @@ public:
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
-	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
+	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op,
+	                                                          bool preserve_join_filter_evaluation);
 
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
@@ -74,6 +75,7 @@ private:
 	Optimizer &optimizer;
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
+	bool preserve_join_filter_evaluation = false;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
 

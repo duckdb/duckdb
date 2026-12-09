@@ -281,8 +281,9 @@ void Optimizer::RunBuiltInOptimizers() {
 		rewritten_filters = filter_statistics.Optimize(plan);
 	}
 	if (rewritten_filters || (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
+			plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan), rewritten_filters);
+		});
 	}
 
 	// Add costed correlation-domain joins after scalar restrictions have reached the CTE producers.
@@ -322,8 +323,9 @@ void Optimizer::RunBuiltInOptimizers() {
 
 	if (aggregate_rewriter.HasNewFilters()) {
 		// Branching exposes filters shared by all aggregates in each branch.
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
+			plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan), rewritten_filters);
+		});
 		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
 			CTEJoinFilterPusher cte_join_filter_pusher(*this);
 			cte_join_filter_pusher.Optimize(*plan);

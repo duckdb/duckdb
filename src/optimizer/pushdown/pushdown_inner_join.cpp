@@ -38,11 +38,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
 	}
-	// Preserve the evaluation boundary of computed keys before collecting their input predicates.
+	// Defer unsafe WHERE predicates before collecting the join's own conditions.
 	vector<unique_ptr<Expression>> deferred_filters;
-	if (HasComputedEqualityKey(*op)) {
+	if (preserve_join_filter_evaluation || HasComputedEqualityKey(*op)) {
 		for (idx_t i = 0; i < filters.size(); i++) {
-			if (filters[i]->filter->CanThrow()) {
+			auto &expression = *filters[i]->filter;
+			if (expression.CanThrow() || (preserve_join_filter_evaluation && expression.IsVolatile())) {
 				deferred_filters.push_back(std::move(filters[i]->filter));
 				filters.erase_at(i--);
 			}
@@ -83,7 +84,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 
 	// then push down cross product
 	auto result = PushdownCrossProduct(std::move(cross_product));
-	result = AddLogicalFilter(std::move(result), std::move(deferred_filters));
 
 	// Carry the projection maps over when the join is re-created.
 	switch (result->type) {
@@ -96,13 +96,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		                                           result_join.children[0]->GetColumnBindings());
 		LogicalOperatorVisitor::RemapProjectionMap(result_join.right_projection_map, right_bindings_before,
 		                                           result_join.children[1]->GetColumnBindings());
-		return result;
+		return AddLogicalFilter(std::move(result), std::move(deferred_filters));
 	}
 	default:
 		break;
 	}
 	if (!join.HasProjectionMap()) {
-		return result;
+		return AddLogicalFilter(std::move(result), std::move(deferred_filters));
 	}
 	// Other replacements must expose the same columns in the same order as the original join.
 	auto projected_bindings = LogicalOperator::MapBindings(left_bindings_before, join.left_projection_map);
@@ -110,7 +110,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 	projected_bindings.insert(projected_bindings.end(), projected_right.begin(), projected_right.end());
 	auto result_bindings = result->GetColumnBindings();
 	if (result_bindings == projected_bindings) {
-		return result;
+		return AddLogicalFilter(std::move(result), std::move(deferred_filters));
 	}
 	auto projection_map = ColumnBindingLayout(std::move(result_bindings)).CreateProjectionMap(projected_bindings);
 	if (result->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
@@ -118,7 +118,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		return make_uniq<LogicalEmptyResult>(LogicalOperator::MapTypes(empty.return_types, projection_map),
 		                                     std::move(projected_bindings));
 	}
-	return LogicalJoin::PromoteJoinSide(std::move(result), std::move(projection_map));
+	result = LogicalJoin::PromoteJoinSide(std::move(result), std::move(projection_map));
+	return AddLogicalFilter(std::move(result), std::move(deferred_filters));
 }
 
 } // namespace duckdb

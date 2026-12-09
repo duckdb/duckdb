@@ -247,12 +247,13 @@ private:
 	}
 };
 
-unique_ptr<LogicalOperator> FilterPushdown::RewriteAndRestrictCTEs(Optimizer &optimizer,
-                                                                   unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> FilterPushdown::RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op,
+                                                                   bool preserve_join_filter_evaluation) {
 	if (optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		return op;
 	}
 	FilterPushdown pushdown(optimizer);
+	pushdown.preserve_join_filter_evaluation = preserve_join_filter_evaluation;
 	if (optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER)) {
 		return pushdown.Rewrite(std::move(op));
 	}

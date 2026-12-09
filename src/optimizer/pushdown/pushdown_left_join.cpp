@@ -97,9 +97,19 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
 		}
 	}
 	// now check the set of filters
+	const bool preserves_left_rows = join.join_type == JoinType::LEFT;
 	vector<unique_ptr<Filter>> remaining_filters;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto side = JoinSide::GetJoinSide(filters[i]->bindings, left_bindings, right_bindings);
+		auto &expression = *filters[i]->filter;
+		const bool can_expose_unmatched_rows = side != JoinSide::LEFT || !preserves_left_rows;
+		if (preserve_join_filter_evaluation &&
+		    (expression.IsVolatile() || (can_expose_unmatched_rows && expression.CanThrow()))) {
+			// Inner ASOF joins can discard unmatched left rows as well.
+			remaining_filters.push_back(std::move(filters[i]));
+			filters.erase_at(i--);
+			continue;
+		}
 		if (side == JoinSide::LEFT) {
 			// bindings match left side
 			// we can push the filter into the left side
