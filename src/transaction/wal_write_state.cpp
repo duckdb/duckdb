@@ -72,7 +72,6 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			MemoryStream source(extra_data, extra_data_size);
 			BinaryDeserializer deserializer(source);
 			deserializer.Begin();
-			auto column_name = deserializer.ReadProperty<string>(100, "column_name");
 			auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
 			deserializer.End();
 

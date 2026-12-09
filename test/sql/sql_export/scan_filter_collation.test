@@ -16,11 +16,11 @@ statement ok
 SET debug_verify_serializer=true;
 
 # The predicate compares bytes while the scan lists the column as nocase.
-# Both operands of the exported comparison state binary.
+# Both operands of the exported comparison retain the bound C collation.
 query II
 EXPLAIN (SQL) SELECT k FROM collated WHERE c COLLATE "C" = 'A';
 ----
-sql	<REGEX>:(?s).*column1 COLLATE "binary" = CAST\('A' COLLATE "binary" AS VARCHAR\).*
+sql	<REGEX>:(?s).*column1 COLLATE C = CAST\('A' COLLATE C AS VARCHAR\).*
 
 foreach collation "C" "binary" "POSIX"
 
@@ -212,11 +212,11 @@ SELECT k FROM strings WHERE s = 'A';
 ----
 2
 
-# a filter that binds again to what it was bound to keeps its text as well
+# both operands retain the explicitly bound C collation
 query II
 EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE "C" = 'A';
 ----
-sql	<REGEX>:(?s).*column1 = CAST\('A' COLLATE C AS VARCHAR\).*
+sql	<REGEX>:(?s).*column1 COLLATE C = CAST\('A' COLLATE C AS VARCHAR\).*
 
 # under a default collation, the byte range of a prefix stays a comparison of bytes
 statement ok
@@ -225,7 +225,7 @@ SET default_collation='nocase';
 query II
 EXPLAIN (SQL) SELECT k FROM strings WHERE starts_with(s COLLATE "C", 'a');
 ----
-sql	<REGEX>:(?s).*column1 COLLATE "binary" >= .*
+sql	<REGEX>:(?s).*column1 COLLATE C >= .*
 
 query I
 SELECT k FROM strings WHERE starts_with(s COLLATE "C", 'a') ORDER BY k;
@@ -249,12 +249,12 @@ SELECT k FROM strings WHERE s COLLATE "C" = 'A';
 query II
 EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE "C" = 'A';
 ----
-sql	<REGEX>:(?s).*column1 = CAST\('A' COLLATE C AS VARCHAR\).*
+sql	<REGEX>:(?s).*column1 COLLATE C = CAST\('A' COLLATE C AS VARCHAR\).*
 
 query II
 EXPLAIN (SQL) SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C");
 ----
-sql	<REGEX>:(?s).*contains\(r0\.column1, CAST\('A' COLLATE C AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE C, CAST\('A' COLLATE C AS VARCHAR\)\).*
 
 query I
 SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C") ORDER BY k;
@@ -328,12 +328,11 @@ SELECT k FROM collated WHERE list_position(['A'], c) = 1 ORDER BY k;
 1
 2
 
-# A function that propagates collations pushes no key function: its other arguments are stated under the collation
-# the column declares, and the collation of the result is written as it was bound.
+# A function that propagates collations pushes no key function: its operands and result retain the bound C collation.
 query II
 EXPLAIN (SQL) SELECT k FROM collated WHERE length(concat(c COLLATE "C", 'x' COLLATE "C")) > 1;
 ----
-sql	<REGEX>:(?s).*concat\(r0\.column1, CAST\('x' COLLATE nocase AS VARCHAR\)\) AS VARCHAR\) COLLATE C\).*
+sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE C, CAST\('x' COLLATE C AS VARCHAR\)\) AS VARCHAR\) COLLATE C\).*
 
 query I
 SELECT k FROM collated WHERE length(concat(c COLLATE "C", 'x' COLLATE "C")) > 1 ORDER BY k;
@@ -395,12 +394,11 @@ SELECT s FROM binary_strings WHERE s = 'A';
 ----
 A
 
-# Read under another collation without a key function, the operands are stated under the one the column declares:
-# planning the generated statement types the reference to the column from the column again.
+# Read under another collation without a key function, both operands retain the bound POSIX collation.
 query II
 EXPLAIN (SQL) SELECT s FROM binary_strings WHERE contains(s COLLATE "POSIX", 'A');
 ----
-sql	<REGEX>:(?s).*contains\(r0\.column0, CAST\('A' COLLATE C AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*contains\(r0\.column0 COLLATE POSIX, CAST\('A' COLLATE POSIX AS VARCHAR\)\).*
 
 query I
 SELECT s FROM binary_strings WHERE contains(s COLLATE "POSIX", 'A') ORDER BY s;
@@ -431,7 +429,7 @@ A
 query II
 EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a';
 ----
-sql	<REGEX>:(?s).*nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
+sql	<REGEX>:(?s).*nocase\(r0\.column0 COLLATE nocase\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
 
 query I
 SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a' ORDER BY s;
@@ -450,11 +448,11 @@ SELECT s FROM binary_strings WHERE hash(s, {'v': 'A' COLLATE nocase}) = hash('A'
 ----
 A
 
-# down to the leaves of a nested constant, whose containers stay as they are
+# the bound POSIX collation is retained down to the leaves of nested constants
 query II
 EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", [['A' COLLATE "POSIX"]], {'v': 'A' COLLATE "POSIX"}, array_value('A' COLLATE "POSIX")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
 ----
-sql	<REGEX>:(?s).*hash\(r0\.column0, .*list_value\(.*list_value\('A' COLLATE C\)\), .*struct_pack\(v := 'A' COLLATE C\), .*array_value\('A' COLLATE C\)\).*
+sql	<REGEX>:(?s).*hash\(r0\.column0 COLLATE POSIX, .*list_value\(.*list_value\('A' COLLATE POSIX\)\), .*struct_pack\(v := 'A' COLLATE POSIX\), .*array_value\('A' COLLATE POSIX\)\).*
 
 query I
 SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", [['A' COLLATE "POSIX"]], {'v': 'A' COLLATE "POSIX"}, array_value('A' COLLATE "POSIX")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
@@ -497,14 +495,8 @@ A
 statement ok
 RESET default_collation;
 
-# A function that pushes collations, over a column that declares a collation with a key function and is read under
-# another one. The call compares bytes, so the column is stated as binary in it. Planning the generated statement
-# types the reference from the column again, and plan serialization binds the call once more: it refuses the two
-# collations. The same call written by hand fails that verification as well, so it is off for these statements.
-statement ok
-SET debug_verify_serializer=false;
-
-# contains(c COLLATE "binary", 'A' COLLATE "binary")
+# A function over a collated column can explicitly compare bytes. Both operands retain C through SQL export and
+# plan serialization, independently of the column's declared nocase collation.
 query I
 SELECT k FROM collated WHERE contains(c COLLATE "C", 'A');
 ----
@@ -516,11 +508,11 @@ SELECT k FROM collated WHERE c COLLATE "C" LIKE '%A%';
 ----
 2
 
-# list_position over a list constant, whose elements are stated as binary inside the constant
+# list_position retains C on the column and the elements of its list constant
 query II
 EXPLAIN (SQL) SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1;
 ----
-sql	<REGEX>:(?s).*list_value\('A' COLLATE "binary"\), r0\.column1 COLLATE "binary"\).*
+sql	<REGEX>:(?s).*list_value\('A' COLLATE C\), r0\.column1 COLLATE C\).*
 
 query I
 SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1;
@@ -531,15 +523,14 @@ SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1
 query II
 EXPLAIN (SQL) SELECT k FROM collated WHERE hash(c COLLATE "C", [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
 ----
-sql	<REGEX>:(?s).*hash\(r0\.column1 COLLATE "binary", .*list_value\(.*list_value\('A' COLLATE "binary"\)\), .*struct_pack\(v := 'A' COLLATE "binary"\), .*array_value\('A' COLLATE "binary"\)\).*
+sql	<REGEX>:(?s).*hash\(r0\.column1 COLLATE C, .*list_value\(.*list_value\('A' COLLATE C\)\), .*struct_pack\(v := 'A' COLLATE C\), .*array_value\('A' COLLATE C\)\).*
 
 query I
 SELECT k FROM collated WHERE hash(c COLLATE "C", [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
 ----
 2
 
-# A nested function result keeps the type it was bound with: the column beside it is stated under the collation the
-# list states, which has no key function. The reference is typed from the column again as above.
+# A nested function result and the column beside it retain the C collation they were bound with.
 query II
 EXPLAIN (SQL) SELECT k FROM collated WHERE list_contains([upper(c COLLATE "C")], c COLLATE "C");
 ----
@@ -551,9 +542,7 @@ SELECT k FROM collated WHERE list_contains([upper(c COLLATE "C")], c COLLATE "C"
 2
 5
 
-# A struct field combines its collation apart from the other operands, so the default collation applies to the
-# column beside it. Typed from the column again, the reference states no collation, and the call that is bound once
-# more pushes the default collation into it. The statement itself returns no row under that verification.
+# Explicit C collations on both the column and the struct field survive rebinding under a nocase default.
 statement ok
 SET default_collation='nocase';
 
@@ -564,6 +553,3 @@ SELECT k FROM strings WHERE hash(s COLLATE "C", {'v': 'A' COLLATE "C"}) = hash('
 
 statement ok
 RESET default_collation;
-
-statement ok
-SET debug_verify_serializer=true;

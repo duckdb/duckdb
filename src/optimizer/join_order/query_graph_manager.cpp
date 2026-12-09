@@ -37,7 +37,7 @@ void QueryGraphManager::BuildPredicateModel() {
 		}
 		predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
 	}
-	predicate_model.BuildEqualityClosure(set_manager);
+	predicate_model.BuildEqualityClosure();
 	BuildLeftJoinPredicates();
 }
 

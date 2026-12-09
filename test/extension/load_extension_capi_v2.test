@@ -79,3 +79,9 @@ query I
 SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'cpp_api_demo_fail' AND installed;
 ----
 0
+
+# An allocation failure in the entrypoint is an out-of-memory error
+statement error
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo_oom.duckdb_extension';
+----
+<REGEX>:Out of Memory Error.*cpp_api_demo_oom.*

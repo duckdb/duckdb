@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/relation_properties.hpp"
 
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -56,7 +57,7 @@ public:
 			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				auto &ref = op.Cast<LogicalCTERef>();
 				auto definition = ref.is_recurring ? nullptr : active_scope->Find(ref);
-				if (definition && layouts.Get(*definition)->bindings.size() == ref.chunk_types.size()) {
+				if (definition && layouts.GetColumnCount(*definition) == ref.chunk_types.size()) {
 					pending.push_back({*definition, std::move(aliases)});
 					continue;
 				}
@@ -69,9 +70,12 @@ public:
 			}
 			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 			    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-				AddJoinAliasRequests(op, aliases, pending);
+				AddJoinAliasRequests(op, aliases, pending, equivalences);
 			}
 		}
+		// Both inputs can establish further aliases. Replay their overlapping proofs using only live
+		// representatives, so a numerical consumer never combines a redundant factor twice.
+		NormalizeAliasMerges(columns.size(), equivalences);
 		return equivalences;
 	}
 
@@ -89,6 +93,37 @@ private:
 		AliasRequestType type = AliasRequestType::TRACE;
 		optional_ptr<LogicalOperator> previous_definition;
 	};
+
+	static void NormalizeAliasMerges(idx_t column_count, vector<ColumnAlias> &equivalences) {
+		if (equivalences.empty()) {
+			return;
+		}
+		vector<idx_t> parents;
+		parents.reserve(column_count);
+		for (idx_t i = 0; i < column_count; i++) {
+			parents.push_back(i);
+		}
+		auto find = [&](idx_t index) {
+			while (parents[index] != index) {
+				parents[index] = parents[parents[index]];
+				index = parents[index];
+			}
+			return index;
+		};
+		idx_t count = 0;
+		for (auto &alias : equivalences) {
+			D_ASSERT(alias.representative < column_count && alias.alias < column_count);
+			auto left = find(alias.representative);
+			auto right = find(alias.alias);
+			if (left != right) {
+				auto representative = MinValue(left, right);
+				auto redundant = MaxValue(left, right);
+				parents[redundant] = representative;
+				equivalences[count++] = {representative, redundant};
+			}
+		}
+		equivalences.resize(count);
+	}
 
 	static void MergeColumnAliases(vector<MappedAlias> &aliases, vector<ColumnAlias> &equivalences) {
 		unordered_map<idx_t, idx_t> positions;
@@ -148,9 +183,51 @@ private:
 		return false;
 	}
 
-	void AddJoinAliasRequests(LogicalOperator &join, const vector<MappedAlias> &aliases,
-	                          vector<AliasRequest> &pending) {
+	void AddJoinEqualities(LogicalOperator &op, const ColumnBindingLayout &output, const vector<MappedAlias> &aliases,
+	                       vector<ColumnAlias> &equivalences) {
+		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return;
+		}
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::INNER) {
+			return;
+		}
+		unordered_map<idx_t, idx_t> requested_columns;
+		requested_columns.reserve(aliases.size());
+		for (auto &alias : aliases) {
+			if (alias.position.IsValid()) {
+				requested_columns.emplace(alias.position.GetIndex(), alias.representative);
+			}
+		}
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison() ||
+			    (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+			     condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+				continue;
+			}
+			auto &left = condition.GetLHS();
+			auto &right = condition.GetRHS();
+			if (!left.GetReturnType().EqualsIncludingCollation(right.GetReturnType()) ||
+			    !left.GetReturnType().EqualValuesAreIdentical()) {
+				continue;
+			}
+			auto left_position = output.GetDirectColumnPosition(left);
+			auto right_position = output.GetDirectColumnPosition(right);
+			if (!left_position.IsValid() || !right_position.IsValid()) {
+				continue;
+			}
+			auto lhs = requested_columns.find(left_position.GetIndex());
+			auto rhs = requested_columns.find(right_position.GetIndex());
+			if (lhs != requested_columns.end() && rhs != requested_columns.end()) {
+				equivalences.push_back({lhs->second, rhs->second});
+			}
+		}
+	}
+
+	void AddJoinAliasRequests(LogicalOperator &join, const vector<MappedAlias> &aliases, vector<AliasRequest> &pending,
+	                          vector<ColumnAlias> &equivalences) {
 		auto output = layouts.Get(join);
+		AddJoinEqualities(join, *output, aliases, equivalences);
 		// Each input is a separate row stream. Visit the left one first to preserve discovery order.
 		for (idx_t child_index = join.children.size(); child_index-- > 0;) {
 			auto &child = *join.children[child_index];
