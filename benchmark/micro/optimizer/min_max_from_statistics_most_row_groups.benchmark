@@ -1,0 +1,7 @@
+# name: benchmark/micro/optimizer/min_max_from_statistics_most_row_groups.benchmark
+# description: Answer a min/max from statistics when the filter keeps 999 of 1000 row groups with 30 loaded columns
+# group: [optimizer]
+
+template benchmark/micro/optimizer/min_max_from_statistics_planning.benchmark.in
+BENCHMARK_NAME=Min Max From Statistics Most Row Groups
+LOWER_BOUND=2048
