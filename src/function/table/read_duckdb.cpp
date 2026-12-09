@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_duckdb.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -672,8 +673,8 @@ static vector<column_t> DuckDBGetRowIdColumns(ClientContext &, optional_ptr<cons
 	return result;
 }
 
-static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	return get.GetExpressionColumn(expression).IsValid();
 }
 
 TableFunction ReadDuckDBTableFunction::GetFunction() {
