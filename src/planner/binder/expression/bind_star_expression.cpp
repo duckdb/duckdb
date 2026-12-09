@@ -50,8 +50,9 @@ static void FindColumnsRelation(const ParsedExpression &expr, optional<Identifie
 		if (star.IsColumns()) {
 			throw BinderException("COLUMNS expression is not allowed inside another COLUMNS expression");
 		}
-		if (relation_name && *relation_name != star.RelationName()) {
-			if (relation_name->empty() || star.RelationName().empty()) {
+		if (relation_name &&
+		    (relation_name->IsSet() != star.RelationName().IsSet() || *relation_name != star.RelationName())) {
+			if (!relation_name->IsSet() || !star.RelationName().IsSet()) {
 				throw BinderException(expr, "COLUMNS cannot mix qualified and unqualified stars");
 			}
 			throw BinderException(expr, "COLUMNS cannot combine stars from different relations");
@@ -123,7 +124,7 @@ StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr
 		if (current_star.Expression()) {
 			// Preserve the selection scope before inner stars become lists of unqualified names.
 			optional<Identifier> relation_name;
-			if (!current_star.RelationName().empty()) {
+			if (current_star.RelationName().IsSet()) {
 				relation_name = current_star.RelationName();
 			}
 			FindColumnsRelation(*current_star.Expression(), relation_name);
@@ -332,7 +333,7 @@ static bool IsQualifiedStar(const ParsedExpression &expr) {
 		return false;
 	}
 	auto &star = expr.Cast<StarExpression>();
-	if (star.RelationName().empty()) {
+	if (!star.RelationName().IsSet()) {
 		return false;
 	}
 	if (!star.ExcludeList().empty()) {

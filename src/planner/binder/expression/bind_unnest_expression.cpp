@@ -159,7 +159,8 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 			if (!args[i].GetExpression().IsScalar()) {
 				break;
 			}
-			auto alias = args[i].GetExpression().GetAlias();
+			const bool is_named = args[i].HasName() || args[i].GetExpression().HasAlias();
+			auto alias = args[i].HasName() ? args[i].GetName() : args[i].GetExpression().GetAlias();
 			auto const_child = expression_binder.BindChild(args[i].GetExpressionMutable(), depth, error);
 			if (error.HasError()) {
 				return BindResult(std::move(error));
@@ -183,7 +184,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 				}
 			} else if (alias == "keep_parent_names") {
 				keep_parent_names = value.GetValue<bool>();
-			} else if (!alias.empty()) {
+			} else if (is_named) {
 				throw BinderException("Unsupported parameter %s for unnest", alias);
 			} else {
 				break;

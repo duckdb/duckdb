@@ -26,7 +26,7 @@ namespace duckdb {
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
 static bool ExpressionIsUnqualifiedStar(const ParsedExpression &expr) {
-	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && expr.Cast<StarExpression>().RelationName().empty();
+	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && !expr.Cast<StarExpression>().RelationName().IsSet();
 }
 
 //! Which syntactic form named the function: f(x) or x.f(y).
@@ -2270,6 +2270,10 @@ qualified_column_set_t PEGTransformerFactory::TransformExcludeNameSingle(PEGTran
 
 QualifiedColumnName PEGTransformerFactory::TransformExcludeDottedName(PEGTransformer &transformer,
                                                                       const vector<string> &dotted_identifier) {
+	// the qualification names a relation, which cannot have an empty name
+	for (idx_t i = 0; i + 1 < dotted_identifier.size(); i++) {
+		VerifyNonEmptyName(Identifier(dotted_identifier[i]), "table");
+	}
 	return StringToQualifiedColumnName(dotted_identifier);
 }
 
