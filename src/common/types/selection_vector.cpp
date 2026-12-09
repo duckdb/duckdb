@@ -188,15 +188,18 @@ void SelectionVector::Print(idx_t count) const {
 }
 // LCOV_EXCL_STOP
 
+// Slice allocates a fresh result. The two input selections may share their backing storage.
+static void ComposeSelection(const SelectionVector &source, const SelectionVector &sel, sel_t *__restrict result,
+                             idx_t count) {
+	for (idx_t i = 0; i < count; i++) {
+		result[i] = UnsafeNumericCast<sel_t>(source.get_index(sel.get_index(i)));
+	}
+}
+
 buffer_ptr<SelectionData> SelectionVector::Slice(const SelectionVector &sel, idx_t count) const {
 	auto data = make_buffer<SelectionData>(count);
 	auto result_ptr = reinterpret_cast<sel_t *>(data->owned_data.get());
-	// for every element, we perform result[i] = target[new[i]]
-	for (idx_t i = 0; i < count; i++) {
-		auto new_idx = sel.get_index(i);
-		auto idx = this->get_index(new_idx);
-		result_ptr[i] = UnsafeNumericCast<sel_t>(idx);
-	}
+	ComposeSelection(*this, sel, result_ptr, count);
 	return data;
 }
 
