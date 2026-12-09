@@ -59,6 +59,7 @@ add_library_unity(
   partial_aggregate_pushdown.cpp
   partition_filter_statistics.cpp
   partitioned_execution.cpp
+  plan_signature.cpp
   join_elimination.cpp
   join_to_semi_join.cpp
   join_build_properties.cpp
@@ -83,6 +84,7 @@ add_library_unity(
   sampling_pushdown.cpp
   scalar_aggregate_merger.cpp
   type_pushdown.cpp
+  union_aggregate_merge.cpp
   scalar_fn_pushdown.cpp
   self_join_aggregate.cpp
   set_operation_aggregate.cpp

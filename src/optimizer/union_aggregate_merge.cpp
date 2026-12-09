@@ -1,0 +1,1210 @@
+#include "duckdb/optimizer/union_aggregate_merge.hpp"
+
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/function/partition_stats.hpp"
+#include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/plan_signature.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
+#include "duckdb/optimizer/remove_redundant_order.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/storage_info.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <type_traits>
+
+namespace duckdb {
+
+// The branches of a UNION ALL are often the same aggregate over the same input, each restricted to another value of
+// one column, such as
+//
+//     SELECT 'jan' AS month, sum(x) FROM t WHERE m = 1
+//     UNION ALL
+//     SELECT 'feb' AS month, sum(x) FROM t WHERE m = 2
+//
+// Every branch then reads the input again. As the values differ, a row of the input belongs to at most one branch,
+// and grouping by the column computes all of them at once
+//
+//     PROJECTION b.month, <the sum, or its value over no rows where the group is missing>
+//       LEFT JOIN b.m = a.m
+//         (VALUES (1, 'jan'), (2, 'feb')) b(m, month)
+//         AGGREGATE sum(x) GROUP BY m                                                   a
+//           t WHERE m IN (1, 2)
+//
+// What is matched are branches of the form PROJECTION, optional FILTER, AGGREGATE whose plans are the same
+// (PlanSignature) up to constants in the select list and among the groups (GROUP BY 'jan'), and up to the table
+// filters of one scan below the aggregate. That scan is reached from the aggregate through inner joins, cross
+// products and filters only, so that its columns are columns of the aggregate's input and each of its rows flows into
+// the aggregate as it does in its branch. The filters have to differ in the constants of equality comparisons only
+// (col = constant, on one or more columns), and the constants of two branches have to differ. Branches that repeat
+// the constants of an earlier one are left alone, as their rows are needed twice.
+//
+// Branches in which an expression at or below the aggregate (its arguments and groups, a HAVING, the joins, filters
+// and table filters below it) can throw or is volatile are kept as they are, because the merged plan evaluates such
+// an expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). So are
+// branches with an operator below the aggregate that can fail on its own, a SINGLE join of a scalar subquery or a
+// table function that reads data (a CSV reader), whose scan is dropped where nothing reads the aggregate. The
+// select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
+// as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
+// LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
+// the order of their input (first, list) are kept as well.
+//
+// The columns that are compared become group columns of the aggregate of the first branch, whose scan is restricted
+// to the constants of all branches. A grouped aggregate returns the rows of every branch then. If the branches
+// differ in constants of the select list or the groups, they are joined to the groups from a list of the branches.
+// A branch without groups returns a row also where no row has its constants. The list of the branches is LEFT
+// joined then, and the aggregates of the missing groups are replaced by their values over an empty input, which an
+// aggregate over an empty result computes (as the decorrelation of aggregates does).
+//
+// The rows of the branches come out in a different order. The rewrite is therefore only done where the order of
+// the UNION ALL cannot be observed (below a sort, a hash aggregate, a join, ...), as determined like
+// RemoveRedundantOrder does, or where all children of the UNION ALL are such branches without groups, whose one row
+// each is put back into the order of the branches by a sort on the position in the list.
+//
+// One pass is not always faster than the branches, see IsProfitable.
+class UnionAggregateMerge {
+	//! The branches are merged if their work per thread is estimated to be at least this many times the work of the
+	//! merged plan
+	static constexpr double MIN_GAIN = 1.25;
+	//! The cost of a row for the merged aggregate, relative to its cost for the aggregate of a branch and to the
+	//! cost of a row for a scan
+	static constexpr double MERGED_AGGREGATE_COST = 2;
+	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
+	//! row for this many rows of its input
+	static constexpr double MIN_GROUP_REDUCTION = 16;
+	//! The row group statistics of the varying scan are checked against the constants of the branches for at most
+	//! this many row groups, spread evenly over the table, and with at most this many checks in total (a numeric
+	//! column takes one lookup per row group, other columns one check per branch). With fewer row groups than the
+	//! minimum within that limit, and for a table with more row groups than the last limit (2 billion rows at the
+	//! default row group size), which are all listed first, the scan counts as one without statistics
+	static constexpr idx_t MAX_SAMPLED_ROW_GROUPS = 128;
+	static constexpr idx_t MIN_SAMPLED_ROW_GROUPS = 8;
+	static constexpr idx_t MAX_ZONEMAP_CHECKS = 100000;
+	static constexpr idx_t MAX_ZONEMAP_ROW_GROUPS = 16384;
+	//! The rows that reach the aggregates of the branches are estimated for at most this many branches, spread evenly
+	//! over the branches, as an estimate checks the filters of a branch against the statistics of every row group
+	static constexpr idx_t MAX_SAMPLED_BRANCHES = 128;
+
+	//! The table filters of a scan as conjuncts over its columns
+	struct ScanFilters {
+		ScanFilters() = default;
+		// vector reallocation requires a nothrow move
+		ScanFilters(ScanFilters &&) noexcept = default;
+		ScanFilters &operator=(ScanFilters &&) noexcept = default;
+		ScanFilters(const ScanFilters &) = delete;
+		ScanFilters &operator=(const ScanFilters &) = delete;
+
+		//! column = constant, by column (index in the column ids of the scan)
+		map<idx_t, Value> equalities;
+		//! Everything else, in the order of the filters
+		vector<unique_ptr<Expression>> others;
+	};
+
+	//! A UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
+	struct Branch {
+		explicit Branch(idx_t child_index_p) : child_index(child_index_p) {
+		}
+		Branch(Branch &&) noexcept = default;
+		Branch &operator=(Branch &&) noexcept = default;
+		Branch(const Branch &) = delete;
+		Branch &operator=(const Branch &) = delete;
+
+		//! The position among the children of the UNION ALL
+		idx_t child_index;
+		optional_ptr<LogicalProjection> projection;
+		optional_ptr<LogicalAggregate> aggregate;
+		//! The scans below the aggregate whose table filters are not part of the signature
+		vector<reference<unique_ptr<LogicalOperator>>> scans;
+		//! The table filters of those scans
+		vector<ScanFilters> filters;
+		//! The constants among the groups of the aggregate and then those of the select list, by position (the same
+		//! positions in all branches of a signature)
+		vector<pair<idx_t, Value>> constants;
+		//! How many of the constants are groups
+		idx_t group_constant_count = 0;
+		//! The constants that the filters of the varying scan compare its columns with
+		vector<Value> keys;
+	};
+
+	static_assert(std::is_nothrow_move_constructible<ScanFilters>::value, "ScanFilters must be nothrow movable");
+	static_assert(std::is_nothrow_move_constructible<Branch>::value, "Branch must be nothrow movable");
+
+public:
+	explicit UnionAggregateMerge(Optimizer &optimizer_p) : optimizer(optimizer_p) {
+	}
+
+	//! order_discarded tells whether no operator above op reads the order of its rows (see RemoveRedundantOrder)
+	void Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded) {
+		const auto children_discarded = RemoveRedundantOrder::ChildOrderDiscarded(*op, order_discarded);
+		for (auto &child : op->children) {
+			Optimize(child, children_discarded);
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_UNION || !op->Cast<LogicalSetOperation>().setop_all) {
+			return;
+		}
+		if (HasAggregateBranches(*op, order_discarded)) {
+			// the signatures of the operators below this UNION ALL, one per state
+			UnionAggregateMerge merge(optimizer);
+			merge.state = make_uniq<PlanSignatureCreateState>(optimizer.context);
+			merge.MergeBranches(op, order_discarded);
+		}
+	}
+
+private:
+	static bool IsUngrouped(const LogicalAggregate &aggregate) {
+		return aggregate.groups.empty();
+	}
+
+	//! Whether an operator fails on its own for some input. A SINGLE join, which a scalar subquery becomes, raises an
+	//! error where the subquery returns more than one row, and a table function (a CSV reader) can fail on the data it
+	//! reads
+	static bool OperatorCanThrow(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_JOIN:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+			return op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto table = op.Cast<LogicalGet>().GetTable();
+			return !table || !table->IsDuckTable();
+		}
+		default:
+			return false;
+		}
+	}
+
+	//! Whether an expression of the operator or of an operator below it, the table filters of scans included, can
+	//! throw or is volatile, or an operator among them can fail on its own. The merged plan evaluates such an
+	//! expression for other rows, or another number of times, than the branch does, so an error or a volatile call
+	//! could appear or disappear. The scan returns the rows of all branches, a branch that the statistics show to be
+	//! empty is not computed on its own, an aggregate without groups is dropped where nothing reads it, and what does
+	//! not depend on the compared columns is evaluated once
+	static bool CanThrowOrIsVolatile(LogicalOperator &op) {
+		bool result = OperatorCanThrow(op);
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    op, [&](unique_ptr<Expression> *expr) { result = result || (*expr)->CanThrow() || (*expr)->IsVolatile(); });
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			for (auto &entry : op.Cast<LogicalGet>().table_filters.ColumnFilters()) {
+				auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
+				result = result || filter.expr->CanThrow() || filter.expr->IsVolatile();
+			}
+			for (auto filter : op.Cast<LogicalGet>().table_filters.GetMultiColumnFilters()) {
+				auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "UnionAggregateMerge");
+				result = result || expression_filter.expr->CanThrow() || expression_filter.expr->IsVolatile();
+			}
+		}
+		for (auto &child : op.children) {
+			result = result || CanThrowOrIsVolatile(*child);
+		}
+		return result;
+	}
+
+	//! Whether an expression of the select list of a branch can throw
+	static bool SelectListCanThrow(const LogicalOperator &child) {
+		for (auto &expr : child.expressions) {
+			if (expr->CanThrow()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! The aggregate of a UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
+	static optional_ptr<LogicalOperator> BranchAggregate(LogicalOperator &child) {
+		if (child.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return nullptr;
+		}
+		reference<LogicalOperator> below = *child.children[0];
+		if (below.get().type == LogicalOperatorType::LOGICAL_FILTER && !below.get().HasProjectionMap()) {
+			below = *below.get().children[0];
+		}
+		if (below.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			return nullptr;
+		}
+		return below.get();
+	}
+
+	//! Whether the children of the UNION ALL are candidates, found without computing anything as a UNION ALL can have
+	//! thousands of children that are not. Two of them are aggregates, and where the order of the UNION ALL can be
+	//! observed all of them are aggregates without groups
+	static bool HasAggregateBranches(LogicalOperator &op, bool order_discarded) {
+		idx_t count = 0;
+		for (auto &child : op.children) {
+			auto aggregate = BranchAggregate(*child);
+			if (aggregate && (order_discarded || IsUngrouped(aggregate->Cast<LogicalAggregate>()))) {
+				count++;
+			} else if (!order_discarded) {
+				return false;
+			}
+		}
+		return count >= 2;
+	}
+
+	//! The signature of the input of an aggregate. The table filters of the scans that are reached through inner
+	//! joins, cross products and filters are left out
+	optional_ptr<const PlanSignature> InputSignature(unique_ptr<LogicalOperator> &op, Branch &branch, bool movable) {
+		bool traverse = false;
+		if (movable) {
+			switch (op->type) {
+			case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+				traverse = op->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && !op->HasProjectionMap();
+				break;
+			case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+				traverse = true;
+				break;
+			case LogicalOperatorType::LOGICAL_FILTER:
+				traverse = !op->HasProjectionMap();
+				break;
+			default:
+				break;
+			}
+		}
+		vector<reference<const PlanSignature>> children;
+		for (auto &child : op->children) {
+			auto signature = InputSignature(child, branch, traverse);
+			if (!signature) {
+				return nullptr;
+			}
+			children.emplace_back(*signature);
+		}
+		auto create = [&]() {
+			return PlanSignature::Create(*state, *op, std::move(children));
+		};
+		if (!movable || op->type != LogicalOperatorType::LOGICAL_GET) {
+			return create();
+		}
+		auto &get = op->Cast<LogicalGet>();
+		if (!get.children.empty() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
+		    get.extra_info.sample_options || get.has_pushed_projection || !get.projection_ids.empty()) {
+			return create();
+		}
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
+			if (ExpressionFilter::IsOptionalFilter(filter) || filter.expr->HasParameter() ||
+			    ExpressionBarrier::Contains(*filter.expr)) {
+				return create();
+			}
+		}
+		auto filters = std::move(get.table_filters);
+		get.table_filters = TableFilterSet();
+		auto signature = create();
+		get.table_filters = std::move(filters);
+		branch.scans.emplace_back(op);
+		return signature;
+	}
+
+	//! The signature of a child of the form PROJECTION, optional FILTER, AGGREGATE. The constants of the select list
+	//! and constant groups (GROUP BY 'a') are not part of it
+	optional_ptr<const PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch,
+	                                                  bool order_discarded) {
+		auto branch_aggregate = BranchAggregate(*child);
+		if (!branch_aggregate) {
+			return nullptr;
+		}
+		if (!order_discarded && SelectListCanThrow(*child)) {
+			// a LIMIT above the UNION ALL can be pushed below the sort that restores the order of the branches, so
+			// that the merged plan evaluates the select list for fewer rows than the branches do
+			return nullptr;
+		}
+		auto &aggregate = branch_aggregate->Cast<LogicalAggregate>();
+		optional_ptr<LogicalOperator> having;
+		if (child->children[0]->type == LogicalOperatorType::LOGICAL_FILTER) {
+			having = child->children[0].get();
+		}
+		if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty() ||
+		    aggregate.preserve_input_order) {
+			return nullptr;
+		}
+		if (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() != aggregate.groups.size()) {
+			return nullptr;
+		}
+		if (IsUngrouped(aggregate) && (having || aggregate.expressions.empty())) {
+			// a branch without groups returns a row for an empty input, which a filter above it could remove
+			return nullptr;
+		}
+		if (CanThrowOrIsVolatile(*child->children[0])) {
+			return nullptr;
+		}
+		for (auto &expr : aggregate.expressions) {
+			auto &bound = expr->Cast<BoundAggregateExpression>();
+			if (!bound.GetOrderBys() &&
+			    bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+				// the merged plan reads the rows in another order, which first(x) or list(x) show
+				return nullptr;
+			}
+		}
+		branch.projection = child->Cast<LogicalProjection>();
+		branch.aggregate = aggregate;
+
+		auto signature = InputSignature(aggregate.children[0], branch, true);
+		if (!signature || branch.scans.empty()) {
+			return nullptr;
+		}
+		// constants among the groups and in the select list are in the signature by their type only, their values
+		// are compared (IdenticalValues) when the branches are merged
+		vector<unique_ptr<Expression>> constants;
+		auto hide_constants = [&](vector<unique_ptr<Expression>> &expressions) {
+			for (idx_t i = 0; i < expressions.size(); i++) {
+				if (expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+					continue;
+				}
+				branch.constants.emplace_back(i, expressions[i]->Cast<BoundConstantExpression>().GetValue());
+				auto placeholder = make_uniq<BoundConstantExpression>(Value(expressions[i]->GetReturnType()));
+				constants.push_back(std::move(expressions[i]));
+				expressions[i] = std::move(placeholder);
+			}
+		};
+		hide_constants(aggregate.groups);
+		branch.group_constant_count = constants.size();
+		auto aggregate_signature = PlanSignature::Create(*state, aggregate, {*signature});
+		for (idx_t i = 0; i < constants.size(); i++) {
+			aggregate.groups[branch.constants[i].first] = std::move(constants[i]);
+		}
+		constants.clear();
+		signature = aggregate_signature;
+		if (signature && having) {
+			signature = PlanSignature::Create(*state, *having, {*signature});
+		}
+		if (!signature) {
+			return nullptr;
+		}
+		hide_constants(child->expressions);
+		auto child_signature = PlanSignature::Create(*state, *child, {*signature});
+		for (idx_t i = 0; i < constants.size(); i++) {
+			child->expressions[branch.constants[branch.group_constant_count + i].first] = std::move(constants[i]);
+		}
+		return child_signature;
+	}
+
+	//! Whether two constants of different branches are the same value of the same type, not only equal. INTERVAL
+	//! '1 month' equals INTERVAL '30 days' and 0.0 equals -0.0, but a branch that returns one of them, or computes
+	//! with it, is not the branch with the other. Only a constant that is identical in all branches stays in the
+	//! merged plan, any other one comes from the list of the branches
+	static bool IdenticalValues(const Value &left, const Value &right) {
+		return left.type() == right.type() && left.IsNull() == right.IsNull() &&
+		       PlanSignature::SerializedValue(left) == PlanSignature::SerializedValue(right);
+	}
+
+	//! Binds the column references of an expression to one table index, so that the serialized forms of the filters
+	//! of different scans can be compared
+	static void CanonicalBindings(unique_ptr<Expression> &expr) {
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column = expr->Cast<BoundColumnRefExpression>();
+			expr = column.WithBinding(ColumnBinding(TableIndex(0), column.Binding().column_index));
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) { CanonicalBindings(child); });
+	}
+
+	//! Whether the values of a type that are equal are the same value, so that grouping by a column of the type
+	//! separates what the comparisons with different constants separate
+	static bool IsKeyType(const LogicalType &type) {
+		return !type.IsNested() && type.EqualValuesAreIdentical();
+	}
+
+	//! The table filters of a scan as conjuncts over its columns
+	static void GetScanFilters(LogicalGet &get, ScanFilters &result) {
+		vector<unique_ptr<Expression>> conjuncts;
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			const auto index = entry.GetIndex();
+			D_ASSERT(index.GetIndex() < get.GetColumnIds().size());
+			BoundColumnRefExpression column(get.GetColumnType(get.GetColumnIds()[index.GetIndex()]),
+			                                ColumnBinding(get.table_index, index));
+			conjuncts.push_back(entry.Filter().ToExpression(column));
+		}
+		LogicalFilter::SplitPredicates(conjuncts);
+		for (auto &conjunct : conjuncts) {
+			if (conjunct->GetExpressionType() == ExpressionType::COMPARE_EQUAL &&
+			    BoundComparisonExpression::IsComparison(*conjunct)) {
+				auto &comparison = conjunct->Cast<BoundFunctionExpression>();
+				reference<const Expression> left = BoundComparisonExpression::Left(comparison);
+				reference<const Expression> right = BoundComparisonExpression::Right(comparison);
+				if (left.get().GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+					std::swap(left, right);
+				}
+				if (left.get().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+				    right.get().GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+					auto &column = left.get().Cast<BoundColumnRefExpression>();
+					auto &constant = right.get().Cast<BoundConstantExpression>().GetValue();
+					const auto column_index = column.Binding().column_index.GetIndex();
+					if (column.Depth() == 0 && column.Binding().table_index == get.table_index && !constant.IsNull() &&
+					    constant.type() == column.GetReturnType() && IsKeyType(constant.type()) &&
+					    IsKeyType(column.GetReturnType()) &&
+					    result.equalities.find(column_index) == result.equalities.end()) {
+						result.equalities.emplace(column_index, constant);
+						continue;
+					}
+				}
+			}
+			result.others.push_back(std::move(conjunct));
+		}
+	}
+
+	//! The columns and filters of the scans of a branch with the constants of the equalities left out, as a string,
+	//! and the filters themselves in the branch. The branches of a signature that share the shape read the same
+	//! columns (the signature covers all columns of a table), compare the same ones with constants and have the same
+	//! other filters, so that only the constants can set their scans apart. Empty where a filter cannot be serialized
+	static string FilterShape(Branch &branch) {
+		string shape;
+		auto append = [&](const string &part) {
+			shape += to_string(part.size()) + ":" + part;
+		};
+		for (auto &scan : branch.scans) {
+			auto &get = scan.get()->Cast<LogicalGet>();
+			for (auto &column : get.GetColumnIds()) {
+				shape += to_string(column.GetPrimaryIndex()) + ",";
+			}
+			ScanFilters filters;
+			GetScanFilters(get, filters);
+			for (auto &entry : filters.equalities) {
+				shape += "=" + to_string(entry.first);
+				append(PlanSignature::SerializedValue(Value(entry.second.type())));
+			}
+			for (auto &other : filters.others) {
+				auto canonical = other->Copy();
+				CanonicalBindings(canonical);
+				auto serialized = PlanSignature::SerializedExpression(*canonical);
+				if (serialized.empty()) {
+					return string();
+				}
+				shape += "~";
+				append(serialized);
+			}
+			shape += ";";
+			branch.filters.push_back(std::move(filters));
+		}
+		return shape;
+	}
+
+	//! Whether the scans of two branches of one shape compare their columns with the same constants
+	static bool IdenticalEqualities(const map<idx_t, Value> &left, const map<idx_t, Value> &right) {
+		D_ASSERT(left.size() == right.size());
+		for (auto &entry : left) {
+			if (!IdenticalValues(right.at(entry.first), entry.second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! Chooses the branches of one filter shape that can be computed by the aggregate of the first of them. `merged`
+	//! holds them, `varying_scan` the scan whose constants differ and `key_columns` the columns that differ
+	bool FindMergeableBranches(const vector<reference<Branch>> &branches, vector<reference<Branch>> &merged,
+	                           idx_t &varying_scan, vector<idx_t> &key_columns) {
+		auto &primary = branches[0].get();
+		// the scan whose constants differ from those of the first branch, the same one in every branch
+		optional_idx varying;
+		vector<reference<Branch>> candidates;
+		for (idx_t b = 1; b < branches.size(); b++) {
+			auto &branch = branches[b].get();
+			optional_idx branch_varying;
+			bool valid = true;
+			for (idx_t i = 0; i < primary.filters.size() && valid; i++) {
+				if (!IdenticalEqualities(primary.filters[i].equalities, branch.filters[i].equalities)) {
+					valid = !branch_varying.IsValid();
+					branch_varying = i;
+				}
+			}
+			if (!valid || !branch_varying.IsValid()) {
+				continue;
+			}
+			if (!varying.IsValid()) {
+				varying = branch_varying;
+			}
+			if (varying.GetIndex() == branch_varying.GetIndex()) {
+				candidates.push_back(branch);
+			}
+		}
+		if (!varying.IsValid()) {
+			return false;
+		}
+		varying_scan = varying.GetIndex();
+		// the columns whose constants differ
+		for (auto &entry : primary.filters[varying_scan].equalities) {
+			for (auto &candidate : candidates) {
+				if (!IdenticalValues(candidate.get().filters[varying_scan].equalities.at(entry.first), entry.second)) {
+					key_columns.push_back(entry.first);
+					break;
+				}
+			}
+		}
+		D_ASSERT(!key_columns.empty());
+		// the branches with constants that no earlier branch has
+		unordered_set<string> seen;
+		auto add_branch = [&](Branch &branch) {
+			string key;
+			for (auto column : key_columns) {
+				branch.keys.push_back(branch.filters[varying_scan].equalities.at(column));
+				auto serialized = PlanSignature::SerializedValue(branch.keys.back());
+				key += to_string(serialized.size()) + ":" + serialized;
+			}
+			if (seen.insert(std::move(key)).second) {
+				merged.push_back(branch);
+			}
+		};
+		add_branch(primary);
+		for (auto &candidate : candidates) {
+			add_branch(candidate.get());
+		}
+		return merged.size() >= 2;
+	}
+
+	//! The constants of the groups and of the select list that differ between the branches, as indexes into the
+	//! constants of a Branch
+	static vector<idx_t> DifferingConstants(const vector<reference<Branch>> &merged) {
+		auto &primary = merged[0].get();
+		vector<idx_t> result;
+		for (idx_t c = 0; c < primary.constants.size(); c++) {
+			for (auto &branch : merged) {
+				if (!IdenticalValues(branch.get().constants[c].second, primary.constants[c].second)) {
+					result.push_back(c);
+					break;
+				}
+			}
+		}
+		return result;
+	}
+
+	//! The rows of the row groups that the varying scan reads, as far as the zonemaps of a sample of its row groups
+	//! tell. A row group that the filters shared by all branches do not skip counts for every branch whose constants
+	//! it can hold in branch_rows, and once in merged_rows if it can hold the constants of any branch. merged_tasks
+	//! is the number of such row groups, which the merged scan hands out to threads. False if that is not known
+	bool VaryingScanRows(LogicalGet &get, const vector<reference<Branch>> &merged, const vector<idx_t> &key_columns,
+	                     double &branch_rows, double &merged_rows, double &merged_tasks) {
+		auto &context = optimizer.context;
+		auto table = get.GetTable();
+		if (!table || !table->IsDuckTable() || !get.function.get_partition_stats || !get.bind_data) {
+			return false;
+		}
+		vector<StorageIndex> storage_indexes;
+		vector<LogicalType> key_types;
+		for (auto column : key_columns) {
+			StorageIndex storage_index;
+			if (!get.TryGetStorageIndex(get.GetColumnIds()[column], storage_index)) {
+				return false;
+			}
+			storage_indexes.push_back(std::move(storage_index));
+			key_types.push_back(get.GetColumnType(get.GetColumnIds()[column]));
+		}
+		// with one numeric column the constants within the bounds of a row group are found in the sorted constants,
+		// otherwise every branch is checked against every row group
+		const bool sorted_keys =
+		    key_columns.size() == 1 && BaseStatistics::GetStatsType(key_types[0]) == StatisticsType::NUMERIC_STATS;
+		// the limit is checked before any row group is loaded
+		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
+		if (storage.GetRowGroupCountWithoutLoading(context) > MAX_ZONEMAP_ROW_GROUPS) {
+			return false;
+		}
+		GetPartitionStatsInput input(get.function, get.bind_data.get());
+		auto partitions = get.function.get_partition_stats(context, input);
+		if (partitions.empty() || partitions.size() > MAX_ZONEMAP_ROW_GROUPS) {
+			return false;
+		}
+		// only so many row groups are looked at, evenly spread over the table, as whether the rows are clustered by
+		// the compared columns shows in any part of it and the work stays the same for a table of any size
+		idx_t sample_size = MAX_SAMPLED_ROW_GROUPS;
+		if (!sorted_keys) {
+			sample_size = MinValue(sample_size, MAX_ZONEMAP_CHECKS / (merged.size() * key_columns.size()));
+		}
+		if (sample_size < MIN_SAMPLED_ROW_GROUPS && sample_size < partitions.size()) {
+			return false;
+		}
+		const auto stride = (partitions.size() + sample_size - 1) / sample_size;
+		vector<Value> keys;
+		if (sorted_keys) {
+			for (auto &branch : merged) {
+				keys.push_back(branch.get().keys[0]);
+			}
+			std::sort(keys.begin(), keys.end(), ValueOperations::LessThan);
+		}
+		// the comparisons of the branches, as the scan checks them against the statistics of a row group
+		vector<vector<unique_ptr<ExpressionFilter>>> filters;
+		for (auto &branch : merged) {
+			vector<unique_ptr<ExpressionFilter>> branch_filters;
+			for (auto &key : branch.get().keys) {
+				branch_filters.push_back(ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, key));
+			}
+			filters.push_back(std::move(branch_filters));
+		}
+		// the filters on other columns, which all branches share and the merged scan keeps
+		vector<PartitionFilterStatistics> shared_filters;
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+			for (auto column : columns) {
+				if (std::find(key_columns.begin(), key_columns.end(), column.GetIndex()) != key_columns.end()) {
+					return;
+				}
+			}
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "UnionAggregateMerge");
+			if (!ExpressionFilter::IsOptionalFilter(filter) && !filter.expr->HasParameter()) {
+				shared_filters.emplace_back(*filter.expr, get, columns);
+			}
+		});
+		const auto shared_filters_skip = [&](PartitionRowGroup &row_group) {
+			for (auto &filter : shared_filters) {
+				auto pruning =
+				    filter.CheckRows(context, row_group, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
+				if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+				    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+					return true;
+				}
+			}
+			return false;
+		};
+		branch_rows = 0;
+		merged_rows = 0;
+		merged_tasks = 0;
+		double table_rows = 0;
+		for (auto &partition : partitions) {
+			table_rows += double(partition.count);
+		}
+		double sampled_rows = 0;
+		idx_t sampled_count = 0;
+		vector<unique_ptr<BaseStatistics>> statistics(key_columns.size());
+		for (idx_t partition_idx = 0; partition_idx < partitions.size(); partition_idx += stride) {
+			auto &partition = partitions[partition_idx];
+			sampled_rows += double(partition.count);
+			sampled_count++;
+			idx_t readers = merged.size();
+			if (partition.partition_row_group) {
+				if (shared_filters_skip(*partition.partition_row_group)) {
+					// no branch reads the row group
+					continue;
+				}
+				for (idx_t k = 0; k < key_columns.size(); k++) {
+					statistics[k] = partition.partition_row_group->GetColumnStatistics(storage_indexes[k]);
+					if (statistics[k] && !statistics[k]->GetType().EqualsIncludingCollation(key_types[k])) {
+						statistics[k].reset();
+					}
+				}
+				readers = 0;
+				if (sorted_keys && statistics[0] && NumericStats::HasMinMax(*statistics[0])) {
+					// a comparison with a constant outside of the bounds skips the row group
+					auto first = std::lower_bound(keys.begin(), keys.end(), NumericStats::Min(*statistics[0]),
+					                              ValueOperations::LessThan);
+					auto last = std::upper_bound(keys.begin(), keys.end(), NumericStats::Max(*statistics[0]),
+					                             ValueOperations::LessThan);
+					readers = first < last ? NumericCast<idx_t>(last - first) : 0;
+					branch_rows += double(readers) * double(partition.count);
+					merged_rows += readers > 0 ? double(partition.count) : 0;
+					merged_tasks += readers > 0 ? 1 : 0;
+					continue;
+				}
+				for (auto &branch_filters : filters) {
+					bool skipped = false;
+					for (idx_t k = 0; k < key_columns.size() && !skipped; k++) {
+						if (!statistics[k]) {
+							continue;
+						}
+						auto pruning = ExpressionFilter::CheckExpressionStatistics(context, *branch_filters[k]->expr,
+						                                                           *statistics[k]);
+						skipped = pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+						          pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+					}
+					readers += skipped ? 0 : 1;
+				}
+			}
+			branch_rows += double(readers) * double(partition.count);
+			merged_rows += readers > 0 ? double(partition.count) : 0;
+			merged_tasks += readers > 0 ? 1 : 0;
+		}
+		if (sampled_rows <= 0) {
+			return false;
+		}
+		// what the sample says, for the whole table
+		branch_rows *= table_rows / sampled_rows;
+		merged_rows *= table_rows / sampled_rows;
+		merged_tasks *= double(partitions.size()) / double(sampled_count);
+		return true;
+	}
+
+	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table, or of the default
+	//! row group size where the table is not known. The row group size is the one that the table is attached with,
+	//! which its row groups need not have, so where they can be read the tasks are counted from them (VaryingScanRows)
+	static double ScanTasks(const LogicalGet &get, double rows) {
+		double task_rows = DEFAULT_ROW_GROUP_SIZE;
+		auto table = get.GetTable();
+		if (table && table->IsDuckTable()) {
+			task_rows = double(table->Cast<DuckTableEntry>().GetStorage().GetRowGroupSize());
+		}
+		return std::ceil(MaxValue<double>(rows, 1) / task_rows);
+	}
+
+	//! The rows of the scans below an operator other than the varying one, and the most tasks that one of them has
+	static void OtherScanRows(LogicalOperator &op, const LogicalGet &varying, ClientContext &context, double &rows,
+	                          double &most_tasks) {
+		if (op.type == LogicalOperatorType::LOGICAL_GET && &op != &varying) {
+			auto scan_rows = double(op.EstimateCardinality(context));
+			rows += scan_rows;
+			most_tasks = MaxValue(most_tasks, ScanTasks(op.Cast<LogicalGet>(), scan_rows));
+		}
+		for (auto &child : op.children) {
+			OtherScanRows(*child, varying, context, rows, most_tasks);
+		}
+	}
+
+	//! The rows that the aggregates of all branches together, or their inputs, are estimated to return, as every branch
+	//! estimates them for itself. With many branches a sample of them, spread evenly over the branches, is estimated
+	//! and scaled by their count, as join ordering repeats the estimates for the branches that stay separate. False
+	//! where a branch has no estimate
+	static bool EstimateBranchRows(RelationStatsExtractor &extractor, const vector<reference<Branch>> &merged,
+	                               bool of_input, double &rows) {
+		const auto stride = (merged.size() + MAX_SAMPLED_BRANCHES - 1) / MAX_SAMPLED_BRANCHES;
+		rows = 0;
+		idx_t sampled_count = 0;
+		for (idx_t b = 0; b < merged.size(); b += stride) {
+			auto &aggregate = *merged[b].get().aggregate;
+			auto stats = extractor.Extract(of_input ? *aggregate.children[0] : aggregate);
+			if (!stats) {
+				return false;
+			}
+			rows += stats->cardinality.GetDouble();
+			sampled_count++;
+		}
+		rows *= double(merged.size()) / double(sampled_count);
+		return true;
+	}
+
+	//! Whether one aggregate over one pass is expected to be faster than the branches.
+	//!
+	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
+	//! of the varying scan that its constants rule out. The rows that reach the aggregates are the same in both
+	//! plans, but the merged aggregate has more groups and columns to group by, and where the branches have no
+	//! groups it is a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the
+	//! rows of the varying table are clustered by the compared column, and the branches read disjoint parts of it,
+	//! or where a join below the aggregate returns many more rows than the scans read, there is nothing to gain.
+	//!
+	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
+	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
+	//! threads together than the merged plan can. The work of both plans is therefore compared per thread that they
+	//! can use, with the scan of the most row groups handing out one row group of its table at a time.
+	//!
+	//! Without statistics of the row groups the branches are assumed to read disjoint parts of the varying table,
+	//! and without an estimate of the rows that reach the aggregate of every branch the branches are kept.
+	bool IsProfitable(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns) {
+		auto &context = optimizer.context;
+		auto &primary = merged[0].get();
+		auto &aggregate = *primary.aggregate;
+		auto &get = primary.scans[varying_scan].get()->Cast<LogicalGet>();
+		const auto branch_count = double(merged.size());
+
+		// the rows that the scans read
+		double other_rows = 0;
+		double scan_tasks = 0;
+		OtherScanRows(aggregate, get, context, other_rows, scan_tasks);
+		double branch_rows;
+		double merged_rows;
+		double merged_tasks;
+		if (!VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows, merged_tasks)) {
+			branch_rows = merged_rows = double(get.EstimateCardinality(context));
+			merged_tasks = ScanTasks(get, merged_rows);
+		}
+		scan_tasks = MaxValue(scan_tasks, merged_tasks);
+		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
+		const auto branch_threads = MinValue(threads, branch_count * scan_tasks);
+		const auto merged_threads = MinValue(threads, scan_tasks);
+		//! Whether the merged plan is ahead if this many rows reach the aggregates of all branches together
+		const auto is_ahead = [&](double input_rows) {
+			const auto branch_work = branch_count * other_rows + branch_rows + input_rows;
+			const auto merged_work = other_rows + merged_rows + MERGED_AGGREGATE_COST * input_rows;
+			return branch_work / branch_threads >= MIN_GAIN * merged_work / merged_threads;
+		};
+		if (branch_count * other_rows + branch_rows <= other_rows + merged_rows || !is_ahead(0)) {
+			// the merged plan reads no less, or not enough less, and the rows that reach the aggregates only add to it
+			return false;
+		}
+
+		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself, since
+		// an estimate of the first branch alone is zero where its constants are outside of the statistics of the table
+		RelationStatsExtractor extractor(context);
+		double input_rows;
+		if (!EstimateBranchRows(extractor, merged, true, input_rows)) {
+			return false;
+		}
+		if (!is_ahead(input_rows)) {
+			return false;
+		}
+		if (IsUngrouped(aggregate) || DifferingConstants(merged).empty()) {
+			return true;
+		}
+		// the constants of the select list are joined to the groups, so every row of the result is probed where the
+		// branches attach a constant. This is only little work if the aggregate reduces its input to few groups
+		bool constant_groups = true;
+		for (auto &group : aggregate.groups) {
+			constant_groups = constant_groups && group->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+		}
+		if (constant_groups) {
+			// one row per branch
+			return true;
+		}
+		double group_rows;
+		if (!EstimateBranchRows(extractor, merged, false, group_rows)) {
+			return false;
+		}
+		return group_rows * MIN_GROUP_REDUCTION <= input_rows;
+	}
+
+	//! Restricts the varying scan of the first branch to the constants of all branches
+	void RestrictScan(unique_ptr<LogicalOperator> &scan, const vector<reference<Branch>> &merged,
+	                  const vector<idx_t> &key_columns, ScanFilters &primary_filters) {
+		auto &get = scan->Cast<LogicalGet>();
+		auto key_column = [&](idx_t column) {
+			return make_uniq<BoundColumnRefExpression>(get.GetColumnType(get.GetColumnIds()[column]),
+			                                           ColumnBinding(get.table_index, ProjectionIndex(column)));
+		};
+		vector<unique_ptr<Expression>> expressions = std::move(primary_filters.others);
+		for (auto &entry : primary_filters.equalities) {
+			if (std::find(key_columns.begin(), key_columns.end(), entry.first) != key_columns.end()) {
+				continue;
+			}
+			expressions.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+			                                                        key_column(entry.first),
+			                                                        make_uniq<BoundConstantExpression>(entry.second)));
+		}
+		if (key_columns.size() == 1) {
+			vector<Value> values;
+			for (auto &branch : merged) {
+				values.push_back(branch.get().keys[0]);
+			}
+			expressions.push_back(ExpressionFilter::CreateInExpression(key_column(key_columns[0]), std::move(values)));
+		} else {
+			// the values of every column by themselves, which a scan can check, and their combinations
+			for (idx_t k = 0; k < key_columns.size(); k++) {
+				unordered_set<string> seen;
+				vector<Value> values;
+				for (auto &branch : merged) {
+					if (seen.insert(PlanSignature::SerializedValue(branch.get().keys[k])).second) {
+						values.push_back(branch.get().keys[k]);
+					}
+				}
+				if (values.size() == 1) {
+					expressions.push_back(
+					    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, key_column(key_columns[k]),
+					                                      make_uniq<BoundConstantExpression>(values[0])));
+					continue;
+				}
+				expressions.push_back(
+				    ExpressionFilter::CreateInExpression(key_column(key_columns[k]), std::move(values)));
+			}
+			vector<unique_ptr<Expression>> disjuncts;
+			for (auto &branch : merged) {
+				vector<unique_ptr<Expression>> conjuncts;
+				for (idx_t k = 0; k < key_columns.size(); k++) {
+					conjuncts.push_back(
+					    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, key_column(key_columns[k]),
+					                                      make_uniq<BoundConstantExpression>(branch.get().keys[k])));
+				}
+				disjuncts.push_back(
+				    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conjuncts)));
+			}
+			expressions.push_back(
+			    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(disjuncts)));
+		}
+		get.table_filters.ClearFilters();
+		auto filter = make_uniq<LogicalFilter>();
+		filter->expressions = std::move(expressions);
+		filter->children.push_back(std::move(scan));
+		FilterPushdown pushdown(optimizer);
+		scan = pushdown.Rewrite(std::move(filter));
+	}
+
+	//! Replaces the references to the aggregates of a branch without groups. Where its group is missing, an
+	//! aggregate has the value that it has over an empty input
+	static void ReplaceMissingAggregates(unique_ptr<Expression> &expr, TableIndex aggregate_index,
+	                                     TableIndex empty_index, const ColumnBinding &marker,
+	                                     const LogicalType &marker_type) {
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column = expr->Cast<BoundColumnRefExpression>();
+			if (column.Binding().table_index != aggregate_index) {
+				return;
+			}
+			auto is_missing =
+			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+			                                       make_uniq<BoundColumnRefExpression>(marker_type, marker));
+			auto empty = make_uniq<BoundColumnRefExpression>(column.GetReturnType(),
+			                                                 ColumnBinding(empty_index, column.Binding().column_index));
+			auto alias = expr->GetAlias();
+			auto result = make_uniq<BoundCaseExpression>(std::move(is_missing), std::move(empty), std::move(expr));
+			result->SetAlias(alias);
+			expr = std::move(result);
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
+			ReplaceMissingAggregates(child, aggregate_index, empty_index, marker, marker_type);
+		});
+	}
+
+	//! Makes the aggregate of the first branch compute all of the branches
+	void Merge(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns,
+	           bool order_discarded) {
+		auto &binder = optimizer.binder;
+		auto &primary = merged[0].get();
+		auto &projection = *primary.projection;
+		auto &aggregate = *primary.aggregate;
+		auto &get = primary.scans[varying_scan].get()->Cast<LogicalGet>();
+		const auto ungrouped = IsUngrouped(aggregate);
+
+		// an aggregate over no rows, for the values of the aggregates of a missing group
+		unique_ptr<LogicalOperator> empty_aggregate;
+		TableIndex empty_index;
+		if (ungrouped) {
+			auto &input = *aggregate.children[0];
+			input.ResolveOperatorTypes();
+			auto input_bindings = input.GetColumnBindings();
+			auto empty_bindings =
+			    LogicalOperator::GenerateColumnBindings(binder.GenerateTableIndex(), input_bindings.size());
+			vector<unique_ptr<Expression>> aggregates;
+			for (auto &expr : aggregate.expressions) {
+				aggregates.push_back(expr->Copy());
+			}
+			empty_index = binder.GenerateTableIndex();
+			empty_aggregate =
+			    make_uniq<LogicalAggregate>(binder.GenerateTableIndex(), empty_index, std::move(aggregates));
+			ColumnBindingReplacer replacer;
+			replacer.AddReplacements(input_bindings, empty_bindings);
+			replacer.VisitOperatorBindings(*empty_aggregate);
+			empty_aggregate->children.push_back(make_uniq<LogicalEmptyResult>(input.types, empty_bindings));
+		}
+
+		// group by the compared columns
+		vector<LogicalType> key_types;
+		vector<ColumnBinding> key_bindings;
+		for (auto column : key_columns) {
+			key_types.push_back(get.GetColumnType(get.GetColumnIds()[column]));
+			auto group = make_uniq<BoundColumnRefExpression>(key_types.back(),
+			                                                 ColumnBinding(get.table_index, ProjectionIndex(column)));
+			auto group_index = ColumnBinding::PushExpression(aggregate.groups, std::move(group));
+			for (auto &set : aggregate.grouping_sets) {
+				set.insert(group_index);
+			}
+			if (!aggregate.group_stats.empty()) {
+				aggregate.group_stats.push_back(nullptr);
+			}
+			key_bindings.emplace_back(aggregate.group_index, group_index);
+		}
+		RestrictScan(primary.scans[varying_scan].get(), merged, key_columns, primary.filters[varying_scan]);
+
+		// the constants of the select list that differ
+		auto constants = DifferingConstants(merged);
+		const bool restore_order = ungrouped && !order_discarded;
+		if (!ungrouped && constants.empty()) {
+			return;
+		}
+		// the list of the branches with their keys, constants and position
+		vector<LogicalType> list_types = key_types;
+		for (auto c : constants) {
+			list_types.push_back(primary.constants[c].second.type());
+		}
+		if (restore_order) {
+			list_types.push_back(LogicalType::BIGINT);
+		}
+		vector<vector<unique_ptr<Expression>>> rows;
+		for (idx_t b = 0; b < merged.size(); b++) {
+			auto &branch = merged[b].get();
+			vector<unique_ptr<Expression>> row;
+			for (auto &key : branch.keys) {
+				row.push_back(make_uniq<BoundConstantExpression>(key));
+			}
+			for (auto c : constants) {
+				row.push_back(make_uniq<BoundConstantExpression>(branch.constants[c].second));
+			}
+			if (restore_order) {
+				row.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(b))));
+			}
+			rows.push_back(std::move(row));
+		}
+		const auto list_index = binder.GenerateTableIndex();
+		unique_ptr<LogicalOperator> list = make_uniq<LogicalExpressionGet>(list_index, list_types, std::move(rows));
+		list->children.push_back(make_uniq<LogicalDummyScan>(binder.GenerateTableIndex()));
+
+		auto join = make_uniq<LogicalComparisonJoin>(ungrouped ? JoinType::LEFT : JoinType::INNER);
+		for (idx_t k = 0; k < key_columns.size(); k++) {
+			auto list_key =
+			    make_uniq<BoundColumnRefExpression>(key_types[k], ColumnBinding(list_index, ProjectionIndex(k)));
+			auto group_key = make_uniq<BoundColumnRefExpression>(key_types[k], key_bindings[k]);
+			join->conditions.emplace_back(std::move(list_key), std::move(group_key), ExpressionType::COMPARE_EQUAL);
+		}
+		if (ungrouped) {
+			list = LogicalCrossProduct::Create(std::move(list), std::move(empty_aggregate));
+		}
+		// the list is joined to the groups below a HAVING, which can read a constant group
+		reference<unique_ptr<LogicalOperator>> groups = projection.children[0];
+		optional_ptr<LogicalOperator> having;
+		if (groups.get()->type == LogicalOperatorType::LOGICAL_FILTER) {
+			having = groups.get().get();
+			groups = having->children[0];
+		}
+		join->children.push_back(std::move(list));
+		join->children.push_back(std::move(groups.get()));
+		groups.get() = std::move(join);
+
+		ColumnBindingReplacer group_replacer;
+		for (idx_t c = 0; c < constants.size(); c++) {
+			const auto list_binding = ColumnBinding(list_index, ProjectionIndex(key_types.size() + c));
+			auto &constant = primary.constants[constants[c]];
+			if (constants[c] < primary.group_constant_count) {
+				// what reads a constant group above the aggregate reads the list instead
+				group_replacer.replacement_bindings.emplace_back(
+				    ColumnBinding(aggregate.group_index, ProjectionIndex(constant.first)), list_binding);
+				continue;
+			}
+			auto &expr = projection.expressions[constant.first];
+			auto alias = expr->GetAlias();
+			expr = make_uniq<BoundColumnRefExpression>(list_types[key_types.size() + c], list_binding);
+			expr->SetAlias(alias);
+		}
+		if (!group_replacer.replacement_bindings.empty()) {
+			if (having) {
+				group_replacer.VisitOperatorBindings(*having);
+			}
+			group_replacer.VisitOperatorBindings(projection);
+		}
+		if (ungrouped) {
+			for (auto &expr : projection.expressions) {
+				ReplaceMissingAggregates(expr, aggregate.aggregate_index, empty_index, key_bindings[0], key_types[0]);
+			}
+		}
+		if (restore_order) {
+			// the one row of every branch, in the order of the branches
+			auto position = ColumnBinding(list_index, ProjectionIndex(list_types.size() - 1));
+			auto order_node = BoundOrderByNode(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+			                                   make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, position));
+			vector<BoundOrderByNode> orders;
+			orders.push_back(std::move(order_node));
+			auto order = make_uniq<LogicalOrder>(std::move(orders));
+			order->children.push_back(std::move(projection.children[0]));
+			projection.children[0] = std::move(order);
+		}
+	}
+
+	void MergeBranches(unique_ptr<LogicalOperator> &op, bool order_discarded) {
+		auto &setop = op->Cast<LogicalSetOperation>();
+		if (op->children.size() < 2) {
+			return;
+		}
+		// the children by signature, in the order of the first child of each
+		unordered_map<reference<const PlanSignature>, idx_t, PlanSignatureHash, PlanSignatureEquality> signature_groups;
+		vector<vector<Branch>> groups;
+		for (idx_t i = 0; i < op->children.size(); i++) {
+			Branch branch(i);
+			auto signature = BranchSignature(op->children[i], branch, order_discarded);
+			if (!signature) {
+				continue;
+			}
+			auto entry = signature_groups.emplace(*signature, groups.size());
+			if (entry.second) {
+				groups.emplace_back();
+			}
+			groups[entry.first->second].push_back(std::move(branch));
+		}
+		unordered_set<idx_t> removed;
+		for (auto &branches : groups) {
+			if (branches.size() < 2) {
+				continue;
+			}
+			const auto ungrouped = IsUngrouped(*branches[0].aggregate);
+			if (!ungrouped && !order_discarded) {
+				continue;
+			}
+			if (ungrouped && !order_discarded && branches.size() != op->children.size()) {
+				// the sort that restores the order of the branches cannot keep the place of other children
+				continue;
+			}
+			// the branches by the shape of their filters, in the order of the first branch of each
+			unordered_map<string, idx_t> shape_groups;
+			vector<vector<reference<Branch>>> shapes;
+			for (auto &branch : branches) {
+				auto shape = FilterShape(branch);
+				if (shape.empty()) {
+					continue;
+				}
+				auto entry = shape_groups.emplace(std::move(shape), shapes.size());
+				if (entry.second) {
+					shapes.emplace_back();
+				}
+				shapes[entry.first->second].push_back(branch);
+			}
+			for (auto &shape : shapes) {
+				if (shape.size() < 2) {
+					continue;
+				}
+				vector<reference<Branch>> merged;
+				idx_t varying_scan;
+				vector<idx_t> key_columns;
+				if (!FindMergeableBranches(shape, merged, varying_scan, key_columns)) {
+					continue;
+				}
+				if (ungrouped && !order_discarded && merged.size() != op->children.size()) {
+					continue;
+				}
+				if (!IsProfitable(merged, varying_scan, key_columns)) {
+					continue;
+				}
+				Merge(merged, varying_scan, key_columns, order_discarded);
+				for (idx_t b = 1; b < merged.size(); b++) {
+					removed.insert(merged[b].get().child_index);
+				}
+			}
+		}
+		if (removed.empty()) {
+			return;
+		}
+		vector<unique_ptr<LogicalOperator>> children;
+		for (idx_t i = 0; i < op->children.size(); i++) {
+			if (removed.find(i) == removed.end()) {
+				children.push_back(std::move(op->children[i]));
+			}
+		}
+		if (children.size() > 1) {
+			op->children = std::move(children);
+			return;
+		}
+		// one branch is left, which takes the place of the UNION ALL
+		auto &child = children[0];
+		child->ResolveOperatorTypes();
+		auto bindings = child->GetColumnBindings();
+		vector<unique_ptr<Expression>> expressions;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(child->types[i], bindings[i]));
+		}
+		auto projection = make_uniq<LogicalProjection>(setop.table_index, std::move(expressions));
+		projection->children.push_back(std::move(child));
+		op = std::move(projection);
+	}
+
+private:
+	Optimizer &optimizer;
+	unique_ptr<PlanSignatureCreateState> state;
+};
+
+UnionAggregateMerger::UnionAggregateMerger(Optimizer &optimizer_p) : optimizer(optimizer_p) {
+}
+
+unique_ptr<LogicalOperator> UnionAggregateMerger::Optimize(unique_ptr<LogicalOperator> op) {
+	UnionAggregateMerge merge(optimizer);
+	// the order of the query result is observable
+	merge.Optimize(op, false);
+	return op;
+}
+} // namespace duckdb
