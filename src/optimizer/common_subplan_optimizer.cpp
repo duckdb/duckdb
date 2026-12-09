@@ -4,6 +4,7 @@
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -2483,10 +2484,11 @@ private:
 	}
 
 	//! The rows of the row groups that the varying scan reads, as far as the zonemaps of a sample of its row groups
-	//! tell. A row group counts for every branch whose constants it can hold in branch_rows, and once in merged_rows
-	//! if it can hold the constants of any branch. False if that is not known
+	//! tell. A row group that the filters shared by all branches do not skip counts for every branch whose constants
+	//! it can hold in branch_rows, and once in merged_rows if it can hold the constants of any branch. merged_tasks
+	//! is the number of such row groups, which the merged scan hands out to threads. False if that is not known
 	bool VaryingScanRows(LogicalGet &get, const vector<reference<Branch>> &merged, const vector<idx_t> &key_columns,
-	                     double &branch_rows, double &merged_rows) {
+	                     double &branch_rows, double &merged_rows, double &merged_tasks) {
 		auto &context = optimizer.context;
 		auto table = get.GetTable();
 		if (!table || !table->IsDuckTable() || !get.function.get_partition_stats || !get.bind_data) {
@@ -2542,19 +2544,50 @@ private:
 			}
 			filters.push_back(std::move(branch_filters));
 		}
+		// the filters on other columns, which all branches share and the merged scan keeps
+		vector<PartitionFilterStatistics> shared_filters;
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+			for (auto column : columns) {
+				if (std::find(key_columns.begin(), key_columns.end(), column.GetIndex()) != key_columns.end()) {
+					return;
+				}
+			}
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "UnionAggregateMerge");
+			if (!ExpressionFilter::IsOptionalFilter(filter) && !filter.expr->HasParameter()) {
+				shared_filters.emplace_back(*filter.expr, get, columns);
+			}
+		});
+		const auto shared_filters_skip = [&](PartitionRowGroup &row_group) {
+			for (auto &filter : shared_filters) {
+				auto pruning =
+				    filter.CheckRows(context, row_group, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
+				if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+				    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+					return true;
+				}
+			}
+			return false;
+		};
 		branch_rows = 0;
 		merged_rows = 0;
+		merged_tasks = 0;
 		double table_rows = 0;
 		for (auto &partition : partitions) {
 			table_rows += double(partition.count);
 		}
 		double sampled_rows = 0;
+		idx_t sampled_count = 0;
 		vector<unique_ptr<BaseStatistics>> statistics(key_columns.size());
 		for (idx_t partition_idx = 0; partition_idx < partitions.size(); partition_idx += stride) {
 			auto &partition = partitions[partition_idx];
 			sampled_rows += double(partition.count);
+			sampled_count++;
 			idx_t readers = merged.size();
 			if (partition.partition_row_group) {
+				if (shared_filters_skip(*partition.partition_row_group)) {
+					// no branch reads the row group
+					continue;
+				}
 				for (idx_t k = 0; k < key_columns.size(); k++) {
 					statistics[k] = partition.partition_row_group->GetColumnStatistics(storage_indexes[k]);
 					if (statistics[k] && !statistics[k]->GetType().EqualsIncludingCollation(key_types[k])) {
@@ -2571,6 +2604,7 @@ private:
 					readers = first < last ? NumericCast<idx_t>(last - first) : 0;
 					branch_rows += double(readers) * double(partition.count);
 					merged_rows += readers > 0 ? double(partition.count) : 0;
+					merged_tasks += readers > 0 ? 1 : 0;
 					continue;
 				}
 				for (auto &branch_filters : filters) {
@@ -2589,6 +2623,7 @@ private:
 			}
 			branch_rows += double(readers) * double(partition.count);
 			merged_rows += readers > 0 ? double(partition.count) : 0;
+			merged_tasks += readers > 0 ? 1 : 0;
 		}
 		if (sampled_rows <= 0) {
 			return false;
@@ -2596,11 +2631,13 @@ private:
 		// what the sample says, for the whole table
 		branch_rows *= table_rows / sampled_rows;
 		merged_rows *= table_rows / sampled_rows;
+		merged_tasks *= double(partitions.size()) / double(sampled_count);
 		return true;
 	}
 
 	//! The tasks that a scan of this many rows hands out to threads, one per row group of its table, or of the default
-	//! row group size where the table is not known
+	//! row group size where the table is not known. The row group size is the one that the table is attached with,
+	//! which its row groups need not have: where they can be read, the tasks are counted from them (VaryingScanRows)
 	static double ScanTasks(const LogicalGet &get, double rows) {
 		double task_rows = DEFAULT_ROW_GROUP_SIZE;
 		auto table = get.GetTable();
@@ -2652,10 +2689,12 @@ private:
 		OtherScanRows(aggregate, get, context, other_rows, scan_tasks);
 		double branch_rows;
 		double merged_rows;
-		if (!VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows)) {
+		double merged_tasks;
+		if (!VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows, merged_tasks)) {
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
+			merged_tasks = ScanTasks(get, merged_rows);
 		}
-		scan_tasks = MaxValue(scan_tasks, ScanTasks(get, merged_rows));
+		scan_tasks = MaxValue(scan_tasks, merged_tasks);
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
 		const auto branch_threads = MinValue(threads, branch_count * scan_tasks);
 		const auto merged_threads = MinValue(threads, scan_tasks);

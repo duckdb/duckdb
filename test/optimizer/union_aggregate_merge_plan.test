@@ -24,6 +24,9 @@ statement ok
 CREATE TABLE pairs AS SELECT (i % 12 + 1)::INTEGER AS month, ((i + 5) % 12 + 1)::INTEGER AS other, (i % 5)::INTEGER AS store, i::BIGINT AS amount FROM range(3000) r(i);
 
 statement ok
+CREATE TABLE batches AS SELECT (i % 12 + 1)::INTEGER AS month, (i // 122880)::INTEGER AS batch, i::BIGINT AS amount FROM range(245760) r(i);
+
+statement ok
 CREATE TABLE ids AS SELECT range::INTEGER AS k FROM range(1000);
 
 statement ok
@@ -590,6 +593,19 @@ EXPLAIN SELECT store, sum(amount) FROM big WHERE month = 1 GROUP BY store UNION 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# a predicate that all branches share (batch = 0) leaves one of the two row groups of batches to the merged scan,
+# which has work for one thread then, where the branches read that row group next to each other: they are kept.
+# Without it the merged scan reads both row groups
+query II
+EXPLAIN SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 AND batch = 0 UNION ALL SELECT 'b', sum(amount), count(*) FROM batches WHERE month = 2 AND batch = 0 UNION ALL SELECT 'c', sum(amount), count(*) FROM batches WHERE month = 3 AND batch = 0 UNION ALL SELECT 'd', sum(amount), count(*) FROM batches WHERE month = 4 AND batch = 0 UNION ALL SELECT 'e', sum(amount), count(*) FROM batches WHERE month = 5 AND batch = 0 UNION ALL SELECT 'f', sum(amount), count(*) FROM batches WHERE month = 6 AND batch = 0;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 UNION ALL SELECT 'b', sum(amount), count(*) FROM batches WHERE month = 2 UNION ALL SELECT 'c', sum(amount), count(*) FROM batches WHERE month = 3 UNION ALL SELECT 'd', sum(amount), count(*) FROM batches WHERE month = 4 UNION ALL SELECT 'e', sum(amount), count(*) FROM batches WHERE month = 5 UNION ALL SELECT 'f', sum(amount), count(*) FROM batches WHERE month = 6;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # a table whose rows fit in one row group has work for one thread only: the branches of its scans are kept at
 # four threads, where they run next to each other, and merged at one
 statement ok
@@ -608,6 +624,19 @@ physical_plan	<!REGEX>:.*Union.*
 
 statement ok
 SET threads = 4;
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 UNION ALL SELECT 'feb', sum(amount), count(*) FROM rg.big WHERE month = 2 UNION ALL SELECT 'mar', sum(amount), count(*) FROM rg.big WHERE month = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+# the row group size is an option of the ATTACH, not of the file: attached again without it, the table still has one
+# row group, which the merged scan would hand to one thread
+statement ok
+DETACH rg;
+
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_one_row_group.db' AS rg;
 
 query II
 EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 UNION ALL SELECT 'feb', sum(amount), count(*) FROM rg.big WHERE month = 2 UNION ALL SELECT 'mar', sum(amount), count(*) FROM rg.big WHERE month = 3;

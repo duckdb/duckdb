@@ -27,6 +27,9 @@ statement ok
 CREATE TABLE pairs AS SELECT (i % 12 + 1)::INTEGER AS month, ((i + 5) % 12 + 1)::INTEGER AS other, (i % 5)::INTEGER AS store, i::BIGINT AS amount FROM range(3000) r(i);
 
 statement ok
+CREATE TABLE batches AS SELECT (i % 12 + 1)::INTEGER AS month, (i // 122880)::INTEGER AS batch, i::BIGINT AS amount FROM range(245760) r(i);
+
+statement ok
 CREATE TABLE ids AS SELECT range::INTEGER AS k FROM range(1000);
 
 statement ok
@@ -482,12 +485,22 @@ SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 4 UNION AL
 ----
 <REGEX>:Conversion Error.*250.*out of range.*
 
-# a first branch that the statistics show to be empty, next to many groups
+# a first branch that the statistics show to be empty, next to many groups; a predicate that all branches share
 
 query II
 SELECT count(*), sum(c) FROM (SELECT 'none' AS name, amount, count(*) AS c FROM big WHERE month = 13 GROUP BY amount UNION ALL SELECT 'jan', amount, count(*) FROM big WHERE month = 1 GROUP BY amount UNION ALL SELECT 'feb', amount, count(*) FROM big WHERE month = 2 GROUP BY amount);
 ----
 200000	200000
+
+query III
+SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 AND batch = 0 UNION ALL SELECT 'b', sum(amount), count(*) FROM batches WHERE month = 2 AND batch = 0 UNION ALL SELECT 'c', sum(amount), count(*) FROM batches WHERE month = 3 AND batch = 0 UNION ALL SELECT 'd', sum(amount), count(*) FROM batches WHERE month = 4 AND batch = 0 UNION ALL SELECT 'e', sum(amount), count(*) FROM batches WHERE month = 5 AND batch = 0 UNION ALL SELECT 'f', sum(amount), count(*) FROM batches WHERE month = 6 AND batch = 0;
+----
+a	629084160	10240
+b	629094400	10240
+c	629104640	10240
+d	629114880	10240
+e	629125120	10240
+f	629135360	10240
 
 # a scalar subquery that returns more than one row fails at the join that computes it, below the aggregate: the
 # branches are kept, as the merged plan drops that join where nothing reads the aggregates
