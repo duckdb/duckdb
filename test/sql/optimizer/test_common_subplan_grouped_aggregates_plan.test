@@ -295,3 +295,31 @@ SELECT count(*), sum(v) FROM (
   SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2));
 ----
 logical_opt	<REGEX>:.*"CTE".*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+# A filter that can throw between the join and the reader keeps the join.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_plan WHERE a < 12 GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan WHERE a < 12 GROUP BY k HAVING sum(a)::TINYINT > 0) y ON x.k = y.k;
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*FILTER.*CTE_SCAN.*__common_subplan_.*
+
+# A nullable aggregate compared with = becomes an IS NOT NULL filter, and the join goes.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.f, y.f
+FROM (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_plan GROUP BY k) y
+  ON x.k IS NOT DISTINCT FROM y.k AND x.f = y.f;
+----
+logical_opt	<REGEX>:.*"FILTER".*"AGGREGATE".*IS NOT NULL.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.f, y.f
+FROM (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_plan GROUP BY k) y
+  ON x.k IS NOT DISTINCT FROM y.k AND x.f = y.f;
+----
+logical_opt	<!REGEX>:.*(JOIN|CTE|"AGGREGATE".*"AGGREGATE").*

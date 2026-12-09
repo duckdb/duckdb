@@ -468,3 +468,35 @@ JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, 
 ON l.k = r.k;
 ----
 4	41910874957954689714	45496527321509012843
+
+# A HAVING that can throw between the join and the reader keeps the join, with and without common subplans.
+foreach disabled common_subplan regex_range
+
+statement ok
+SET disabled_optimizers='{disabled}';
+
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input WHERE a < 12 GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input WHERE a < 12 GROUP BY k HAVING sum(a)::TINYINT > 0) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	15	100.00
+1	18	110.00
+2	2	20.00
+3	11	80.00
+4	13	90.00
+
+# A nullable aggregate compared with = keeps the groups where it is not NULL.
+query IIII
+SELECT x.k, x.f, y.k, y.f
+FROM (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_input GROUP BY k) y
+  ON x.k IS NOT DISTINCT FROM y.k AND x.f = y.f;
+----
+1	127	1	127
+
+endloop
+
+statement ok
+SET disabled_optimizers='';
