@@ -112,7 +112,7 @@ idx_t CSVBufferManager::ReadAheadCharge() const {
 	return RetainedBufferLimit() * GetBufferAllocationSize();
 }
 
-idx_t CSVBufferManager::ScanWindowBuffers() const {
+idx_t CSVBufferManager::ScanWindowBuffersForThreads() const {
 	const idx_t threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	// a part is no larger than a buffer
 	const idx_t part_size = MinValue<idx_t>(bytes_per_thread, buffer_size);

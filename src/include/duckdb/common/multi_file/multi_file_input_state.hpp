@@ -30,10 +30,6 @@ public:
 	MultiFileInputPermit(const MultiFileInputPermit &) = delete;
 	MultiFileInputPermit &operator=(const MultiFileInputPermit &) = delete;
 
-	idx_t Charge() const {
-		return charge;
-	}
-
 private:
 	shared_ptr<MultiFileInputState> state;
 	const idx_t charge;

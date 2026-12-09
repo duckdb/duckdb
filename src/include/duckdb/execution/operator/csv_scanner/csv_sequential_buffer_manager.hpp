@@ -27,6 +27,7 @@ public:
 	bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) override;
 	void SetReadListener(const weak_ptr<InputListener> &listener, idx_t first_scan_buffer = 0) override;
 	bool InScanWindow(const idx_t buffer_idx) override;
+	idx_t ScanWindowBuffers() const override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 	void StartScan(bool per_file_single_threaded) override;
