@@ -40,11 +40,7 @@ static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, u
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
 
 	if (keep_parent_names) {
-		auto alias = StringUtil::Join(key_path, ".");
-		if (!alias.empty() && alias[0] == '.') {
-			alias = alias.substr(1);
-		}
-		result->SetAlias(Identifier(alias));
+		result->SetAlias(Identifier(StringUtil::Join(key_path, ".")));
 	} else {
 		result->SetAlias(Identifier(key_path[0]));
 	}

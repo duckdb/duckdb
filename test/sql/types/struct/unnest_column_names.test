@@ -77,7 +77,13 @@ a	INTEGER
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT unnest([{'': {'': 12}}], recursive := true, keep_parent_names := true));
 ----
-(empty)	INTEGER
+.	INTEGER
+
+# an empty parent key is kept like any other
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT unnest([{'': {'b': 12}}], recursive := true, keep_parent_names := true));
+----
+.b	INTEGER
 
 # Test empty structs or lists
 
