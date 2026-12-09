@@ -178,7 +178,7 @@ bool HTTPUtil::IsRetryableStatus(HTTPStatusCode status) {
 }
 
 bool HTTPUtil::IsIdempotent(RequestType type) {
-	return type != RequestType::POST_REQUEST;
+	return type != RequestType::POST_REQUEST && type != RequestType::PATCH_REQUEST;
 }
 
 bool HTTPUtil::ShouldRetry(const BaseRequest &request, const HTTPResponse &response) {
@@ -249,6 +249,7 @@ PutRequestInfo::~PutRequestInfo() = default;
 HeadRequestInfo::~HeadRequestInfo() = default;
 DeleteRequestInfo::~DeleteRequestInfo() = default;
 PostRequestInfo::~PostRequestInfo() = default;
+PatchRequestInfo::~PatchRequestInfo() = default;
 
 unique_ptr<HTTPClient> HTTPUtil::InitializeClient(HTTPParams &http_params, const string &proto_host_port) {
 	return nullptr;
@@ -577,9 +578,15 @@ unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
 		return Post(request.Cast<PostRequestInfo>());
 	case RequestType::OPTIONS_REQUEST:
 		return Options(request.Cast<OptionsRequestInfo>());
+	case RequestType::PATCH_REQUEST:
+		return Patch(request.Cast<PatchRequestInfo>());
 	default:
 		throw InternalException("Unsupported request type");
 	}
+}
+
+unique_ptr<HTTPResponse> HTTPClient::Patch(PatchRequestInfo &info) {
+	throw NotImplementedException("PATCH request not implemented by this HTTP client");
 }
 
 bool HTTPClient::CanReuse(const HTTPParams &) const {

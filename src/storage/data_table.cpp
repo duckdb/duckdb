@@ -1609,6 +1609,20 @@ unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &tabl
 	return result;
 }
 
+static void SliceUpdates(DataChunk &updates, Vector &row_ids, const SelectionVector &sel, idx_t count,
+                         DataChunk &updates_slice, Vector &row_ids_slice) {
+	if (count == updates.size()) {
+		// every row is selected - the selection is the identity, so reference instead of copying
+		updates_slice.Reference(updates);
+		row_ids_slice.Reference(row_ids);
+	} else {
+		updates_slice.Slice(updates, sel, count);
+		row_ids_slice.Slice(row_ids, sel, count);
+	}
+	updates_slice.Flatten();
+	row_ids_slice.Flatten();
+}
+
 void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
                        const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
 	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
@@ -1656,22 +1670,14 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 
 	// row id > MAX_ROW_ID? transaction-local storage
 	if (n_local_update > 0) {
-		updates_slice.Slice(updates, sel_local_update, n_local_update);
-		updates_slice.Flatten();
-		row_ids_slice.Slice(row_ids, sel_local_update, n_local_update);
-		row_ids_slice.Flatten();
-
+		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
 		LocalStorage::Get(context, db).Update(*this, table_entry, row_ids_slice, column_ids, updates_slice);
 	}
 
 	// otherwise global storage
 	if (n_global_update > 0) {
 		auto &transaction = DuckTransaction::Get(context, db);
-		updates_slice.Slice(updates, sel_global_update, n_global_update);
-		updates_slice.Flatten();
-		row_ids_slice.Slice(row_ids, sel_global_update, n_global_update);
-		row_ids_slice.Flatten();
-
+		SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
 		row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
 		                   updates_slice);
 	}

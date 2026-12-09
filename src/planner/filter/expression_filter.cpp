@@ -1440,9 +1440,8 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const LogicalGet &get,
 			    throw InternalException("Table filter reference type does not match its scan input");
 		    }
 		    auto result = make_uniq<BoundColumnRefExpression>(
-		        expression.GetAlias().empty() ? get.GetColumnAlias(column) : expression.GetAlias(),
-		        expression.GetReturnType(), ColumnBinding(get.table_index, projection), 0,
-		        expression.GetQueryLocation());
+		        expression.HasAlias() ? expression.GetAlias() : get.GetColumnAlias(column), expression.GetReturnType(),
+		        ColumnBinding(get.table_index, projection), 0, expression.GetQueryLocation());
 		    if (expression.GetVerificationStats()) {
 			    result->SetVerificationStats(expression.GetVerificationStats()->ToUnique());
 		    }
