@@ -182,17 +182,15 @@ struct NestedComparison;
 
 template <>
 struct NestedComparison<LessThan> {
-	static idx_t Select(Vector &left, Vector &right, const SelectionVector &sel, idx_t count,
-	                    SelectionVector &true_sel) {
-		return VectorOperations::LessThan(left, right, &sel, count, &true_sel, nullptr);
+	static idx_t Select(Vector &left, Vector &right, idx_t count, SelectionVector &true_sel) {
+		return VectorOperations::LessThan(left, right, nullptr, count, &true_sel, nullptr);
 	}
 };
 
 template <>
 struct NestedComparison<GreaterThan> {
-	static idx_t Select(Vector &left, Vector &right, const SelectionVector &sel, idx_t count,
-	                    SelectionVector &true_sel) {
-		return VectorOperations::GreaterThan(left, right, &sel, count, &true_sel, nullptr);
+	static idx_t Select(Vector &left, Vector &right, idx_t count, SelectionVector &true_sel) {
+		return VectorOperations::GreaterThan(left, right, nullptr, count, &true_sel, nullptr);
 	}
 };
 
@@ -305,15 +303,15 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 		if (candidate_count == 0) {
 			continue;
 		}
-		// the rows to compare, flat: the nested comparators expect no dictionary over the stacked rows
+		// the rows to compare, flat and dense: the nested comparators expect no dictionary over the stacked rows
 		Vector candidate_keys(keys.get().data[c], candidates, candidate_count);
 		candidate_keys.Flatten();
 		Vector current_keys(stacked_keys.data[0], current, candidate_count);
 		current_keys.Flatten();
-		auto better_count =
-		    NestedComparison<OP>::Select(candidate_keys, current_keys, candidates, candidate_count, better);
+		// better holds positions in candidates
+		auto better_count = NestedComparison<OP>::Select(candidate_keys, current_keys, candidate_count, better);
 		for (idx_t j = 0; j < better_count; j++) {
-			auto i = better.get_index(j);
+			auto i = candidates.get_index(better.get_index(j));
 			pick.set_index(i, c * count + i);
 		}
 	}
