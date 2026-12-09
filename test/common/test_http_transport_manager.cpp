@@ -277,8 +277,11 @@ public:
 			response->request_error = {HTTPRequestErrorType::UNKNOWN, "mock request error"};
 			return response;
 		}
-		case MockResponseMode::HTTP_ERROR:
-			return make_uniq<HTTPResponse>(HTTPStatusCode::NotFound_404);
+		case MockResponseMode::HTTP_ERROR: {
+			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::NotFound_404);
+			response->headers.InsertIfAbsent("ETag", "mock-etag");
+			return response;
+		}
 		case MockResponseMode::RETRYABLE_HTTP_ERROR:
 			return make_uniq<HTTPResponse>(HTTPStatusCode::InternalServerError_500);
 		case MockResponseMode::NOT_MODIFIED:
@@ -1502,33 +1505,30 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 }
 
 TEST_CASE("HTTP final error reporting preserves response metadata", "[http_transport_manager]") {
-	HTTPUtil http;
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
 	HTTPParams params(http);
 	params.retries = 0;
 	GetRequestInfo request("http://mock.test/final_error", HTTPHeaders(), params, nullptr, nullptr);
-	auto status = HTTPStatusCode::NotFound_404;
-	auto send = [&]() {
-		auto response = make_uniq<HTTPResponse>(status);
-		response->headers.Append("test-header", "retained");
-		return response;
-	};
-	auto message = CaptureExceptionMessage([&]() { HTTPUtil::RunRequestWithRetry(send, request, {}); });
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_mode = MockResponseMode::HTTP_ERROR;
+	auto message = CaptureExceptionMessage([&]() { http.Request(request, client); });
 	CHECK(StringUtil::Contains(message, "\"exception_type\":\"HTTP\""));
 	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
-	CHECK(StringUtil::Contains(message, "\"header_test-header\":\"retained\""));
+	CHECK(StringUtil::Contains(message, "\"header_ETag\":\"mock-etag\""));
 
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
-	status = request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS ? HTTPStatusCode::OK_200
-	                                                                   : HTTPStatusCode::NotFound_404;
-	auto response = HTTPUtil::RunRequestWithRetry(send, request, {});
-	CHECK(response->status == status);
-	CHECK(response->GetHeaderValue("test-header") == "retained");
+	const bool throw_all = request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS;
+	http.state->response_mode = throw_all ? MockResponseMode::SUCCESS : MockResponseMode::HTTP_ERROR;
+	auto response = http.Request(request, client);
+	CHECK(response->status == (throw_all ? HTTPStatusCode::OK_200 : HTTPStatusCode::NotFound_404));
+	CHECK(response->GetHeaderValue("ETag") == "mock-etag");
 	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 }
 
 TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
-	HTTPUtil http;
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
 	HTTPParams params(http);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
@@ -1583,19 +1583,62 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 	idx_t attempts = 0;
 	idx_t retries = 0;
 	auto quota = http.GetRetryQuota(request.proto_host_port);
-	CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
-	                      [&]() -> unique_ptr<HTTPResponse> {
-		                      attempts++;
-		                      if (error) {
-			                      std::rethrow_exception(error);
-		                      }
-		                      return nullptr;
-	                      },
-	                      request, [&]() { retries++; }),
-	                  message);
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_sequence = {MockResponseMode::NULL_RESPONSE};
+	http.state->request_callback = [&]() {
+		attempts++;
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	};
+	http.state->create_callback = [&]() {
+		retries++;
+	};
+	CHECK_THROWS_WITH(http.Request(request, client), message);
 	CHECK(attempts == 1);
 	CHECK(retries == 0);
 	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+}
+
+TEST_CASE("HTTP retry client setup failures are terminal", "[http_transport_manager]") {
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
+	HTTPParams params(http);
+	params.retries = 2;
+	params.retry_wait_ms = 0;
+	HTTPRetryBudget budget(params);
+	GetRequestInfo request("http://mock.test/retry_setup", HTTPHeaders(), params, nullptr, nullptr);
+	request.retry_budget = budget;
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+	const bool null_client = GENERATE(false, true);
+	http.state->return_null_after_first = null_client;
+	http.state->throw_on_create = !null_client;
+	idx_t retries = 0;
+	http.state->create_callback = [&]() {
+		retries++;
+	};
+	const auto type = null_client ? ExceptionType::INVALID_CONFIGURATION : ExceptionType::IO;
+	const auto message = null_client ? "HTTP provider returned a null client during retry" : "mock create failure";
+	REQUIRE_THROWS_MATCHES(http.Request(request, client), std::exception,
+	                       ExceptionMatches(type, Catch::Contains(message)));
+	CHECK(http.state->response_attempt == 1);
+	CHECK(retries == 1);
+	CHECK(http.state->live == 0);
+	CHECK(budget.RetriesUsed() == 1);
+	auto quota = http.GetRetryQuota(request.proto_host_port);
+	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST);
+
+	// Retry setup failed after admission, so the shared budget still includes that retry.
+	idx_t attempts = 0;
+	CHECK(budget.Run([&]() {
+		attempts++;
+		return HTTPRetryDecision::Retry();
+	}) == HTTPRetryStopReason::RETRY_LIMIT);
+	CHECK(attempts == 2);
 }
 
 TEST_CASE("A linked httplib client is the default HTTP provider", "[http_transport_manager]") {

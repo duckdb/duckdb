@@ -144,6 +144,19 @@ index 491c974..ff6fce4 100644
  			} catch (std::exception &e) {
  				auto error = ErrorData(e);
  				DUCKDB_LOG(context, IcebergLogType,
+diff --git a/src/catalog/rest/storage/authorization/oauth2.cpp b/src/catalog/rest/storage/authorization/oauth2.cpp
+index 4f83a2f..75afe0b 100644
+--- a/src/catalog/rest/storage/authorization/oauth2.cpp
++++ b/src/catalog/rest/storage/authorization/oauth2.cpp
+@@ -116,7 +116,7 @@ static const ClientCredentials &GetClientCredentials(const OAuth2Credentials &cr
+ }
+ 
+ //! Helper function to fetch OAuth2 token and parse full response (RFC 6749).
+-//! Relies on DuckDB's built-in HTTP retry infrastructure (RunRequestWithRetry) for transient errors.
++//! Relies on DuckDB's built-in HTTP retry infrastructure (HTTPUtil::Request) for transient errors.
+ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientContext &context,
+                                                                      const OAuth2Credentials &credentials,
+                                                                      const string &uri, const string &scope) {
 diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
 index d057d5d..99e25b9 100644
 --- a/src/catalog/rest/storage/aws.cpp

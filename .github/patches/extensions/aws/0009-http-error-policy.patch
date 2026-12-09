@@ -1,5 +1,5 @@
 diff --git a/src/aws_http_client.cpp b/src/aws_http_client.cpp
-index 0a0a9f3..e4177f5 100644
+index 0a0a9f3..dbdf1f0 100644
 --- a/src/aws_http_client.cpp
 +++ b/src/aws_http_client.cpp
 @@ -236,7 +236,7 @@ public:
@@ -7,7 +7,7 @@ index 0a0a9f3..e4177f5 100644
  
  			// Going through HTTPUtil::Request (rather than calling client->Get/Post/... directly)
 -			// is what activates try_request, RunRequestWithRetry's backoff and LogRequest, and it
-+			// applies the error policy, RunRequestWithRetry's backoff and LogRequest, and it
++			// applies the error policy, retry backoff and LogRequest, and it
  			// initializes the client for us, including the null-transport check.
  			switch (request_type) {
  			case RequestType::GET_REQUEST: {

@@ -283,8 +283,8 @@ struct BaseRequest {
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
 	//! Consumers must ensure request inputs and response handlers can be replayed.
-	//! Retry decisions do not change HTTP success. Consumers must check retry_stop_reason and validate returned
-	//! responses.
+	//! Retry decisions do not change HTTP success. Consumers must still validate returned responses.
+	//! When retrying a successful HTTP response, check retry_stop_reason before accepting it.
 	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings
@@ -531,11 +531,5 @@ private:
 	mutex retry_quota_lock;
 	//! Per-host retry quotas, created on first use; budgets keep theirs alive across an eviction.
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
-
-public:
-	//! Apply the error policy after retries. Exceptions and null responses from attempts are terminal.
-	static duckdb::unique_ptr<HTTPResponse>
-	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-	                    const std::function<void(void)> &retry_cb);
 };
 } // namespace duckdb

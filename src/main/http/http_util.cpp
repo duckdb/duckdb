@@ -474,14 +474,6 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
-duckdb::unique_ptr<HTTPResponse>
-HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-                              const std::function<void(void)> &retry_cb) {
-	auto response = ExecuteRequestWithRetry(on_request, request, retry_cb);
-	ApplyErrorPolicy(request, *response);
-	return response;
-}
-
 // The consumer decides replay eligibility, core applies the shared budget and backoff.
 // A coordinator-owned budget waits for the consumer's final outcome report.
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
