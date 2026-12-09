@@ -1,0 +1,209 @@
+# name: test/sql/function/timestamp/time_bucket_dictionary.test
+# description: Reusable dictionary output for fixed-width timestamp buckets
+# group: [timestamp]
+
+# Deserialized plans bind the scalar implementation again.
+statement ok
+SET VARIABLE check_dictionary = NOT current_setting('debug_disable_optimizer')
+    AND NOT current_setting('debug_verify_serializer');
+
+# Repeat each timestamp across chunks.
+statement ok
+CREATE TABLE bucket_input AS
+SELECT ts FROM (VALUES
+    (TIMESTAMP '1969-12-31 23:00:00'),
+    (TIMESTAMP '1969-12-31 23:30:00'),
+    (TIMESTAMP '1970-01-01 00:30:00'),
+    (TIMESTAMP '1970-01-01 01:30:00'),
+    (NULL)
+) t(ts) CROSS JOIN range(2000);
+
+query II
+SELECT
+    NOT getvariable('check_dictionary') OR bool_and(
+        vector_type(time_bucket(INTERVAL '1 hour', ts)) = 'DICTIONARY_VECTOR'),
+    NOT getvariable('check_dictionary') OR bool_and(
+        vector_type(time_bucket(INTERVAL '1 hour', ts, TIMESTAMP '1970-01-01 00:30:00')) = 'DICTIONARY_VECTOR')
+FROM bucket_input;
+----
+true	true
+
+query TI
+SELECT time_bucket(INTERVAL '1 hour', ts) b, count(*)
+FROM bucket_input GROUP BY b ORDER BY b NULLS LAST;
+----
+1969-12-31 23:00:00	4000
+1970-01-01 00:00:00	2000
+1970-01-01 01:00:00	2000
+NULL	2000
+
+query TI
+SELECT time_bucket(INTERVAL '1 hour', ts, TIMESTAMP '1970-01-01 00:30:00') b, count(*)
+FROM bucket_input GROUP BY b ORDER BY b NULLS LAST;
+----
+1969-12-31 22:30:00	2000
+1969-12-31 23:30:00	2000
+1970-01-01 00:30:00	2000
+1970-01-01 01:30:00	2000
+NULL	2000
+
+# Adding the first NULL changes the dictionary layout without changing the timestamp bounds.
+statement ok
+CREATE TABLE non_null_input AS SELECT ts FROM bucket_input WHERE ts IS NOT NULL;
+
+statement ok
+PREPARE nullable_query AS
+SELECT count(*), count(b), count(DISTINCT b)
+FROM (SELECT time_bucket(INTERVAL '1 hour', ts) b FROM non_null_input) t;
+
+query III
+EXECUTE nullable_query;
+----
+8000	8000	3
+
+statement ok
+INSERT INTO non_null_input VALUES (NULL);
+
+query III
+EXECUTE nullable_query;
+----
+8001	8000	3
+
+# The same dictionary index in a different producer can denote a different bucket.
+statement ok
+CREATE TABLE shifted_input AS SELECT ts + INTERVAL '1 hour' ts FROM bucket_input;
+
+query TI
+SELECT b, count(*) FROM (
+    SELECT time_bucket(INTERVAL '1 hour', ts) b FROM bucket_input
+    UNION ALL
+    SELECT time_bucket(INTERVAL '1 hour', ts) b FROM shifted_input
+) t GROUP BY b ORDER BY b NULLS LAST;
+----
+1969-12-31 23:00:00	4000
+1970-01-01 00:00:00	6000
+1970-01-01 01:00:00	4000
+1970-01-01 02:00:00	2000
+NULL	4000
+
+# Appending outside the original bounds invalidates a prepared dictionary.
+statement ok
+PREPARE bounds_query AS SELECT count(*), count(b), min(b), max(b)
+FROM (SELECT time_bucket(INTERVAL '1 hour', ts) b FROM bucket_input) t;
+
+query IITT
+EXECUTE bounds_query;
+----
+10000	8000	1969-12-31 23:00:00	1970-01-01 01:00:00
+
+statement ok
+INSERT INTO bucket_input VALUES (TIMESTAMP '-infinity'), (TIMESTAMP 'infinity');
+
+query IITT
+EXECUTE bounds_query;
+----
+10002	8002	-infinity	infinity
+
+# Check both sides of the epoch boundary with a span larger than INT64_MAX.
+statement ok
+CREATE TABLE wide_buckets AS
+SELECT make_timestamp(us) ts
+FROM (VALUES
+    (-6_000_000_000_000_000_000::BIGINT),
+    (-1), (0), (1),
+    (6_000_000_000_000_000_000)
+) t(us) CROSS JOIN range(2);
+
+statement ok
+CREATE VIEW wide_results AS
+SELECT ts, time_bucket(to_microseconds(3_000_000_000_000_000_000), ts, TIMESTAMP 'epoch') b
+FROM wide_buckets;
+
+query II
+SELECT DISTINCT epoch_us(ts), epoch_us(b) FROM wide_results ORDER BY 1;
+----
+-6000000000000000000	-6000000000000000000
+-1	-3000000000000000000
+0	0
+1	0
+6000000000000000000	6000000000000000000
+
+query I
+SELECT NOT getvariable('check_dictionary') OR bool_and(vector_type(b) = 'DICTIONARY_VECTOR')
+FROM wide_results;
+----
+true
+
+# Each bucket needs at least two input rows.
+statement ok
+CREATE MACRO bucket_rows(n, with_null := false) AS TABLE
+SELECT CASE WHEN with_null AND i = 0 THEN NULL
+            ELSE TIMESTAMP '2026-01-01' + (i // 2) * INTERVAL '1 hour' END ts
+FROM range(2 * n) t(i);
+
+statement ok
+CREATE TABLE bucket_boundary AS FROM bucket_rows(19999);
+
+# A short final chunk may skip the hash cache, so check whether any chunk used it.
+statement ok
+CREATE MACRO check_types(bucket_type, hash_type) AS TABLE
+SELECT NOT getvariable('check_dictionary') OR bool_and(actual_bucket = bucket_type),
+       NOT getvariable('check_dictionary') OR
+           (bool_or(actual_hash = hash_type) AND bool_and(actual_hash IN (hash_type, 'FLAT_VECTOR')))
+FROM (
+    SELECT vector_type(b) actual_bucket, vector_type(hash(b)) actual_hash
+    FROM (SELECT time_bucket(INTERVAL '1 hour', ts) b FROM bucket_boundary) t
+) types;
+
+query II
+FROM check_types('DICTIONARY_VECTOR', 'DICTIONARY_VECTOR');
+----
+true	true
+
+# The NULL slot brings the dictionary to 20000 entries, disabling the hash cache.
+statement ok
+CREATE OR REPLACE TABLE bucket_boundary AS FROM bucket_rows(19999, with_null := true);
+
+query II
+FROM check_types('DICTIONARY_VECTOR', 'FLAT_VECTOR');
+----
+true	true
+
+# time_bucket itself accepts 20000 buckets.
+statement ok
+CREATE OR REPLACE TABLE bucket_boundary AS FROM bucket_rows(20000);
+
+query II
+FROM check_types('DICTIONARY_VECTOR', 'FLAT_VECTOR');
+----
+true	true
+
+statement ok
+CREATE OR REPLACE TABLE bucket_boundary AS FROM bucket_rows(20001);
+
+query II
+FROM check_types('FLAT_VECTOR', 'FLAT_VECTOR');
+----
+true	true
+
+# Too few rows to amortize a dictionary covering the full timestamp range.
+statement ok
+CREATE TABLE sparse_buckets AS SELECT * FROM (VALUES (TIMESTAMP '2026-01-01'), (TIMESTAMP '2026-02-01')) t(ts);
+
+query T
+SELECT DISTINCT vector_type(time_bucket(INTERVAL '1 hour', ts)) FROM sparse_buckets;
+----
+FLAT_VECTOR
+
+# Finite endpoints around INT64_MIN can bracket the negative infinity sentinel.
+statement ok
+CREATE TABLE extreme_buckets AS SELECT * FROM (VALUES
+ (0, make_timestamp('-9223372036854775808'::BIGINT)),
+ (1, TIMESTAMP '-infinity'),
+ (2, make_timestamp('-9223372036854775806'::BIGINT))) t(i, ts);
+
+query I
+SELECT i FROM extreme_buckets
+WHERE time_bucket(INTERVAL '68719476736 microseconds', ts, TIMESTAMP '1970-01-01') = TIMESTAMP '-infinity';
+----
+1
