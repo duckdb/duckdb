@@ -220,6 +220,8 @@ private:
 	//! of the written statement, whose values are handed to the submission in the parameters
 	unique_ptr<SQLStatement> CreateStatement(identifier_map_t<BoundParameterData> &named_values,
 	                                         QueryParameters &parameters) const;
+	unique_ptr<QueryResult> ExecuteInternal(identifier_map_t<BoundParameterData> &named_values,
+	                                        const QueryParameters &query_parameters, bool submit);
 
 	unique_ptr<QueryResult> SubmitRecursive(vector<Value> &values) {
 		return Submit(values);

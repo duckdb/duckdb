@@ -130,8 +130,8 @@ unique_ptr<SQLStatement> PreparedStatement::CreateStatement(identifier_map_t<Bou
 	return std::move(execute);
 }
 
-unique_ptr<QueryResult> PreparedStatement::Execute(identifier_map_t<BoundParameterData> &named_values,
-                                                   const QueryParameters &query_parameters) {
+unique_ptr<QueryResult> PreparedStatement::ExecuteInternal(identifier_map_t<BoundParameterData> &named_values,
+                                                           const QueryParameters &query_parameters, bool submit) {
 	if (!success) {
 		return make_uniq<QueryResult>(
 		    ErrorData(InvalidInputException("Attempting to execute an unsuccessfully prepared statement!")));
@@ -143,7 +143,17 @@ unique_ptr<QueryResult> PreparedStatement::Execute(identifier_map_t<BoundParamet
 	}
 	auto parameters = query_parameters;
 	auto statement = CreateStatement(named_values, parameters);
-	return client_context->RunInternalStatement(std::move(statement), parameters);
+	auto result = submit ? client_context->SubmitInternalStatement(std::move(statement), parameters)
+	                     : client_context->RunInternalStatement(std::move(statement), parameters);
+	if (!result->HasError() && result->GetStatementType() == StatementType::EXECUTE_STATEMENT) {
+		result->statement_type = info.statement_type;
+	}
+	return result;
+}
+
+unique_ptr<QueryResult> PreparedStatement::Execute(identifier_map_t<BoundParameterData> &named_values,
+                                                   const QueryParameters &query_parameters) {
+	return ExecuteInternal(named_values, query_parameters, false);
 }
 
 unique_ptr<QueryResult> PreparedStatement::Execute(vector<Value> &values, const QueryParameters &query_parameters) {
@@ -165,19 +175,7 @@ unique_ptr<QueryResult> PreparedStatement::Submit(vector<Value> &values, const Q
 
 unique_ptr<QueryResult> PreparedStatement::Submit(identifier_map_t<BoundParameterData> &named_values,
                                                   const QueryParameters &query_parameters) {
-	if (!success) {
-		auto exception = InvalidInputException("Attempting to execute an unsuccessfully prepared statement!");
-		return make_uniq<QueryResult>(ErrorData(exception));
-	}
-	auto client_context = context.lock();
-	if (!client_context) {
-		auto exception =
-		    InvalidInputException("Attempting to execute a prepared statement after its connection was closed!");
-		return make_uniq<QueryResult>(ErrorData(exception));
-	}
-	auto parameters = query_parameters;
-	auto statement = CreateStatement(named_values, parameters);
-	return client_context->SubmitInternalStatement(std::move(statement), parameters);
+	return ExecuteInternal(named_values, query_parameters, true);
 }
 
 } // namespace duckdb
