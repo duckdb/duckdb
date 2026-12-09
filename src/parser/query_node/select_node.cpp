@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -143,24 +144,60 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 	return false;
 }
 
-bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
-	const auto references_parameter = [&](const ParsedExpression &expr) {
-		if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-			return false;
-		}
+static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,
+                                     vector<identifier_set_t> &lambda_parameters) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &column = expr.Cast<ColumnRefExpression>();
-		return !column.IsQualified() && parameters.count(column.GetColumnName()) > 0;
-	};
+		return !column.IsQualified() && parameters.count(column.GetColumnName()) &&
+		       !LambdaExpression::IsLambdaParameter(lambda_parameters, column.GetColumnName());
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		auto &lambda = expr.Cast<LambdaExpression>();
+		identifier_set_t names;
+		// An arrow can also be a JSON operator, so only the keyword syntax establishes a scope here.
+		if (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD && lambda.TryGetParameterNames(names)) {
+			lambda_parameters.push_back(std::move(names));
+			const bool found = ReferencesMacroParameter(lambda.Right(), parameters, lambda_parameters);
+			lambda_parameters.pop_back();
+			return found;
+		}
+	}
+	for (auto &child : expr.Children()) {
+		if (ReferencesMacroParameter(child, parameters, lambda_parameters)) {
+			return true;
+		}
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		bool found = false;
+		auto &subquery = expr.Cast<SubqueryExpression>();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *subquery.Subquery()->node, [&](unique_ptr<ParsedExpression> &child) {
+			    found = found || ReferencesMacroParameter(*child, parameters, lambda_parameters);
+		    });
+		return found;
+	}
+	return false;
+}
+
+bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
 	bool found = false;
-	ParsedExpressionIterator::EnumerateQueryNodeSelects(query, [&](const SelectNode &select) {
-		for (auto &expr : select.select_list) {
-			if (found || expr->HasAlias() || !ContainsListQuantifier(*expr)) {
+	vector<identifier_set_t> lambda_parameters;
+	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](const SelectNode &select, idx_t aliased_columns) {
+		for (idx_t i = 0; i < select.select_list.size() && !found; i++) {
+			auto &expr = select.select_list[i];
+			// After star expansion we cannot match parsed projections to an enclosing alias list by position.
+			if (i < aliased_columns && ContainsInScope(*expr, [](const ParsedExpression &child) {
+				    return child.GetExpressionClass() == ExpressionClass::STAR;
+			    })) {
+				aliased_columns = 0;
+			}
+			if (i < aliased_columns || expr->HasAlias() || !ContainsListQuantifier(*expr)) {
 				continue;
 			}
 			if (ContainsInScope(*expr, StarExpression::IsColumns)) {
 				found = ContainsInScope(*expr, UsesExpandedExpressionName);
 			} else {
-				found = ContainsInQueryExpression(*expr, references_parameter);
+				found = ReferencesMacroParameter(*expr, parameters, lambda_parameters);
 			}
 		}
 	});

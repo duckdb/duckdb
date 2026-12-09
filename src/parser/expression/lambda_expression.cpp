@@ -69,6 +69,18 @@ vector<reference<const ParsedExpression>> LambdaExpression::ExtractColumnRefExpr
 	return column_refs;
 }
 
+bool LambdaExpression::TryGetParameterNames(identifier_set_t &parameters) const {
+	string error_message;
+	auto column_refs = ExtractColumnRefExpressions(error_message);
+	if (!error_message.empty()) {
+		return false;
+	}
+	for (const auto &column_ref : column_refs) {
+		parameters.insert(column_ref.get().Cast<ColumnRefExpression>().GetName());
+	}
+	return true;
+}
+
 string LambdaExpression::InvalidParametersErrorMessage() {
 	// FIXME: remove this once we only support the new lambda syntax.
 	return "Invalid lambda parameters! Parameters must be unqualified comma-separated names like x or (x, y).";

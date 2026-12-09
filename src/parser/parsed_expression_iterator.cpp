@@ -94,14 +94,44 @@ void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 
 namespace {
 
+static bool CanBindByName(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::FUNCTION:
+	case ExpressionClass::SUBQUERY:
+	case ExpressionClass::WINDOW:
+		return true;
+	case ExpressionClass::STAR: {
+		auto &star = expr.Cast<StarExpression>();
+		return star.IsColumns() || !star.RelationName().empty() || !star.ExcludeList().empty() ||
+		       !star.ReplaceList().empty() || !star.RenameList().empty() || star.Expression();
+	}
+	default:
+		for (auto &child : expr.Children()) {
+			if (CanBindByName(child)) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+static bool HasNamedModifiers(QueryNode &node) {
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodeModifiers(
+	    node, [&](unique_ptr<ParsedExpression> &expr) { found = found || CanBindByName(*expr); });
+	return found;
+}
+
 struct QueryExpressionIterator {
+	using named_select_callback_t = std::function<void(const SelectNode &, idx_t)>;
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
-	optional_ptr<const std::function<void(const SelectNode &)>> select_callback = nullptr;
+	optional_ptr<const named_select_callback_t> named_select_callback = nullptr;
 
 	void Visit(TableRef &ref);
-	void Visit(QueryNode &node);
+	void Visit(QueryNode &node, bool output_names_used = true, idx_t aliased_columns = 0);
 };
 
 void QueryExpressionIterator::Visit(TableRef &ref) {
@@ -153,7 +183,7 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	}
 	case TableReferenceType::SUBQUERY: {
 		auto &sq_ref = ref.Cast<SubqueryRef>();
-		Visit(*sq_ref.subquery->node);
+		Visit(*sq_ref.subquery->node, true, sq_ref.column_name_alias.size());
 		break;
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
@@ -213,7 +243,7 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	ref_callback(ref);
 }
 
-void QueryExpressionIterator::Visit(QueryNode &node) {
+void QueryExpressionIterator::Visit(QueryNode &node, bool output_names_used, idx_t aliased_columns) {
 	switch (node.type) {
 	case QueryNodeType::RECURSIVE_CTE_NODE: {
 		auto &rcte_node = node.Cast<RecursiveCTENode>();
@@ -222,14 +252,19 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 				expr_callback(expr);
 			}
 		}
-		Visit(*rcte_node.left);
-		Visit(*rcte_node.right);
+		Visit(*rcte_node.left, output_names_used, MaxValue<idx_t>(aliased_columns, rcte_node.aliases.size()));
+		Visit(*rcte_node.right, false);
 		break;
 	}
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
-		if (select_callback) {
-			(*select_callback)(sel_node);
+		if (named_select_callback) {
+			// These clauses can bind the SELECT's own names before an enclosing alias list applies.
+			const bool can_use_local_names = !sel_node.groups.group_expressions.empty() || sel_node.having ||
+			                                 sel_node.qualify || HasNamedModifiers(node);
+			if (output_names_used || can_use_local_names) {
+				(*named_select_callback)(sel_node, can_use_local_names ? 0 : aliased_columns);
+			}
 		}
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
 			expr_callback(sel_node.select_list[i]);
@@ -254,8 +289,11 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 	}
 	case QueryNodeType::SET_OPERATION_NODE: {
 		auto &setop_node = node.Cast<SetOperationNode>();
-		for (auto &child : setop_node.children) {
-			Visit(*child);
+		const bool combines_names = setop_node.setop_type == SetOperationType::UNION_BY_NAME ||
+		                            (named_select_callback && HasNamedModifiers(node));
+		for (idx_t i = 0; i < setop_node.children.size(); i++) {
+			Visit(*setop_node.children[i], combines_names || (output_names_used && i == 0),
+			      combines_names ? 0 : aliased_columns);
 		}
 		break;
 	}
@@ -388,7 +426,7 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 			}
 		}
 		if (kv.second->query_node) {
-			Visit(*kv.second->query_node);
+			Visit(*kv.second->query_node, true, kv.second->aliases.size());
 		}
 	}
 }
@@ -412,23 +450,35 @@ void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
 }
 
-static void VisitSelectsInExpression(ParsedExpression &expr, const std::function<void(const SelectNode &)> &callback) {
+static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::named_select_callback_t &callback,
+                              bool output_names_used);
+
+static void VisitSelectsInExpression(ParsedExpression &expr,
+                                     const QueryExpressionIterator::named_select_callback_t &callback) {
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery = expr.Cast<SubqueryExpression>().Subquery();
-		ParsedExpressionIterator::EnumerateQueryNodeSelects(*subquery->node, callback);
+		// Scalar, EXISTS and quantified subqueries consume values without their output names.
+		VisitNamedSelects(*subquery->node, callback, false);
 	}
 	for (auto &child : expr.ChildrenMutable()) {
 		VisitSelectsInExpression(*child, callback);
 	}
 }
 
-void ParsedExpressionIterator::EnumerateQueryNodeSelects(QueryNode &node,
-                                                         const std::function<void(const SelectNode &)> &callback) {
+static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::named_select_callback_t &callback,
+                              bool output_names_used) {
 	const std::function<void(unique_ptr<ParsedExpression> &)> visit_expression =
 	    [&](unique_ptr<ParsedExpression> &expr) {
 		    VisitSelectsInExpression(*expr, callback);
 	    };
-	QueryExpressionIterator {visit_expression, DefaultRefCallback, true, callback}.Visit(node);
+	const std::function<void(TableRef &)> visit_ref = [](TableRef &) {
+	};
+	QueryExpressionIterator {visit_expression, visit_ref, true, callback}.Visit(node, output_names_used);
+}
+
+void ParsedExpressionIterator::EnumerateNamedSelects(
+    QueryNode &node, const std::function<void(const SelectNode &, idx_t aliased_columns)> &callback) {
+	VisitNamedSelects(node, callback, true);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(
