@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
@@ -282,7 +283,12 @@ static void EvictEverything(DuckDB &db) {
 		for (idx_t i = 0; i <= buffer_manager.GetMaxMemory() / FILL_SIZE; i++) {
 			pinned.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, FILL_SIZE, false));
 		}
-	} catch (OutOfMemoryException &) {
+	} catch (std::exception &ex) {
+		// match on the error type: a catch by exception class can miss when the class comes from another module
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
 		out_of_memory = true;
 	}
 	REQUIRE(out_of_memory);
