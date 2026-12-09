@@ -47,21 +47,26 @@ struct SelectedBooleanValues {
 	}
 };
 
-template <class T>
-uint64_t BooleanSelectionWord(T matches) {
+uint8_t BooleanSelectionMask(const bool *matches) {
 	// Pack values without depending on bool's object representation.
 	uint8_t bytes[8];
 	for (idx_t i = 0; i < 8; i++) {
 		bytes[i] = matches[i];
 	}
-	return BSwapIfBE(Load<uint64_t>(bytes));
+	// Pack eight 0/1 bytes into their corresponding bits.
+	const auto word = BSwapIfBE(Load<uint64_t>(bytes));
+	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
 }
 
-template <class T>
-uint8_t BooleanSelectionMask(T matches) {
-	// Pack eight 0/1 bytes into their corresponding bits.
-	const auto word = BooleanSelectionWord(matches);
-	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+uint8_t BooleanSelectionMask(SelectedBooleanValues matches) {
+	// The bytes are scattered. Gather their bits directly into the two halves of the mask.
+	uint32_t low = 0;
+	uint32_t high = 0;
+	for (idx_t i = 0; i < 4; i++) {
+		low |= uint32_t(matches[i]) << i;
+		high |= uint32_t(matches[i + 4]) << i;
+	}
+	return static_cast<uint8_t>(low | (high << 4));
 }
 
 void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
