@@ -231,7 +231,7 @@ void AsyncWriteQueue::ScheduleTasksInternal(bool force) {
 		try {
 			executor->ScheduleTask(std::move(task));
 		} catch (...) {
-			// The task destructor releases this task's slot. Release the slots for tasks not yet created.
+			// ScheduleTask cancels this task and releases its slot. Release the slots for tasks not yet created.
 			CancelScheduledTasks(schedule_count - task_idx - 1);
 			throw;
 		}
