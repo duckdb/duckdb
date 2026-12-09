@@ -28,6 +28,22 @@ SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM (SEL
 ----
 1	1
 
+# unset identifiers are written as empty strings, which read back as unset
+query I
+SELECT json_serialize_sql('SELECT 1 AS x, 2 FROM tbl')::VARCHAR LIKE '%"alias":"","query_location"%';
+----
+true
+
+query I
+SELECT json_extract_string(json_serialize_sql('SELECT 2 FROM tbl'), '$.statements[0].node.from_table.schema_name');
+----
+(empty)
+
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT 1 AS x, 2 FROM tbl'));
+----
+SELECT 1 AS x, 2 FROM tbl
+
 # an empty legacy window function name falls back to the qualified name, which is written from v2.0.0
 statement ok
 SET storage_compatibility_version = 'v2.1.0';
