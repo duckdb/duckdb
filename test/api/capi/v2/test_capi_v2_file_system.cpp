@@ -2,7 +2,9 @@
 #include "test_capi_v2.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -857,6 +859,38 @@ TEST_CASE("V2 file system: glob, move and remove", "[capi_v2][file_system]") {
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_file_system_path_remove(nullptr, moved_str.data(), moved_str.size(), nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2 file system: parallel positional reads of an empty file keep the position", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_empty_parallel.bin");
+	auto file = FsOpen(fs, path,
+	                   {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW,
+	                    DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
+	REQUIRE(duckdb_v2_file_seek(file, 123, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::atomic<int> failures {0};
+	std::vector<std::thread> threads;
+	for (idx_t t = 0; t < 4; t++) {
+		threads.emplace_back([&, t]() {
+			for (int i = 0; i < 2000; i++) {
+				char c;
+				idx_t bytes_read = 0;
+				// Past the end of the empty file, so every read returns 0 bytes.
+				if (duckdb_v2_file_read_at(file, &c, 1, t + 1, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE ||
+				    bytes_read != 0) {
+					failures++;
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	auto position = FsTell(file);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(failures == 0);
+	REQUIRE(position == 123);
 }
 
 } // namespace test_capi_v2

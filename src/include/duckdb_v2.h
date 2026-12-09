@@ -3966,7 +3966,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, co
  * end of the file the buffer is always filled. The file's read/write position is untouched, which is what makes this
  * safe to call from several threads at once -- provided the file was opened with `FILE_FLAG_PARALLEL_ACCESS`. A file
  * that reports a size of 0 whatever it holds, such as one in `/proc`, is read through its position, which is put back
- * afterwards, so such a read must not run alongside others on the same file.
+ * afterwards. Such reads of one file run one at a time, and must not run alongside `duckdb_v2_file_read()`,
+ * `duckdb_v2_file_write()` or `duckdb_v2_file_seek()` on the same file.
  *
  * The file must have been opened with `FILE_FLAG_READ`.
  *

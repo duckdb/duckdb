@@ -374,6 +374,7 @@ idx_t ClampToEnd(CV2File &f, idx_t count, idx_t location) {
 
 //! Reads at `location` through the file's position, which is put back afterwards.
 idx_t ReadThroughPosition(CV2File &f, void *buffer, idx_t count, idx_t location) {
+	duckdb::lock_guard<duckdb::mutex> guard(f.position_lock);
 	auto &handle = f.Handle();
 	auto position = handle.SeekPosition();
 	auto *out = static_cast<duckdb::data_ptr_t>(buffer);

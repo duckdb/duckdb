@@ -782,6 +782,8 @@ public:
 	Context &query;
 	//! The last size the file reported, so that only a positional read crossing it has to ask again
 	std::atomic<idx_t> known_size {0};
+	//! Serializes the positional reads served through the file's position
+	mutex position_lock;
 
 	auto Handle() const -> FileHandle & {
 		return *handle;
