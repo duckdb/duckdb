@@ -356,10 +356,16 @@ JOIN (SELECT k FROM rf_cast_dim WHERE cls = 'W' AND k % 2 = 0) p ON g.k = p.k;
 ----
 <REGEX>:Conversion Error:.*out of range.*
 
+statement ok
+CREATE TABLE rf_cast_dim_big(k BIGINT, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_cast_dim_big VALUES (2999999999, 'N'), (3000000000, 'N'), (3000000001, 'W');
+
 statement error
 SELECT count(*)
 FROM (SELECT k, count(*) c FROM rf_cast_fact WHERE CAST(k AS INTEGER) > 5 GROUP BY k) g
-JOIN (SELECT k FROM rf_cast_dim WHERE cls = 'W' AND k % 2 = 0) p ON g.k = p.k;
+JOIN (SELECT k FROM rf_cast_dim_big WHERE cls = 'W' AND k % 2 = 0) p ON g.k = p.k;
 ----
 <REGEX>:Conversion Error:.*out of range.*
 
