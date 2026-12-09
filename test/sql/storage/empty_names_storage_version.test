@@ -45,7 +45,7 @@ Empty STRUCT member names in stored expressions are not supported in storage ver
 statement error
 CREATE MACRO old.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
 ----
-<REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+<REGEX>:.*(STRUCT or UNION macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
 
 statement error
 CREATE MACRO old.m3() AS TABLE SELECT 1 AS "";
@@ -92,7 +92,7 @@ Empty STRUCT member names in stored expressions are not supported in storage ver
 statement error
 CREATE MACRO old.um(x UNION("" INTEGER, b INTEGER)) AS x;
 ----
-<REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+<REGEX>:.*(STRUCT or UNION macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
 
 # an empty union_extract or struct_extract key, which older engines reject when binding
 statement ok

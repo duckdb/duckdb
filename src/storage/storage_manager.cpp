@@ -580,10 +580,11 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 		}
 		return false;
 	});
-	if (read_as_cast && TypeExpression::HasEmptyStructMemberName(type)) {
+	if (read_as_cast && TypeExpression::HasEmptyMemberName(type)) {
 		// older engines bind the type of a cast through a type expression, which loses empty member names
 		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
-		    StringUtil::Format("STRUCT %s with empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
+		    StringUtil::Format("STRUCT or UNION %s with empty member names", subject),
+		    EMPTY_MEMBER_NAMES_VERSION_ADDED));
 	}
 	if (!ContainsAllEmptyNamesStruct(type)) {
 		return;

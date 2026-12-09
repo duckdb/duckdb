@@ -34,7 +34,7 @@ public:
 	//! Whether the complete type can be written as a SQL type expression
 	DUCKDB_API static bool CanRepresent(const LogicalType &type);
 	//! Whether the type contains a STRUCT or UNION with an empty member name
-	DUCKDB_API static bool HasEmptyStructMemberName(const LogicalType &type);
+	DUCKDB_API static bool HasEmptyMemberName(const LogicalType &type);
 
 	const QualifiedName &GetQualifiedName() const {
 		return qualified_name;

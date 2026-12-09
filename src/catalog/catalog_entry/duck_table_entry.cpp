@@ -75,7 +75,7 @@ static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType 
 	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	if (TypeExpression::HasEmptyStructMemberName(old_type) || TypeExpression::HasEmptyStructMemberName(new_type)) {
+	if (TypeExpression::HasEmptyMemberName(old_type) || TypeExpression::HasEmptyMemberName(new_type)) {
 		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
 		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
 		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));

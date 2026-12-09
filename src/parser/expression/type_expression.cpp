@@ -26,7 +26,7 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 	return admitted_ids.test(static_cast<uint8_t>(id));
 }
 
-bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
+bool TypeExpression::HasEmptyMemberName(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
 		if (child.id() == LogicalTypeId::UNION && child.HasParameters()) {
 			for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child); member_idx++) {
