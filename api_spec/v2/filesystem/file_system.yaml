@@ -639,7 +639,8 @@ functions:
       afterwards. Such reads of one file run one at a time, and must not run alongside `[[file_read]]`, `[[file_write]]`
       or `[[file_seek]]` on the same file.
 
-      The file must have been opened with `FILE_FLAG_READ`.
+      The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe, cannot be read at
+      an offset: read it with `[[file_read]]` instead.
     parameters:
       file:
         type: file

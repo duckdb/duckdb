@@ -3969,7 +3969,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, co
  * afterwards. Such reads of one file run one at a time, and must not run alongside `duckdb_v2_file_read()`,
  * `duckdb_v2_file_write()` or `duckdb_v2_file_seek()` on the same file.
  *
- * The file must have been opened with `FILE_FLAG_READ`.
+ * The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe, cannot be read at an
+ * offset: read it with `duckdb_v2_file_read()` instead.
  *
  * history:
  * - unstable: v2.0.0

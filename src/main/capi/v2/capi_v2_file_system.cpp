@@ -411,6 +411,11 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 			*bytes_read = *read;
 			return;
 		}
+		if (!f.Handle().CanSeek()) {
+			// A pipe reports a size of 0 whatever it holds, so the end of the file cannot be told from no data.
+			throw duckdb::NotImplementedException("Cannot read file \"%s\" at an offset: it is not seekable",
+			                                      f.Handle().GetPath());
+		}
 		// The engine's positional read is all or nothing, so a read crossing the end of the file is clamped to it.
 		auto count = buffer_size;
 		if (count > duckdb::NumericLimits<idx_t>::Maximum() - location || location + count > f.known_size) {

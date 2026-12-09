@@ -2495,4 +2495,25 @@ TEST_CASE("V2 file system: path operations on the local file system", "[capi_v2]
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 
+TEST_CASE("V2 virtual file system: a positional read of a pipe does not report the end", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.report_pipe = true;
+	mem.seekable = false;
+	mem.files["mem://pipe"] = "abc";
+	RegisterMemFs(fx.conn, mem);
+	auto file = VfsOpen(VfsEngineFs(fx.conn), "mem://pipe", {DUCKDB_V2_FILE_FLAG_READ});
+	char buffer[3];
+	idx_t bytes_read = 0;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_file_read_at(file, buffer, 3, 0, &bytes_read, &err);
+	// An error, not the end of the file.
+	REQUIRE(rc == DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
+	REQUIRE(ErrorTextOf(&err).find("not seekable") != std::string::npos);
+	// The data is still there for a sequential read.
+	REQUIRE(duckdb_v2_file_read(file, buffer, 3, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string(buffer, bytes_read) == "abc");
+	duckdb_v2_file_destroy(&file);
+}
+
 } // namespace test_capi_v2
