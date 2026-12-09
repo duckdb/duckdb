@@ -12,29 +12,30 @@ statement ok
 CREATE TABLE bigints AS SELECT range::BIGINT AS bi FROM range(500000);
 
 query II
-EXPLAIN SELECT count(*) FROM bigints WHERE make_timestamp(bi) = TIMESTAMP '1970-01-01 00:00:00.123456';
+EXPLAIN SELECT count(*) FROM bigints WHERE trunc(bi) = 123456::BIGINT;
 ----
-logical_opt	<!REGEX>:.*make_timestamp.*
+logical_opt	<!REGEX>:.*trunc.*
 
 query II
-EXPLAIN SELECT count(*) FROM bigints WHERE make_timestamp(bi) = TIMESTAMP '1970-01-01 00:00:00.123456';
+EXPLAIN SELECT count(*) FROM bigints WHERE trunc(bi) = 123456::BIGINT;
 ----
 logical_opt	<REGEX>:.*bi.*123456.*
 
 query II
-EXPLAIN ANALYZE SELECT sum(bi) FROM bigints WHERE make_timestamp(bi) >= TIMESTAMP '1970-01-01 00:00:00.495';
+EXPLAIN ANALYZE SELECT sum(bi) FROM bigints WHERE trunc(bi) >= 495000::BIGINT;
 ----
 analyzed_plan	<REGEX>:.*Filters:.*bi >= 495000.*Row Groups Scanned: 1 / 5.*
 
 query I
-SELECT count(*) FROM bigints WHERE make_timestamp(bi) >= TIMESTAMP '1970-01-01 00:00:00.495';
+SELECT count(*) FROM bigints WHERE trunc(bi) >= 495000::BIGINT;
 ----
 5000
 
+# make_timestamp throws at the ±INT64_MAX timestamp sentinels, so the rule must safely bail
 query II
-EXPLAIN SELECT count(*) FROM bigints WHERE make_timestamp_ns(bi) = TIMESTAMP_NS '1970-01-01 00:00:00.000123456';
+EXPLAIN SELECT count(*) FROM bigints WHERE make_timestamp(bi) = TIMESTAMP '1970-01-01 00:00:00.123456';
 ----
-logical_opt	<!REGEX>:.*make_timestamp_ns.*
+logical_opt	<REGEX>:.*make_timestamp.*
 
 statement ok
 CREATE TABLE edge_bi(bi BIGINT);
@@ -60,11 +61,11 @@ foreach c (-9223372036854775807-1) -9223372036854775807 0 9223372036854775806 92
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_bi WHERE make_timestamp(bi) {op} make_timestamp({c}::BIGINT)
-  EXCEPT ALL SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE make_timestamp(bi) {op} make_timestamp({c}::BIGINT)
+  SELECT 1 FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
+  EXCEPT ALL SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE trunc(bi) {op} {c}::BIGINT
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE make_timestamp(bi) {op} make_timestamp({c}::BIGINT)
-  EXCEPT ALL SELECT 1 FROM edge_bi WHERE make_timestamp(bi) {op} make_timestamp({c}::BIGINT)
+  SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE trunc(bi) {op} {c}::BIGINT
+  EXCEPT ALL SELECT 1 FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
 );
 ----
 0
