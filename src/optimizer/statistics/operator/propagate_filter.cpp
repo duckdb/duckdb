@@ -1,3 +1,4 @@
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/settings.hpp"
@@ -279,18 +280,17 @@ FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
-bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
+void StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 	if (condition->GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION) {
-		return false;
+		return;
 	}
 	auto &conjunction = condition->Cast<BoundConjunctionExpression>();
 	auto &children = conjunction.GetChildrenMutable();
 	const auto is_and = conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
-	bool changed = false;
 
 	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 		auto &child = children[child_idx];
-		changed |= SimplifyFilter(child);
+		SimplifyFilter(child);
 		if (!IsRemovable(*child)) {
 			// Later constants must not erase this effect.
 			break;
@@ -301,34 +301,26 @@ bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 		const auto is_false_or_null = ExpressionIsConstantOrNull(*child, Value::BOOLEAN(false));
 		if ((is_and && (is_false || is_false_or_null)) || (!is_and && is_true)) {
 			condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(!is_and));
-			return true;
+			return;
 		}
 		if ((is_and && is_true) || (!is_and && (is_false || is_false_or_null))) {
 			children.erase_at(child_idx);
 			child_idx--;
-			changed = true;
 		}
 	}
 	if (children.empty()) {
 		condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(is_and));
-		return true;
+		return;
 	}
 	if (children.size() == 1) {
 		condition = std::move(children[0]);
-		return true;
 	}
-	return changed;
 }
 
 FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> &condition) {
-	unique_ptr<Expression> original_condition;
-	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
-		original_condition = condition->Copy();
-	}
 	PropagateExpression(condition);
-	if (original_condition) {
+	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
 		SimplifyFilter(condition);
-		rewritten_filters |= !original_condition->Equals(*condition);
 	}
 	auto prune_result = ClassifyFilter(*condition);
 	if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
@@ -341,8 +333,10 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilter &filter,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate to the child
+	const bool rewrote_before_child = rewritten_filters;
 	node_stats = PropagateStatistics(filter.children[0]);
 	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		rewritten_filters = rewrote_before_child;
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
@@ -362,8 +356,13 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	// the conjuncts are propagated against statistics narrowed by the earlier conjuncts: these hold for the filter
 	// output and the pruning of the later conjuncts, but not for the vectors they are evaluated on
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	unordered_set<const Expression *> rewritten_null_checks;
 	for (idx_t i = 0; i < filter.expressions.size(); i++) {
 		auto &condition = filter.expressions[i];
+		unique_ptr<Expression> original;
+		if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && !rewritten_filters) {
+			original = condition->Copy();
+		}
 		auto prune_result = HandleFilter(condition);
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 			// filter is always true; it is useless to execute it
@@ -380,17 +379,38 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 				}
 				return std::move(node_stats);
 			}
-		} else if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		           prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			continue;
+		}
+		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 			// filter is always false or null; this entire filter should be replaced by an empty result block
+			rewritten_filters = rewrote_before_child;
 			ReplaceWithEmptyResult(node_ptr);
 			return make_uniq<NodeStatistics>(0U, 0U);
-		} else if (!IsRemovable(*condition)) {
-			// Later predicates must not erase this effect.
+		}
+		if (original && !original->Equals(*condition)) {
+			if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
+				// A later conjunct can make this NULL check redundant.
+				rewritten_null_checks.insert(condition.get());
+			} else {
+				rewritten_filters = true;
+			}
+		}
+		if (!IsRemovable(*condition)) {
+			// Later predicates must not erase this effect. The pending NULL checks survive too.
+			rewritten_filters |= !rewritten_null_checks.empty();
 			return std::move(node_stats);
 		}
 	}
 	SimplifyConstantOrNull(filter.expressions);
+	if (!rewritten_filters && !rewritten_null_checks.empty()) {
+		for (auto &condition : filter.expressions) {
+			if (rewritten_null_checks.count(condition.get())) {
+				rewritten_filters = true;
+				break;
+			}
+		}
+	}
 	if (verify_stats) {
 		// the remaining conjuncts are final: attach the verification statistics derived from the input statistics
 		narrowing_guard.Release();

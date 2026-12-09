@@ -10,6 +10,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_statistics.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
@@ -306,6 +307,33 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	    plan_mapped_hint(LogicalType::INTEGER, Value::INTEGER(42)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("input type does not match its scan column")));
 #endif
+	con.Rollback();
+}
+
+TEST_CASE("Early filter statistics request pushdown for surviving rewrites", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(price INTEGER, x INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (10, 1), (20, 2), (NULL, 3)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto requests_pushdown = [&](const string &query) {
+		Parser parser(*con.context);
+		parser.ParseQuery(query);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		planner.plan = FilterPushdown(optimizer).Rewrite(std::move(planner.plan));
+		return FilterStatisticsOptimizer(optimizer).Optimize(planner.plan);
+	};
+	// The ordinary pushdown can already put the single-column disjunction on the scan.
+	CHECK_FALSE(requests_pushdown("SELECT * FROM t WHERE (x < 100 OR x = 1) AND price % 2 = x % 3"));
+	CHECK_FALSE(requests_pushdown("SELECT * FROM t WHERE price > 100 OR x < 0"));
+	// The sample keeps both predicates together. The second predicate rejects NULL, so
+	// the first disjunction's TRUE-or-NULL replacement disappears during cleanup.
+	CHECK_FALSE(requests_pushdown("SELECT * FROM (SELECT * FROM t USING SAMPLE 100 PERCENT (system, 42)) "
+	                              "WHERE (price <= 100 OR x < 0) AND price > 15"));
+	CHECK(requests_pushdown("SELECT * FROM t WHERE x > 100 OR price = 10"));
 	con.Rollback();
 }
 

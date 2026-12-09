@@ -148,7 +148,7 @@ private:
 	//! Determine whether a propagated condition can be pruned
 	FilterPropagateResult ClassifyFilter(Expression &condition);
 	//! Simplify conjunctions using filter truth semantics
-	bool SimplifyFilter(unique_ptr<Expression> &condition);
+	void SimplifyFilter(unique_ptr<Expression> &condition);
 	//! Remove constant_or_null(TRUE, ...) conjuncts whose NULL checks are implied by retained predicates
 	void SimplifyConstantOrNull(vector<unique_ptr<Expression>> &expressions);
 	//! Propagate a filter condition
