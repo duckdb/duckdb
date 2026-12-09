@@ -114,17 +114,21 @@ static std::wstring ConvertPathToNormalizedAbsolute(const std::wstring &path) {
 	}
 
 	std::vector<wchar_t> buf;
-	buf.resize(len);
-
-	// written does NOT include NULL-terminator
-	DWORD written = GetFullPathNameW(path.c_str(), len, buf.data(), nullptr);
-	if (written == 0) {
-		string error = LocalFileSystem::GetLastErrorAsString();
-		string utf8_path = WindowsUtil::UnicodeToUTF8(path.c_str());
-		throw IOException("Failed to normalize path \"%s\", length: %lu: %s", utf8_path, len, error);
+	while (true) {
+		buf.resize(len);
+		// written excludes the NULL-terminator, or is the size needed when the path no longer fits
+		DWORD written = GetFullPathNameW(path.c_str(), len, buf.data(), nullptr);
+		if (written == 0) {
+			string error = LocalFileSystem::GetLastErrorAsString();
+			string utf8_path = WindowsUtil::UnicodeToUTF8(path.c_str());
+			throw IOException("Failed to normalize path \"%s\", length: %lu: %s", utf8_path, len, error);
+		}
+		if (written < len) {
+			return std::wstring(buf.data(), written);
+		}
+		// the working directory changed between the calls and the path grew
+		len = written;
 	}
-
-	return std::wstring(buf.data(), written);
 }
 
 static std::wstring NormalizeExpandedPathToUnicode(const string &normalized_path) {
@@ -1849,7 +1853,7 @@ string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &hom
 	}
 	// resolve as the OS does when opening the file, e.g. "D:dir" against the current directory of drive D
 	auto absolute_path = ConvertPathToNormalizedAbsolute(ConvertPathToUnicode(path));
-	// the OS keeps the drive letter as typed; upper-case it as Path does
+	// upper-cases the drive letter, which the OS keeps as typed
 	return Path::FromString(WindowsUtil::UnicodeToUTF8(absolute_path.c_str())).ToString();
 }
 

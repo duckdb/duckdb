@@ -760,10 +760,10 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	}
 	demo = LocalFileSystem().MakePathAbsolute(demo, "");
 	other = LocalFileSystem().MakePathAbsolute(other, "");
-	// the load path is relative to the working directory; the test environment restores it
 	auto base = LocalFileSystem().MakePathAbsolute(TestJoinPath(LocalTestDirectoryPath(), "dotdot_link"), "");
 	fs.CreateDirectoriesRecursive(base);
-	TestChangeDirectory(base);
+	// the load path is relative to this working directory
+	TestWorkingDirectoryScope working_directory_scope(base);
 	// the symlink target is outside the working directory
 	auto temp_root = string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
 	string target_template = fs.JoinPath(temp_root, "duckdb_dotdot_XXXXXX");
@@ -774,7 +774,7 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	// a run that stopped early may have left its link behind
 	unlink(link.c_str());
 
-	// the link goes first: a dangling link stops the removal of the directory that holds it
+	// removes the link before its target, since a dangling link stops the removal of its directory
 	struct SymlinkCleanup {
 		FileSystem &fs;
 		string link;
@@ -814,10 +814,10 @@ TEST_CASE("Test relative extension directories", "[api]") {
 		return;
 	}
 	extension = LocalFileSystem().MakePathAbsolute(extension, "");
-	// the relative directories are relative to the working directory; the test environment restores it
 	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("rel_dirs"), "");
 	fs.CreateDirectoriesRecursive(test_directory);
-	TestChangeDirectory(test_directory);
+	// the relative extension directories resolve against this working directory
+	TestWorkingDirectoryScope working_directory_scope(test_directory);
 	auto working_directory = FileSystem::GetWorkingDirectory();
 
 	DBConfig config;

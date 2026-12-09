@@ -88,10 +88,10 @@ TEST_CASE("Extensions found through relative paths are opened by their absolute 
 		return;
 	}
 	demo = LocalFileSystem().MakePathAbsolute(demo, "");
-	// relative paths below resolve against the test directory; the test environment restores the working directory
 	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("relative_load"), "");
 	fs.CreateDirectoriesRecursive(test_directory);
-	TestChangeDirectory(test_directory);
+	// the relative paths below resolve against this working directory
+	TestWorkingDirectoryScope working_directory_scope(test_directory);
 	fs.CreateDirectoriesRecursive("direct");
 	CopyToExtensionFile(fs, demo, fs.JoinPath("direct", file_name));
 	CopyToExtensionFile(fs, demo, file_name);
