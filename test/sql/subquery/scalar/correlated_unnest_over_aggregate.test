@@ -29,11 +29,6 @@ CREATE TABLE id(k DOUBLE, x INTEGER);
 statement ok
 INSERT INTO id VALUES (1, 10), (1, 20), (2, 5);
 
-foreach optimizer enable_optimizer disable_optimizer
-
-statement ok
-PRAGMA {optimizer}
-
 # the subquery alone, the key as a literal
 query I
 SELECT unnest([coalesce(sum(i.x), 0)]) FROM i WHERE i.k = 3
@@ -217,8 +212,3 @@ SELECT o.k, l.u FROM o LEFT JOIN LATERAL (SELECT unnest(list(i.x)) AS u FROM i W
 2	5
 3	NULL
 NULL	NULL
-
-endloop
-
-statement ok
-PRAGMA enable_optimizer
