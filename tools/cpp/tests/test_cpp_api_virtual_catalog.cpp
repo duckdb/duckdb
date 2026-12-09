@@ -1231,6 +1231,8 @@ TEST_CASE("Stable C++API: virtual catalog CHECKs bind where they are used, not w
 		const std::string statements[] = {"INSERT INTO mem.main.checked VALUES (1)",
 		                                  "UPDATE mem.main.checked SET value = 1",
 		                                  "DELETE FROM mem.main.checked",
+		                                  "MERGE INTO mem.main.checked USING (SELECT 1 AS v) s ON value = v "
+		                                  "WHEN NOT MATCHED THEN INSERT VALUES (v)",
 		                                  "EXPORT DATABASE mem TO '" + dir + "'",
 		                                  "COPY FROM DATABASE mem TO target",
 		                                  "COPY FROM DATABASE mem TO target (SCHEMA)"};
