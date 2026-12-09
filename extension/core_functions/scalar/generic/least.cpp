@@ -2,6 +2,11 @@
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -172,6 +177,154 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 	result.SetVectorType(result_type);
 }
 
+template <class OP>
+struct NestedComparison;
+
+template <>
+struct NestedComparison<LessThan> {
+	static idx_t Select(Vector &left, Vector &right, const SelectionVector &sel, idx_t count,
+	                    SelectionVector &true_sel) {
+		return VectorOperations::LessThan(left, right, &sel, count, &true_sel, nullptr);
+	}
+};
+
+template <>
+struct NestedComparison<GreaterThan> {
+	static idx_t Select(Vector &left, Vector &right, const SelectionVector &sel, idx_t count,
+	                    SelectionVector &true_sel) {
+		return VectorOperations::GreaterThan(left, right, &sel, count, &true_sel, nullptr);
+	}
+};
+
+//! Whether the sort keys of the type order its values differently from the comparison operators
+static bool SortKeyOrderDiffers(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::INTERVAL || child.id() == LogicalTypeId::TIME_TZ;
+	});
+}
+
+//! The keys the comparison operators compare: the arguments with their collations pushed, e.g. a TIMETZ by its instant
+struct LeastGreatestNestedState : public FunctionLocalState {
+	LeastGreatestNestedState(ClientContext &context, const BoundFunctionExpression &expr) : executor(context) {
+		auto &children = expr.GetChildren();
+		vector<LogicalType> key_types;
+		for (idx_t i = 0; i < children.size(); i++) {
+			auto &type = children[i]->GetReturnType();
+			unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(type, i);
+			collated = ExpressionBinder::PushCollation(context, key, type) || collated;
+			key_types.push_back(key->GetReturnType());
+			keys.push_back(std::move(key));
+		}
+		if (!collated) {
+			return;
+		}
+		for (auto &key : keys) {
+			executor.AddExpression(*key);
+		}
+		key_chunk.Initialize(Allocator::Get(context), key_types);
+	}
+
+	//! Whether a collation was pushed: otherwise the arguments are their own keys
+	bool collated = false;
+	vector<unique_ptr<Expression>> keys;
+	ExpressionExecutor executor;
+	DataChunk key_chunk;
+};
+
+unique_ptr<FunctionLocalState> LeastGreatestNestedInit(ExpressionState &state, const BoundFunctionExpression &expr,
+                                                       optional_ptr<const FunctionData> bind_data) {
+	return make_uniq<LeastGreatestNestedState>(state.GetClientContext(), expr);
+}
+
+//! least / greatest over a nested type that sort keys order differently: compares the arguments as the operators do
+template <class OP>
+void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (args.ColumnCount() == 1) {
+		result.Reference(args.data[0]);
+		return;
+	}
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<LeastGreatestNestedState>();
+	reference<DataChunk> keys(args);
+	if (lstate.collated) {
+		lstate.key_chunk.Reset();
+		lstate.executor.Execute(args, lstate.key_chunk);
+		keys = lstate.key_chunk;
+	}
+	const idx_t count = args.size();
+	const idx_t column_count = args.ColumnCount();
+
+	// stack the arguments and their keys: row i of argument c is row c * count + i
+	auto &allocator = Allocator::DefaultAllocator();
+	vector<LogicalType> value_types {result.GetType()};
+	vector<LogicalType> key_types {keys.get().data[0].GetType()};
+	DataChunk stacked_values;
+	stacked_values.Initialize(allocator, value_types, count * column_count);
+	DataChunk stacked_keys;
+	stacked_keys.Initialize(allocator, key_types, count * column_count);
+	DataChunk argument_value;
+	argument_value.InitializeEmpty(value_types);
+	DataChunk argument_key;
+	argument_key.InitializeEmpty(key_types);
+	for (idx_t c = 0; c < column_count; c++) {
+		argument_value.ReferenceColumns(args, {c});
+		stacked_values.Append(argument_value);
+		argument_key.ReferenceColumns(keys.get(), {c});
+		stacked_keys.Append(argument_key);
+	}
+	auto &values = stacked_values.data[0];
+
+	// the pick of every row: the first argument that is not NULL, until a later one compares better
+	SelectionVector pick(count);
+	bool has_pick[STANDARD_VECTOR_SIZE];
+	auto first_validity = args.data[0].Validity();
+	for (idx_t i = 0; i < count; i++) {
+		pick.set_index(i, i);
+		has_pick[i] = first_validity.IsValid(i);
+	}
+	SelectionVector candidates(count);
+	SelectionVector current(count);
+	SelectionVector better(count);
+	bool all_constant = args.data[0].GetVectorType() == VectorType::CONSTANT_VECTOR;
+	for (idx_t c = 1; c < column_count; c++) {
+		auto &candidate = args.data[c];
+		all_constant = all_constant && candidate.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		auto validity = candidate.Validity();
+		idx_t candidate_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			if (!validity.IsValid(i)) {
+				continue;
+			}
+			if (!has_pick[i]) {
+				pick.set_index(i, c * count + i);
+				has_pick[i] = true;
+				continue;
+			}
+			current.set_index(candidate_count, pick.get_index(i));
+			candidates.set_index(candidate_count++, i);
+		}
+		if (candidate_count == 0) {
+			continue;
+		}
+		// the rows to compare, flat: the nested comparators expect no dictionary over the stacked rows
+		Vector candidate_keys(keys.get().data[c], candidates, candidate_count);
+		candidate_keys.Flatten();
+		Vector current_keys(stacked_keys.data[0], current, candidate_count);
+		current_keys.Flatten();
+		auto better_count =
+		    NestedComparison<OP>::Select(candidate_keys, current_keys, candidates, candidate_count, better);
+		for (idx_t j = 0; j < better_count; j++) {
+			auto i = better.get_index(j);
+			pick.set_index(i, c * count + i);
+		}
+	}
+	if (all_constant) {
+		ConstantVector::Reference(result, count_t(count), values, pick.get_index(0), values.size());
+		return;
+	}
+	result.Slice(values, pick, count);
+	result.Flatten();
+}
+
 template <class LEAST_GREATER_OP>
 unique_ptr<BaseStatistics> PropagateLeastGreatestStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -319,6 +472,11 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(LeastGreatestFunction<interval_t, OP>);
 		break;
 	default:
+		if (SortKeyOrderDiffers(child_type)) {
+			bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
+			bound_function.SetInitStateCallback(LeastGreatestNestedInit);
+			break;
+		}
 		// fallback with sort keys
 		bound_function.SetFunctionCallback(LeastGreatestFunction<string_t, OP, SortKeyLeastGreatest>);
 		bound_function.SetInitStateCallback(LeastGreatestSortKeyInit<LEAST_GREATER_OP>);
