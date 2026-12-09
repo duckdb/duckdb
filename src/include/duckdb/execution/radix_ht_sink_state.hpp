@@ -155,7 +155,7 @@ public:
 	bool finalized;
 	//! Whether we are doing an external aggregation
 	atomic<bool> external;
-	//! Set when overlapping local tables cause the sink to go external.
+	//! Use smaller external hash tables when live local states outnumber workers.
 	atomic<bool> compact_external {false};
 	//! Whether the recursive runtime reset this sink for reuse across iterations
 	atomic<bool> iteration_reused;
@@ -220,6 +220,7 @@ public:
 	RadixHTLocalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
 	~RadixHTLocalSinkState() override;
 	void ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate);
+	bool NeedsSpillPreparation(idx_t capacity) const;
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
 	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
 	bool ReserveLiveGrowth(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
@@ -241,8 +242,8 @@ public:
 
 	//! Whether this local state has already registered itself as active for the current iteration
 	bool registered;
-	//! Whether this local table has entered spilling or state export
-	bool spilling = false;
+	//! Capacity requested when preparing this local table for spilling or state export.
+	optional_idx spill_capacity;
 	//! Sink capacity for this thread
 	idx_t local_sink_capacity;
 	//! Spillable size of the HT after it was last abandoned
