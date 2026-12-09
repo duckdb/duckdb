@@ -124,6 +124,12 @@ SELECT a FROM read_parquet('{TEST_DIR}/missing_extract_field.parquet', schema :=
 ----
 8
 
+# two fields the file lacks each take their own default, in the select list and in the filters
+query IIII
+SELECT a, s.x::BIGINT, s.x::VARCHAR, s.z FROM read_parquet('{TEST_DIR}/missing_extract_field.parquet', schema := MAP {1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}, 2: {name: 's', type: 'STRUCT(x INTEGER, z INTEGER, y INTEGER)', default_value: NULL, children: MAP {3: {name: 'x', type: 'INTEGER', default_value: 9}, 4: {name: 'z', type: 'INTEGER', default_value: 11}, 5: {name: 'y', type: 'INTEGER', default_value: NULL}}}}) WHERE s.x = 9 AND s.z = 11
+----
+7	9	9	11
+
 # the file that holds the field reads it, the other takes the default
 query II
 SELECT a, s.x FROM read_parquet(['{TEST_DIR}/missing_extract_1.parquet', '{TEST_DIR}/missing_extract_field.parquet'], schema := MAP {1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}, 2: {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL, children: MAP {3: {name: 'x', type: 'INTEGER', default_value: 9}, 5: {name: 'y', type: 'INTEGER', default_value: NULL}}}}) ORDER BY a
