@@ -198,6 +198,11 @@ void CompressedFileReader::WakeWaiters() {
 	}
 }
 
+void CompressedFileReader::Fail(ErrorData new_error) {
+	ReaderGuard guard(*this);
+	SetError(std::move(new_error));
+}
+
 void CompressedFileReader::SetError(ErrorData new_error) {
 	if (!has_error) {
 		has_error = true;

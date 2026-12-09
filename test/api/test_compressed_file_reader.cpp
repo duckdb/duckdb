@@ -272,6 +272,24 @@ TEST_CASE("CompressedFileReader: a decoder that cannot be created fails the deco
 	}
 }
 
+TEST_CASE("CompressedFileReader: failing the reader ends the decodes that wait for a block nobody decodes", "[api]") {
+	static constexpr idx_t BLOCK_SIZE = 4 * TEST_FRAME_SIZE;
+	DuckDB db(nullptr);
+	Connection con(db);
+	// without frames, the stream is decoded in order: block 1 waits for block 0, which no thread decodes
+	RegisterCodec(db, "test_identity", false, true);
+	con.BeginTransaction();
+	FailingReadFileSystem fs(string(4 * BLOCK_SIZE, 'x'), NumericLimits<idx_t>::Maximum());
+	auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_identity", BLOCK_SIZE);
+	REQUIRE(DecodeBounded(reader, 1, true).outcome == CallOutcome::PARKED);
+	auto waiting = std::async(std::launch::async, [reader]() { return DecodeBounded(reader, 1, false); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	reader->Fail(ErrorData(IOException("block 0 was abandoned")));
+	RequireThrows(waiting.get(), "block 0 was abandoned");
+	RequireThrows(DecodeBounded(reader, 1, true), "block 0 was abandoned");
+	RequireThrows(DecodeBounded(reader, 0, false), "block 0 was abandoned");
+}
+
 //! Fill the memory with pinned buffers until it runs out, which destroys every buffer the buffer manager can destroy
 static void EvictEverything(DuckDB &db) {
 	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);

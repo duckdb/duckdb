@@ -71,6 +71,8 @@ public:
 	bool IsPipe() const;
 	//! Whether the file is read through a CompressedFileReader - there is no FileHandle to read from then
 	bool HasCompressedReader() const;
+	//! Fail every read of the compressed file, e.g. when a read that claimed blocks cannot decode them
+	void FailCompressedReads(ErrorData error);
 	//! The size of the stored file, for a compressed file its compressed size
 	idx_t StoredFileSize() const;
 

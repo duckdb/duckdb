@@ -120,6 +120,10 @@ bool JSONFileHandle::HasCompressedReader() const {
 	return compressed_reader != nullptr;
 }
 
+void JSONFileHandle::FailCompressedReads(ErrorData error) {
+	compressed_reader->Fail(std::move(error));
+}
+
 idx_t JSONFileHandle::StoredFileSize() const {
 	return file_size;
 }
@@ -142,23 +146,25 @@ bool JSONFileHandle::GetPositionAndSize(idx_t &position, idx_t &size, idx_t requ
 		// a position within a block means that the file ended with the block read before
 		const auto block_count = position % block_size == 0 ? BlockAlignedSize(requested_size) / block_size : 0;
 		size = 0;
-		if (block_count == 0) {
-			last_read_requested = true;
-		}
+		bool is_last = block_count == 0;
 		for (idx_t i = 0; i < block_count; i++) {
 			auto extent = compressed_reader->GetBlockExtent(position / block_size + i);
 			if (!extent.exists) {
-				last_read_requested = true;
+				is_last = true;
 				break;
 			}
 			size += extent.size;
 			if (extent.is_last) {
-				last_read_requested = true;
+				is_last = true;
 				break;
 			}
 		}
 		read_position += size;
+		// count the read before publishing the end of the file: a finishing read closes the file once both are set
 		requested_reads++;
+		if (is_last) {
+			last_read_requested = true;
+		}
 		return true;
 	}
 	size = MinValue<idx_t>(requested_size, Remaining());
@@ -1271,7 +1277,15 @@ void JSONReader::FinalizeBuffer(JSONReaderScanState &scan_state) {
 	if (scan_state.needs_to_read) {
 		// we haven't read into the buffer yet - this can only happen if we are reading a file we can seek into
 		// read into the buffer
-		ReadNextBufferSeek(scan_state);
+		try {
+			ReadNextBufferSeek(scan_state);
+		} catch (std::exception &ex) {
+			// the blocks this read claimed are not decoded: fail the reads that wait for them
+			if (HasFileHandle() && GetFileHandle().HasCompressedReader()) {
+				GetFileHandle().FailCompressedReads(ErrorData(ex));
+			}
+			throw;
+		}
 		scan_state.needs_to_read = false;
 	}
 
