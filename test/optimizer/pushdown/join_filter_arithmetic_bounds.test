@@ -1,0 +1,86 @@
+# name: test/optimizer/pushdown/join_filter_arithmetic_bounds.test
+# description: Place a proven-safe addition on the build input of an inner join
+# group: [pushdown]
+
+statement ok
+CREATE TABLE fact AS SELECT i AS k, i AS x, i % 7 AS y FROM range(10000) t(i);
+CREATE TABLE keys AS SELECT i::INTEGER AS k FROM range(10000) t(i);
+
+query I
+SELECT count(*) FROM fact JOIN keys USING (k) WHERE x + y = 10;
+----
+1
+
+# The selective filter belongs on the hash build input, before the join is costed.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact JOIN keys USING (k) WHERE x + y = 10;
+----
+physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"Table": "[^"]*keys".*"name": "FILTER".*"Table": "[^"]*fact".*
+
+# Equivalent join columns can have different bounds before the join.
+statement ok
+CREATE TABLE wide AS SELECT x FROM fact;
+INSERT INTO wide VALUES (9223372036854775807), (-9223372036854775808);
+
+query I
+SELECT count(*) FROM fact f JOIN wide w ON f.x=w.x WHERE f.x + f.x = 10;
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact f JOIN wide w ON f.x=w.x WHERE f.x + f.x = 10;
+----
+physical_plan	<!REGEX>:(?s).*"Table": "[^"]*wide"[^}]*x \+ x.*
+
+# A write in the same statement invalidates pre-insert scan bounds.
+statement error
+WITH ins AS (INSERT INTO fact VALUES (0, 9223372036854775807, 1) RETURNING k)
+SELECT count(*) FROM fact JOIN keys USING (k) WHERE x + y = 10;
+----
+Overflow
+
+statement ok
+CREATE TABLE amounts(k INTEGER, x BIGINT, y BIGINT);
+INSERT INTO amounts VALUES (0, 9, 1), (2, 7, 3), (4, NULL, 1);
+CREATE TABLE selected(k INTEGER);
+INSERT INTO selected VALUES (0), (0), (2), (4), (NULL);
+PREPARE matching AS SELECT count(*) FROM amounts JOIN selected USING (k) WHERE x + y = 10;
+
+query I
+EXECUTE matching;
+----
+3
+
+# New unmatched rows can overflow in either direction, within the range of join keys.
+statement ok
+INSERT INTO amounts VALUES (1, 9223372036854775807, 1), (3, -9223372036854775808, -1);
+
+query I
+EXECUTE matching;
+----
+3
+
+foreach bad_key 1 3
+
+statement ok
+INSERT INTO selected VALUES ({bad_key});
+
+statement error
+EXECUTE matching;
+----
+Overflow
+
+statement ok
+DELETE FROM selected WHERE k={bad_key};
+
+endloop
+
+# A CSV scan supplies no numeric bounds for the sum.
+statement ok
+COPY amounts TO '{TEST_DIR}/arithmetic_bounds.csv' (HEADER);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/arithmetic_bounds.csv', columns={'k':'INTEGER','x':'BIGINT','y':'BIGINT'}) a
+JOIN selected USING (k) WHERE x + y = 10;
+----
+3
