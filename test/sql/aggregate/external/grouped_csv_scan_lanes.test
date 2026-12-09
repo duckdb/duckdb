@@ -8,12 +8,33 @@ statement ok
 SET threads=8;
 
 statement ok
-COPY (SELECT md5(i::VARCHAR) AS k FROM range(56000) t(i)) TO '{TEST_DIR}/grouped_csv_scan_lanes.csv' (HEADER);
+COPY (SELECT md5(i::VARCHAR) AS k FROM range(44000) t(i)) TO '{TEST_DIR}/grouped_csv_scan_lanes.csv' (HEADER);
+
+statement ok
+SET memory_limit='48MB';
 
 statement ok
 CREATE VIEW lane_file_keys AS
 SELECT k FROM read_csv('{TEST_DIR}/grouped_csv_scan_lanes.csv', header=true, auto_detect=false,
                        columns={'k':'VARCHAR'}, buffer_size=2097152);
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM (
+        SELECT k FROM lane_file_keys UNION ALL SELECT k FROM lane_file_keys UNION ALL
+        SELECT k FROM lane_file_keys UNION ALL SELECT k FROM lane_file_keys UNION ALL
+        SELECT k FROM lane_file_keys UNION ALL SELECT k FROM lane_file_keys UNION ALL
+        SELECT k FROM lane_file_keys UNION ALL SELECT k FROM lane_file_keys
+    ) scans GROUP BY k HAVING count(*)=8
+) groups;
+----
+44000
+
+statement ok
+SET memory_limit='2GB';
+
+statement ok
+COPY (SELECT md5(i::VARCHAR) AS k FROM range(56000) t(i)) TO '{TEST_DIR}/grouped_csv_scan_lanes.csv' (HEADER);
 
 statement ok
 CREATE TABLE lane_side_effect(i INTEGER);

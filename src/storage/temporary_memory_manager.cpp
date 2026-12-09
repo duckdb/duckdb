@@ -105,10 +105,25 @@ TemporaryMemoryManager &TemporaryMemoryManager::Get(Context &context) {
 unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::Register(Context &context) {
 	const annotated_lock_guard<annotated_mutex> guard(lock);
 	UpdateConfiguration(context);
+	return RegisterReservation(DefaultMinimumReservation());
+}
 
-	auto result = unique_ptr<TemporaryMemoryState>(new TemporaryMemoryState(*this, DefaultMinimumReservation()));
-	SetRemainingSize(*result, result->GetMinimumReservation());
-	SetReservation(*result, result->GetMinimumReservation());
+unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::TryRegister(Context &context, idx_t size, idx_t budget) {
+	const auto used_memory = context.GetBufferManager().GetUsedMemory();
+	const annotated_lock_guard<annotated_mutex> guard(lock);
+	UpdateConfiguration(context);
+	const auto used = MaxValue(reservation, used_memory);
+	const auto limit = MinValue(budget, memory_limit);
+	if (!has_temporary_directory || used >= limit || size > limit - used || size > query_max_memory) {
+		return nullptr;
+	}
+	return RegisterReservation(size);
+}
+
+unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::RegisterReservation(idx_t size) {
+	auto result = unique_ptr<TemporaryMemoryState>(new TemporaryMemoryState(*this, size));
+	SetRemainingSize(*result, size);
+	SetReservation(*result, size);
 	active_states.insert(*result);
 
 	Verify();

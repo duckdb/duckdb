@@ -4,7 +4,9 @@
 #include "duckdb/function/table/read_duckdb.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -24,6 +26,8 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/base_scanner.hpp"
 
@@ -198,9 +202,79 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	return true;
 }
 
+static optional_idx GetSingleWorkerCSVBufferSize(TableFunctionGetBindInfoInput &input) {
+	const auto &multi = input.bind_data->Cast<MultiFileBindData>();
+	if (multi.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
+		return optional_idx();
+	}
+	const auto file = multi.file_list->GetFirstFile();
+	if (FileSystem::IsRemoteFile(file.path) || !Path::FromString(file.path).IsLocal() ||
+	    !StringUtil::EndsWith(StringUtil::Lower(file.path), ".csv")) {
+		return optional_idx();
+	}
+
+	optional_ptr<const FunctionData> file_bind_data;
+	if (multi.initial_reader) {
+		file_bind_data = multi.initial_reader->Cast<TableFunctionFileReader>().bind_data.get();
+	} else if (multi.union_readers.size() == 1) {
+		file_bind_data = multi.union_readers[0]->Cast<TableFunctionUnionData>().bind_data.get();
+	}
+	CSVReaderOptions explicit_options;
+	reference<const CSVReaderOptions> options(explicit_options);
+	idx_t file_bytes;
+	if (file_bind_data && file_bind_data->Cast<ReadCSVData>().buffer_manager) {
+		const auto &csv = file_bind_data->Cast<ReadCSVData>();
+		if (!csv.buffer_manager->HasKnownBufferRanges() || csv.buffer_manager->KnownBufferCount() != 1) {
+			return optional_idx();
+		}
+		file_bytes = csv.buffer_manager->KnownBufferSize(0);
+		options = csv.options;
+	} else {
+		const auto &wrapped = multi.bind_data->Cast<TableFunctionMultiFileData>();
+		for (const auto &entry : wrapped.options.named_parameters) {
+			explicit_options.ParseOption(input.context, entry.first, entry.second);
+		}
+		auto file_options = multi.file_options;
+		explicit_options.Verify(file_options);
+		if (explicit_options.auto_detect || (explicit_options.compression != FileCompressionType::AUTO_DETECT &&
+		                                     explicit_options.compression != FileCompressionType::UNCOMPRESSED)) {
+			return optional_idx();
+		}
+		try {
+			const auto info = FileSystem::GetFileSystem(input.context).GetStatsIfExists(file);
+			if (!info || info->file_type != FileType::FILE_TYPE_REGULAR || info->file_size < 0) {
+				return optional_idx();
+			}
+			file_bytes = NumericCast<idx_t>(info->file_size);
+		} catch (IOException &) {
+			return optional_idx();
+		}
+	}
+	const auto &csv_options = options.get();
+	if (csv_options.encoding != "utf-8" || csv_options.store_rejects.GetValue() ||
+	    file_bytes > csv_options.buffer_size_option.GetValue() ||
+	    file_bytes >= CSVIterator::BytesPerThread(csv_options)) {
+		return optional_idx();
+	}
+	return file_bytes;
+}
+
+static BindInfo CSVGetBindInfo(TableFunctionGetBindInfoInput &input) {
+	auto info = MultiFileFunction<TableFunctionMultiFileWrapper>::MultiFileGetBindInfo(input);
+	const auto bytes = GetSingleWorkerCSVBufferSize(input);
+	if (bytes.IsValid()) {
+		auto &manager = BufferManager::GetBufferManager(input.context);
+		const auto size = MaxValue(manager.GetBlockSize(), bytes.GetIndex());
+		const auto allocation = BufferManager::GetAllocSize(size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+		info.InsertOption("single_worker_buffer_bytes", Value::UBIGINT(allocation));
+	}
+	return info;
+}
+
 TableFunction ReadCSVTableFunction::GetFunction() {
 	// the multi-file CSV reader is the single-file CSV reader wrapped into a multi-file function
 	auto read_csv = ReadCSVTableFunction::GetMultiFileFunction("read_csv");
+	read_csv.get_bind_info = CSVGetBindInfo;
 	read_csv.serialize = CSVReaderSerialize;
 	read_csv.deserialize = CSVReaderDeserialize;
 	read_csv.projection_expression_pushdown = PushdownProjectionExpressionMultiFile;

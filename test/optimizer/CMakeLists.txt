@@ -8,6 +8,7 @@ add_library_unity(
   column_binding_rewrite.cpp
   common_subplan.cpp
   common_subplan_nonserializable.cpp
+  csv_scan_schedule.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
   filter_combiner.cpp
