@@ -37,6 +37,7 @@ void ExecutorTask::Reschedule() {
 }
 
 TaskExecutionResult ExecutorTask::Execute(TaskExecutionMode mode) {
+	Executor::TaskScope scope(executor);
 	try {
 		if (thread_context) {
 			TaskExecutionResult result;

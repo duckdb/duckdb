@@ -38,6 +38,11 @@ Executor::Executor(ClientContext &context) : context(context), executor_tasks(0)
 
 Executor::~Executor() {
 	D_ASSERT(Exception::UncaughtException() || executor_tasks == 0);
+	// A task executor that was never joined must not unregister from a destroyed executor
+	lock_guard<mutex> guard(task_executor_lock);
+	for (auto &task_executor : task_executors) {
+		task_executor.get().DetachFromQuery(*this);
+	}
 }
 
 Executor &Executor::Get(ClientContext &context) {
@@ -407,6 +412,21 @@ bool Executor::WorkOnTasks() {
 	return did_work;
 }
 
+//! The executor whose task this thread runs. A pointer needs no thread_local destructor
+static thread_local Executor *current_task_executor = nullptr; // NOLINT
+
+optional_ptr<Executor> Executor::GetCurrent() {
+	return current_task_executor;
+}
+
+Executor::TaskScope::TaskScope(optional_ptr<Executor> executor) : previous(current_task_executor) {
+	current_task_executor = executor.get();
+}
+
+Executor::TaskScope::~TaskScope() {
+	current_task_executor = previous.get();
+}
+
 void Executor::RegisterTaskExecutor(TaskExecutor &task_executor) {
 	lock_guard<mutex> guard(task_executor_lock);
 	task_executors.push_back(task_executor);
@@ -425,15 +445,6 @@ void Executor::UnregisterTaskExecutor(TaskExecutor &task_executor) {
 void Executor::SignalTaskExecutorTask() {
 	lock_guard<mutex> guard(executor_lock);
 	task_reschedule.notify_all();
-}
-
-Executor::TaskExecutorRegistration::TaskExecutorRegistration(Executor &executor_p, TaskExecutor &task_executor_p)
-    : executor(executor_p), task_executor(task_executor_p) {
-	executor.RegisterTaskExecutor(task_executor);
-}
-
-Executor::TaskExecutorRegistration::~TaskExecutorRegistration() {
-	executor.UnregisterTaskExecutor(task_executor);
 }
 
 bool Executor::ExecuteTaskExecutorTask() {
@@ -566,7 +577,8 @@ QueryResultState Executor::ExecuteTask() {
 		if (!task) {
 			TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
 		}
-		if (!task && !HasError() && ExecuteTaskExecutorTask()) {
+		// A task executor task may wait on the consumer, which is this thread
+		if (!task && !HasError() && !ResultCollectorIsBlocked() && ExecuteTaskExecutorTask()) {
 			return QueryResultState::NOT_READY;
 		}
 		if (!task && !HasError()) {

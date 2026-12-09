@@ -40,6 +40,7 @@ struct PipelineSchedule;
 
 class Executor {
 	friend class Pipeline;
+	friend class TaskExecutor;
 	friend class PipelineTask;
 	friend class PipelineBuildState;
 
@@ -71,22 +72,16 @@ public:
 	void WaitForTask();
 	void SignalTaskRescheduled(lock_guard<mutex> &);
 
-	//! Lets the thread driving ExecuteTask run the queued tasks of a task executor while it has none of its own,
-	//! as it otherwise only takes tasks of the query's producer. Unregister before the task executor is destroyed.
-	void RegisterTaskExecutor(TaskExecutor &task_executor);
-	void UnregisterTaskExecutor(TaskExecutor &task_executor);
-	//! Wakes the waiting driver thread for a task that a registered task executor scheduled
-	void SignalTaskExecutorTask();
-
-	//! Registers a task executor with the executor for as long as it is in scope
-	class TaskExecutorRegistration {
+	//! The executor whose task the calling thread runs, if any
+	static optional_ptr<Executor> GetCurrent();
+	//! Marks the calling thread as running a task of the given executor (none if null) while in scope
+	class TaskScope {
 	public:
-		TaskExecutorRegistration(Executor &executor, TaskExecutor &task_executor);
-		~TaskExecutorRegistration();
+		explicit TaskScope(optional_ptr<Executor> executor);
+		~TaskScope();
 
 	private:
-		Executor &executor;
-		TaskExecutor &task_executor;
+		optional_ptr<Executor> previous;
 	};
 
 	void Reset();
@@ -166,6 +161,12 @@ public:
 	}
 
 private:
+	//! Lets the thread driving ExecuteTask run the queued tasks of a task executor while it has none of its own,
+	//! as it otherwise only takes tasks of the query's producer
+	void RegisterTaskExecutor(TaskExecutor &task_executor);
+	void UnregisterTaskExecutor(TaskExecutor &task_executor);
+	//! Wakes the waiting driver thread for a task that a registered task executor scheduled
+	void SignalTaskExecutorTask();
 	//! Runs a queued task of a registered task executor, false when none is queued
 	bool ExecuteTaskExecutorTask();
 	bool HasTaskExecutorTasks();
@@ -210,6 +211,11 @@ private:
 	unique_ptr<PhysicalOperator> owned_plan;
 
 	mutex executor_lock;
+	//! Task executors whose queued tasks the driver thread runs when it has no task of its own. Declared before the
+	//! operator states, whose task executors unregister when they are destroyed.
+	//! Lock order: executor_lock, then task_executor_lock, then a producer lock
+	mutex task_executor_lock;
+	vector<reference<TaskExecutor>> task_executors;
 	//! All pipelines of the query plan
 	vector<shared_ptr<Pipeline>> pipelines;
 	//! The root pipelines of the query
@@ -224,9 +230,6 @@ private:
 	idx_t root_pipeline_idx;
 	//! The producer of this query
 	unique_ptr<ProducerToken> producer;
-	//! Task executors whose queued tasks the driver thread runs when it has no task of its own
-	mutex task_executor_lock;
-	vector<reference<TaskExecutor>> task_executors;
 	//! List of events
 	vector<shared_ptr<Event>> events;
 	//! The query profiler

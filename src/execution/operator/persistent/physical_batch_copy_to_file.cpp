@@ -9,7 +9,6 @@
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
-#include "duckdb/execution/executor.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -367,9 +366,6 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 		return;
 	}
 	TaskExecutor executor(context);
-	// The client thread takes no tasks of this executor from the scheduler, so it would idle while they wait
-	auto &query_executor = Executor::Get(context);
-	Executor::TaskExecutorRegistration registration(query_executor, executor);
 	const auto max_tasks =
 	    MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(),
 	                    gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
@@ -377,7 +373,6 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 	auto schedule_batch = [&](unique_ptr<FixedRawBatchData> batch) {
 		executor.ScheduleTask(make_uniq<PrepareBatchTask>(executor, *this, context, gstate,
 		                                                  gstate.scheduled_batch_index++, std::move(batch)));
-		query_executor.SignalTaskExecutorTask();
 		if (++pending_tasks >= max_tasks) {
 			executor.WorkOnTasks();
 			FlushBatchData(context, gstate);
