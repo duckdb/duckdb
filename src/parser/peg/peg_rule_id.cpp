@@ -1015,6 +1015,7 @@ static const char *const PEG_RULE_NAMES[] = {
     "CTETrampolineBody",
     "TrampolineCTEBody",
     "TrampolineBranchClause",
+    "TrampolineBranchLabel",
     "TrampolineBranchModifier",
     "TrampolineDistinctModifier",
     "TrampolineMergeModifier",

@@ -2406,6 +2406,8 @@ public:
 	                                                                           GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTrampolineBranchClauseTrampoline(PEGTransformer &transformer,
 	                                                                                GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeTrampolineBranchLabelTrampoline(PEGTransformer &transformer,
+	                                                                               GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeTrampolineBranchModifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
@@ -4310,6 +4312,8 @@ public:
 	                                                        unique_ptr<ParsedExpression> label,
 	                                                        const optional<vector<string>> &modifiers,
 	                                                        unique_ptr<SelectStatement> body);
+	static unique_ptr<ParsedExpression> TransformTrampolineBranchLabel(PEGTransformer &transformer,
+	                                                                   unique_ptr<ParsedExpression> number_literal);
 	static string TransformTrampolineDistinctModifier(PEGTransformer &transformer);
 	static string TransformTrampolineMergeModifier(PEGTransformer &transformer);
 	static string TransformTrampolineTeeModifier(PEGTransformer &transformer);

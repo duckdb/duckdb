@@ -1015,6 +1015,7 @@ enum class PEGRuleId : uint32_t {
 	CTETrampolineBody,
 	TrampolineCTEBody,
 	TrampolineBranchClause,
+	TrampolineBranchLabel,
 	TrampolineBranchModifier,
 	TrampolineDistinctModifier,
 	TrampolineMergeModifier,

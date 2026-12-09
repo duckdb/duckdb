@@ -37,7 +37,8 @@ CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
 CTETrampolineBody <- Parens(TrampolineCTEBody)
 TrampolineCTEBody <- SelectParens TrampolineBranchClause+
-TrampolineBranchClause <- 'BRANCH' NumberLiteral TrampolineBranchModifier* ':' SelectParens
+TrampolineBranchClause <- 'BRANCH' TrampolineBranchLabel TrampolineBranchModifier* ':' SelectParens
+TrampolineBranchLabel <- NumberLiteral
 TrampolineBranchModifier <- TrampolineDistinctModifier / TrampolineMergeModifier / TrampolineTeeModifier
 TrampolineDistinctModifier <- 'DISTINCT'
 TrampolineMergeModifier <- 'MERGE'

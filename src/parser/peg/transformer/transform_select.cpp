@@ -1160,6 +1160,13 @@ PEGTransformerFactory::TransformCTESelectBody(PEGTransformer &transformer,
 	return make_uniq<SubqueryRef>(std::move(select_statement_internal));
 }
 
+//! A rule of its own so the label carries its query location
+unique_ptr<ParsedExpression>
+PEGTransformerFactory::TransformTrampolineBranchLabel(PEGTransformer &transformer,
+                                                      unique_ptr<ParsedExpression> number_literal) {
+	return number_literal;
+}
+
 string PEGTransformerFactory::TransformTrampolineDistinctModifier(PEGTransformer &transformer) {
 	return "DISTINCT";
 }
@@ -1215,7 +1222,7 @@ TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTrans
 	if (label_number < 1) {
 		throw ParserException(label->GetQueryLocation(), "BRANCH labels start at 1; selector 0 emits a result row");
 	}
-	return TrampolineBranch {NumericCast<idx_t>(label_number), options, std::move(body)};
+	return TrampolineBranch {NumericCast<idx_t>(label_number), label->GetQueryLocation(), options, std::move(body)};
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransformer &transformer,
@@ -1227,11 +1234,12 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransf
 	node->branch_options.resize(branches.size());
 	for (auto &branch : branches) {
 		if (branch.label > branches.size()) {
-			throw ParserException("BRANCH labels must form the contiguous range 1..%llu", branches.size());
+			throw ParserException(branch.label_location, "BRANCH labels must form the contiguous range 1..%llu",
+			                      branches.size());
 		}
 		auto &slot = node->branches[branch.label - 1];
 		if (slot) {
-			throw ParserException("duplicate BRANCH label %llu", branch.label);
+			throw ParserException(branch.label_location, "duplicate BRANCH label %llu", branch.label);
 		}
 		slot = std::move(branch.statement->node);
 		node->branch_options[branch.label - 1] = branch.options;

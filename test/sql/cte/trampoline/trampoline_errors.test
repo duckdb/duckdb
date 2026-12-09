@@ -62,6 +62,22 @@ SELECT * FROM t;
 ----
 <REGEX>:Parser Error.*
 
+# errors about the set of labels point at the offending BRANCH label
+statement error
+WITH RECURSIVE t(b) USING TRAMPOLINE (b) AS ((SELECT 1) BRANCH 1: (SELECT 0) BRANCH 3: (SELECT 0)) FROM t;
+----
+<REGEX>:Parser Error: BRANCH labels must form the contiguous range 1\.\.2\n\nLINE 1: .*BRANCH 3: \(SELECT 0\)\) FROM t;\n {70}\^.*
+
+statement error
+WITH RECURSIVE t(b) USING TRAMPOLINE (b) AS ((SELECT 1) BRANCH 1: (SELECT 0) BRANCH 1: (SELECT 0)) FROM t;
+----
+<REGEX>:Parser Error: duplicate BRANCH label 1\n\nLINE 1: .*BRANCH 1: \(SELECT 0\) BRANCH 1: \(SELECT 0\)\) FROM t;\n {70}\^.*
+
+statement error
+WITH RECURSIVE t(b) USING TRAMPOLINE (b) AS ((SELECT 1) BRANCH 99999999999999999999: (SELECT 0)) FROM t;
+----
+<REGEX>:Parser Error: BRANCH label 99999999999999999999 is out of range\n\nLINE 1: .*BRANCH 99999999999999999999: .*\n {70}\^{20}.*
+
 # a trampoline body requires USING TRAMPOLINE
 statement error
 WITH RECURSIVE t(b, n) AS (

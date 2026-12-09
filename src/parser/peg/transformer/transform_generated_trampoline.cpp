@@ -6058,19 +6058,26 @@ static const TransformFramePlan FRAME_PLAN_TrampolineCTEBody = {FRAME_CHILDREN_T
 static const TransformChildPlan FRAME_CHILDREN_TrampolineBranchClause[] = {{PEGRuleId::SelectParens,
                                                                             TransformChildKind::REQUIRED,
                                                                             4,
-                                                                            1,
+                                                                            2,
                                                                             true,
                                                                             {0, TRANSFORM_PATH_END, 0},
                                                                             {0, TRANSFORM_PATH_END, 0}},
                                                                            {PEGRuleId::TrampolineBranchModifier,
                                                                             TransformChildKind::OPTIONAL_REPEAT,
                                                                             2,
+                                                                            1,
+                                                                            false,
+                                                                            {0, TRANSFORM_PATH_END, 0},
+                                                                            {0, TRANSFORM_PATH_END, 0}},
+                                                                           {PEGRuleId::TrampolineBranchLabel,
+                                                                            TransformChildKind::REQUIRED,
+                                                                            1,
                                                                             0,
                                                                             false,
                                                                             {0, TRANSFORM_PATH_END, 0},
                                                                             {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_TrampolineBranchClause = {
-    FRAME_CHILDREN_TrampolineBranchClause, 2, 2, true, 0, {}};
+    FRAME_CHILDREN_TrampolineBranchClause, 3, 3, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_UsingKey[] = {{PEGRuleId::TargetList,
                                                               TransformChildKind::REQUIRED,
                                                               2,
@@ -9323,6 +9330,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeTrampolineCTEBodyTrampoline, &FRAME_PLAN_TrampolineCTEBody},
     {"TrampolineBranchClause", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeTrampolineBranchClauseTrampoline, &FRAME_PLAN_TrampolineBranchClause},
+    {"TrampolineBranchLabel", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeTrampolineBranchLabelTrampoline, &FRAME_PLAN_Leaf},
     {"TrampolineBranchModifier", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizeTrampolineBranchModifierTrampoline,
      &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
@@ -18529,20 +18538,29 @@ PEGTransformerFactory::FinalizeTrampolineBranchClauseTrampoline(PEGTransformer &
 		auto dynamic_repeat_children = dynamic_repeat_pr.GetChildren();
 		dynamic_child_count = dynamic_repeat_children.size();
 	}
-	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(1));
+	auto trampoline_branch_label = process.TakeResult<unique_ptr<ParsedExpression>>(0);
 	optional<vector<string>> trampoline_branch_modifier {};
 	if (dynamic_child_count > 0) {
 		vector<string> trampoline_branch_modifier_value;
 		trampoline_branch_modifier_value.reserve(dynamic_child_count);
-		for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
+		for (idx_t i = 1; i < 1 + dynamic_child_count; i++) {
 			trampoline_branch_modifier_value.push_back(process.TakeResult<string>(i));
 		}
 		trampoline_branch_modifier = std::move(trampoline_branch_modifier_value);
 	}
-	auto select_parens = process.TakeResult<unique_ptr<SelectStatement>>(1 + dynamic_child_count - 1);
-	auto result = TransformTrampolineBranchClause(transformer, std::move(number_literal), trampoline_branch_modifier,
-	                                              std::move(select_parens));
+	auto select_parens = process.TakeResult<unique_ptr<SelectStatement>>(2 + dynamic_child_count - 1);
+	auto result = TransformTrampolineBranchClause(transformer, std::move(trampoline_branch_label),
+	                                              trampoline_branch_modifier, std::move(select_parens));
 	return transformer.MakeResult<TrampolineBranch>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeTrampolineBranchLabelTrampoline(PEGTransformer &transformer,
+                                                               GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(0));
+	auto result = TransformTrampolineBranchLabel(transformer, std::move(number_literal));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
