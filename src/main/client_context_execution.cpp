@@ -578,6 +578,9 @@ unique_ptr<QueryResult> ClientContext::AdvanceStatementInternal(ClientContextLoc
 	RefreshLoggerInternal();
 	NotifyStatementBeginInternal(lock);
 	QueryParameters parameters(active_query->format);
+	if (!active_query->HasNextStatement() && !active_query->statement_args.empty()) {
+		parameters.statement_args = active_query->statement_args;
+	}
 	auto produced = SubmitStatementInternal(lock, std::move(statement), parameters);
 	// A statement that could not start fails the query; the result object of a collector already ended it
 	if (produced && produced->HasError() && active_query && !active_query->IsOpenResult(*produced)) {

@@ -19,6 +19,7 @@ PreparedStatement::PreparedStatement(const shared_ptr<ClientContext> &context_p,
 	info.names = {Identifier("unknown")};
 	info.types = {LogicalTypeId::UNKNOWN};
 	info.statement_type = written_statement->type;
+	info.named_param_map = written_statement->named_param_map;
 	info.properties.always_require_rebind = true;
 }
 
