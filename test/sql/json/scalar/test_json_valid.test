@@ -616,3 +616,16 @@ query T
 SELECT json_valid('{"x":-00}')
 ----
 0
+
+# json_valid frees each document after its row: a vector of large documents fits a small memory limit.
+# Each document is 40 KB of text and about 320 KB parsed; all 2048 of them at once need over 600 MB
+statement ok
+SET threads=1
+
+statement ok
+SET memory_limit='200MB'
+
+query I
+SELECT count(*) FILTER (WHERE json_valid(j)) FROM (SELECT '[' || i || repeat(',1', 20000) || ']' AS j FROM range(2048) t(i))
+----
+2048
