@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/extension/external_extension_provider.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
@@ -48,6 +50,79 @@ TEST_CASE("The none external extension provider refuses installing and loading",
 
 	CHECK(!ExtensionHelper::CanAutoloadExtension(*db.instance, "json"));
 	REQUIRE_THROWS(db.instance->config.SetExternalExtensionProvider(nullptr));
+}
+
+//! Records the file name the loader opens, then stops the load before any library is opened
+class RecordingExtensionProvider : public ExternalExtensionProvider {
+public:
+	string GetName() const override {
+		return "recording";
+	}
+	bool SupportsExternalExtensions() const override {
+		return true;
+	}
+	void *OpenLibrary(const string &filename, const string &filebase) override {
+		opened_filenames.push_back(filename);
+		throw IOException("stop before opening the library");
+	}
+
+public:
+	vector<string> opened_filenames;
+};
+
+static void CopyToExtensionFile(FileSystem &fs, const string &source, const string &target) {
+	auto input = fs.OpenFile(source, FileFlags::FILE_FLAGS_READ);
+	auto size = input->GetFileSize();
+	auto buffer = make_unsafe_uniq_array<data_t>(size);
+	input->Read(buffer.get(), size, 0);
+	auto output = fs.OpenFile(target, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+	                                      FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
+	output->Write(buffer.get(), size);
+}
+
+TEST_CASE("Extensions found through relative paths are opened by their absolute path", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	const string file_name = "loadable_extension_demo.duckdb_extension";
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/" + file_name);
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	demo = LocalFileSystem().MakePathAbsolute(demo, "");
+	// relative paths below resolve against the test directory; the test environment restores the working directory
+	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("relative_load"), "");
+	fs.CreateDirectoriesRecursive(test_directory);
+	TestChangeDirectory(test_directory);
+	fs.CreateDirectoriesRecursive("direct");
+	CopyToExtensionFile(fs, demo, fs.JoinPath("direct", file_name));
+	CopyToExtensionFile(fs, demo, file_name);
+
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("autoload_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	auto provider = make_shared_ptr<RecordingExtensionProvider>();
+	db.instance->config.SetExternalExtensionProvider(provider);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = 'extensions'"));
+	auto extension_directory = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
+	fs.CreateDirectoriesRecursive(extension_directory);
+	CopyToExtensionFile(fs, demo, fs.JoinPath(extension_directory, file_name));
+
+	// a relative path, a bare file name (which dlopen would search the library path for) and a relative directory
+	vector<string> loads {"LOAD 'direct/" + file_name + "'", "LOAD '" + file_name + "'",
+	                      "LOAD loadable_extension_demo"};
+	for (auto &load : loads) {
+		INFO(load);
+		auto result = con.Query(load);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "stop before opening the library"));
+	}
+	REQUIRE(provider->opened_filenames.size() == loads.size());
+	for (auto &opened : provider->opened_filenames) {
+		INFO(opened);
+		REQUIRE(fs.IsPathAbsolute(opened));
+		REQUIRE(StringUtil::EndsWith(opened, file_name));
+	}
 }
 
 TEST_CASE("Automatic installs go to the linked local extension repository unless a setting says otherwise", "[api]") {
