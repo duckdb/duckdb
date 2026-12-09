@@ -13,11 +13,19 @@ MultiFileInputPermit::MultiFileInputPermit(shared_ptr<MultiFileInputState> state
 
 MultiFileInputPermit::~MultiFileInputPermit() {
 	try {
-		state->Release(charge, uncharged);
+		state->Release(charge, uncharged, reading.load());
 	} catch (...) { // NOLINT
 		// Rescheduling a parked scan can fail when memory runs out. The admission is returned all the same, and a
 		// destructor has nobody to report to
 	}
+}
+
+bool MultiFileInputPermit::FinishReading() {
+	if (!reading.exchange(false)) {
+		return false;
+	}
+	state->FinishReading();
+	return true;
 }
 
 MultiFileReleasedInput::~MultiFileReleasedInput() {
@@ -52,9 +60,12 @@ shared_ptr<MultiFileInputState> MultiFileInputState::Create(ClientContext &conte
 
 shared_ptr<MultiFileInputPermit> MultiFileInputState::TryAdmit(idx_t charge) {
 	lock_guard<mutex> guard(lock);
-	const bool uncharged = admitted_files == 0;
+	// One file whose last scans run next to the one that reads: without the limit, files that are handed out as soon
+	// as they are admitted would be admitted one after the other, each of them outside the budget
+	const bool uncharged = reading_files == 0 && uncharged_files <= 1;
 	if (uncharged) {
-		uncharged_bytes = charge;
+		uncharged_files++;
+		uncharged_bytes += charge;
 	} else {
 		const idx_t charged_bytes = admitted_bytes - uncharged_bytes + charge;
 		idx_t budget = fixed_budget;
@@ -67,25 +78,37 @@ shared_ptr<MultiFileInputPermit> MultiFileInputState::TryAdmit(idx_t charge) {
 		}
 	}
 	admitted_files++;
+	reading_files++;
 	admitted_bytes += charge;
 	peak_admitted_bytes = MaxValue(peak_admitted_bytes, admitted_bytes);
 	return make_shared_ptr<MultiFileInputPermit>(shared_from_this(), charge, uncharged);
 }
 
-void MultiFileInputState::Release(idx_t charge, bool uncharged) {
+void MultiFileInputState::FinishReading() {
+	lock_guard<mutex> guard(lock);
+	D_ASSERT(reading_files > 0);
+	reading_files--;
+}
+
+void MultiFileInputState::Release(idx_t charge, bool uncharged, bool reading) {
 	{
 		lock_guard<mutex> guard(lock);
 		D_ASSERT(admitted_files > 0 && admitted_bytes >= charge);
 		admitted_files--;
 		admitted_bytes -= charge;
+		if (reading) {
+			D_ASSERT(reading_files > 0);
+			reading_files--;
+		}
 		if (uncharged) {
-			// The files that remain were admitted within the budget, and stay within it. The next file is admitted
-			// without room in the budget once none is left
-			D_ASSERT(uncharged_bytes == charge);
-			uncharged_bytes = 0;
+			// The files that remain and were admitted within the budget stay within it. The next file is admitted
+			// without room in the budget once none of them reads
+			D_ASSERT(uncharged_bytes >= charge && uncharged_files > 0);
+			uncharged_bytes -= charge;
+			uncharged_files--;
 		}
 		if (admitted_files == 0) {
-			D_ASSERT(admitted_bytes == 0 && uncharged_bytes == 0);
+			D_ASSERT(admitted_bytes == 0 && uncharged_bytes == 0 && uncharged_files == 0 && reading_files == 0);
 			if (governor) {
 				// nothing is read ahead anymore: the operators behind the scan can have the memory
 				governor->Release();
@@ -104,6 +127,11 @@ idx_t MultiFileInputState::AdmittedBytes() const {
 idx_t MultiFileInputState::AdmittedFiles() const {
 	lock_guard<mutex> guard(lock);
 	return admitted_files;
+}
+
+idx_t MultiFileInputState::ReadingFiles() const {
+	lock_guard<mutex> guard(lock);
+	return reading_files;
 }
 
 idx_t MultiFileInputState::PeakAdmittedBytes() const {

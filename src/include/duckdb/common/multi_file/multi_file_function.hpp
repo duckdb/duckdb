@@ -922,7 +922,11 @@ public:
 					return MultiFileClaimResult::CLAIMED;
 				case ScanClaimResult::EXHAUSTED:
 					CloseFile(context, gstate, reader_data);
-					// the scans that were handed out keep the admission of the file until they are done
+					// The scans that were handed out keep the admission of the file until they are done. Nothing
+					// is read for it anymore, which lets the next file read while they run
+					if (reader_data.input_hold->permit && reader_data.input_hold->permit->FinishReading()) {
+						files_changed = true;
+					}
 					released.push_back(std::move(reader_data.input_hold));
 					reader_data.input_hold = nullptr;
 					active_files--;

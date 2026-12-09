@@ -547,6 +547,50 @@ TEST_CASE("Input admission keeps the first file and the budget", "[api][multi_fi
 	REQUIRE(beside);
 	REQUIRE_FALSE(state->TryAdmit(1));
 	REQUIRE(state->PeakAdmittedBytes() == 1100);
+	REQUIRE(state->ReadingFiles() == 2);
+
+	// A file that was admitted within the budget and has handed out its last scan keeps its charge in the budget
+	epoch = state->Epoch();
+	REQUIRE(beside->FinishReading());
+	REQUIRE_FALSE(beside->FinishReading());
+	REQUIRE(state->ReadingFiles() == 1);
+	REQUIRE(state->AdmittedFiles() == 2);
+	REQUIRE(state->AdmittedBytes() == 1100);
+	REQUIRE_FALSE(state->TryAdmit(1));
+	// the caller tells the scans that wait, without its locks
+	REQUIRE(state->Epoch() == epoch);
+	// Once no admitted file reads, the next one is admitted whatever it holds: it is read while the last scans of
+	// the others run, and their charges stay admitted
+	REQUIRE(alone->FinishReading());
+	REQUIRE(state->ReadingFiles() == 0);
+	auto next = state->TryAdmit(2000);
+	REQUIRE(next);
+	REQUIRE(state->AdmittedBytes() == 3100);
+	REQUIRE_FALSE(state->TryAdmit(1));
+	// Two files are admitted outside the budget: one whose last scans run, and one that reads. A third is not
+	// admitted that way when that one has handed out its last scan as well
+	REQUIRE(next->FinishReading());
+	REQUIRE(state->ReadingFiles() == 0);
+	REQUIRE_FALSE(state->TryAdmit(50));
+	// until one of the two is done
+	alone.reset();
+	auto outside = state->TryAdmit(5000);
+	REQUIRE(outside);
+	REQUIRE(state->AdmittedBytes() == 7100);
+	REQUIRE(state->ReadingFiles() == 1);
+	// the budget is free again when the file that was admitted within it is gone
+	REQUIRE_FALSE(state->TryAdmit(100));
+	beside.reset();
+	auto within = state->TryAdmit(100);
+	REQUIRE(within);
+	outside.reset();
+	next.reset();
+	REQUIRE(state->ReadingFiles() == 1);
+	REQUIRE(state->AdmittedBytes() == 100);
+	within.reset();
+	REQUIRE(state->AdmittedFiles() == 0);
+	REQUIRE(state->ReadingFiles() == 0);
+	REQUIRE(state->AdmittedBytes() == 0);
 }
 
 TEST_CASE("A scan does not park behind input that arrived after it looked", "[api][multi_file]") {
@@ -701,6 +745,46 @@ TEST_CASE("A file keeps its admission until its last scan is done", "[api][multi
 	REQUIRE(ClaimsAreQuiet());
 	REQUIRE(state->AdmittedFiles() == 1);
 	REQUIRE(state->AdmittedBytes() == 60 * MEBIBYTE);
+
+	a.scan_gate.Open();
+	auto &result = query.Finish();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	REQUIRE(state->AdmittedFiles() == 0);
+	REQUIRE(state->AdmittedBytes() == 0);
+}
+
+TEST_CASE("The next file is read while the last scan of the only admitted file runs", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 2);
+	SECTION("Scans are parked") {
+	}
+	SECTION("Scans cannot be parked") {
+		DisableParking(con);
+	}
+	ControlledFiles scan_files({2, 1});
+	SetFixedBudget(con, scan_files);
+	// the budget of 100 MiB has no room for either file: one is admitted at a time
+	for (auto &file : scan_files.list) {
+		file->charge = 200 * MEBIBYTE;
+	}
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	a.held_part = 1;
+	a.scan_gate.Close();
+
+	RunningQuery query(con, scan_files);
+	// The last part of A is being scanned, and nothing is read for A anymore. B does not wait for that scan
+	REQUIRE(WaitFor([&]() { return a.scan_gate.Waiting() == 1 && a.exhausted && b.exhausted; }));
+	auto state = InputState();
+	REQUIRE(state);
+	REQUIRE(WaitFor([&]() { return state->AdmittedFiles() == 1; }));
+	// A still holds its charge
+	REQUIRE(state->AdmittedBytes() == 200 * MEBIBYTE);
+	REQUIRE(state->ReadingFiles() == 0);
+	REQUIRE(state->PeakAdmittedBytes() == 400 * MEBIBYTE);
 
 	a.scan_gate.Open();
 	auto &result = query.Finish();
