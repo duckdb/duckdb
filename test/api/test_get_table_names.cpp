@@ -995,3 +995,32 @@ TEST_CASE("GetTableNames defers ROW arity only for unknown-width unpacked argume
 	REQUIRE_NO_FAIL(con.Query(setop));
 	REQUIRE_NO_FAIL(con.Query(macro));
 }
+
+TEST_CASE("GetTableNames keeps the optional macro limit for unknown-width unpacking", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE macro_dependency(v INTEGER); INSERT INTO macro_dependency VALUES (11); "
+	                          "CREATE MACRO keep_all(x, y := 0) AS x + y; "
+	                          "CREATE MACRO keep_first(x, y := 0) AS x"));
+
+	const char *keep_all =
+	    "SELECT keep_all(*COLUMNS(* REPLACE ((SELECT max(v) FROM macro_dependency) AS a))) FROM macro_input";
+	const char *keep_first = "SELECT keep_first(*COLUMNS(* REPLACE (no_such_scalar() AS a))) FROM macro_input";
+	const unordered_set<string> input_only {"macro_input"};
+	const unordered_set<string> input_and_dependency {"macro_input", "macro_dependency"};
+
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(keep_all, qualified) == input_only);
+		CHECK(con.GetTableNames(keep_first, qualified) == input_only);
+	}
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE macro_input(b INTEGER, a INTEGER); INSERT INTO macro_input VALUES (2, 3)"));
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(keep_all, qualified) == input_and_dependency);
+		CHECK(con.GetTableNames(keep_first, qualified) == input_only);
+	}
+	auto kept = con.Query(keep_all);
+	REQUIRE(CHECK_COLUMN(kept, 0, {13}));
+	auto discarded = con.Query(keep_first);
+	REQUIRE(CHECK_COLUMN(discarded, 0, {2}));
+}
