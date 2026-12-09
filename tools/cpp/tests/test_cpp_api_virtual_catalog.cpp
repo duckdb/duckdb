@@ -8,6 +8,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -153,6 +154,13 @@ public:
 	int64_t rows;
 };
 
+//! DuckDB may list the tables of a schema on several threads at once
+void CountList(int &count) {
+	static std::mutex lock;
+	std::lock_guard<std::mutex> guard(lock);
+	count++;
+}
+
 class MemSchema final : public VirtualSchemaEntry {
 public:
 	MemSchema(MemDatabase &database, std::string_view name);
@@ -177,12 +185,12 @@ public:
 	void ListTables(TableListInput &input) override {
 		// A listing of tables also lists the views; a listing of views needs no tables.
 		if (input.GetKind() == TableListInput::Kind::TABLE) {
-			observed.table_lists++;
+			CountList(observed.table_lists);
 			for (auto &table : tables) {
 				input.Add(*table.second);
 			}
 		} else {
-			observed.view_lists++;
+			CountList(observed.view_lists);
 		}
 		for (auto &view : views) {
 			input.Add(*view.second);
