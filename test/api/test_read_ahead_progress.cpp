@@ -139,12 +139,12 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 		REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::ACQUIRED);
 		REQUIRE(job->batch_index == consumed);
 		if (consumed == 0) {
-			// One producer must fill a bounded backlog before the first job is consumed.
-			REQUIRE(produced < job_count);
+			REQUIRE(produced == 1);
+		} else if (consumed == 1) {
 			if (expect_overlap) {
-				REQUIRE(produced > 1);
+				REQUIRE(produced == 3);
 			} else {
-				REQUIRE(produced == 1);
+				REQUIRE(produced == 2);
 			}
 		}
 	}
@@ -152,6 +152,47 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 	REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::EXHAUSTED);
 	REQUIRE_FALSE(job);
 	REQUIRE(produced == job_count);
+}
+
+TEST_CASE("Ordered read-ahead starts growing when a batch has unknown row count", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1GB'"));
+
+	// Leave demand for the unknown batch while fitting in a two-row vector.
+	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, 2);
+	REQUIRE(read_ahead);
+	struct JobState {};
+	const duckdb::vector<optional_idx> row_counts {1, {}, 1, 1};
+	idx_t produced = 0;
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		if (produced == row_counts.size()) {
+			return nullptr;
+		}
+		auto job = make_uniq<ScanReadAheadJobWrapper<JobState>>();
+		job->batch_index = produced;
+		job->row_count = row_counts[produced++];
+		return std::move(job);
+	};
+	TableFunctionInput input(nullptr, nullptr, nullptr);
+	for (idx_t consumed = 0; consumed < row_counts.size(); consumed++) {
+		duckdb::unique_ptr<ScanReadAheadJob> job;
+		REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::ACQUIRED);
+		REQUIRE(job->batch_index == consumed);
+		if (consumed == 0) {
+			// Admit the known prefix and the unknown batch before starting the fallback window.
+			REQUIRE(produced == 2);
+		} else if (consumed == 1) {
+			REQUIRE(produced == 3);
+		}
+	}
+	duckdb::unique_ptr<ScanReadAheadJob> job;
+	REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::EXHAUSTED);
+	REQUIRE_FALSE(job);
+	REQUIRE(produced == row_counts.size());
 }
 
 TEST_CASE("An exhausted read-ahead scan returns its memory reservation", "[api]") {
