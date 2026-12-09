@@ -13,6 +13,7 @@
 
 namespace duckdb {
 class SchemaCatalogEntry;
+class TypeArgument;
 
 class DefaultTypeGenerator : public DefaultGenerator {
 public:
@@ -22,7 +23,7 @@ public:
 
 public:
 	DUCKDB_API static LogicalTypeId GetDefaultType(const Identifier &name);
-	DUCKDB_API static LogicalType TryDefaultBind(const string &name, const vector<pair<string, Value>> &params);
+	DUCKDB_API static LogicalType TryDefaultBind(const string &name, const vector<TypeArgument> &args);
 
 	unique_ptr<CatalogEntry> CreateDefaultEntry(ClientContext &context, const Identifier &entry_name) override;
 	vector<Identifier> GetDefaultEntries() override;
