@@ -25,9 +25,12 @@ string GetColumnsStringValue(ParsedExpression &expr) {
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		return colref.GetColumnName().GetIdentifierName();
-	} else {
-		return expr.ToString();
 	}
+	// FULL JOIN USING keys are emitted as COALESCE expressions with the key name as the alias.
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE && !expr.GetAlias().empty()) {
+		return expr.GetAlias().GetIdentifierName();
+	}
+	return expr.ToString();
 }
 
 static const vector<FunctionArgument> &GetFunctionArguments(const ParsedExpression &expr) {
