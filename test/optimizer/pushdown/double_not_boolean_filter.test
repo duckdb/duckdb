@@ -1,0 +1,124 @@
+# name: test/optimizer/pushdown/double_not_boolean_filter.test
+# description: Push an explicit Boolean comparison for a double-negated scan filter
+# group: [pushdown]
+
+statement ok
+CREATE TABLE bools(id INTEGER, flag BOOLEAN);
+
+statement ok
+INSERT INTO bools VALUES (1, true), (8, true), (500, true), (2, false), (3, NULL), (NULL, true);
+
+query I
+SELECT id FROM bools WHERE NOT (NOT flag) ORDER BY id NULLS LAST;
+----
+1
+8
+500
+NULL
+
+query I
+SELECT id FROM bools WHERE NOT (NOT flag OR id >= 500) ORDER BY id;
+----
+1
+8
+
+query I
+SELECT id FROM bools WHERE NOT (NOT flag OR id % 8 = 0) ORDER BY id;
+----
+1
+500
+
+query I
+SELECT id FROM bools WHERE NOT (NOT flag OR id // (2 + 6) = 0) ORDER BY id;
+----
+8
+500
+
+# A false flag must not suppress an error or skip a volatile sibling.
+statement ok
+CREATE TABLE unsafe_inputs(flag BOOLEAN, id INTEGER, divisor INTEGER, txt VARCHAR);
+
+statement ok
+INSERT INTO unsafe_inputs VALUES (false, 1, 0, 'bad');
+
+statement error
+SELECT count(*) FROM unsafe_inputs WHERE NOT (NOT flag OR id % divisor = 0);
+----
+Division by zero
+
+statement error
+SELECT count(*) FROM unsafe_inputs WHERE NOT (NOT flag OR id % 0 = 0);
+----
+Division by zero
+
+statement ok
+PREPARE guarded_modulo AS SELECT count(*) FROM unsafe_inputs WHERE NOT (NOT flag OR id % $1::INTEGER = 0);
+
+query I
+EXECUTE guarded_modulo(8);
+----
+0
+
+statement error
+EXECUTE guarded_modulo(0);
+----
+Division by zero
+
+statement error
+SELECT count(*) FROM unsafe_inputs WHERE NOT (NOT flag OR txt::INTEGER % 8 = 0);
+----
+Could not convert string 'bad'
+
+statement ok
+CREATE SEQUENCE calls;
+
+query I
+SELECT count(*) FROM unsafe_inputs WHERE NOT (NOT flag OR nextval('calls') > 0);
+----
+0
+
+query I
+SELECT currval('calls');
+----
+1
+
+# The following assertions exercise the optimized physical plan.
+statement ok
+SET debug_disable_optimizer = false;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN".*"Filters": "\(flag = true\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id >= 500);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(id < 500\)"|"\(id < 500\)",\s*"\(flag = true\)")\s*\].*
+
+# Both predicates reach the scan and the aggregate has no intervening residual filter.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id % 8 = 0);
+----
+physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id % 8\) != 0\)"|"\(\(id % 8\) != 0\)",\s*"\(flag = true\)")\s*\].*
+
+# A foldable divisor also allows integer division to be pushed into the scan.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id // (2 + 6) = 0);
+----
+physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id // 8\) != 0\)"|"\(\(id // 8\) != 0\)",\s*"\(flag = true\)")\s*\].*
+
+# A foldable INTEGER divisor is cast to HUGEINT for the wrapped modulo.
+statement ok
+CREATE TABLE wide_bools AS SELECT id::HUGEINT AS id, flag FROM bools;
+
+query I
+SELECT id FROM wide_bools WHERE NOT (NOT flag OR id % (2 + 6) = 0) ORDER BY id;
+----
+1
+500
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM wide_bools WHERE NOT (NOT flag OR id % (2 + 6) = 0);
+----
+physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id % 8\) != 0\)"|"\(\(id % 8\) != 0\)",\s*"\(flag = true\)")\s*\].*

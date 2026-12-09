@@ -332,12 +332,12 @@ Logger &Context::GetLogger() const {
 	return Logger::Get(db);
 }
 
-void Context::SetLogger(shared_ptr<Logger> new_logger) {
-	logger = std::move(new_logger);
+void Context::SetLogger(const shared_ptr<Logger> &new_logger) {
+	logger.atomic_store(new_logger);
 }
 
-const shared_ptr<Logger> &Context::GetLoggerPtr() const {
-	return logger;
+shared_ptr<Logger> Context::GetLoggerPtr() const {
+	return logger.atomic_load();
 }
 
 FileSystem &Context::GetFileSystem() const {

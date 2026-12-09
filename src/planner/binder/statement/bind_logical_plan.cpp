@@ -1,14 +1,24 @@
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include <algorithm>
 
 namespace duckdb {
 
-TableIndex GetMaxTableIndex(LogicalOperator &op) {
+static void VerifyPlan(LogicalOperator &op) {
+	for (auto &child : op.children) {
+		VerifyPlan(*child);
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		get.table_filters.Verify(get);
+	}
+}
+
+static TableIndex GetMaxTableIndex(LogicalOperator &op) {
 	TableIndex result(0);
 	for (auto &child : op.children) {
-		auto max_child_index = GetMaxTableIndex(*child);
-		result = MaxValue<TableIndex>(result, max_child_index);
+		result = MaxValue<TableIndex>(result, GetMaxTableIndex(*child));
 	}
 	auto indexes = op.GetTableIndex();
 	for (auto &index : indexes) {
@@ -31,6 +41,7 @@ BoundStatement Binder::Bind(LogicalPlanStatement &stmt) {
 	if (parent) {
 		throw InternalException("LogicalPlanStatement should be bound in root binder");
 	}
+	VerifyPlan(*result.plan);
 	global_binder_state->bound_tables = GetMaxTableIndex(*result.plan).index + 1;
 	return result;
 }
