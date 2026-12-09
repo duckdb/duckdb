@@ -482,6 +482,13 @@ SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 4 UNION AL
 ----
 <REGEX>:Conversion Error.*250.*out of range.*
 
+# a first branch that the statistics show to be empty, next to many groups
+
+query II
+SELECT count(*), sum(c) FROM (SELECT 'none' AS name, amount, count(*) AS c FROM big WHERE month = 13 GROUP BY amount UNION ALL SELECT 'jan', amount, count(*) FROM big WHERE month = 1 GROUP BY amount UNION ALL SELECT 'feb', amount, count(*) FROM big WHERE month = 2 GROUP BY amount);
+----
+200000	200000
+
 # a scalar subquery that returns more than one row fails at the join that computes it, below the aggregate: the
 # branches are kept, as the merged plan drops that join where nothing reads the aggregates
 

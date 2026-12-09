@@ -2638,7 +2638,7 @@ private:
 	//! can use, with the scan of the most row groups handing out one row group of its table at a time.
 	//!
 	//! Without statistics of the row groups the branches are assumed to read disjoint parts of the varying table,
-	//! and without an estimate of the rows that reach the aggregate the branches are kept.
+	//! and without an estimate of the rows that reach the aggregate of every branch the branches are kept.
 	bool IsProfitable(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns) {
 		auto &context = optimizer.context;
 		auto &primary = merged[0].get();
@@ -2670,14 +2670,18 @@ private:
 			return false;
 		}
 
-		// the rows that reach the aggregates
+		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself: an
+		// estimate of the first branch alone is zero where its constants are outside of the statistics of the table
 		RelationStatsExtractor extractor(context);
-		auto input_stats = extractor.Extract(*aggregate.children[0]);
-		if (!input_stats) {
-			return false;
+		double input_rows = 0;
+		for (auto &branch : merged) {
+			auto input_stats = extractor.Extract(*branch.get().aggregate->children[0]);
+			if (!input_stats) {
+				return false;
+			}
+			input_rows += input_stats->cardinality.GetDouble();
 		}
-		const auto branch_input_rows = input_stats->cardinality.GetDouble();
-		if (!is_ahead(branch_count * branch_input_rows)) {
+		if (!is_ahead(input_rows)) {
 			return false;
 		}
 		if (IsUngrouped(aggregate) || DifferingConstants(merged).empty()) {
@@ -2693,11 +2697,15 @@ private:
 			// one row per branch
 			return true;
 		}
-		auto aggregate_stats = extractor.Extract(aggregate);
-		if (!aggregate_stats) {
-			return false;
+		double group_rows = 0;
+		for (auto &branch : merged) {
+			auto aggregate_stats = extractor.Extract(*branch.get().aggregate);
+			if (!aggregate_stats) {
+				return false;
+			}
+			group_rows += aggregate_stats->cardinality.GetDouble();
 		}
-		return aggregate_stats->cardinality.GetDouble() * MIN_GROUP_REDUCTION <= branch_input_rows;
+		return group_rows * MIN_GROUP_REDUCTION <= input_rows;
 	}
 
 	//! Restricts the varying scan of the first branch to the constants of all branches

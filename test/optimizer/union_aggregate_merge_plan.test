@@ -476,6 +476,18 @@ EXPLAIN SELECT amount, count(*) AS c FROM big WHERE month = 1 GROUP BY amount UN
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# the groups of all branches count, not those of the first branch times the branches: a first branch that the
+# statistics show to be empty (month 13) does not make the join to the list of the branches cheap
+query II
+EXPLAIN SELECT count(*), sum(c) FROM (SELECT 'none' AS name, amount, count(*) AS c FROM big WHERE month = 13 GROUP BY amount UNION ALL SELECT 'jan', amount, count(*) FROM big WHERE month = 1 GROUP BY amount UNION ALL SELECT 'feb', amount, count(*) FROM big WHERE month = 2 GROUP BY amount);
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT count(*), sum(c) FROM (SELECT 'jan' AS name, amount, count(*) AS c FROM big WHERE month = 1 GROUP BY amount UNION ALL SELECT 'feb', amount, count(*) FROM big WHERE month = 2 GROUP BY amount UNION ALL SELECT 'none', amount, count(*) FROM big WHERE month = 13 GROUP BY amount);
+----
+physical_plan	<REGEX>:.*Union.*
+
 # the scan is restricted to the constants of all branches, which it checks against its row groups
 query II
 EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM big WHERE month = 1 UNION ALL SELECT 'feb', sum(amount), count(*) FROM big WHERE month = 2 UNION ALL SELECT 'jun', sum(amount), count(*) FROM big WHERE month = 6;
