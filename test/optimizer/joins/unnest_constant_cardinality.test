@@ -17,6 +17,13 @@ EXPLAIN (FORMAT JSON) FROM unnest(generate_series(1, 6000))
 ----
 physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"6000".*
 
+# The 1,000-row range is the right child and builds the hash table.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM unnest(range(6000)) u(y) JOIN range(1000) r(x) ON r.x = u.y
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_JOIN",\s*"children":\s*\[\s*\{\s*"name":\s*"UNNEST",[^{}]*\{[^{}]*\}\s*\},\s*\{\s*"name":\s*"RANGE".*
+
 query II
 EXPLAIN (FORMAT JSON) FROM unnest([1, NULL, 1, 2]::INTEGER[4])
 ----
