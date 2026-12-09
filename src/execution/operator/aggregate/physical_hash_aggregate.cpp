@@ -320,6 +320,24 @@ unique_ptr<GlobalSinkState> PhysicalHashAggregate::GetGlobalSinkState(ClientCont
 	return make_uniq<HashAggregateGlobalSinkState>(*this, context);
 }
 
+bool PhysicalHashAggregate::SupportsScanLanes(const PhysicalOperator &sink) {
+	if (sink.type != PhysicalOperatorType::HASH_GROUP_BY) {
+		return false;
+	}
+	const auto &aggregate = sink.Cast<PhysicalHashAggregate>();
+	if (aggregate.groupings.size() != 1 || aggregate.groupings[0].HasDistinct() ||
+	    aggregate.grouped_aggregate_data.groups.size() != 1) {
+		return false;
+	}
+	for (const auto &expr : aggregate.grouped_aggregate_data.aggregates) {
+		const auto &name = expr->Cast<BoundAggregateExpression>().Function().GetName().GetIdentifierName();
+		if (name != "count" && name != "count_star") {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<LocalSinkState> PhysicalHashAggregate::GetLocalSinkState(ExecutionContext &context) const {
 	return make_uniq<HashAggregateLocalSinkState>(*this, context);
 }

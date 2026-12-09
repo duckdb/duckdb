@@ -108,16 +108,24 @@ unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::Register(Context &conte
 	return RegisterReservation(DefaultMinimumReservation());
 }
 
-unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::TryRegister(Context &context, idx_t size, idx_t budget) {
+unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::TryRegister(Context &context, idx_t unit_size, idx_t min_units,
+                                                                     idx_t max_units, idx_t budget) {
+	D_ASSERT(unit_size > 0);
+	D_ASSERT(min_units > 0 && min_units <= max_units);
 	const auto used_memory = context.GetBufferManager().GetUsedMemory();
 	const annotated_lock_guard<annotated_mutex> guard(lock);
 	UpdateConfiguration(context);
 	const auto used = MaxValue(reservation, used_memory);
 	const auto limit = MinValue(budget, memory_limit);
-	if (!has_temporary_directory || used >= limit || size > limit - used || size > query_max_memory) {
+	if (!has_temporary_directory || used >= limit) {
 		return nullptr;
 	}
-	return RegisterReservation(size);
+	const auto available = MinValue(limit - used, query_max_memory);
+	const auto units = MinValue(max_units, available / unit_size);
+	if (units < min_units) {
+		return nullptr;
+	}
+	return RegisterReservation(units * unit_size);
 }
 
 unique_ptr<TemporaryMemoryState> TemporaryMemoryManager::RegisterReservation(idx_t size) {

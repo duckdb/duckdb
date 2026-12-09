@@ -317,9 +317,23 @@ void ParquetScanFunction::AddNamedParameters(TableFunction &table_function) {
 //! they construct, which carries none of our info
 static unique_ptr<FunctionData> ParquetMultiFileBind(ClientContext &context, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return TableFunctionMultiFileWrapper::MultiFileBindWith(context, input, return_types, names,
-	                                                        ParquetScanFunction::GetSingleFileFunction(),
-	                                                        ParquetScanFunction::GetMultiFileSettings());
+	auto result = TableFunctionMultiFileWrapper::MultiFileBindWith(context, input, return_types, names,
+	                                                               ParquetScanFunction::GetSingleFileFunction(),
+	                                                               ParquetScanFunction::GetMultiFileSettings());
+	auto &multi = result->Cast<MultiFileBindData>();
+	if ((!multi.initial_reader && multi.union_readers.size() != 1) ||
+	    multi.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
+		return result;
+	}
+	const auto file = multi.file_list->GetFirstFile();
+	const auto file_bind_data = TableFunctionMultiFileWrapper::GetSingleFileBindData(multi, file.path);
+	if (file_bind_data) {
+		const auto hint = ParquetScanFunction::GetFileScanResourceHint(*file_bind_data);
+		if (hint) {
+			TableFunctionMultiFileWrapper::SetBoundScanResourceHint(multi, *hint);
+		}
+	}
+	return result;
 }
 
 TableFunction ParquetScanFunction::GetMultiFileFunction(Identifier name) {

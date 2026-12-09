@@ -98,8 +98,9 @@ public:
 	static TemporaryMemoryManager &Get(Context &context);
 	//! Register a TemporaryMemoryState
 	unique_ptr<TemporaryMemoryState> Register(Context &context);
-	//! Admit optional work only when its reservation fits beneath an additional total budget.
-	unique_ptr<TemporaryMemoryState> TryRegister(Context &context, idx_t size, idx_t budget);
+	//! Reserve as many units as fit, up to max_units, when at least min_units fit.
+	unique_ptr<TemporaryMemoryState> TryRegister(Context &context, idx_t unit_size, idx_t min_units, idx_t max_units,
+	                                             idx_t budget);
 
 private:
 	unique_ptr<TemporaryMemoryState> RegisterReservation(idx_t size) DUCKDB_REQUIRES(lock);

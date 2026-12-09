@@ -17,6 +17,7 @@
 #include "duckdb/common/enums/file_glob_options.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
@@ -28,6 +29,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/function/table/scan_resource_hint.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
@@ -126,6 +128,8 @@ public:
 	                                         const TableFunctionProjectionExpressionInput &input);
 	//! The options a file is read with, given the bind data of the single-file reader for it
 	static const ParquetOptions &GetFileOptions(const FunctionData &file_bind_data);
+	//! The resource estimate recorded when this file was bound.
+	static optional<ScanResourceHint> GetFileScanResourceHint(const FunctionData &file_bind_data);
 };
 
 } // namespace duckdb

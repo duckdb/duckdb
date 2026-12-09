@@ -212,12 +212,7 @@ static optional_idx GetSingleWorkerCSVBufferSize(ClientContext &context, const M
 		return optional_idx();
 	}
 
-	optional_ptr<const FunctionData> file_bind_data;
-	if (multi.initial_reader && multi.initial_reader->GetFileName() == file.path) {
-		file_bind_data = multi.initial_reader->Cast<TableFunctionFileReader>().bind_data.get();
-	} else if (multi.union_readers.size() == 1 && multi.union_readers[0]->GetFileName() == file.path) {
-		file_bind_data = multi.union_readers[0]->Cast<TableFunctionUnionData>().bind_data.get();
-	}
+	const auto file_bind_data = TableFunctionMultiFileWrapper::GetSingleFileBindData(multi, file.path);
 	if (!file_bind_data) {
 		return optional_idx();
 	}

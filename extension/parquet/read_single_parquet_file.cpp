@@ -24,6 +24,7 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	shared_ptr<ParquetFileMetadataCache> metadata;
 	//! The number of rows of the file, if it was read during binding
 	optional_idx cardinality;
+	optional<ScanResourceHint> scan_resource_hint;
 	//! The expressions the reader evaluates on columns instead of reading them (e.g. their length for strlen)
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
 
@@ -58,6 +59,7 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 		result->columns = columns;
 		result->metadata = metadata;
 		result->cardinality = cardinality;
+		result->scan_resource_hint = scan_resource_hint;
 		result->projection_expressions = projection_expressions;
 		return std::move(result);
 	}
@@ -114,6 +116,33 @@ struct ReadSingleParquetFileLocalState : public LocalTableFunctionState {
 	bool has_row_group = false;
 };
 
+static optional<ScanResourceHint> EstimateParquetScanResources(ParquetReader &reader) {
+	if (reader.parquet_options.encryption_config || reader.metadata->IsEncrypted() || reader.NumRowGroups() != 1) {
+		return nullopt;
+	}
+	idx_t buffer_bytes;
+	try {
+		auto &handle = reader.GetHandle();
+		if (handle.IsRemoteFile() || !handle.OnDiskFile()) {
+			return nullopt;
+		}
+		// The file size includes the compressed data, index, footer, and gaps a prefetch may span.
+		buffer_bytes = handle.GetFileSize();
+	} catch (IOException &) {
+		return nullopt;
+	}
+	// Use the whole group's uncompressed bytes for decoding, before projection or filtering.
+	for (const auto &column : reader.GetFileMetadata()->row_groups[0].columns) {
+		if (!column.__isset.meta_data || column.__isset.file_path || column.__isset.crypto_metadata ||
+		    column.meta_data.total_compressed_size < 0 || column.meta_data.total_uncompressed_size < 0 ||
+		    !TryAddOperator::Operation(buffer_bytes, static_cast<idx_t>(column.meta_data.total_uncompressed_size),
+		                               buffer_bytes)) {
+			return nullopt;
+		}
+	}
+	return ScanResourceHint {1, buffer_bytes};
+}
+
 static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context, TableFunctionBindInput &input,
                                                           vector<LogicalType> &return_types,
                                                           vector<Identifier> &names) {
@@ -153,6 +182,9 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 	result->columns = reader->GetColumns();
 	result->metadata = reader->metadata;
 	result->cardinality = reader->NumRows();
+	if (!file_input.multi_file_scan) {
+		result->scan_resource_hint = EstimateParquetScanResources(*reader);
+	}
 	result->parquet_names = names;
 	result->parquet_types = return_types;
 	if (file_input.expected_bind_data) {
@@ -577,6 +609,10 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 
 const ParquetOptions &ParquetScanFunction::GetFileOptions(const FunctionData &file_bind_data) {
 	return file_bind_data.Cast<ReadSingleParquetFileData>().options;
+}
+
+optional<ScanResourceHint> ParquetScanFunction::GetFileScanResourceHint(const FunctionData &file_bind_data) {
+	return file_bind_data.Cast<ReadSingleParquetFileData>().scan_resource_hint;
 }
 
 TableFunction ParquetScanFunction::GetSingleFileFunction() {

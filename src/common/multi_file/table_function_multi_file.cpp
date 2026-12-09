@@ -861,6 +861,17 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::Bind(ClientContext &cont
 	                                                        info.settings);
 }
 
+optional_ptr<const FunctionData> TableFunctionMultiFileWrapper::GetSingleFileBindData(const MultiFileBindData &data,
+                                                                                      const string &path) {
+	if (data.initial_reader && data.initial_reader->GetFileName() == path) {
+		return data.initial_reader->Cast<TableFunctionFileReader>().bind_data.get();
+	}
+	if (data.union_readers.size() == 1 && data.union_readers[0]->GetFileName() == path) {
+		return data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data.get();
+	}
+	return nullptr;
+}
+
 void TableFunctionMultiFileWrapper::SetBoundScanResourceHint(MultiFileBindData &data, ScanResourceHint hint) {
 	D_ASSERT(data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE);
 	data.scan_resource_hint = MultiFileBindData::BoundScanResourceHint {data.file_list->GetFirstFile().path, hint};
