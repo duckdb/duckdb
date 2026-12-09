@@ -1155,14 +1155,20 @@ TEST_CASE("GetTableNames defers positional checks for every unknown-width refere
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE two(a INTEGER, b INTEGER)"));
 	const char *matched_replacement = "SELECT * REPLACE (#5 AS a) FROM two, missing_src";
 	const char *direct_reference = "SELECT #2 FROM missing_src";
+	const char *after_unknown = "SELECT #2 < row(1, 2) FROM missing_src, two";
+	const char *known_prefix = "SELECT #2 < row(1, 2) FROM two t(a, ''), missing_src";
 	for (bool qualified : {false, true}) {
 		CHECK(con.GetTableNames(matched_replacement, qualified) == unordered_set<string> {"missing_src", "two"});
 		CHECK(con.GetTableNames(direct_reference, qualified) == unordered_set<string> {"missing_src"});
+		CHECK(con.GetTableNames(after_unknown, qualified) == unordered_set<string> {"missing_src", "two"});
+		CHECK_THROWS_WITH(con.GetTableNames(known_prefix, qualified), Catch::Contains("Cannot compare values"));
 		CHECK_THROWS_WITH(con.GetTableNames("SELECT #3 FROM two", qualified),
 		                  Catch::Contains("Positional reference 3 out of range"));
 	}
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_src(a INTEGER, b INTEGER, c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_src(a INTEGER, b ROW(x INTEGER, y INTEGER), c INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query(matched_replacement));
 	REQUIRE_NO_FAIL(con.Query(direct_reference));
+	REQUIRE_NO_FAIL(con.Query(after_unknown));
+	REQUIRE_FAIL(con.Query(known_prefix));
 	REQUIRE_FAIL(con.Query("SELECT #3 FROM two"));
 }

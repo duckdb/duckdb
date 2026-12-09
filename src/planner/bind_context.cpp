@@ -474,18 +474,26 @@ BindResult BindContext::BindColumn(ColumnRefExpression &colref, idx_t depth) {
 }
 
 string BindContext::BindColumn(PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name) {
+	auto mode = binder.GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
 	idx_t total_columns = 0;
 	idx_t current_position = ref.Index() - 1;
 	for (auto &entry : bindings_list) {
 		auto &binding = *entry;
-		auto &column_names = binding.GetColumnNames();
-		idx_t entry_column_count = column_names.size();
 		if (ref.Index() == 0) {
 			// this is a row id
 			table_name = binding.GetAlias();
 			column_name = "rowid";
 			return string();
 		}
+		if (extract_names && binding.has_unknown_column_count) {
+			// This input's width can shift every remaining position.
+			table_name = Identifier();
+			column_name = Identifier();
+			return string();
+		}
+		auto &column_names = binding.GetColumnNames();
+		idx_t entry_column_count = column_names.size();
 		if (current_position < entry_column_count) {
 			table_name = binding.GetAlias();
 			column_name = column_names[current_position];
@@ -498,18 +506,15 @@ string BindContext::BindColumn(PositionalReferenceExpression &ref, Identifier &t
 	return StringUtil::Format("Positional reference %d out of range (total %d columns)", ref.Index(), total_columns);
 }
 
-unique_ptr<ColumnRefExpression> BindContext::PositionToColumn(PositionalReferenceExpression &ref,
-                                                              bool allow_unknown_width) {
+unique_ptr<ColumnRefExpression> BindContext::PositionToColumn(PositionalReferenceExpression &ref) {
 	Identifier table_name, column_name;
 
 	string error = BindColumn(ref, table_name, column_name);
 	if (!error.empty()) {
-		if (allow_unknown_width &&
-		    std::any_of(bindings_list.begin(), bindings_list.end(),
-		                [](const unique_ptr<Binding> &binding) { return binding->has_unknown_column_count; })) {
-			return nullptr;
-		}
 		throw BinderException(error);
+	}
+	if (!column_name.IsSet()) {
+		return nullptr;
 	}
 	return make_uniq<ColumnRefExpression>(column_name, table_name);
 }

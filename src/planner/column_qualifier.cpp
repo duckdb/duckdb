@@ -233,7 +233,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		if (!ref.HasAlias() && !within_function_expression) {
 			Identifier table_name, column_name;
 			auto error = binder.bind_context.BindColumn(ref, table_name, column_name);
-			if (error.empty()) {
+			if (error.empty() && column_name.IsSet()) {
 				ref.SetAlias(column_name);
 			}
 		}
