@@ -14,6 +14,10 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_trigger_info.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
@@ -368,6 +372,96 @@ TEST_CASE("Stored CASE views use the destination format at creation and after re
 			}
 			REQUIRE_NO_FAIL(con.Query("CHECKPOINT probe"));
 		}
+		DeleteDatabase(path);
+	}
+}
+
+TEST_CASE("The catalog API checks the storage version of a stored LIMIT BY", "[api][view]") {
+	const string limit_by = "SELECT i FROM probe.main.tbl ORDER BY i LIMIT 1 BY i % 2";
+	const vector<string> definitions {
+	    "CREATE VIEW probe.main.limit_by_view AS " + limit_by,
+	    "CREATE MACRO probe.main.limit_by_macro() AS (" + limit_by + " LIMIT 1)",
+	    "CREATE MACRO probe.main.limit_by_table_macro() AS TABLE " + limit_by,
+	    "CREATE TRIGGER limit_by_trigger AFTER INSERT ON probe.main.tbl FOR EACH STATEMENT INSERT INTO "
+	    "probe.main.log " +
+	        limit_by,
+	};
+	for (string version : {"v2.0.0", "v2.1.0"}) {
+		auto path = TestCreatePath("limit_by_catalog_api_" + version + ".db");
+		DeleteDatabase(path);
+		{
+			DuckDB db;
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS probe (STORAGE_VERSION '" + version + "')"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE probe.main.tbl AS SELECT range AS i FROM range(4)"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE probe.main.log (i BIGINT)"));
+			for (auto &sql : definitions) {
+				CAPTURE(version, sql);
+				// install the parsed definition without the CREATE binder
+				string error;
+				try {
+					con.context->RunFunctionInTransaction([&] {
+						Parser parser(*con.context);
+						parser.ParseQuery(sql);
+						auto &info = *parser.statements[0]->Cast<CreateStatement>().info;
+						auto &catalog = Catalog::GetCatalog(*con.context, "probe");
+						MetaTransaction::Get(*con.context)
+						    .ModifyDatabase(*con.context, catalog.GetAttached(),
+						                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+						switch (info.type) {
+						case CatalogType::VIEW_ENTRY:
+							catalog.CreateView(*con.context, info.Cast<CreateViewInfo>());
+							break;
+						case CatalogType::TRIGGER_ENTRY: {
+							auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context,
+							                                                   QualifiedName("probe", "main", "tbl"));
+							info.SetQualifiedName(table.schema.GetQualifiedName(info.GetQualifiedName().Name()));
+							table.CreateTrigger(catalog.GetCatalogTransaction(*con.context),
+							                    info.Cast<CreateTriggerInfo>());
+							break;
+						}
+						default:
+							catalog.CreateFunction(*con.context, info.Cast<CreateMacroInfo>());
+							break;
+						}
+					});
+				} catch (std::exception &ex) {
+					error = ErrorData(ex).Message();
+				}
+				if (version == "v2.0.0") {
+					REQUIRE(StringUtil::Contains(error, "LIMIT BY clauses in stored queries are not supported in "
+					                                    "storage versions prior to v2.1.0"));
+				} else {
+					REQUIRE(error.empty());
+				}
+			}
+			// a temporary view is not stored
+			REQUIRE_NO_FAIL(con.Query("CREATE TEMP VIEW limit_by_temp_view AS " + limit_by));
+			REQUIRE_NO_FAIL(con.Query("INSERT INTO probe.main.tbl VALUES (-1)"));
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT probe"));
+		}
+		// what was installed is read back, what was rejected is not there
+		DuckDB db;
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS probe"));
+		auto rows = con.Query("SELECT count(*) FROM probe.main.tbl");
+		REQUIRE(CHECK_COLUMN(rows, 0, {5}));
+		bool stored = version == "v2.1.0";
+		auto view = con.Query("FROM probe.main.limit_by_view");
+		auto macro = con.Query("SELECT probe.main.limit_by_macro()");
+		auto table_macro = con.Query("FROM probe.main.limit_by_table_macro()");
+		auto log = con.Query("SELECT count(*) FROM probe.main.log");
+		REQUIRE(view->HasError() != stored);
+		REQUIRE(macro->HasError() != stored);
+		REQUIRE(table_macro->HasError() != stored);
+		if (stored) {
+			REQUIRE(CHECK_COLUMN(view, 0, {-1, 0, 1}));
+			REQUIRE(CHECK_COLUMN(macro, 0, {-1}));
+			REQUIRE(CHECK_COLUMN(table_macro, 0, {-1, 0, 1}));
+		}
+		// the trigger ran for the insert
+		REQUIRE(CHECK_COLUMN(log, 0, {stored ? 3 : 0}));
+		REQUIRE_NO_FAIL(con.Query("DETACH probe"));
 		DeleteDatabase(path);
 	}
 }

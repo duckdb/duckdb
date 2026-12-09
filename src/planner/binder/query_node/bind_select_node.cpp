@@ -346,10 +346,16 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 			collation = StringValue::Get(struct_values[1]);
 		}
 		// a position is a column of the result: the names do not cover the columns that are only sorted or grouped on
-		auto result =
-		    CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index), names.size());
+		ProjectionIndex column(index);
+		auto column_count = names.size();
+		if (StructType::GetChildName(constant.GetValue().type(), 0) == "projection") {
+			// an entry of the select list, the entries before it can expand to several columns
+			column = bind_state.GetFinalIndex(index);
+			column_count = sql_types.size();
+		}
+		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, column, column_count);
 		if (!collation.empty()) {
-			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
+			if (sql_types[column].id() != LogicalTypeId::VARCHAR || sql_types[column].IsJSONType()) {
 				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
@@ -943,6 +949,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.types = result.types;
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
+	for (idx_t i = 0; i < result.bind_state.original_expressions.size(); i++) {
+		result_statement.extra_info.original_expression_columns.push_back(result.bind_state.GetFinalIndex(i));
+	}
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
 	return result_statement;
 }

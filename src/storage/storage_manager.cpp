@@ -530,7 +530,8 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) con
 }
 
 void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
-	if (info.temporary || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
+	// the entries of the database itself are created while it loads
+	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
 		return;
 	}
 	const std::function<void(QueryNode &)> check_node = [&](QueryNode &node) {

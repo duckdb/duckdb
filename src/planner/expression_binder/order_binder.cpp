@@ -188,10 +188,14 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	}
 	case ExpressionClass::COLLATE: {
 		auto &collation = expr->Cast<CollateExpression>();
-		auto collation_index = TryGetProjectionReference(*collation.ChildMutable());
+		auto &child = *collation.ChildMutable();
+		auto collation_index = TryGetProjectionReference(child);
 		if (collation_index.IsValid()) {
+			// a column reference is an entry of the select list, a constant is a position of the result
+			auto is_projection = child.GetExpressionClass() == ExpressionClass::COLUMN_REF;
 			child_list_t<Value> values;
-			values.emplace_back(make_pair("index", Value::UBIGINT(collation_index.GetIndex())));
+			values.emplace_back(
+			    make_pair(is_projection ? "projection" : "index", Value::UBIGINT(collation_index.GetIndex())));
 			values.emplace_back(make_pair("collation", Value(collation.Collation())));
 			return make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)));
 		}

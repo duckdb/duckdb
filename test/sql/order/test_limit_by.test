@@ -399,6 +399,33 @@ SELECT i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i + 1 AS x FROM (
 4
 3
 
+# the name of a column of the result comes before a column of a child with that name
+query IT
+SELECT -t.i AS i, t.i > 1 AS y FROM (VALUES (1), (2), (3)) t(i) UNION ALL SELECT 0 AS i, false AS y ORDER BY i LIMIT 1 BY i > 1
+----
+-3	true
+
+query IT
+SELECT -t.i AS i, t.i > 1 AS y FROM (VALUES (1), (2), (3)) t(i) UNION ALL SELECT 0 AS i, false AS y ORDER BY i LIMIT 1 BY y
+----
+-3	true
+-1	false
+
+# a child that unnests a struct has more columns than select list entries
+query III
+SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (3)) t(i) ORDER BY x LIMIT 1 BY i + 1
+----
+0	0	2
+0	0	3
+0	0	4
+
+query III
+SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL BY NAME SELECT i + 1 AS x, unnest({'b': 0, 'a': 0}) FROM (VALUES (3)) t(i) ORDER BY x DESC LIMIT 1 BY i + 1
+----
+0	0	4
+0	0	3
+0	0	2
+
 # all columns of a set operation: the columns of UNION BY NAME are those of all children
 query II
 SELECT * FROM (VALUES (1)) t(k) UNION ALL BY NAME SELECT * FROM (VALUES (1, 10), (1, 20)) u(k, v) ORDER BY k, v LIMIT 1 BY *
@@ -510,6 +537,38 @@ SELECT * FROM limit_by WHERE val IN (SELECT val FROM limit_by ORDER BY val LIMIT
 
 query T
 SELECT ARRAY(SELECT val FROM limit_by ORDER BY val DESC LIMIT 1 BY id)
+----
+[21, 12]
+
+# a position in an ARRAY subquery is a column of the subquery, not a sort key that the ARRAY keeps for its order
+query T
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY 1)
+----
+[20, 21, 10, 11, 12]
+
+statement error
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY 2)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY #2)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+# the number of columns of a star or an unnested struct is not known when the subquery is parsed
+query T
+SELECT ARRAY(SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY 2)
+----
+[2, 2, 1, 1, 1]
+
+query T
+SELECT ARRAY(SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY 1)
+----
+[2, 1]
+
+query T
+SELECT ARRAY(SELECT unnest({'a': val, 'b': id}) FROM limit_by ORDER BY val DESC LIMIT 1 BY #2)
 ----
 [21, 12]
 
@@ -753,6 +812,29 @@ statement error
 SELECT unnest({'a': i, 'b': i % 2}) FROM range(4) t(i) ORDER BY i LIMIT 1 BY #3
 ----
 <REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 2.*
+
+# a collation does not change what an alias or a position refers to
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY label COLLATE nocase
+----
+a	same	A
+a	same	B
+
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY 3 COLLATE nocase
+----
+a	same	A
+a	same	B
+
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY #2 COLLATE nocase
+----
+a	same	A
+
+statement error
+SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a')) t(s) ORDER BY label LIMIT 1 BY 2 COLLATE nocase
+----
+<REGEX>:Binder Error:.*COLLATE can only be applied to varchar columns.*
 
 statement error
 SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY #2 % 2

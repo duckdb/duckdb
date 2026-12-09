@@ -116,3 +116,29 @@ aa
 aA
 aB
 aã
+
+# after an unnested struct an alias and a column number still refer to their column
+query IIT
+SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a'), ('A')) t(s) ORDER BY label COLLATE NOCASE, label
+----
+1	2	A
+1	2	a
+1	2	B
+
+query IIT
+SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a'), ('A')) t(s) ORDER BY 3 COLLATE NOCASE, label
+----
+1	2	A
+1	2	a
+1	2	B
+
+query IIT
+SELECT DISTINCT ON (label COLLATE NOCASE) unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a'), ('A')) t(s) ORDER BY label COLLATE NOCASE, label
+----
+1	2	A
+1	2	B
+
+statement error
+SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a')) t(s) ORDER BY 2 COLLATE NOCASE
+----
+<REGEX>:Binder Error:.*COLLATE can only be applied to varchar columns.*
