@@ -10,7 +10,7 @@ SET read_ahead_depth=0;
 SET async_threads=0;
 
 statement ok
-COPY (SELECT md5(i::VARCHAR) AS k FROM range(200000) t(i))
+COPY (SELECT CASE WHEN i=0 THEN NULL ELSE md5(i::VARCHAR) END AS k FROM range(200000) t(i))
 TO '{TEST_DIR}/grouped_union_live_memory.csv' (HEADER);
 
 statement ok
@@ -21,14 +21,14 @@ SELECT k FROM read_csv('{TEST_DIR}/grouped_union_live_memory.csv', header=true, 
 statement ok
 SET memory_limit='64MB';
 
-foreach worker_count 1 2
+foreach worker_count 1 2 4
 
 statement ok
 SET threads=${worker_count};
 
-query I
-SELECT count(*) FROM (
-    SELECT k FROM (
+query III
+SELECT count(*), count(k), sum(total_v) FROM (
+    SELECT k, sum(length(k)) AS total_v FROM (
         SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
         SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
         SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
@@ -37,6 +37,6 @@ SELECT count(*) FROM (
     GROUP BY k HAVING count(*)=8
 ) groups;
 ----
-200000
+200000	199999	51199744
 
 endloop

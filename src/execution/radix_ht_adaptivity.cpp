@@ -20,9 +20,9 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 	}
 
 	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
-		// Keep the materialized rows and clear only the local pointer table.
+		// Keep the materialized rows for Combine.
 		gstate.any_abandoned = true;
-		ht.Abandon();
+		ht.Abandon(gstate.external && gstate.compact_external);
 		MaybeResumeLookups(ht);
 		return SinkResult::ABANDONED;
 	}

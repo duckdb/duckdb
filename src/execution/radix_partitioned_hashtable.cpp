@@ -523,7 +523,7 @@ void RadixHTLocalSinkState::ReleaseLiveMemory() {
 void RadixHTLocalSinkState::PrepareForSpill(RadixHTGlobalSinkState &gstate) {
 	ht->EnableHLL(false);
 	gstate.any_abandoned = true;
-	ht->Abandon();
+	ht->Abandon(gstate.external && gstate.compact_external);
 	if (!spilling) {
 		// Shrink a reused table or release excess capacity when local tables overlap.
 		try {
