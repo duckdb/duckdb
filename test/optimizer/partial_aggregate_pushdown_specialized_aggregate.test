@@ -18,7 +18,7 @@ FROM (SELECT d.attr, sum(f.price) AS s FROM fact f JOIN dim d ON f.k = d.k GROUP
 LEFT JOIN other o ON a.attr = o.attr
 WHERE a.s > 0 OR o.x > 0
 ----
-physical_plan	<REGEX>:.*combine_aggr.*
+physical_plan	<REGEX>:.*combine_aggr.*sum_no_overflow.*
 
 query II
 SELECT a.attr, a.s
@@ -46,7 +46,7 @@ ORDER BY 1
 3	2.24975
 4	2.25
 
-# integer sums keep their specialized implementation
+# an integer sum is specialized and exported the same way
 query II
 SELECT a.attr, a.s
 FROM (SELECT d.attr, sum(f.k) AS s FROM fact f JOIN dim d ON f.k = d.k GROUP BY d.attr) a
