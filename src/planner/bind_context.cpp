@@ -237,7 +237,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const BindingAli
 	names.push_back(table_alias.GetAlias());
 	names.push_back(column_name);
 
-	auto result = make_uniq<ColumnRefExpression>(names);
+	auto result = make_uniq<ColumnRefExpression>(std::move(names));
 	auto binding = GetBinding(table_alias, column_name, error);
 	if (!binding) {
 		return std::move(result);
@@ -279,7 +279,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
 	names.push_back(column_name);
 
 	BindingAlias alias {catalog_name, schema_name, table_name};
-	auto result = make_uniq<ColumnRefExpression>(names);
+	auto result = make_uniq<ColumnRefExpression>(std::move(names));
 	auto binding = GetBinding(alias, column_name, error);
 	if (!binding) {
 		return std::move(result);

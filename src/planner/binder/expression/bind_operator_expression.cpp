@@ -350,10 +350,8 @@ BindResult ExpressionBinder::BindExpression(const OperatorExpression &op, idx_t 
 		}
 	}
 
-	auto result = make_uniq<BoundOperatorExpression>(op.GetExpressionType(), result_type);
-	for (auto &child : children) {
-		result->GetChildrenMutable().push_back(std::move(child));
-	}
+	auto result =
+	    make_uniq<BoundOperatorExpression>(op.GetExpressionType(), std::move(result_type), std::move(children));
 	return BindResult(std::move(result));
 }
 

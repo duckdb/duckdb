@@ -98,8 +98,7 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	if (!lambda_bindings) {
 		lambda_bindings = &local_bindings;
 	}
-	DummyBinding new_lambda_binding(column_types, column_names, table_alias);
-	lambda_bindings->push_back(new_lambda_binding);
+	lambda_bindings->emplace_back(std::move(column_types), column_names, std::move(table_alias));
 
 	auto result = BindExpression(expr.Right(), depth, false);
 	lambda_bindings->pop_back();
@@ -157,7 +156,7 @@ void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &ori
 		auto logical_type = (*bind_lambda_function)(context, function_child_types,
 		                                            bound_lambda_ref.Binding().column_index, bind_lambda_context);
 		auto index = bound_lambda_expr.ParameterCount() - bound_lambda_ref.Binding().column_index - 1;
-		replacement = make_uniq<BoundReferenceExpression>(alias, logical_type, index);
+		replacement = make_uniq<BoundReferenceExpression>(std::move(alias), std::move(logical_type), index);
 		return;
 	}
 

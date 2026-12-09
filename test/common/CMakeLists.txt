@@ -17,6 +17,7 @@ add_library_unity(
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
+  test_columnref_expression.cpp
   test_shared_child_vector.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
@@ -75,6 +76,7 @@ add_library_unity(
   test_random_engine.cpp
   test_utf8_codepoint_oob.cpp
   test_temporary_memory_manager.cpp
+  test_table_binding.cpp
   test_tuple_data_allocation.cpp
   test_versioning_utils.cpp
   test_value_to_sql_string.cpp
