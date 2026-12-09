@@ -524,16 +524,8 @@ static bool TryResolveLoadRepository(DatabaseInstance &db, FileSystem &fs, const
 	return true;
 }
 
-//! Whether the keys of the repository named in a FROM clause are the ones trusted for an extension with this info
-static bool TrustedByRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
-	if (repository.type == ExtensionRepositoryType::USER_PROVIDED) {
-		return install_info.repository_type == ExtensionRepositoryType::USER_PROVIDED &&
-		       StringUtil::Lower(install_info.repository_name) == repository.name;
-	}
-	return install_info.repository_type == repository.type;
-}
-
-//! Whether an extension with this install info was installed from exactly this repository
+//! Whether an extension with this install info was installed from exactly this repository. Sharing signing keys is not
+//! enough: core and core_nightly are different origins, and a custom path or unknown install has no repository
 static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
 	if (install_info.mode != ExtensionInstallMode::REPOSITORY || install_info.repository_type != repository.type) {
 		return false;
@@ -720,7 +712,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// that repository. This prevents loading an extension under a repository whose signing keys the user did not
 	// intend to trust
 	if (!repository_name.empty() && install_info) {
-		if (!TrustedByRepository(*install_info, expected_repository)) {
+		if (!InstalledFromRepository(*install_info, expected_repository)) {
 			error =
 			    StringUtil::Format("Extension '%s' was not installed from repository '%s'", extension, repository_name);
 			return false;
