@@ -114,34 +114,63 @@ SELECT l.id FROM l LEFT JOIN r ON l.id = r.id QUALIFY count(st.*) OVER (PARTITIO
 40
 40
 
-# not changed by this fix: a window over a grouped node still counts the grouped struct column, so it
-# still skips the real rows whose stored struct is NULL (the relation star has no answer here: the row id is not grouped)
+# a window over a grouped node reads the groups: a group counts when one of its rows is a row of r, also when its
+# stored struct is NULL (four of the seven groups)
 query II
 SELECT l.id, count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, st ORDER BY l.id
 ----
-10	2
-20	2
-30	2
-40	2
-40	2
-70	2
-80	2
+10	4
+20	4
+30	4
+40	4
+40	4
+70	4
+80	4
 
-# not changed by this fix: the relation star answers 4 when its row id or its columns are grouped, the struct star keeps 2
+# the relation star answers the same when its row id or its columns are grouped
 query II
 SELECT DISTINCT count(st.*) OVER (), count(r.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, r.rowid, st
 ----
-2	4
+4	4
 
 query II
 SELECT DISTINCT count(st.*) OVER (), count(t.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY l.id, t.id, t.st
 ----
-2	4
+4	4
 
-statement error
-SELECT l.id, count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id
+# the struct needs not be grouped: the window counts the groups that hold a row of r (20, 30 and 40)
+query II
+SELECT l.id, count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id ORDER BY l.id
 ----
-column "st" must appear in the GROUP BY clause
+10	3
+20	3
+30	3
+40	3
+70	3
+80	3
+
+# a group that mixes padded rows and real rows with a NULL struct holds rows of r: every group counts
+query I
+SELECT DISTINCT count(st.*) OVER () FROM l LEFT JOIN r ON l.id = r.id GROUP BY st
+----
+3
+
+query I
+SELECT DISTINCT count(st.*) OVER () FROM l LEFT JOIN (SELECT * FROM r) t ON l.id = t.id GROUP BY st
+----
+3
+
+# partitioned over the groups, and beside the grouped struct
+query III
+SELECT l.id, st, count(st.*) OVER (PARTITION BY st IS NULL) FROM l LEFT JOIN r ON l.id = r.id GROUP BY l.id, st ORDER BY l.id, st
+----
+10	NULL	2
+20	{'x': 1, 'y': 2}	2
+30	NULL	2
+40	{'x': NULL, 'y': NULL}	2
+40	NULL	2
+70	NULL	2
+80	NULL	2
 
 # a window beside a plain aggregate without GROUP BY is refused; the message names the marker of the relation
 statement error
@@ -364,3 +393,32 @@ statement error
 SELECT count(st.*) FROM r LEFT JOIN r r2 ON r.id = r2.id
 ----
 Ambiguous reference to column name "st"
+
+# a window over a grouped node answers as the aggregate and the ungrouped window do
+statement ok
+CREATE TABLE a(id INTEGER);
+
+statement ok
+CREATE TABLE b(id INTEGER, s STRUCT(x INTEGER));
+
+statement ok
+INSERT INTO a VALUES (1), (2);
+
+statement ok
+INSERT INTO b VALUES (1, NULL), (2, {'x': 1});
+
+query II
+SELECT a.id, count(s.*) OVER () FROM a LEFT JOIN b USING (id) GROUP BY a.id, s ORDER BY a.id
+----
+1	2
+2	2
+
+query I
+SELECT count(s.*) FROM a LEFT JOIN b USING (id)
+----
+2
+
+query I
+SELECT DISTINCT count(s.*) OVER () FROM a LEFT JOIN b USING (id)
+----
+2

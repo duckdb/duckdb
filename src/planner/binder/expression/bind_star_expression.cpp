@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/scalar/regexp.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
@@ -407,7 +408,7 @@ static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
 //! Resolve an existing COUNT argument, or identify the join input that needs a row-presence column.
 static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &star, BindContext &bind_context,
                                                          optional_ptr<LogicalOperator> &presence_input,
-                                                         bool grouped_window) {
+                                                         optional_ptr<Binding> &struct_relation) {
 	if (bind_context.GetBindingsList().empty()) {
 		// nothing to resolve the relation against (e.g. when verifying a macro definition)
 		return nullptr;
@@ -434,10 +435,7 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 	if (!struct_binding->GetNullExtendedInput()) {
 		return nullptr;
 	}
-	if (grouped_window) {
-		// a window over a grouped node reads the grouping output: the struct column is what it can count
-		return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
-	}
+	struct_relation = struct_binding;
 	// a NULL struct is still a row of the relation that holds the column: count by that relation's marker
 	auto row_id = GetRowIdColumn(*struct_binding);
 	if (row_id) {
@@ -463,6 +461,19 @@ static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &con
 	return std::move(result);
 }
 
+//! A window over a grouped node reads the groups: a group counts when one of its rows is a row of the relation
+static unique_ptr<ParsedExpression> GetGroupedStructCountStarArgument(BindContext &context, Binding &relation,
+                                                                      unique_ptr<ParsedExpression> row_id) {
+	auto marker = std::move(row_id);
+	if (!marker) {
+		StarExpression relation_star(relation.GetBindingAlias().GetAlias());
+		marker = GetGroupedCountStarArgument(context, relation_star);
+	}
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(marker));
+	return make_uniq<FunctionExpression>(Identifier(MaxFun::Name), std::move(children));
+}
+
 //! COUNT(tbl.*) counts every row of tbl, except for the rows that an outer join NULL-extended
 unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(const ParsedExpression &expr,
                                                                             unique_ptr<Expression> &presence) {
@@ -471,10 +482,15 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	}
 	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
 	optional_ptr<LogicalOperator> input;
+	optional_ptr<Binding> struct_relation;
+	auto count_argument = GetCountStarArgument(star, binder.bind_context, input, struct_relation);
 	const bool grouped_window = expr.GetExpressionClass() == ExpressionClass::WINDOW &&
 	                            (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty());
-	auto count_argument = GetCountStarArgument(star, binder.bind_context, input, grouped_window);
-	if (input && grouped_window) {
+	if (grouped_window && struct_relation) {
+		count_argument =
+		    GetGroupedStructCountStarArgument(binder.bind_context, *struct_relation, std::move(count_argument));
+		input = nullptr;
+	} else if (input && grouped_window) {
 		// Use the grouping-set output as the window's argument.
 		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
 		input = nullptr;
