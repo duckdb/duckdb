@@ -70,7 +70,7 @@ private:
 		block_count = 0;
 	}
 
-	//! T is the signed integer type of the Parquet physical type: int32_t for INT32, int64_t for INT64
+	//! T is the signed integer type of the Parquet physical type (int32_t for INT32, int64_t for INT64)
 	template <class T>
 	void WriteValueInternal(WriteStream &writer, const T &value) {
 		// 1. Compute the differences between consecutive elements. For the first element in the block,
@@ -86,8 +86,7 @@ private:
 		// Writers must not use more bits when bit packing the miniblock data than would be required
 		// to PLAIN encode the physical type (e.g. INT32 data must not use more than 32 bits).
 
-		// The delta therefore wraps around in the width of the physical type T, not in 64 bits: for INT32 both the
-		// deltas and the min delta fit in an int32_t, so that a miniblock never needs more than 32 bits per value
+		// Wrap the delta in the width of T so that INT32 deltas and their minimum fit in 32 bits
 		using UNSIGNED_T = typename std::make_unsigned<T>::type;
 		const int64_t delta = static_cast<T>(static_cast<UNSIGNED_T>(value) - static_cast<UNSIGNED_T>(previous_value));
 		previous_value = value;
@@ -206,7 +205,7 @@ inline void DbpEncoder::BeginWrite(WriteStream &writer, const int64_t &first_val
 
 template <>
 inline void DbpEncoder::BeginWrite(WriteStream &writer, const uint32_t &first_value) {
-	// UINT_32 is stored in the physical type INT32: the first value is the int32_t with the same bit pattern
+	// UINT_32 is stored as INT32, so write the first value as the int32_t with the same bit pattern
 	BeginWriteInternal(writer, static_cast<int32_t>(first_value));
 }
 
