@@ -341,7 +341,7 @@ functions:
 
   table_function_set_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Sets a property on the table function.
 
@@ -445,7 +445,7 @@ functions:
 
   table_function_add_virtual_column:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-27"]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: |
       Declares that the table function can produce the given virtual column.
 
@@ -948,7 +948,7 @@ functions:
 
   table_function_bind_get_input_column_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Returns the number of columns of the input of the function's operator (see `[[table_function_set_operator]]`).
 
@@ -975,7 +975,7 @@ functions:
 
   table_function_bind_get_input_column_type:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the type of the operator's input column at the given index (see
       `[[table_function_bind_get_input_column_count]]`).
@@ -1003,7 +1003,7 @@ functions:
 
   table_function_bind_get_input_column_name:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the name of the operator's input column at the given index (see
       `[[table_function_bind_get_input_column_count]]`).
@@ -1358,7 +1358,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_to_string_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the optional "to string" callback of the table function.
 
@@ -1392,7 +1392,7 @@ functions:
 
   table_function_to_string_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Retrieves the user data set via `[[table_function_set_user_data]]`.
     parameters:
       info:
@@ -1412,7 +1412,7 @@ functions:
 
   table_function_to_string_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Retrieves the bind data the function's bind callback set for the bound call being described.
     parameters:
       info:
@@ -1432,7 +1432,7 @@ functions:
 
   table_function_to_string_set:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Reports a key-value pair the query plan shows for the scan, e.g. `File` and the path of the file it reads. The
       plan shows the pairs in the order they were first reported; setting a key again replaces its value in place. Fails
@@ -1472,7 +1472,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_operator:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Makes the table function a table in-out function, whose rows the given operator produces from an input.
 

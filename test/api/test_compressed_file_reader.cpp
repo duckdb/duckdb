@@ -282,8 +282,9 @@ static void EvictEverything(DuckDB &db) {
 		for (idx_t i = 0; i <= buffer_manager.GetMaxMemory() / FILL_SIZE; i++) {
 			pinned.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, FILL_SIZE, false));
 		}
-	} catch (OutOfMemoryException &) {
-		out_of_memory = true;
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		out_of_memory = error.Type() == ExceptionType::OUT_OF_MEMORY;
 	}
 	REQUIRE(out_of_memory);
 }
