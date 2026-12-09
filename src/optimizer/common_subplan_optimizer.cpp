@@ -1427,14 +1427,13 @@ private:
 			if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
 				return false;
 			}
+			// Equal aggregates of one node are computed once, which holds for aggregates over groups too
+			const auto over_groups = !aggregate.groups.empty() || ContainsGroupedAggregate(*op.children[0]);
 			for (const auto &expression : aggregate.expressions) {
 				if (!CanCombineAggregateState(expression->Cast<BoundAggregateExpression>())) {
 					return false;
 				}
-				// Aggregates are matched with Expression::Equals, for which 0.0 and -0.0 are the same constant, and
-				// equal aggregates of one node are computed once: grouped aggregates over such constants only
-				// match as a whole, by their serialized form
-				if (!aggregate.groups.empty() && !HasOnlyIdentityConstants(*expression)) {
+				if (over_groups && !HasOnlyIdentityConstants(*expression)) {
 					return false;
 				}
 			}

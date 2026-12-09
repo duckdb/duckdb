@@ -435,3 +435,25 @@ ORDER BY k, signbit(label);
 -0.0	true	1	10
 0.0	false	NULL	20
 -0.0	true	NULL	20
+
+# An ungrouped aggregate over shared grouped aggregates keeps its own constant as well.
+query II
+SELECT signbit(label) AS negative_zero, s FROM (
+  SELECT max(CASE WHEN m < 0 THEN 1 ELSE '0'::DOUBLE END) AS label, sum(n) AS s
+  FROM (SELECT k, max(v) AS m, min(v) AS n FROM grouped_labels GROUP BY k)
+  UNION ALL
+  SELECT max(CASE WHEN m < 0 THEN 1 ELSE '-0'::DOUBLE END), sum(c)
+  FROM (SELECT k, max(v) AS m, count(*) AS c FROM grouped_labels GROUP BY k)
+) ORDER BY s;
+----
+true	2
+false	30
+
+query IIII
+SELECT signbit(x.label), x.s, signbit(y.label), y.s FROM
+  (SELECT max(CASE WHEN m < 0 THEN 1 ELSE '0'::FLOAT END) AS label, sum(n) AS s
+   FROM (SELECT k, max(v) AS m, min(v) AS n FROM grouped_labels GROUP BY k) WHERE m > 0) x,
+  (SELECT max(CASE WHEN m < 0 THEN 1 ELSE '-0'::FLOAT END) AS label, sum(c) AS s
+   FROM (SELECT k, max(v) AS m, count(*) AS c FROM grouped_labels GROUP BY k) WHERE m > 0) y;
+----
+false	30	true	2
