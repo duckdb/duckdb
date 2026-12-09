@@ -57,6 +57,42 @@ CREATE TABLE old.g("" INTEGER, j INTEGER GENERATED ALWAYS AS ("" + 1));
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
+# renaming a column that a stored expression references to an empty name
+statement ok
+CREATE TABLE old.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
+
+statement error
+ALTER TABLE old.gt RENAME COLUMN a TO "";
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE TABLE old.ct(a INTEGER CHECK (a > 0));
+
+statement error
+ALTER TABLE old.ct RENAME COLUMN a TO "";
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a column no stored expression references can be renamed
+statement ok
+CREATE TABLE old.rt(a INTEGER, b INTEGER CHECK (b > 0));
+
+statement ok
+ALTER TABLE old.rt RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO old.gt VALUES (1), (2);
+
+statement ok
+INSERT INTO old.ct VALUES (3);
+
+statement ok
+INSERT INTO old.rt VALUES (4, 5);
+
+statement ok
+CHECKPOINT old;
+
 # a table column with a mixed empty-name STRUCT is stored as a type, which older versions read
 statement ok
 CREATE TABLE old.t(s STRUCT("" INTEGER, b INTEGER));
@@ -82,6 +118,22 @@ SELECT s."" FROM old.t;
 ----
 1
 
+query II
+SELECT a, g FROM old.gt ORDER BY a;
+----
+1	2
+2	3
+
+query I
+SELECT a FROM old.ct;
+----
+3
+
+query II
+SELECT "", b FROM old.rt;
+----
+4	5
+
 statement ok
 DETACH old;
 
@@ -104,6 +156,24 @@ CREATE VIEW new.v4 AS SELECT * FROM (SELECT 1, 2) t(a, "");
 
 statement ok
 CREATE MACRO new.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
+
+statement ok
+CREATE TABLE new.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
+
+statement ok
+ALTER TABLE new.gt RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO new.gt VALUES (1);
+
+statement ok
+CREATE TABLE new.ct(a INTEGER CHECK (a > 0));
+
+statement ok
+ALTER TABLE new.ct RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO new.ct VALUES (3);
 
 restart
 
@@ -140,3 +210,18 @@ query I
 SELECT (new.m2({'': 1, 'b': 2})).b;
 ----
 2
+
+query II
+SELECT "", g FROM new.gt;
+----
+1	2
+
+statement error
+INSERT INTO new.ct VALUES (-1);
+----
+CHECK constraint failed
+
+query I
+SELECT "" FROM new.ct;
+----
+3

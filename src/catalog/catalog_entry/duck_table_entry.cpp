@@ -476,6 +476,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 		}
 		if (col.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), rename_idx)) {
 			RenameExpression(copy.GeneratedExpressionMutable(), info, name);
+			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -489,6 +490,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 			// CHECK constraint: need to rename column references that refer to the renamed column
 			auto &check = copy->Cast<CheckConstraint>();
 			RenameExpression(*check.expression, info, name);
+			CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
 			break;
 		}
 		case ConstraintType::UNIQUE: {
