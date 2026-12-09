@@ -938,7 +938,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 			if (name_entry == name_map.end()) {
 				throw InternalException("Unpivot - could not find column name in name map");
 			}
-			if (!generated_name.empty()) {
+			if (c > 0) {
 				generated_name += "_";
 			}
 			generated_name += name_entry->second;
