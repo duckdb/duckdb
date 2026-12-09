@@ -775,7 +775,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			new_names.push_back(std::move(result.names[i]));
 			result.types.push_back(result_type);
 		}
-		internal_sql_types.push_back(result_type);
+		internal_sql_types.push_back(std::move(result_type));
 
 		if (can_group_by_all) {
 			select_binder.ResetBindings();
@@ -841,7 +841,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			group_by_all_indexes_set.emplace(i);
 		}
 		D_ASSERT(result.groups.grouping_sets.empty());
-		result.groups.grouping_sets.push_back(group_by_all_indexes_set);
+		result.groups.grouping_sets.push_back(std::move(group_by_all_indexes_set));
 	}
 	result.column_count = new_names.size();
 	result.names = std::move(new_names);
