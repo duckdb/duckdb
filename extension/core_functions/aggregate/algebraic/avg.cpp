@@ -101,6 +101,19 @@ static T GetAverageDivident(uint64_t count, optional_ptr<const FunctionData> bin
 	return divident;
 }
 
+//! The average of an exact HUGEINT sum. The quotient and the remainder are exact, so the result does not depend on the
+//! width of long double (it is as wide as double on arm64 and with MSVC).
+template <class STATE>
+static double AverageOfHugeintSum(const STATE &state, optional_ptr<const FunctionData> bind_data) {
+	if (bind_data) {
+		long double divident = GetAverageDivident<long double>(state.count, bind_data);
+		return static_cast<double>(Hugeint::Cast<long double>(state.value) / divident);
+	}
+	hugeint_t remainder;
+	auto quotient = Hugeint::DivMod(state.value, hugeint_t(state.count), remainder);
+	return Hugeint::Cast<double>(quotient) + Hugeint::Cast<double>(remainder) / static_cast<double>(state.count);
+}
+
 struct IntegerAverageOperation : public BaseSumOperation<AverageSetOperation, RegularAdd> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
@@ -129,8 +142,7 @@ struct IntegerAverageOperationHugeint : public BaseSumOperation<AverageSetOperat
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			long double divident = GetAverageDivident<long double>(state.count, finalize_data.input.bind_data);
-			target = Hugeint::Cast<long double>(state.value) / divident;
+			target = AverageOfHugeintSum(state, finalize_data.input.bind_data);
 		}
 	}
 };
@@ -399,8 +411,7 @@ struct HugeintAverageOperation : public BaseSumOperation<AverageSetOperation, Hu
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			long double divident = GetAverageDivident<long double>(state.count, finalize_data.input.bind_data);
-			target = Hugeint::Cast<long double>(state.value) / divident;
+			target = AverageOfHugeintSum(state, finalize_data.input.bind_data);
 		}
 	}
 };

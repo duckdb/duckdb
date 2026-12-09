@@ -3,7 +3,7 @@
 # group: [optimizer]
 
 statement ok
-CREATE TABLE fact AS SELECT (i % 1000)::INTEGER k, i::BIGINT v FROM range(10000) t(i);
+CREATE TABLE fact AS SELECT (i % 1000)::INTEGER k, i::INTEGER v FROM range(10000) t(i);
 
 statement ok
 CREATE VIEW projected_fact AS SELECT (k + 1000) % 1000 k, v FROM fact;

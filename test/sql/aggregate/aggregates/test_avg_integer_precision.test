@@ -1,0 +1,94 @@
+# name: test/sql/aggregate/aggregates/test_avg_integer_precision.test
+# description: AVG over wide integers divides the exact sum, it does not round the sum to DOUBLE first
+# group: [aggregates]
+
+statement ok
+PRAGMA enable_verification
+
+# the sum 2^53 + 1 is not representable as a DOUBLE, the exact average is
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::HUGEINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::UHUGEINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::BIGINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::UBIGINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (-9007199254740992::HUGEINT), (-1), (0)) t(x)
+----
+-3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (-9007199254740992::BIGINT), (-1), (0)) t(x)
+----
+-3002399751580331.0
+
+# sharing the SUM or the COUNT with the AVG must not change the result
+query II
+SELECT avg(x), sum(x) FROM (VALUES (9007199254740992::HUGEINT), (1), (0)) t(x)
+----
+3002399751580331.0	9007199254740993
+
+query II
+SELECT avg(x), count(x) FROM (VALUES (9007199254740992::BIGINT), (1), (0)) t(x)
+----
+3002399751580331.0	3
+
+# grouped, with the SUM next to the AVG
+query III
+SELECT g, avg(x), sum(x) FROM (VALUES (9007199254740992::BIGINT, 1), (1, 1), (0, 1), (5, 2)) t(x, g) GROUP BY g ORDER BY g
+----
+1	3002399751580331.0	9007199254740993
+2	5.0	5
+
+# the sum of many INTEGER rows passes 2^53
+query I
+SELECT avg(x) FROM (SELECT 2147483647::INTEGER AS x FROM range(4194305))
+----
+2147483647.0
+
+# the native AVG, without the rewrite, gives the same result
+statement ok
+SET disabled_optimizers='aggregate_function_rewriter'
+
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::HUGEINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+query I
+SELECT avg(x) FROM (VALUES (9007199254740992::BIGINT), (1), (0)) t(x)
+----
+3002399751580331.0
+
+statement ok
+RESET disabled_optimizers
+
+# the boundaries of HUGEINT
+query I
+SELECT avg(x) FROM (VALUES (170141183460469231731687303715884105727::HUGEINT), (-170141183460469231731687303715884105727::HUGEINT)) t(x)
+----
+0.0
+
+query I
+SELECT avg(x) = 170141183460469231731687303715884105727::DOUBLE / 2 FROM (VALUES (170141183460469231731687303715884105727::HUGEINT), (0)) t(x)
+----
+true
+
+query I
+SELECT avg(x) FROM (VALUES (NULL::HUGEINT), (4), (NULL), (5)) t(x)
+----
+4.5

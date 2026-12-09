@@ -27,7 +27,7 @@ SELECT g, count(*), max(v) FROM (SELECT g, v FROM t ORDER BY v) GROUP BY g ORDER
 
 # so does an ungrouped aggregate; avg is rewritten to sum/count before this pass runs
 query II
-EXPLAIN SELECT count(*), avg(v) FROM (SELECT v FROM t ORDER BY v);
+EXPLAIN SELECT count(*), avg(v::INTEGER) FROM (SELECT v FROM t ORDER BY v);
 ----
 physical_plan	<!REGEX>:.*Order By.*
 

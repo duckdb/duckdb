@@ -107,7 +107,7 @@ logical_opt	<REGEX>:.*avg\(.*
 
 # Known non-NULL arguments can share COUNT(*) or the count from another AVG.
 statement ok
-CREATE TABLE avg_nonnull AS SELECT i%2 AS g, i AS x, (i+10)::DECIMAL(12,2) AS y FROM range(6) t(i);
+CREATE TABLE avg_nonnull AS SELECT i%2 AS g, i::INTEGER AS x, (i+10)::DECIMAL(12,2) AS y FROM range(6) t(i);
 
 query II
 EXPLAIN SELECT g, avg(x) AS a0, count(*) FROM avg_nonnull GROUP BY g;

@@ -343,6 +343,16 @@ public:
 			// the wide avg divides its exact sum before the result becomes a DOUBLE, SUM / COUNT would overflow it
 			return false;
 		}
+		switch (child_type.id()) {
+		case LogicalTypeId::BIGINT:
+		case LogicalTypeId::UBIGINT:
+		case LogicalTypeId::HUGEINT:
+		case LogicalTypeId::UHUGEINT:
+			// the exact sum can pass 2^53 after a few values, SUM / COUNT would round it to DOUBLE before dividing
+			return false;
+		default:
+			break;
+		}
 		if (aggr.groups.empty()) {
 			return true;
 		}
