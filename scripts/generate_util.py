@@ -864,6 +864,10 @@ def main():
     with open(JSON_PATH, 'r') as f:
         entries = json.load(f)
 
+    # Preserve name-extraction metadata in expression utilities without serializing it.
+    function_expression = next(entry for entry in entries if entry['class'] == 'FunctionExpression')
+    function_expression['members'].append({'name': 'has_unknown_argument_count', 'type': 'bool', 'hash_skip': True})
+
     # An entry that both hands off its switch case and writes its own class code is a dispatcher rather than a
     # concrete expression - it has no members to generate these methods from
     entries = [

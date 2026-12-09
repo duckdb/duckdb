@@ -687,7 +687,7 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 	if (distinct != other_p.distinct) {
 		return false;
 	}
-	if (export_state != other_p.export_state || has_unknown_argument_count != other_p.has_unknown_argument_count) {
+	if (export_state != other_p.export_state) {
 		return false;
 	}
 	if (arguments.size() != other_p.arguments.size()) {
@@ -697,6 +697,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 		if (!arguments[i].Equals(other_p.arguments[i])) {
 			return false;
 		}
+	}
+	if (has_unknown_argument_count != other_p.has_unknown_argument_count) {
+		return false;
 	}
 	return true;
 }
@@ -712,7 +715,6 @@ hash_t FunctionExpression::Hash() const {
 unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
-	copy->has_unknown_argument_count = has_unknown_argument_count;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;
@@ -722,6 +724,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}
+	copy->has_unknown_argument_count = has_unknown_argument_count;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
