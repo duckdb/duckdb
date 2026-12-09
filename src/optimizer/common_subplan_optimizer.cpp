@@ -1219,7 +1219,8 @@ private:
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 			auto &join = op.Cast<LogicalJoin>();
 			join.left_projection_map.clear();
 			join.right_projection_map.clear();
