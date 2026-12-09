@@ -22,6 +22,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -376,6 +377,18 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+static void VisitViewFunctions(ParsedExpression &expr, const std::function<void(FunctionExpression &)> &visit) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		visit(expr.Cast<FunctionExpression>());
+	} else if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    *expr.Cast<SubqueryExpression>().Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { VisitViewFunctions(*child, visit); });
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { VisitViewFunctions(child, visit); });
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
@@ -407,8 +420,49 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
+	auto &attached = catalog.GetAttached();
+	vector<reference<FunctionArgument>> lambda_candidates;
+	if (!base.temporary && attached.HasStorageManager() && !attached.GetStorageManager().InMemory() &&
+	    attached.GetStorageManager().GetStorageVersion() < StorageVersion::V2_0_0) {
+		const bool stores_keyword_lambda = attached.GetStorageManager().GetStorageVersion() >= StorageVersion::V1_3_0;
+		auto visit_function = [&](FunctionExpression &function) {
+			auto &args = function.GetArgumentsMutable();
+			if (function.IsLegacyFunctionCall() ||
+			    std::none_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
+				return;
+			}
+			for (auto &arg : args) {
+				if (arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+					continue;
+				}
+				auto &lambda = arg.GetExpression().Cast<LambdaExpression>();
+				if (!stores_keyword_lambda || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW) {
+					arg.legacy_view_lambda = make_shared_ptr<bool>(false);
+					lambda_candidates.emplace_back(arg);
+				}
+			}
+		};
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    *base.query->node,
+		    [&](unique_ptr<ParsedExpression> &child) { VisitViewFunctions(*child, visit_function); });
+	}
+
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
 	         dependencies, base.aliases, base.types, base.names);
+
+	for (auto &candidate : lambda_candidates) {
+		auto &arg = candidate.get();
+		auto selected = std::move(arg.legacy_view_lambda);
+		if (!*selected) {
+			continue;
+		}
+		auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();
+		if (attached.GetStorageManager().GetStorageVersion() < StorageVersion::V1_3_0) {
+			throw BinderException(lambda, "This named lambda call requires storage version v1.3.0 or higher");
+		}
+		// Keep a legacy reader from mistaking a different arrow for this lambda.
+		lambda.GetLambdaSyntaxTypeMutable() = LambdaSyntaxType::LAMBDA_KEYWORD;
+	}
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {

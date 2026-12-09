@@ -55,7 +55,9 @@ public:
 	}
 
 	FunctionArgument Copy() const {
-		return FunctionArgument(name, expression ? expression->Copy() : nullptr);
+		auto copy = FunctionArgument(name, expression ? expression->Copy() : nullptr);
+		copy.legacy_view_lambda = legacy_view_lambda;
+		return copy;
 	}
 
 	bool Equals(const FunctionArgument &other) const {
@@ -81,6 +83,11 @@ public:
 	static FunctionArgument Deserialize(Deserializer &deserializer);
 
 private:
+	friend class Binder;
+	friend class ExpressionBinder;
+
+	//! Share the binding decision with the stored view's argument slot across copies.
+	shared_ptr<bool> legacy_view_lambda;
 	Identifier name;
 	unique_ptr<ParsedExpression> expression;
 };

@@ -682,7 +682,16 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	if (args[lambda_expr_idx].GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 		return BindResult("This scalar function requires a lambda expression!");
 	}
-	auto &lambda_expr = args[lambda_expr_idx].GetExpressionMutable()->Cast<LambdaExpression>();
+	auto &lambda_arg = args[lambda_expr_idx];
+	auto &lambda_expr = lambda_arg.GetExpressionMutable()->Cast<LambdaExpression>();
+
+	bool preserve_lambda = false;
+	if (lambda_arg.legacy_view_lambda && binding->use_argument_names) {
+		ErrorData positional_error;
+		auto positional = MatchLambdaCall(func.functions, function, false, positional_error);
+		preserve_lambda = positional && positional->call_index != lambda_expr_idx &&
+		                  args[positional->call_index].GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA;
+	}
 
 	vector<unique_ptr<Expression>> bound_children(args.size());
 
@@ -801,6 +810,9 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		error.Throw();
 	}
 
+	if (preserve_lambda) {
+		*lambda_arg.legacy_view_lambda = true;
+	}
 	if (result->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return BindResult(std::move(result));
 	}

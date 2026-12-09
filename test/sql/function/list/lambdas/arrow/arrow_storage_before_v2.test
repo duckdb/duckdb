@@ -168,3 +168,132 @@ query I
 SELECT r FROM wal15.v
 ----
 [2, 3]
+
+require json
+
+# A legacy reader must not reinterpret a JSON arrow as the lambda.
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+foreach version v1.5.0 v2.0.0
+
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_${version}.db' AS mixed (STORAGE_VERSION '${version}');
+
+statement ok
+CREATE TABLE mixed.docs(doc JSON, x JSON);
+
+statement ok
+INSERT INTO mixed.docs VALUES ('{"a":4}', '{"b":9}');
+
+statement ok
+CREATE VIEW mixed.v AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs;
+
+statement ok
+CREATE VIEW mixed.nested AS
+    SELECT (SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))) AS result
+    FROM mixed.docs;
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_${version}.db' AS mixed;
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+query T
+SELECT * FROM mixed.nested;
+----
+b
+
+statement ok
+DETACH mixed;
+
+endloop
+
+statement ok
+SET lambda_syntax = 'DISABLE_SINGLE_ARROW';
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+statement ok
+DETACH mixed;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+# The same macro argument can be a lambda in one use and a JSON arrow in another.
+statement ok
+CREATE MACRO preserve_forwarded_arrow(d, arg) AS
+    struct_pack(a := invoke(arg1 := (d -> 'a'), "lambda" := arg), b := arg);
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+statement ok
+CREATE VIEW mixed.forwarded AS
+    SELECT memory.main.preserve_forwarded_arrow(d := doc, arg := (x -> 'b')) AS result
+    FROM mixed.docs;
+
+query T
+SELECT result.a || ':' || result.b::VARCHAR FROM mixed.forwarded;
+----
+b:9
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+query T
+SELECT result.a || ':' || result.b::VARCHAR FROM mixed.forwarded;
+----
+b:9
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v12.db' AS v12 (STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE TABLE v12.docs(doc JSON, x JSON);
+
+statement error
+CREATE VIEW v12.v AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM v12.docs;
+----
+This named lambda call requires storage version v1.3.0 or higher
+
+statement error
+CREATE VIEW v12.keyword AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS result
+    FROM v12.docs;
+----
+This named lambda call requires storage version v1.3.0 or higher
+
+statement ok
+DETACH v12;
+
+statement ok
+RESET lambda_syntax;
