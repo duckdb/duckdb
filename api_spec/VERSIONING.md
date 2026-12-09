@@ -27,6 +27,12 @@ There are currently four states with the following semantics:
 Every function __must__ declare a lifecycle. A function's slot in the extension v-table is defined by the version it was
 stabilized in (or at the end if unstable), and an undated function would therefore not have a defined position.
 
+### Choosing the introduction version
+
+Set a new entry's lifecycle to `unstable` with the release being developed on the target branch. Confirm the target release before editing and add it to the corresponding `metadata.yaml` if needed.
+
+Check for existing symbols across the full specification, including other files. Preserve their lifecycle history when modifying or moving them.
+
 ## Consumers of `duckdb.h`
 
 E.g. client libraries or applications that link `libduckdb` directly.
