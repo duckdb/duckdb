@@ -34,6 +34,10 @@ struct JoinCondition;
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
+	//! Aliases that hold in both streams, expressed over the same requested column positions.
+	static vector<ColumnAlias> Intersect(idx_t count, const vector<ColumnAlias> &left,
+	                                     const vector<ColumnAlias> &right);
+
 	idx_t representative;
 	idx_t alias;
 };
