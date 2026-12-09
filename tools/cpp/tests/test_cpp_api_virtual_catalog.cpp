@@ -457,41 +457,56 @@ public:
 
 class ConstrainedSchema final : public VirtualSchemaEntry {
 public:
-	ConstrainedSchema(VirtualDatabase &database, Factory &factory, VirtualScanFunction &scan, std::string_view name,
-	                  std::string_view table_name, std::string_view column, const std::string &constraint)
-	    : VirtualSchemaEntry(database, name), table_name(table_name) {
-		VirtualTableInfo info(std::string {table_name});
-		info.AddColumn(std::string {column}, factory.ParseType("BIGINT")).SetScanFunction(scan);
-		// The constraints are separated by semicolons
+	ConstrainedSchema(VirtualDatabase &database, std::string_view name) : VirtualSchemaEntry(database, name) {
+	}
+
+	// Adds the table (column BIGINT) with the constraints, which are separated by semicolons
+	void AddTable(Factory &factory, VirtualScanFunction &scan, const std::string &table_name, const std::string &column,
+	              const std::string &constraints) {
+		VirtualTableInfo info(table_name);
+		info.AddColumn(column, factory.ParseType("BIGINT")).SetScanFunction(scan);
 		std::string::size_type start = 0;
-		while (start < constraint.size()) {
-			auto end = constraint.find(';', start);
-			end = end == std::string::npos ? constraint.size() : end;
-			info.AddConstraint(constraint.substr(start, end - start));
+		while (start < constraints.size()) {
+			auto end = constraints.find(';', start);
+			end = end == std::string::npos ? constraints.size() : end;
+			info.AddConstraint(constraints.substr(start, end - start));
 			start = end + 1;
 		}
-		table = std::make_unique<ConstrainedTable>(*this, info);
+		tables.push_back(std::make_unique<ConstrainedTable>(*this, info));
 	}
 
 	VirtualCatalogEntry *FindTable(TableFindInput &input) override {
-		return input.GetName() == table_name ? table.get() : nullptr;
+		for (auto &table : tables) {
+			if (table->GetName() == input.GetName()) {
+				return table.get();
+			}
+		}
+		return nullptr;
 	}
 	void ListTables(TableListInput &input) override {
-		input.Add(*table);
+		for (auto &table : tables) {
+			input.Add(*table);
+		}
 	}
 
-	std::string table_name;
-	std::unique_ptr<VirtualTableEntry> table;
+	std::vector<std::unique_ptr<VirtualTableEntry>> tables;
 };
 
-// Schema main holds t (value BIGINT) with the constraints; schema s2 holds other (id BIGINT).
+// Schema main holds t (value BIGINT) with the constraints of the option constraint, and other (id BIGINT) with those
+// of the option other if it is given; schema s2 holds other (id BIGINT) with those of the option s2_other.
 class ConstrainedDatabase final : public VirtualDatabase {
 public:
 	explicit ConstrainedDatabase(VirtualCatalog::AttachInput &input)
 	    : VirtualDatabase(input), scan(*this, MemDatabase::MakeScan(input.GetContext().GetFactory())),
-	      main(*this, input.GetContext().GetFactory(), scan, "main", "t", "value",
-	           input.GetOption("constraint")->ToText()),
-	      s2(*this, input.GetContext().GetFactory(), scan, "s2", "other", "id", std::string()) {
+	      main(*this, "main"), s2(*this, "s2") {
+		auto &factory = input.GetContext().GetFactory();
+		main.AddTable(factory, scan, "t", "value", input.GetOption("constraint")->ToText());
+		auto other = input.GetOption("other");
+		if (other) {
+			main.AddTable(factory, scan, "other", "id", other->ToText());
+		}
+		auto s2_other = input.GetOption("s2_other");
+		s2.AddTable(factory, scan, "other", "id", s2_other ? s2_other->ToText() : std::string());
 	}
 
 	std::unique_ptr<VirtualCatalogTransaction> BeginTransaction(BeginTransactionInput &) override {
@@ -995,10 +1010,10 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys DuckDB cannot order refus
 	conn.Register(catalog);
 	conn.Execute("ATTACH ':memory:' AS target").Drain();
 
-	// The table itself, a table its schema does not list, and a table of another schema
+	// The table itself, and a table its schema does not list, also when another schema lists it
 	const char *constraints[] = {"FOREIGN KEY (value) REFERENCES t (value)",
 	                             "FOREIGN KEY (value) REFERENCES other (id)",
-	                             "FOREIGN KEY (value) REFERENCES s2.other (id)"};
+	                             "FOREIGN KEY (value) REFERENCES main.other (id)"};
 	auto dir = duckdb::TestCreatePath("vcatalog_fk_export");
 	for (auto constraint : constraints) {
 		INFO(constraint);
@@ -1013,6 +1028,102 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys DuckDB cannot order refus
 		// Nothing was copied, and the database is still usable.
 		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'target'") == 0);
 		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM v.main.t") == 3);
+		conn.Execute("DETACH v").Drain();
+	}
+}
+
+TEST_CASE("Stable C++API: virtual catalog foreign keys CREATE TABLE refuses refuse EXPORT and COPY",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+	conn.Execute("ATTACH ':memory:' AS target").Drain();
+
+	struct Refused {
+		const char *constraint;
+		//! The constraints of main.other and of s2.other
+		const char *other;
+		const char *s2_other;
+		const char *error;
+	};
+	const Refused refused[] = {// s2.other is not satisfied by main.other
+	                           {"FOREIGN KEY (value) REFERENCES s2.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
+	                            "Creating foreign keys across different schemas or catalogs is not supported"},
+	                           {"FOREIGN KEY (value) REFERENCES other (id)", "", "PRIMARY KEY (id)",
+	                            "there is no primary key or unique constraint for referenced table \"other\""},
+	                           {"FOREIGN KEY (value) REFERENCES other", "UNIQUE (id)", "PRIMARY KEY (id)",
+	                            "there is no primary key for referenced table \"other\""},
+	                           {"FOREIGN KEY (value) REFERENCES other (missing)", "PRIMARY KEY (id)", "",
+	                            "referenced table \"other\" does not have a column named \"missing\""}};
+	auto dir = duckdb::TestCreatePath("vcatalog_fk_refused_export");
+	for (auto &fk : refused) {
+		INFO(fk.constraint << " to other " << fk.other);
+		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + fk.constraint + "', other '" +
+		             fk.other + "', s2_other '" + fk.s2_other + "')")
+		    .Drain();
+		const std::string statements[] = {"EXPORT DATABASE v TO '" + dir + "'", "COPY FROM DATABASE v TO target"};
+		for (auto &statement : statements) {
+			INFO(statement);
+			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), BinderException);
+			REQUIRE_THROWS_WITH(conn.Execute(statement).Drain(), Catch::Matchers::Contains(fk.error));
+		}
+		// Nothing was copied, and the database is still usable.
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'target'") == 0);
+		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM v.main.t") == 3);
+		conn.Execute("DETACH v").Drain();
+	}
+}
+
+TEST_CASE("Stable C++API: virtual catalog foreign keys round-trip through EXPORT and COPY",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	struct RoundTrip {
+		const char *constraint;
+		const char *other;
+	};
+	const RoundTrip round_trips[] = {{"FOREIGN KEY (value) REFERENCES other (id)", "PRIMARY KEY (id)"},
+	                                 {"FOREIGN KEY (value) REFERENCES other", "PRIMARY KEY (id)"},
+	                                 {"FOREIGN KEY (value) REFERENCES main.other (id)", "UNIQUE (id)"}};
+	for (auto &round_trip : round_trips) {
+		INFO(round_trip.constraint << " to other " << round_trip.other);
+		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + round_trip.constraint +
+		             "', other '" + round_trip.other + "', s2_other 'PRIMARY KEY (id)')")
+		    .Drain();
+
+		auto dir = duckdb::TestCreatePath("vcatalog_fk_export");
+		conn.Execute("EXPORT DATABASE v TO '" + dir + "'").Drain();
+		auto imported = Instance(":memory:");
+		auto import_conn = imported.Connect();
+		import_conn.Execute("IMPORT DATABASE '" + dir + "'").Drain();
+
+		conn.Execute("ATTACH ':memory:' AS target").Drain();
+		conn.Execute("COPY FROM DATABASE v TO target").Drain();
+
+		struct Copy {
+			Connection &conn;
+			std::string database;
+		};
+		Copy copies[] = {{import_conn, "memory"}, {conn, "target"}};
+		for (auto &copy : copies) {
+			INFO(copy.database);
+			auto prefix = copy.database + ".";
+			REQUIRE(QueryBigint(copy.conn, "SELECT sum(value)::BIGINT FROM " + prefix + "main.t") == 3);
+			REQUIRE(QueryBigint(copy.conn, "SELECT sum(id)::BIGINT FROM " + prefix + "main.other") == 3);
+			REQUIRE(QueryBigint(copy.conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = '" +
+			                                   copy.database +
+			                                   "' AND table_name = 't' AND constraint_type = 'FOREIGN KEY' AND "
+			                                   "referenced_table = 'other'") == 1);
+			// The copied foreign key is enforced.
+			REQUIRE_THROWS_WITH(copy.conn.Execute("INSERT INTO " + prefix + "main.t VALUES (5)").Drain(),
+			                    Catch::Matchers::Contains("foreign key constraint"));
+			copy.conn.Execute("INSERT INTO " + prefix + "main.t VALUES (2)").Drain();
+		}
+		conn.Execute("DETACH target").Drain();
 		conn.Execute("DETACH v").Drain();
 	}
 }

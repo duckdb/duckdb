@@ -47,16 +47,37 @@ string SanitizeExportIdentifier(const Identifier &str) {
 	return result;
 }
 
-bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const Identifier &referenced_table,
-                              catalog_entry_vector_t &ordered) {
-	for (auto &entry : ordered) {
+//! Whether `table` is the table a foreign key of `referencing_table` references
+static bool IsReferencedTable(const TableCatalogEntry &referencing_table, const ForeignKeyInfo &fk,
+                              const TableCatalogEntry &table) {
+	if (table.name != fk.table) {
+		return false;
+	}
+	if (fk.schema.empty() || fk.schema == referencing_table.schema.name) {
+		return &table.ParentSchema() == &referencing_table.ParentSchema();
+	}
+	return table.schema.name == fk.schema;
+}
+
+//! The table among `tables` that a foreign key of `referencing_table` references, if any
+static optional_ptr<TableCatalogEntry> FindReferencedTable(const TableCatalogEntry &referencing_table,
+                                                           const ForeignKeyInfo &fk,
+                                                           const catalog_entry_vector_t &tables) {
+	for (auto &entry : tables) {
+		if (entry.get().type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
 		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		if (&table_entry.ParentSchema() == &referencing_table.ParentSchema() && table_entry.name == referenced_table) {
-			// The referenced table is already ordered
-			return true;
+		if (IsReferencedTable(referencing_table, fk, table_entry)) {
+			return &table_entry;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const ForeignKeyInfo &fk,
+                              catalog_entry_vector_t &ordered) {
+	return FindReferencedTable(referencing_table, fk, ordered) != nullptr;
 }
 
 void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t &unordered,
@@ -81,7 +102,7 @@ void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t
 				// This table references a table, don't move it yet
 				move_to_ordered = false;
 				break;
-			} else if (!ReferencedTableIsOrdered(table_entry, fk.info.table, ordered)) {
+			} else if (!ReferencedTableIsOrdered(table_entry, fk.info, ordered)) {
 				// The table that it references isn't ordered yet
 				move_to_ordered = false;
 				break;
@@ -118,7 +139,7 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 				names += table.schema.name + "." + table.name;
 			}
 			throw BinderException("Cannot order the tables %s by their foreign keys, which reference their own "
-			                      "table, a table that is not in their schema, or each other",
+			                      "table, a table that is not exported, or each other",
 			                      names);
 		}
 	}
@@ -137,6 +158,26 @@ void Binder::VerifyExportedTables(ClientContext &context, const catalog_entry_ve
 		}
 		// Bound here, not when the table is looked up: a table whose CHECK does not bind can still be read and dropped
 		BindConstraints(context, table.GetConstraints(), table.name, table.GetColumns());
+		for (auto &constraint : table.GetConstraints()) {
+			if (constraint->type != ConstraintType::FOREIGN_KEY) {
+				continue;
+			}
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
+			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
+				continue;
+			}
+			// Ordering the tables has refused foreign keys whose referenced table is not exported
+			auto referenced = FindReferencedTable(table, fk.info, entries);
+			D_ASSERT(referenced);
+			if (&referenced->ParentSchema() != &table.ParentSchema()) {
+				throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
+			}
+			auto copy = fk.Copy();
+			auto &bound = copy->Cast<ForeignKeyConstraint>();
+			bound.info.pk_keys.clear();
+			bound.info.fk_keys.clear();
+			BindForeignKeyReference(table.GetColumns(), referenced->GetColumns(), referenced->GetConstraints(), bound);
+		}
 	}
 }
 
