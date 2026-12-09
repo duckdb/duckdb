@@ -289,10 +289,12 @@ bool MatchRecognizeContainsClassifier(const ParsedExpression &expr) {
 	if (IsClassifier(expr) || IsClassifierField(expr)) {
 		return true;
 	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { found = found || MatchRecognizeContainsClassifier(child); });
-	return found;
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		if (MatchRecognizeContainsClassifier(child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static void ScopeToVariable(unique_ptr<ParsedExpression> &expr, const MatchRecognizeIsSymbol &symbols,
@@ -329,8 +331,9 @@ static void ScopeToVariable(unique_ptr<ParsedExpression> &expr, const MatchRecog
 		expr = make_uniq<ColumnRefExpression>(Identifier(MATCH_RECOGNIZE_CLASSIFIER_FIELD));
 		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { ScopeToVariable(child, symbols, scope, lambda_parameters); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
+		ScopeToVariable(child, symbols, scope, lambda_parameters);
+	}
 }
 
 static void ScopeToVariable(unique_ptr<ParsedExpression> &expr, const MatchRecognizeIsSymbol &symbols,
@@ -362,11 +365,12 @@ static bool FindUniversalReference(const ParsedExpression &expr, const case_inse
 			return true;
 		}
 	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
-		found = found || FindUniversalReference(child, universal, spelled);
-	});
-	return found;
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		if (FindUniversalReference(child, universal, spelled)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 //! What reads the rows of one pattern variable cannot also read the whole match
@@ -402,10 +406,12 @@ static bool ContainsStep(const ParsedExpression &expr) {
 			return true;
 		}
 	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { found = found || ContainsStep(child); });
-	return found;
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		if (ContainsStep(child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool ContainsNavigation(const ParsedExpression &expr) {
@@ -415,10 +421,12 @@ static bool ContainsNavigation(const ParsedExpression &expr) {
 			return true;
 		}
 	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { found = found || ContainsNavigation(child); });
-	return found;
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		if (ContainsNavigation(child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 //! An aggregate reads the rows of the match and a navigation reads one of them, so one inside the
