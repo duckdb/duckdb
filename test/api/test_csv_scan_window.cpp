@@ -377,6 +377,46 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		REQUIRE(buffer_manager->TryGetBufferInfo(6, actual_size, is_last));
 		REQUIRE(RetainedBuffers(*buffer_manager, 12) == retained_limit);
 	}
+	{
+		// The window of a scan is as large as the threads there are when its listener is set. The file is admitted
+		// later, with the first input its scan waits for, and the number of threads can be set in between, by
+		// another connection as well. The charge is for the window the scan has, not for one of the threads there
+		// are by then: the file is read as far as that window reaches
+		REQUIRE_NO_FAIL(observer.Query("SET threads=4"));
+		CSVReaderOptions options;
+		options.buffer_size_option = 512 * 1024;
+		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
+		const auto buffer_allocation = buffer_manager->GetBufferAllocationSize();
+		idx_t actual_size;
+		bool is_last;
+		buffer_manager->StartScan(false);
+		const auto generation = buffer_manager->ScanGeneration();
+		auto input_state = make_shared_ptr<MultiFileInputState>(nullptr, 0);
+		buffer_manager->SetReadListener(input_state);
+		REQUIRE(buffer_manager->ScanWindowBuffers() == 4);
+
+		REQUIRE_NO_FAIL(observer.Query("SET threads=2"));
+		REQUIRE(buffer_manager->ScanWindowBuffers() == 4);
+		const auto charge = buffer_manager->ReadAheadCharge();
+		REQUIRE(charge == 5 * buffer_allocation);
+		auto permit = input_state->TryAdmit(charge);
+		REQUIRE(permit);
+
+		auto first_usage = make_shared_ptr<CSVBufferUsage>(*buffer_manager, 0);
+		REQUIRE(buffer_manager->InScanWindow(3));
+		REQUIRE_FALSE(buffer_manager->InScanWindow(4));
+		for (idx_t buffer_idx = 1; buffer_idx <= 5; buffer_idx++) {
+			REQUIRE(buffer_manager->ReadAhead(buffer_idx, generation));
+		}
+		REQUIRE(buffer_manager->TryGetBufferInfo(4, actual_size, is_last));
+		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(5, actual_size, is_last));
+		REQUIRE(RetainedBuffers(*buffer_manager, 12) == 5);
+		REQUIRE(CSVReaderMemory(observer) == input_state->AdmittedBytes());
+
+		// the next scan of the file has the window of the threads there are now
+		buffer_manager->StartScan(false);
+		REQUIRE(buffer_manager->ScanWindowBuffers() == 2);
+	}
 	con.Rollback();
 }
 

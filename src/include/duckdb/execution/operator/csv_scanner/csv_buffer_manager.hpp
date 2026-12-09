@@ -94,14 +94,20 @@ public:
 	}
 	//! The number of buffers of a file that is read front to back that parts can start in at one time: a part for
 	//! every thread, in SCAN_WINDOW_BYTES at most, and no less than MIN_SCAN_WINDOW_BUFFERS. The first buffer of the
-	//! window is returned once its parts are done and the next part was handed out, which starts in the second
-	idx_t ScanWindowBuffers() const;
+	//! window is returned once its parts are done and the next part was handed out, which starts in the second.
+	//! A scan with a listener keeps the size it started with, whatever the number of threads is set to meanwhile:
+	//! the file is admitted with a charge for that size
+	virtual idx_t ScanWindowBuffers() const {
+		return ScanWindowBuffersForThreads();
+	}
 	//! The most buffers such a file keeps: the ones of the window, and the one the rows of its last buffer end in
 	idx_t RetainedBufferLimit() const {
 		return ScanWindowBuffers() + 1;
 	}
 	//! What those buffers take in memory, which is what the admission of the file is charged
 	idx_t ReadAheadCharge() const;
+	//! The size of the scan window for the number of threads there are now
+	idx_t ScanWindowBuffersForThreads() const;
 	static constexpr idx_t MIN_SCAN_WINDOW_BUFFERS = 2;
 	static constexpr idx_t SCAN_WINDOW_BYTES = 64ULL * 1024 * 1024;
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least

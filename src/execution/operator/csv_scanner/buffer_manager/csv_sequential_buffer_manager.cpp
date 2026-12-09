@@ -84,7 +84,7 @@ void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &
 	lock_guard<mutex> parallel_lock(main_mutex);
 	read_listener = listener;
 	windowed_scan = true;
-	scan_window_buffers = ScanWindowBuffers();
+	scan_window_buffers = ScanWindowBuffersForThreads();
 	first_scan_buffer = first_scan_buffer_p;
 	window_start = 0;
 	if (is_pipe) {
@@ -97,6 +97,11 @@ void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &
 	for (idx_t buffer_idx = 0; buffer_idx < first_scan_buffer && buffer_idx < cached_buffers.size(); buffer_idx++) {
 		cached_buffers[buffer_idx].reset();
 	}
+}
+
+idx_t CSVSequentialBufferManager::ScanWindowBuffers() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return windowed_scan ? scan_window_buffers : ScanWindowBuffersForThreads();
 }
 
 idx_t CSVSequentialBufferManager::ScanWindowStart() {
