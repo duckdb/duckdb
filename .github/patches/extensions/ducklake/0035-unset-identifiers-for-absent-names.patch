@@ -1,0 +1,28 @@
+diff --git a/src/storage/ducklake_catalog.cpp b/src/storage/ducklake_catalog.cpp
+index 82ee9e40..2f701517 100644
+--- a/src/storage/ducklake_catalog.cpp
++++ b/src/storage/ducklake_catalog.cpp
+@@ -94,7 +94,7 @@ idx_t EstimateIdentifierMemory(const vector<Identifier> &names) {
+ idx_t EstimateExpressionMemory(const ParsedExpression &expression) {
+ 	// the largest expression node stands in for all of them
+ 	idx_t estimate = sizeof(FunctionExpression) + ALLOCATION_OVERHEAD;
+-	estimate += expression.GetAlias().GetIdentifierName().size();
++	estimate += expression.GetAlias().size();
+ 	switch (expression.GetExpressionClass()) {
+ 	case ExpressionClass::CONSTANT:
+ 		estimate += expression.Cast<ConstantExpression>().GetLiteral().text.size();
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index 9f64ddcb..2bd10bde 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -2909,7 +2909,9 @@ void DuckLakeMetadataManager::SubstituteCatalogPlaceholders(string &query, const
+ 	auto &ducklake_catalog = transaction.GetCatalog();
+ 	auto catalog_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataDatabaseName());
+ 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName());
+-	auto schema_literal = SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName());
++	// the metadata schema is not resolved yet while the metadata database is being attached
++	auto &schema_name = ducklake_catalog.MetadataSchemaName();
++	auto schema_literal = SQLString::ToString(schema_name.IsSet() ? schema_name.GetIdentifierName() : string());
+ 	auto metadata_path = SQLString::ToString(ducklake_catalog.MetadataPath());
+ 	auto data_path = SQLString::ToString(ducklake_catalog.DataPath());
+ 
