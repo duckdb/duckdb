@@ -15041,14 +15041,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_create_uuid(duckdb_v2_factory_handl
  * Creates a BIT value from its wire bytes.
  *
  * The wire form is a mandatory padding-header byte — the count of leading bits in the first data byte that are not part
- * of the bit string — followed by the data bytes, so the input must be at least 1 byte. These are the same bytes
- * value_get_blob reports back.
+ * of the bit string, below 8 — followed by at least one data byte, so the input must be at least 2 bytes. These are the
+ * bytes value_get_blob reports back, except that the bits the header counts out are set in the first data byte.
  *
  * history:
  * - unstable: v2.0.0
  *
  * @param factory The factory to create with.
- * @param in_value The wire bytes, a padding header byte followed by data. Must be at least 1 byte.
+ * @param in_value The wire bytes, a padding header byte below 8 followed by at least one data byte. Must be at least 2
+ * bytes.
  * @param in_value_length The length of `in_value` in bytes. `in_value` need not be null-terminated and may be NULL only
  * when this is 0.
  * @param out_value Receives the new BIT value.

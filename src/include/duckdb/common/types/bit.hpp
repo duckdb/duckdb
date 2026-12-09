@@ -23,6 +23,10 @@ public:
 	static constexpr idx_t MIN_STORAGE_SIZE = 2;
 	//! Whether the bytes are addressable BIT storage: at least MIN_STORAGE_SIZE, with a padding header below 8
 	DUCKDB_API static bool IsValidStorage(const_data_ptr_t data, idx_t size);
+	//! Whether the bytes are canonical BIT storage: addressable, with the padding bits of the first data byte set
+	DUCKDB_API static bool IsCanonicalStorage(const_data_ptr_t data, idx_t size);
+	//! Sets the padding bits of addressable BIT storage, making it canonical
+	DUCKDB_API static void SetPaddingBits(data_ptr_t data, idx_t size);
 	//! Returns the number of bits in the bit string
 	DUCKDB_API static idx_t BitLength(bitstring_t bits);
 	//! Returns the number of set bits in the bit string

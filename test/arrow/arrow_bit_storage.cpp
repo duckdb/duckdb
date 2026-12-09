@@ -7,6 +7,8 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -84,6 +86,20 @@ void RequireScanRejects(ArrowSchema &col_schema, ArrowArray &col_array) {
 	REQUIRE(StringUtil::Contains(result->GetError(), "Invalid BIT detected in Arrow conversion"));
 }
 
+// Scans the column through the projection and compares it against the query.
+void RequireScanYields(ArrowSchema &col_schema, ArrowArray &col_array, const string &projection, const string &query) {
+	DuckDB db(nullptr);
+	Connection con(db);
+	BitColumnStream scanned(col_schema, col_array);
+	auto arrow_scan = ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(scanned.stream));
+	auto &select_node = arrow_scan->node->Cast<SelectNode>();
+	select_node.select_list = Parser(*con.context).ParseExpressionList(projection);
+	select_node.aggregate_handling = AggregateHandling::NO_AGGREGATES_ALLOWED;
+	auto result = con.Query(std::move(arrow_scan));
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Equals(*con.Query(query)));
+}
+
 // B'10101' is five bits: a padding header of 3, then those three padding bits set and 10101.
 // B'0' is one bit: a padding header of 7, then seven padding bits set and 0.
 const char VALID_BITS[] = {0x03, '\xF5', 0x07, '\xFE'};
@@ -112,13 +128,91 @@ struct BitDictionaryColumn {
 	ArrowArray array {};
 };
 
+// A list of BIT values over a BitColumn child, with the validity and offsets of its rows.
+struct BitListColumn {
+	BitListColumn(BitColumn &child_p, const uint8_t *validity, const int32_t *offsets, int64_t length,
+	              int64_t null_count)
+	    : child(child_p) {
+		schema_children[0] = &child.schema;
+		schema.format = "+l";
+		schema.name = "b";
+		schema.flags = 2; // ARROW_FLAG_NULLABLE
+		schema.n_children = 1;
+		schema.children = schema_children;
+		schema.release = NoopReleaseSchema;
+		buffers[0] = validity;
+		buffers[1] = offsets;
+		array_children[0] = &child.array;
+		array.length = length;
+		array.null_count = null_count;
+		array.n_buffers = 2;
+		array.buffers = buffers;
+		array.n_children = 1;
+		array.children = array_children;
+		array.release = NoopReleaseArray;
+	}
+	BitListColumn(const BitListColumn &) = delete;
+
+	BitColumn &child;
+	const void *buffers[2] = {nullptr, nullptr};
+	ArrowSchema *schema_children[1];
+	ArrowArray *array_children[1];
+	ArrowSchema schema {};
+	ArrowArray array {};
+};
+
+// A sparse UNION(i int32, b DuckDB.bit): both members hold a slot per row, and the type ids pick one.
+struct BitUnionColumn {
+	BitUnionColumn(BitColumn &bits_p, const int8_t *type_ids, const int32_t *ints, int64_t length) : bits(bits_p) {
+		int_schema.format = "i";
+		int_schema.name = "i";
+		int_schema.flags = 2; // ARROW_FLAG_NULLABLE
+		int_schema.release = NoopReleaseSchema;
+		schema_children[0] = &int_schema;
+		schema_children[1] = &bits.schema;
+		schema.format = "+us:0,1";
+		schema.name = "u";
+		schema.n_children = 2;
+		schema.children = schema_children;
+		schema.release = NoopReleaseSchema;
+		int_buffers[1] = ints;
+		int_array.length = length;
+		int_array.n_buffers = 2;
+		int_array.buffers = int_buffers;
+		int_array.release = NoopReleaseArray;
+		array_children[0] = &int_array;
+		array_children[1] = &bits.array;
+		buffers[0] = type_ids;
+		array.length = length;
+		array.n_buffers = 1;
+		array.buffers = buffers;
+		array.n_children = 2;
+		array.children = array_children;
+		array.release = NoopReleaseArray;
+	}
+	BitUnionColumn(const BitUnionColumn &) = delete;
+
+	BitColumn &bits;
+	const void *int_buffers[2] = {nullptr, nullptr};
+	const void *buffers[1] = {nullptr};
+	ArrowSchema *schema_children[2];
+	ArrowArray *array_children[2];
+	ArrowSchema int_schema {};
+	ArrowSchema schema {};
+	ArrowArray int_array {};
+	ArrowArray array {};
+};
+
 } // namespace arrow_bit_storage_test
 
 // the Noop helpers are not imported: a sibling test file declares the same names
 using arrow_bit_storage_test::BitColumn;
 using arrow_bit_storage_test::BitColumnStream;
 using arrow_bit_storage_test::BitDictionaryColumn;
+using arrow_bit_storage_test::BitListColumn;
+using arrow_bit_storage_test::BitUnionColumn;
 using arrow_bit_storage_test::RequireScanRejects;
+using arrow_bit_storage_test::RequireScanYields;
 using arrow_bit_storage_test::VALID_BITS;
 using arrow_bit_storage_test::VALID_OFFSETS;
 
@@ -132,20 +226,63 @@ TEST_CASE("Arrow scan of a DuckDB.bit column", "[arrow]") {
 }
 
 // A value without the data byte that the padding header describes makes Bit::BitToNumeric write
-// below the destination integer, and Bit::BitLength underflow for the VARCHAR cast and the shifts.
+// below the destination integer, and Bit::GetFirstByte read past the value.
 TEST_CASE("Arrow scan of a DuckDB.bit column without a data byte", "[arrow]") {
 	const char header_only[] = {0x00};
 	const int32_t offsets[] = {0, 1};
 	BitColumn col(header_only, offsets, 1);
 	RequireScanRejects(col.schema, col.array);
+
+	// a nonzero header counts out bits the value does not have, which underflows Bit::BitLength
+	const char nonzero_header[] = {0x03};
+	BitColumn counts_out_more(nonzero_header, offsets, 1);
+	RequireScanRejects(counts_out_more.schema, counts_out_more.array);
 }
 
-// A padding header of 8 or more shifts by a negative amount in Bit::GetFirstByte.
+// The padding header counts leading bits of the first data byte, so it is 0-7: at 8 Bit::BitLength
+// reaches 0, and above 8 it underflows and Bit::GetFirstByte shifts by a negative amount.
 TEST_CASE("Arrow scan of a DuckDB.bit column with an out-of-range padding header", "[arrow]") {
-	const char padding_eight[] = {0x08, '\xFF'};
 	const int32_t offsets[] = {0, 2};
+	const char padding_eight[] = {0x08, '\xFF'};
 	BitColumn col(padding_eight, offsets, 1);
 	RequireScanRejects(col.schema, col.array);
+
+	const char padding_nine[] = {0x09, '\xFF'};
+	BitColumn shifts_negative(padding_nine, offsets, 1);
+	RequireScanRejects(shifts_negative.schema, shifts_negative.array);
+}
+
+// The padding bits are part of the storage the engine compares: ART keys and Bit::BitCount read the
+// raw bytes, so a value with them clear is a second encoding of a bit string that is already there.
+TEST_CASE("Arrow scan of a DuckDB.bit column with its padding bits clear", "[arrow]") {
+	const char padding_bits_clear[] = {0x03, 0x15};
+	const int32_t offsets[] = {0, 2};
+	BitColumn col(padding_bits_clear, offsets, 1);
+	RequireScanRejects(col.schema, col.array);
+}
+
+// The child range of a NULL list entry is never selected, and Arrow allows any bytes there.
+TEST_CASE("Arrow scan of a list of DuckDB.bit with an unreferenced child entry", "[arrow]") {
+	const char child_bits[] = {0x00, 0x03, '\xF5'};
+	const int32_t child_offsets[] = {0, 1, 3};
+	BitColumn child(child_bits, child_offsets, 2, "item");
+	// the first row is NULL, so only the second entry of the child is reachable
+	const uint8_t validity[] = {0x02};
+	const int32_t offsets[] = {0, 1, 2};
+	BitListColumn col(child, validity, offsets, 2, 1);
+	RequireScanYields(col.schema, col.array, "b::VARCHAR AS v", "SELECT * FROM (VALUES (NULL), ('[10101]')) t(v)");
+}
+
+// A sparse union gives every member a slot per row, and the tag selects one of them.
+TEST_CASE("Arrow scan of a union of DuckDB.bit with an unselected member slot", "[arrow]") {
+	const char bits[] = {0x03, '\xF5'};
+	// the first slot is empty: the row selects the int32 member instead
+	const int32_t bit_offsets[] = {0, 0, 2};
+	BitColumn bits_col(bits, bit_offsets, 2);
+	const int8_t type_ids[] = {0, 1};
+	const int32_t ints[] = {7, 0};
+	BitUnionColumn col(bits_col, type_ids, ints, 2);
+	RequireScanYields(col.schema, col.array, "u::VARCHAR AS v", "SELECT * FROM (VALUES ('7'), ('10101')) t(v)");
 }
 
 // The dictionary is cached across chunks and the indices of a later chunk select into it, so it is

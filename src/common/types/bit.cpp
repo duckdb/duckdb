@@ -77,6 +77,34 @@ bool Bit::IsValidStorage(const_data_ptr_t data, idx_t size) {
 	return size >= MIN_STORAGE_SIZE && data[0] < 8;
 }
 
+namespace {
+
+// the padding bits are the leading bits of the first data byte that the header counts out
+uint8_t PaddingMask(const_data_ptr_t data) {
+	return static_cast<uint8_t>(0xFF << (8 - data[0]));
+}
+
+} // namespace
+
+bool Bit::IsCanonicalStorage(const_data_ptr_t data, idx_t size) {
+	if (!IsValidStorage(data, size)) {
+		return false;
+	}
+	if (data[0] == 0) {
+		return true;
+	}
+	const auto mask = PaddingMask(data);
+	return (data[1] & mask) == mask;
+}
+
+void Bit::SetPaddingBits(data_ptr_t data, idx_t size) {
+	D_ASSERT(IsValidStorage(data, size));
+	if (data[0] == 0) {
+		return;
+	}
+	data[1] |= PaddingMask(data);
+}
+
 uint8_t Bit::GetFirstByte(const bitstring_t &str) {
 	D_ASSERT(str.GetSize() > 1);
 

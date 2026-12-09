@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/bit.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
@@ -181,6 +182,13 @@ void duckdb_vector_assign_string_element_len(duckdb_vector vector, idx_t index, 
 			duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), index);
 			return;
 		}
+	}
+	// storage validation for BIT vectors, which every Bit helper relies on
+	if (v->GetType().id() == duckdb::LogicalTypeId::BIT &&
+	    !duckdb::Bit::IsCanonicalStorage(duckdb::const_data_ptr_cast(str), str_len)) {
+		duckdb_vector_ensure_validity_writable(vector);
+		duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), index);
+		return;
 	}
 	duckdb_unsafe_vector_assign_string_element_len(vector, index, str, str_len);
 }

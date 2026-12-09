@@ -1850,8 +1850,9 @@ functions:
       Creates a BIT value from its wire bytes.
 
       The wire form is a mandatory padding-header byte — the count of leading bits in the first data byte that are not
-      part of the bit string — followed by the data bytes, so the input must be at least 1 byte. These are the same
-      bytes value_get_blob reports back.
+      part of the bit string, below 8 — followed by at least one data byte, so the input must be at least 2 bytes. These
+      are the bytes value_get_blob reports back, except that the bits the header counts out are set in the first data
+      byte.
     role: constructor
     belongs_to: value
     parameters:
@@ -1863,7 +1864,8 @@ functions:
         indirection: 1
         const: true
         kind: IN
-        description: The wire bytes, a padding header byte followed by data. Must be at least 1 byte.
+        description: The wire bytes, a padding header byte below 8 followed by at least one data byte. Must be at
+          least 2 bytes.
       in_value_length:
         type: idx
         description: The length of `in_value` in bytes. `in_value` need not be null-terminated and may be NULL only when

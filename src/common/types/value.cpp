@@ -1040,9 +1040,12 @@ Value Value::BIT(const_data_ptr_t data, idx_t len) {
 	if (!Bit::IsValidStorage(data, len)) {
 		throw ErrorManager::InvalidBitError("value construction");
 	}
+	// the bytes are copied, so the padding bits are set here rather than rejected
+	string storage(const_char_ptr_cast(data), len);
+	Bit::SetPaddingBits(data_ptr_cast(storage.data()), len);
 	Value result(LogicalType::BIT);
 	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
+	result.value_info_ = make_shared_ptr<StringValueInfo>(std::move(storage));
 	return result;
 }
 
@@ -2445,13 +2448,7 @@ static bool ValueIsValidShallow(const Value &value) {
 	}
 	case LogicalTypeId::BIT: {
 		auto &bits = StringValue::Get(value);
-		if (!Bit::IsValidStorage(const_data_ptr_cast(bits.c_str()), bits.size())) {
-			return false;
-		}
-		// a BIT in its canonical form also has the padding bits set
-		const auto padding = static_cast<uint8_t>(bits[0]);
-		const auto padding_mask = static_cast<uint8_t>(0xFF << (8 - padding));
-		return padding == 0 || (static_cast<uint8_t>(bits[1]) & padding_mask) == padding_mask;
+		return Bit::IsCanonicalStorage(const_data_ptr_cast(bits.c_str()), bits.size());
 	}
 	case LogicalTypeId::UNION: {
 		auto &children = StructValue::GetChildren(value);

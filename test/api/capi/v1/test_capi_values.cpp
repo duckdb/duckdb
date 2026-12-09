@@ -451,6 +451,17 @@ TEST_CASE("Test BIT value", "[capi]") {
 		duckdb_destroy_value(&value);
 	}
 	{
+		// the bits the padding header counts out are set in the first data byte
+		uint8_t padding_bits_clear[] {3, 0x15};
+		auto value = duckdb_create_bit(duckdb_bit {padding_bits_clear, 2});
+		auto output = duckdb_get_bit(value);
+		REQUIRE(output.size == 2);
+		REQUIRE(output.data[0] == 3);
+		REQUIRE(output.data[1] == 0xf5);
+		duckdb_free(output.data);
+		duckdb_destroy_value(&value);
+	}
+	{
 		// a BIT is a padding-header byte below 8 followed by at least one data byte
 		uint8_t data[] {0, 0x00};
 		REQUIRE(duckdb_create_bit(duckdb_bit {data, 1}) == nullptr);

@@ -725,6 +725,36 @@ TEST_CASE("Test writing embedded nulls to VARCHAR vector", "[capi]") {
 	duckdb_destroy_data_chunk(&chunk);
 }
 
+TEST_CASE("Test writing BIT storage to a BIT vector", "[capi]") {
+	duckdb_logical_type type = duckdb_create_logical_type(DUCKDB_TYPE_BIT);
+	duckdb_logical_type types[] = {type};
+
+	auto chunk = duckdb_create_data_chunk(types, 1);
+	duckdb_destroy_logical_type(&type);
+	duckdb_data_chunk_set_size(chunk, 3);
+	auto vector = duckdb_data_chunk_get_vector(chunk, 0);
+
+	// a padding-header byte below 8 followed by at least one data byte, with the padding bits set
+	const char valid[] = {0x03, '\xF5'};
+	duckdb_vector_assign_string_element_len(vector, 0, valid, 2);
+	auto string_data = static_cast<duckdb_string_t *>(duckdb_vector_get_data(vector));
+	REQUIRE(duckdb_string_t_length(string_data[0]) == 2);
+
+	// a header without the data byte it describes is not addressable BIT storage
+	const char header_only[] = {0x00};
+	duckdb_vector_assign_string_element_len(vector, 1, header_only, 1);
+	// neither is a value whose padding bits are clear
+	const char padding_bits_clear[] = {0x03, 0x15};
+	duckdb_vector_assign_string_element_len(vector, 2, padding_bits_clear, 2);
+
+	auto validity = duckdb_vector_get_validity(vector);
+	REQUIRE(duckdb_validity_row_is_valid(validity, 0));
+	REQUIRE(!duckdb_validity_row_is_valid(validity, 1));
+	REQUIRE(!duckdb_validity_row_is_valid(validity, 2));
+
+	duckdb_destroy_data_chunk(&chunk);
+}
+
 TEST_CASE("Test vector assign null truncation vs length version", "[capi]") {
 	duckdb_logical_type type = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
 	duckdb_logical_type types[] = {type};

@@ -968,8 +968,8 @@ TEST_CASE("V2: BIT takes its wire bytes", "[capi_v2][value][bit]") {
 	EnvFixture fx;
 	// A padding-header byte plus the data bytes. The padding bits are the
 	// leading bits of the first data byte, so five bits of 10101 sit in the low
-	// five of 0b000'10101.
-	const char wire[2] = {3, '\x15'};
+	// five of 0b111'10101.
+	const char wire[2] = {3, '\xF5'};
 	duckdb_v2_value_handle v = nullptr;
 	auto value_str = std::string_view {wire, 2};
 	REQUIRE(duckdb_v2_value_create_bit(fx.factory, value_str.data(), value_str.size(), &v, nullptr) ==
@@ -977,6 +977,14 @@ TEST_CASE("V2: BIT takes its wire bytes", "[capi_v2][value][bit]") {
 	REQUIRE(Render(v) == "10101");
 	// The same bytes come back through the byte-string getter.
 	REQUIRE(ConsumeBlob(v) == std::string(wire, 2));
+
+	// The padding bits are part of the storage the engine compares, so they are
+	// set on the way in rather than taken as a second encoding of the same value.
+	const char padding_bits_clear[2] = {3, '\x15'};
+	duckdb_v2_value_handle canonical = nullptr;
+	REQUIRE(duckdb_v2_value_create_bit(fx.factory, padding_bits_clear, 2, &canonical, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(Render(canonical) == "10101");
+	REQUIRE(ConsumeBlob(canonical) == std::string(wire, 2));
 
 	// The header byte is mandatory.
 	auto out = reinterpret_cast<duckdb_v2_value_handle>(0x1);

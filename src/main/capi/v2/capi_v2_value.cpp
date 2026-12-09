@@ -134,12 +134,12 @@ Value BuildDecimal(CV2Factory &factory, const duckdb_v2_hugeint_t *in_value, uin
 	return Value::DECIMAL(Hugeint::Cast<int64_t>(value), width, scale);
 }
 
-// Value::BIT checks the BIT wire form itself. BIGNUM storage is a header plus at least
-// one magnitude byte; anything shorter is not addressable storage.
+// Value::BIT checks the BIT wire form itself.
 Value BuildBit(std::string_view bytes) {
 	return Value::BIT(const_data_ptr_cast(bytes.data()), bytes.size());
 }
 
+// BIGNUM storage is a header plus at least one magnitude byte; anything shorter is not addressable.
 Value BuildBignum(std::string_view bytes) {
 	if (bytes.size() <= Bignum::BIGNUM_HEADER_SIZE) {
 		throw InvalidInputException("the BIGNUM storage form requires more than " +
