@@ -904,6 +904,13 @@ TEST_CASE("Test that a loaded extension matches its repository by name and ident
 		require_error(con, "LOAD " + name + " FROM core", "is already loaded from repository 'core_nightly'");
 	}
 
+	SECTION("an install that recorded the https url of core is an install from core") {
+		auto db = stage_flat("li_h", ExtensionInstallMode::REPOSITORY, "", "https://extensions.duckdb.org");
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+	}
+
 	SECTION("a custom path install is not an install from core") {
 		auto db = stage_flat("li_x", ExtensionInstallMode::CUSTOM_PATH, "", "");
 		Connection con(*db);

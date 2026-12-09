@@ -533,8 +533,13 @@ static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, co
 	if (!install_info.repository_name.empty()) {
 		return StringUtil::Lower(install_info.repository_name) == repository.name;
 	}
-	return install_info.repository_url == repository.path ||
-	       ExtensionRepository::TryConvertUrlToKnownRepository(install_info.repository_url) == repository.name;
+	auto &url = install_info.repository_url;
+	if (url == repository.path) {
+		return true;
+	}
+	// the built-in repositories are also served over https
+	auto http_url = StringUtil::StartsWith(url, "https://") ? "http://" + url.substr(8) : url;
+	return ExtensionRepository::TryConvertUrlToKnownRepository(http_url) == repository.name;
 }
 
 bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const string &extension,
@@ -558,10 +563,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	bool expect_user_repo = false;
 	ExtensionRepository expected_repository;
 	if (!repository_name.empty()) {
-		if (ExtensionHelper::IsFullPath(extension)) {
-			error = "Cannot combine a FROM repository with a file path";
-			return false;
-		}
+		D_ASSERT(!ExtensionHelper::IsFullPath(extension));
 		if (!TryResolveLoadRepository(db, fs, repository_name, expected_repository)) {
 			error = StringUtil::Format("'%s' is not a known extension repository", repository_name);
 			return false;
@@ -927,6 +929,9 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 		}
 	}
 
+	if (!options.repository.empty() && ExtensionHelper::IsFullPath(options.extension_name)) {
+		throw IOException("Cannot combine a FROM repository with a file path");
+	}
 	auto &manager = ExtensionManager::Get(db);
 	auto info = manager.BeginLoad(options);
 	if (!info) {
