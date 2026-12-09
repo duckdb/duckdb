@@ -47,6 +47,8 @@ public:
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
+	//! Whether both inputs are unfiltered native scans and the join conditions have no observable effects.
+	static bool HasUnfilteredInputsAndSafeConditions(LogicalComparisonJoin &join);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;

@@ -1,11 +1,9 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
-#include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -62,28 +60,12 @@ static void PushCountFilterIntoPreservedInput(LogicalAggregate &aggr) {
 	    ExpressionBarrier::Contains(predicate)) {
 		return;
 	}
-	const auto base_scan = TableScanFunction::GetFunction().function;
-	for (auto &input : join.children) {
-		if (input->type != LogicalOperatorType::LOGICAL_GET) {
-			return;
-		}
-		auto &get = input->Cast<LogicalGet>();
-		if (get.function.function != base_scan || get.table_filters.HasFilters() || get.dynamic_filters ||
-		    get.extra_info.sample_options || get.has_pushed_projection) {
-			return;
-		}
+	if (!FilterPushdown::HasUnfilteredInputsAndSafeConditions(join)) {
+		return;
 	}
 	unordered_set<TableIndex> bindings;
 	LogicalJoin::GetExpressionBindings(predicate, bindings);
 	if (bindings.size() != 1 || *bindings.begin() != join.children[0]->Cast<LogicalGet>().table_index) {
-		return;
-	}
-	// Filtering first must not suppress an observable ON expression or a SINGLE cardinality error.
-	bool observable = false;
-	LogicalOperatorVisitor::EnumerateExpressions(join, [&](unique_ptr<Expression> *expr) {
-		observable |= ExpressionBarrier::Required(**expr) || ExpressionBarrier::Contains(**expr);
-	});
-	if (observable) {
 		return;
 	}
 	if (join.join_type == JoinType::SINGLE) {

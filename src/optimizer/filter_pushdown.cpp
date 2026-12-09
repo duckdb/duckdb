@@ -1,4 +1,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
@@ -107,6 +110,25 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 
 ClientContext &FilterPushdown::GetContext() {
 	return optimizer.GetContext();
+}
+
+bool FilterPushdown::HasUnfilteredInputsAndSafeConditions(LogicalComparisonJoin &join) {
+	const auto base_scan = TableScanFunction::GetFunction().function;
+	for (auto &input : join.children) {
+		if (input->type != LogicalOperatorType::LOGICAL_GET) {
+			return false;
+		}
+		auto &get = input->Cast<LogicalGet>();
+		if (get.function.function != base_scan || get.table_filters.HasFilters() || get.dynamic_filters ||
+		    get.extra_info.sample_options || get.has_pushed_projection) {
+			return false;
+		}
+	}
+	bool observable = false;
+	LogicalOperatorVisitor::EnumerateExpressions(join, [&](unique_ptr<Expression> *expr) {
+		observable |= ExpressionBarrier::Required(**expr) || ExpressionBarrier::Contains(**expr);
+	});
+	return !observable;
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperator> op) {
