@@ -228,6 +228,20 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
      false},
     {R"SQL(SELECT * FROM s.tbl a WHERE EXISTS (SELECT 1 FROM local_tbl b WHERE b.i = a.i))SQL", {}, false},
     {R"SQL(SELECT * FROM local_tbl a WHERE EXISTS (SELECT 1 FROM s.tbl b WHERE b.i = a.i))SQL", {}, false},
+    // a branch that is correlated with a local table is not pushed alone
+    {R"SQL(SELECT a.i FROM local_tbl a WHERE EXISTS (SELECT b.i FROM s.tbl b WHERE b.i = a.i + 100 UNION ALL SELECT i FROM local_tbl WHERE false))SQL",
+     {},
+     false},
+    {R"SQL(SELECT l.i, t.i AS j FROM local_tbl l, LATERAL (SELECT i FROM s.tbl2 WHERE tbl2.i = l.i + 1 UNION ALL SELECT i FROM local_tbl WHERE false) t)SQL",
+     {},
+     false},
+    // every subquery and join side has its own CTE scope
+    {R"SQL(SELECT * FROM (WITH a AS (SELECT 1 AS x) SELECT * FROM a) s1, (WITH b AS (SELECT 2 AS y) SELECT * FROM b) s2)SQL",
+     {},
+     false},
+    {R"SQL(SELECT (SELECT count(*) FROM local_tbl) AS n FROM (WITH local_tbl AS (SELECT * FROM s.tbl) SELECT * FROM local_tbl) r)SQL",
+     {},
+     false},
     {R"SQL(SELECT (SELECT max(i) FROM s.tbl2 b WHERE b.i <= a.i) FROM s.tbl a)SQL",
      {
          R"SQL(SELECT (SELECT max(i) FROM tbl2 AS b WHERE (b.i <= a.i)) FROM tbl AS a)SQL",
@@ -441,6 +455,14 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	for (auto &expected : EXPECTED_UNQUALIFIED_PUSHDOWN) {
 		check(expected);
 	}
+	// a table found outside the default schema of the remote is not pushed as an unqualified reference
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.myschema"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.myschema.t3 AS SELECT 42 AS k"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("USE s.myschema"));
+	check({"SELECT * FROM t3", {}, false});
+	REQUIRE_NO_FAIL(con.Query("USE s"));
 
 	// the remote catalog can be bypassed by disabling the optimizer
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));

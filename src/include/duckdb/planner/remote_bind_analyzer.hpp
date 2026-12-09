@@ -90,15 +90,12 @@ public:
 
 	void Rewrite(unique_ptr<SQLStatement> &statement);
 
-	//! Entry points for the binder, which owns the table reference / query node propagation when remote binding is
-	//! enabled. Expressions are still analyzed (and constant-folded) here
-	//! Analyze a SELECT node whose FROM clause has already been analyzed by the caller
-	CatalogPushdownResult RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result);
+	//! Entry points for the binder. Table references are resolved through Binder::ResolveRemoteTable
 	//! Analyze a statement without rewriting it. A statement that is not covered is Unknown
 	CatalogPushdownResult AnalyzeStatement(SQLStatement &statement);
 	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr
 	unique_ptr<SQLStatement> PushdownStatement(const SQLStatement &statement, CatalogPushdownResult result);
-	//! Analyze a query node / table reference the binder does not propagate natively (yet)
+	//! Analyze a query node / table reference, with child analyzers for the scopes it opens
 	CatalogPushdownResult AnalyzeQueryNode(QueryNode &node);
 	CatalogPushdownResult AnalyzeTableRef(unique_ptr<TableRef> &ref);
 	//! Analyze (and constant-fold) a single expression tree
@@ -115,6 +112,8 @@ private:
 	//! InsertQueryNode) must dispatch through Rewrite(QueryNode &) so the node-level checks
 	//! (CTE handling, catalog support verification) are applied
 	CatalogPushdownResult RewriteNode(SelectNode &node);
+	//! Analyze a SELECT node whose FROM clause was analyzed already
+	CatalogPushdownResult RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result);
 	CatalogPushdownResult RewriteNode(SetOperationNode &node);
 	CatalogPushdownResult RewriteNode(InsertQueryNode &node);
 	CatalogPushdownResult RewriteNode(DeleteQueryNode &node);

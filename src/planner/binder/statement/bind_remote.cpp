@@ -3,12 +3,9 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/remote_bind_analyzer.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
-#include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
@@ -40,12 +37,9 @@ void Binder::EnableRemoteBinding(const SQLStatement &statement) {
 }
 
 //===--------------------------------------------------------------------===//
-// Lazy binding
+// Table resolution
 //===--------------------------------------------------------------------===//
 optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
-	if (GetCTEBinding(BindingAlias(ref.GetQualifiedName().Schema(), ref.Table()))) {
-		return nullptr;
-	}
 	try {
 		// the same resolution Bind(BaseTableRef) performs
 		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(ref.Table()),
@@ -59,71 +53,18 @@ optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 		if (!catalog.Supports(RemoteCapability::EXECUTE_QUERY_NODE)) {
 			return nullptr;
 		}
+		if (ref.GetQualifiedName().Schema().empty()) {
+			// the pushed reference names no schema, so the remote resolves it in its default schema
+			auto default_schema = catalog.GetDefaultSchema();
+			if (!default_schema || !(entry->ParentSchema().name == *default_schema)) {
+				return nullptr;
+			}
+		}
 		return catalog;
 	} catch (std::exception &) {
 		// let the real bind report the error
 		return nullptr;
 	}
-}
-
-CatalogPushdownResult Binder::BindLazy(RemoteBindAnalyzer &analyzer, unique_ptr<TableRef> &ref_ptr) {
-	auto &ref = *ref_ptr;
-	CatalogPushdownResult result;
-	switch (ref.type) {
-	case TableReferenceType::BASE_TABLE: {
-		auto catalog = ResolveRemoteTable(ref.Cast<BaseTableRef>());
-		result = catalog ? CatalogPushdownResult::RemoteReference(*catalog) : CatalogPushdownResult::Unknown();
-		break;
-	}
-	case TableReferenceType::JOIN: {
-		auto &join = ref.Cast<JoinRef>();
-		result = RemoteBindAnalyzer::Merge(BindLazy(analyzer, join.left), BindLazy(analyzer, join.right));
-		if (join.condition) {
-			result = RemoteBindAnalyzer::Merge(std::move(result), analyzer.AnalyzeExpressionTree(join.condition));
-		}
-		break;
-	}
-	case TableReferenceType::SUBQUERY:
-		result = BindLazy(analyzer, *ref.Cast<SubqueryRef>().subquery->node);
-		break;
-	case TableReferenceType::EMPTY_FROM:
-		result = CatalogPushdownResult::NoCatalogReference();
-		break;
-	default:
-		// table functions, VALUES lists, ...: analyzed by the RemoteBindAnalyzer (which also performs the checks below)
-		return analyzer.AnalyzeTableRef(ref_ptr);
-	}
-	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
-		// the remote catalog can veto the table reference (e.g. DuckDB-specific join types or TABLESAMPLE)
-		if (!result.catalog->SupportsPushdown(ref)) {
-			return CatalogPushdownResult::Unknown();
-		}
-	} else if (result.reference_type == CatalogReferenceType::NO_CATALOG_REFERENCED) {
-		// record the reference so that a remote catalog can veto it during a later merge
-		result.used_table_constructs.push_back(ref);
-	}
-	return result;
-}
-
-CatalogPushdownResult Binder::BindLazy(RemoteBindAnalyzer &analyzer, QueryNode &node) {
-	if (node.type != QueryNodeType::SELECT_NODE || !node.cte_map.map.empty()) {
-		// CTEs, set operations, DML nodes: analyzed by the RemoteBindAnalyzer
-		return analyzer.AnalyzeQueryNode(node);
-	}
-	auto &select = node.Cast<SelectNode>();
-	auto from_result = CatalogPushdownResult::NoCatalogReference();
-	if (select.from_table) {
-		from_result = BindLazy(analyzer, select.from_table);
-	}
-	auto result = analyzer.RewriteSelectNode(select, std::move(from_result));
-	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
-		if (!result.catalog->SupportsPushdown(node)) {
-			return CatalogPushdownResult::Unknown();
-		}
-	} else if (result.reference_type == CatalogReferenceType::NO_CATALOG_REFERENCED) {
-		result.used_nodes.push_back(node);
-	}
-	return result;
 }
 
 //===--------------------------------------------------------------------===//
@@ -138,7 +79,9 @@ unique_ptr<SQLStatement> Binder::TryRemoteStatement(SQLStatement &statement) {
 	}
 	CatalogPushdownResult result;
 	if (statement.type == StatementType::SELECT_STATEMENT) {
-		result = BindLazy(analyzer, *statement.Cast<SelectStatement>().node);
+		// the analyzer walks the query with its own scopes (CTEs, correlated subqueries, lateral joins) and resolves
+		// every table reference through ResolveRemoteTable
+		result = analyzer.AnalyzeQueryNode(*statement.Cast<SelectStatement>().node);
 	} else {
 		// DML and DDL statements are analyzed by the RemoteBindAnalyzer
 		result = analyzer.AnalyzeStatement(statement);

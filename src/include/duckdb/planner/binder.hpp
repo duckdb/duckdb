@@ -46,8 +46,6 @@ class BoundResultModifier;
 struct PreparedExecution;
 class BoundSelectNode;
 class ClientContext;
-class RemoteBindAnalyzer;
-struct CatalogPushdownResult;
 class ExpressionBinder;
 struct ExternalResourceOptions;
 class LimitModifier;
@@ -544,10 +542,6 @@ private:
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
 
 	BoundStatement Bind(SelectStatement &stmt);
-	//! Remote binding: table references and query nodes are not bound but analyzed. A remote reference is carried
-	//! upwards as a lazy result until it is materialized by a real bind of the (remote) subtree
-	CatalogPushdownResult BindLazy(RemoteBindAnalyzer &analyzer, unique_ptr<TableRef> &ref);
-	CatalogPushdownResult BindLazy(RemoteBindAnalyzer &analyzer, QueryNode &node);
 	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
 	//! Statements that are only partially remote are rewritten in place
 	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
