@@ -62,12 +62,18 @@ JOIN (SELECT p.* FROM p JOIN c USING(g)) y ON x.g=y.g-400;
 query II
 WITH p AS MATERIALIZED (SELECT d.g,sum(f.v) v FROM facts f JOIN dates d USING(k) GROUP BY d.g)
 SELECT sum(x.v),sum(y.v)
-FROM (SELECT p.* FROM p JOIN (SELECT 100+unnest(range(20000))%200 AS g) t USING(g)) x
+FROM (SELECT p.* FROM p JOIN (SELECT 100+unnest(range((SELECT 20000)))%200 AS g) t USING(g)) x
 JOIN (SELECT p.* FROM p JOIN c USING(g)) y ON x.g=y.g-400;
 ----
 387998000000	403998000000
 
 endloop
+
+# The scalar subquery keeps the list length unknown during planning.
+query II
+EXPLAIN (FORMAT JSON) SELECT 100+unnest(range((SELECT 20000)))%200 AS g;
+----
+physical_plan	<REGEX>:.*"Projections":\s*"g",\s*"Estimated Cardinality":\s*"1".*
 
 statement ok
 SET debug_force_external=true;
