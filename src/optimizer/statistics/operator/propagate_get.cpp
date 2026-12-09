@@ -149,13 +149,51 @@ CheckOptionalFilterStatistics(ClientContext &context, const Expression &expressi
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
-static unique_ptr<Expression> TryRewriteScanFilter(ClientContext &context, LogicalGet &get,
-                                                   array_ptr<const ProjectionIndex> columns,
-                                                   unique_ptr<Expression> logical) {
-	if (!get.CanPushdownExpression(context, *logical, columns)) {
+static bool SameScanInputs(array_ptr<const ProjectionIndex> columns, const ExpressionFilter &bound) {
+	if (columns.size() != bound.GetColumnIndexes().size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < columns.size(); i++) {
+		if (columns[i] != bound.GetColumnIndexes()[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static unique_ptr<ExpressionFilter> TryRewriteScanFilter(ClientContext &context, LogicalGet &get,
+                                                         const ExpressionFilter &filter,
+                                                         array_ptr<const ProjectionIndex> columns,
+                                                         unique_ptr<Expression> logical,
+                                                         bool whole_table_proof = false) {
+	auto bound = get.BindPushdownExpression(context, *logical);
+	if (bound && filter.CanReorder() && !bound->CanReorder()) {
+		// Other replacements in this batch may rely on this program remaining reorderable.
 		return nullptr;
 	}
-	return ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
+	if (bound && (columns.size() == 1 || bound->GetColumnIndexes().size() == 1) && !SameScanInputs(columns, *bound)) {
+		// Check the accepted replacement and untouched siblings: the rewrite can discharge its own error.
+		// Unary placement follows column order; mapped replacements retain their predicate position.
+		bool can_reorder = bound->CanReorder();
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+			if (!whole_table_proof || &entry != &filter) {
+				can_reorder &= entry.Cast<ExpressionFilter>().CanReorder();
+			}
+		});
+		if (!can_reorder) {
+			return nullptr;
+		}
+	}
+	return bound;
+}
+
+using scan_filter_replacements_t = reference_map_t<const ExpressionFilter, unique_ptr<ExpressionFilter>>;
+
+static void StageScanFilterReplacement(const ExpressionFilter &filter, unique_ptr<ExpressionFilter> bound,
+                                       scan_filter_replacements_t &bindings) {
+	if (bound) {
+		bindings.emplace(filter, std::move(bound));
+	}
 }
 
 void StatisticsPropagator::UpdateScanFilterStatistics(const Expression &condition) {
@@ -170,7 +208,7 @@ void StatisticsPropagator::UpdateScanFilterStatistics(const Expression &conditio
 
 FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
                                                                  array_ptr<const ProjectionIndex> columns,
-                                                                 unique_ptr<Expression> &replacement) {
+                                                                 unique_ptr<ExpressionFilter> &replacement) {
 	vector<optional_ptr<const BaseStatistics>> input_stats;
 	optional_ptr<BaseStatistics> unary_stats;
 	if (columns.size() == 1) {
@@ -210,12 +248,16 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 	if (unary_stats) {
 		UpdateExpressionFilterStatistics(*unary_stats, *filter.expr);
 	}
-	if (ExpressionFilter::IsOptionalExpression(*logical)) {
+	if (ExpressionFilter::IsPruningOnlyExpression(*logical)) {
 		// Simplifying required conjuncts can leave a useful hint. Retain its declared input layout.
 		auto rewritten = ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
 		auto truth = CheckOptionalFilterStatistics(context, *rewritten, unary_stats.get(), input_stats);
 		if (truth != FilterPropagateResult::FILTER_ALWAYS_TRUE && !rewritten->Equals(*filter.expr)) {
-			replacement = std::move(rewritten);
+			vector<ProjectionIndex> retained_columns;
+			for (auto column : columns) {
+				retained_columns.push_back(column);
+			}
+			replacement = make_uniq<ExpressionFilter>(std::move(rewritten), std::move(retained_columns));
 		}
 		return truth;
 	}
@@ -224,14 +266,19 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 	    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 		return prune_result;
 	}
-	auto rewritten = ExpressionFilter::ToScanExpression(logical->Copy(), get, columns);
 	if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL && columns.size() == 1 &&
-	    IsNullOnlyForNullColumn(*rewritten)) {
-		replacement = ExpressionFilter::CreateNullCheckExpression(
-		    make_uniq<BoundReferenceExpression>(get.GetColumnType(get.GetColumnIndex(columns[0])), 0ULL),
-		    ExpressionType::OPERATOR_IS_NOT_NULL);
-	} else if (!rewritten->Equals(*filter.expr) && !logical->Equals(*filter.ToExpression(get, columns))) {
-		replacement = TryRewriteScanFilter(context, get, columns, std::move(logical));
+	    get.GetExpressionColumn(*logical) == columns[0]) {
+		auto rewritten = ExpressionFilter::ToScanExpression(logical->Copy(), get, columns);
+		if (IsNullOnlyForNullColumn(*rewritten)) {
+			replacement = make_uniq<ExpressionFilter>(
+			    ExpressionFilter::CreateNullCheckExpression(
+			        make_uniq<BoundReferenceExpression>(get.GetColumnType(get.GetColumnIndex(columns[0])), 0ULL),
+			        ExpressionType::OPERATOR_IS_NOT_NULL),
+			    vector<ProjectionIndex> {columns[0]});
+		}
+	}
+	if (!replacement && !logical->Equals(*filter.ToExpression(get, columns))) {
+		replacement = TryRewriteScanFilter(context, get, filter, columns, std::move(logical));
 	}
 	return prune_result;
 }
@@ -362,8 +409,8 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		    return nullptr;
 	    });
 	if (changed) {
-		propagated.specialization = TryRewriteScanFilter(context, get, columns, std::move(folded));
-		propagated.can_skip_evaluation = propagated.specialization && IsRemovable(*propagated.specialization);
+		propagated.specialization = TryRewriteScanFilter(context, get, filter, columns, std::move(folded), true);
+		propagated.can_skip_evaluation = propagated.specialization && IsRemovable(*propagated.specialization->expr);
 	}
 	return propagated;
 }
@@ -453,17 +500,17 @@ StatisticsPropagator::AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter 
 	if (specialized_right) {
 		comparison.GetChildrenMutable()[1] = std::move(specialized_right);
 	}
-	result.specialization = TryRewriteScanFilter(context, get, columns, std::move(logical));
+	result.specialization = TryRewriteScanFilter(context, get, filter, columns, std::move(logical), true);
 	return result;
 }
 
 bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_evaluation) {
 	bool impossible = false;
 	can_skip_evaluation = true;
-	reference_map_t<const ExpressionFilter, unique_ptr<Expression>> specializations;
+	scan_filter_replacements_t specializations;
+	scan_filter_replacements_t bindings;
 	// Discharge checked arithmetic before sibling filters narrow the input domain.
-	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
-	                                       unique_ptr<Expression> &replacement) {
+	get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto analysis = AnalyzeScanFilter(get, filter, columns);
 		can_skip_evaluation &= analysis.can_skip_evaluation;
 		if (analysis.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
@@ -475,7 +522,7 @@ bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_
 		if (analysis.specialization) {
 			if (!analysis.can_skip_evaluation) {
 				// Whole-table folds preserve the remaining effects of this filter.
-				replacement = std::move(analysis.specialization);
+				StageScanFilterReplacement(filter, std::move(analysis.specialization), bindings);
 			} else if (!impossible) {
 				specializations.emplace(filter, std::move(analysis.specialization));
 			}
@@ -483,41 +530,45 @@ bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_
 		return true;
 	});
 	// Specialization also enables group pruning, which must not hide a required sibling's error.
-	if (can_skip_evaluation && !impossible && !specializations.empty()) {
-		get.table_filters.TransformFilters(
-		    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex>, unique_ptr<Expression> &replacement) {
-			    auto entry = specializations.find(filter);
-			    if (entry != specializations.end()) {
-				    replacement = std::move(entry->second);
-				    specializations.erase(entry);
-			    }
-			    return true;
-		    });
+	if (can_skip_evaluation && !impossible) {
+		for (auto &entry : specializations) {
+			bindings.emplace(entry.first, std::move(entry.second));
+		}
 	}
+	get.table_filters.ReplaceFilters(bindings);
 	return impossible && can_skip_evaluation;
 }
 
 bool StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
 	bool installed_rewrite = false;
-	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
-	                                       unique_ptr<Expression> &replacement) {
+	scan_filter_replacements_t bindings;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+		const auto &filter = entry.Cast<ExpressionFilter>();
 		if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
-			return true;
+			return;
 		}
 		auto logical = filter.ToExpression(get, columns);
 		PropagateExpression(logical);
 		if (HasSameExpressionOccurrences(*logical, *filter.ToExpression(get, columns))) {
 			auto annotated = ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
-			replacement = filter.expr->Copy();
-			ExpressionFilter::CopyVerificationStats(*annotated, *replacement);
-			return true;
+			auto verified = filter.expr->Copy();
+			ExpressionFilter::CopyVerificationStats(*annotated, *verified);
+			vector<ProjectionIndex> retained_columns;
+			for (auto column : columns) {
+				retained_columns.push_back(column);
+			}
+			StageScanFilterReplacement(
+			    filter, make_uniq<ExpressionFilter>(std::move(verified), std::move(retained_columns)), bindings);
+			return;
 		}
 		if (!filter.expr->CanThrow()) {
-			replacement = TryRewriteScanFilter(context, get, columns, std::move(logical));
-			installed_rewrite |= replacement && !HasSameExpressionOccurrences(*replacement, *filter.expr);
+			auto replacement = TryRewriteScanFilter(context, get, filter, columns, std::move(logical));
+			installed_rewrite |= replacement && (!SameScanInputs(columns, *replacement) ||
+			                                     !HasSameExpressionOccurrences(*replacement->expr, *filter.expr));
+			StageScanFilterReplacement(filter, std::move(replacement), bindings);
 		}
-		return true;
 	});
+	get.table_filters.ReplaceFilters(bindings);
 	return installed_rewrite;
 }
 
@@ -547,20 +598,23 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
 	bool can_skip_evaluation;
 	bool impossible = PruneSafeScanFilters(get, can_skip_evaluation);
-	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
-	                                       unique_ptr<Expression> &replacement) {
+	scan_filter_replacements_t bindings;
+	get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		if (impossible) {
 			return true;
 		}
-		auto result = PropagateTableFilter(get, filter, columns, replacement);
+		unique_ptr<ExpressionFilter> bound;
+		auto result = PropagateTableFilter(get, filter, columns, bound);
 		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 			removed_expressions = true;
 			return false;
 		}
+		StageScanFilterReplacement(filter, std::move(bound), bindings);
 		impossible = can_skip_evaluation && (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		                                     result == FilterPropagateResult::FILTER_FALSE_OR_NULL);
 		return true;
 	});
+	get.table_filters.ReplaceFilters(bindings);
 	if (impossible) {
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);

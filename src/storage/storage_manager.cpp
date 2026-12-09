@@ -22,6 +22,7 @@
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -1275,6 +1276,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	if (read_only || !load_complete) {
 		return;
 	}
+	// A checkpoint is no work of the query that triggered it, so its task executors stay off that query's driver
+	Executor::TaskScope no_query_task(nullptr);
 	unique_ptr<StorageLockKey> vacuum_lock;
 	if (options.type != CheckpointType::CONCURRENT_CHECKPOINT) {
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
