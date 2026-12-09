@@ -57,7 +57,7 @@ public:
 	optional_ptr<Context> context;
 	optional_ptr<CV2VirtualFileSystem> owner;
 	//! The client context as a handle, built the first time a callback asks for it.
-	unique_ptr<CV2CallbackContext> context_handle;
+	unique_ptr<CV2Context> context_handle;
 
 	auto ContextHandle() -> duckdb_v2_context_handle {
 		auto client = context ? context->TryGetClientContext() : nullptr;
@@ -65,7 +65,13 @@ public:
 			return nullptr;
 		}
 		if (!context_handle) {
-			context_handle = make_uniq<CV2CallbackContext>(*client);
+			// Outside a query and a transaction, e.g. an open through a connection's file system, a call through the
+			// handle runs in a transaction of its own.
+			if (client->transaction.HasActiveTransaction()) {
+				context_handle = make_uniq<CV2CallbackContext>(*client);
+			} else {
+				context_handle = make_uniq<CV2ConnectionContext>(*client);
+			}
 		}
 		return Convert(context_handle.get());
 	}

@@ -67,6 +67,8 @@ struct MemFs {
 	bool close_fails = false;
 	// Whether the file stat reports every file as a pipe.
 	bool report_pipe = false;
+	// Whether the open looks up a secret through its context, as a file system taking credentials from one would.
+	bool open_looks_up_secret = false;
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -75,6 +77,8 @@ struct MemFs {
 	int last_open_lock = 0; // 0 none, 1 shared, 2 exclusive
 	std::vector<DUCKDB_V2_FILE_FLAG> last_open_flags;
 	bool last_open_had_context = false;
+	// How many opens looked up a secret through their context.
+	int secret_lookups = 0;
 	// Every path an open for writing was given a context for.
 	std::set<std::string> written_with_context;
 	std::string last_open_value;
@@ -173,6 +177,16 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	duckdb_v2_file_metadata_view_get_size(listed, &listed_size, &listed_size_known, err);
 	duckdb_v2_context_handle context = nullptr;
 	duckdb_v2_vfs_info_try_get_context(info, &context, err);
+	if (context && fs.open_looks_up_secret) {
+		duckdb_v2_secret_handle secret = nullptr;
+		auto name = std::string_view("absent");
+		if (duckdb_v2_context_get_secret_by_name(context, name.data(), name.size(), &secret, err) !=
+		    DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_secret_destroy(&secret);
+		fs.secret_lookups++;
+	}
 
 	// Attach the state first: a failure after this point must still destroy it.
 	auto handle = new MemHandle();
@@ -1117,6 +1131,41 @@ TEST_CASE("V2 virtual file system: a file shared between clients is opened witho
 	// A file a query writes is opened with the query's context.
 	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO 'mem://out/c.csv'");
 	REQUIRE(mem.written_with_context.count("mem://out/c.csv") == 1);
+}
+
+TEST_CASE("V2 virtual file system: an open through a connection's file system can look up secrets", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://ctx.csv"] = CSV_A;
+	mem.open_looks_up_secret = true;
+	RegisterMemFs(fx.conn, mem);
+	auto fs = VfsEngineFs(fx.conn);
+
+	// Outside a query and a transaction, the lookup runs in a transaction of its own.
+	duckdb_v2_file_handle handle = nullptr;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = VfsTryOpen(fs, "mem://ctx.csv", {DUCKDB_V2_FILE_FLAG_READ}, &handle, &err);
+	if (rc != DUCKDB_V2_ERROR_NONE) {
+		fprintf(stderr, "open failed: %s\n", ErrorTextOf(&err).c_str());
+	}
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(mem.last_open_had_context);
+	REQUIRE(mem.secret_lookups == 1);
+	duckdb_v2_file_destroy(&handle);
+	// That transaction is over, so the connection can begin one of its own.
+	ExecSQL(fx.conn, "BEGIN TRANSACTION");
+	handle = VfsOpen(fs, "mem://ctx.csv", {DUCKDB_V2_FILE_FLAG_READ});
+	REQUIRE(mem.secret_lookups == 2);
+	duckdb_v2_file_destroy(&handle);
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://ctx.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+	ExecSQL(fx.conn, "COMMIT");
+	REQUIRE(mem.secret_lookups > 2);
+
+	auto lookups = mem.secret_lookups;
+	rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://ctx.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+	REQUIRE(mem.secret_lookups > lookups);
 }
 
 TEST_CASE("V2 virtual file system: without a file stat the open reports the file", "[capi_v2][vfs]") {

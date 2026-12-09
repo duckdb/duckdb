@@ -16981,9 +16981,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
 /*!
  * Retrieves the context of the query performing the operation, if there is one.
  *
- * The context is how a backend reaches a query's settings and secrets. Operations that happen outside a query return
- * null, and so does the open of a file the engine shares between clients, such as an attached database or its WAL,
- * since that file outlives the query that opens it.
+ * The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
+ * from a query receives the query's context. One through `duckdb_v2_connection_get_file_system()` outside a query
+ * receives the connection's context: a call through it joins the connection's transaction, or runs in one of its own
+ * when there is none. The open of a file the engine shares between clients, such as an attached database or its WAL,
+ * returns null, since that file outlives the query that opens it, and so does an operation that no client performs,
+ * such as one through `duckdb_v2_vfs_info_get_file_system()`.
  *
  * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
  *
@@ -16991,8 +16994,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * - unstable: v2.0.0
  *
  * @param info The shared info handle.
- * @param context Receives the borrowed context, or null if the operation happens outside a query, opens a file shared
- * between clients, or is a file callback.
+ * @param context Receives the borrowed context, or null if no client performs the operation, it opens a file shared
+ * between clients, or it is a file callback.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
