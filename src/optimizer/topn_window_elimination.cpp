@@ -3,9 +3,9 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/helper.hpp"
-#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/late_materialization_helper.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -13,8 +13,6 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/planner/operator/logical_cte.hpp"
-#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -87,36 +85,6 @@ vector<LogicalType> ExtractReturnTypes(const vector<unique_ptr<Expression>> &exp
 bool BindingsReferenceRowNumber(const vector<ColumnBinding> &bindings, const LogicalWindow &window) {
 	for (const auto &binding : bindings) {
 		if (binding.table_index == window.window_index) {
-			return true;
-		}
-	}
-	return false;
-}
-
-void GatherLocalCTEInfo(const LogicalOperator &op, unordered_set<TableIndex> &definitions,
-                        unordered_set<TableIndex> &references) {
-	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
-	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
-		definitions.insert(op.Cast<LogicalCTE>().table_index);
-		break;
-	case LogicalOperatorType::LOGICAL_CTE_REF:
-		references.insert(op.Cast<LogicalCTERef>().cte_index);
-		break;
-	default:
-		break;
-	}
-	for (const auto &child : op.children) {
-		GatherLocalCTEInfo(*child, definitions, references);
-	}
-}
-
-bool HasExternalCTEReferences(const LogicalOperator &op) {
-	unordered_set<TableIndex> definitions;
-	unordered_set<TableIndex> references;
-	GatherLocalCTEInfo(op, definitions, references);
-	for (const auto &cte_index : references) {
-		if (!definitions.count(cte_index)) {
 			return true;
 		}
 	}
@@ -331,7 +299,7 @@ unique_ptr<LogicalOperator> TopNWindowElimination::OptimizeInternal(unique_ptr<L
 
 	// Preserve the post-rewrite pruning used before late-materialized INNER reconstruction was introduced. A plan
 	// with active positional projection maps cannot safely be pruned a second time if a selected binding disappears.
-	if (!used_late_materialization && !HasExternalCTEReferences(*op) && !HasProjectionMaps(*op)) {
+	if (!used_late_materialization && !CTEFilterInfo::HasExternalCTEReferences(*op) && !HasProjectionMaps(*op)) {
 		RemoveUnusedColumns unused_optimizer(optimizer);
 		unused_optimizer.VisitOperator(op);
 	}

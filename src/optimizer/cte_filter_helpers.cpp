@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -13,6 +14,36 @@ CTEFilterInfo::Consumer::Consumer(LogicalCTERef &ref, optional_ptr<LogicalOperat
 }
 
 CTEFilterInfo::CTEFilterInfo(LogicalMaterializedCTE &cte) : cte(cte) {
+}
+
+static void GatherLocalCTEInfo(const LogicalOperator &op, unordered_set<TableIndex> &definitions,
+                               unordered_set<TableIndex> &references) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+		definitions.insert(op.Cast<LogicalCTE>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		references.insert(op.Cast<LogicalCTERef>().cte_index);
+		break;
+	default:
+		break;
+	}
+	for (const auto &child : op.children) {
+		GatherLocalCTEInfo(*child, definitions, references);
+	}
+}
+
+bool CTEFilterInfo::HasExternalCTEReferences(const LogicalOperator &op) {
+	unordered_set<TableIndex> definitions;
+	unordered_set<TableIndex> references;
+	GatherLocalCTEInfo(op, definitions, references);
+	for (const auto &cte_index : references) {
+		if (!definitions.count(cte_index)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool CTEFilterInfo::ContainsRecursiveCTE(const LogicalOperator &op) {

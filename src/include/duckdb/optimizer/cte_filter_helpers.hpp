@@ -40,6 +40,7 @@ struct CTEFilterInfo {
 	bool ValidateProducerBindings();
 	//! Collect every CTE's consumers once, for a phase that preserves the plan structure.
 	static unordered_map<TableIndex, unique_ptr<CTEFilterInfo>> Collect(LogicalOperator &root);
+	static bool HasExternalCTEReferences(const LogicalOperator &op);
 	static bool ContainsRecursiveCTE(const LogicalOperator &op);
 
 private:
