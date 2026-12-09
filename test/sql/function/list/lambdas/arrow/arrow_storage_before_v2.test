@@ -179,7 +179,7 @@ foreach version v1.5.0 v2.0.0
 
 
 statement ok
-ATTACH '{TEST_DIR}/mixed_arrows_${version}.db' AS mixed (STORAGE_VERSION '${version}');
+ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed (STORAGE_VERSION '{version}');
 
 statement ok
 CREATE TABLE mixed.docs(doc JSON, x JSON);
@@ -206,7 +206,7 @@ statement ok
 DETACH mixed;
 
 statement ok
-ATTACH '{TEST_DIR}/mixed_arrows_${version}.db' AS mixed;
+ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed;
 
 query T
 SELECT * FROM mixed.v;
