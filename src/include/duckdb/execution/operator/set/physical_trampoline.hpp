@@ -90,12 +90,13 @@ struct TrampolineBranchPipelines {
 //! round, so a row rejected by admission is still emitted.
 //!
 //! Correlation. Correlated trampolines append the outer domain suffix through
-//! the seed. Branch domain feeds are built as the distinct domains of the
-//! branch's current wave (FlattenDependentJoins::CreateDomainSource) and
-//! surviving frontier reads are wrapped in a null-safe semi join against the
-//! wave's domains. Every branch's output must be anchored in its wave
-//! (TrampolineWaveAnchoring), so nothing is produced or evaluated for outer
-//! rows whose wave is empty.
+//! the seed. Every domain-carrying input of a branch is restricted to the
+//! distinct domains of the branch's current wave during decorrelation:
+//! FlattenDependentJoins::CreateDomainSource builds the decorrelated domain
+//! feeds from the wave, and RestrictToWaveDomains wraps frontier reads and
+//! reads of correlated CTEs defined outside the branch (also from subqueries
+//! nested in it) in a null-safe semi join against the wave's domains. So no row
+//! is produced for outer rows whose wave is empty.
 //!
 //! SQL export. When the trampoline requires rounds, the exported text must
 //! retain a round witness (a frontier reference or a surviving MERGE/DISTINCT
