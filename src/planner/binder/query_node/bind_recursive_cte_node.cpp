@@ -42,9 +42,6 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// names are picked from the LHS, unless aliases are explicitly specified
 	result.names = left.names;
 	for (idx_t i = 0; i < statement.aliases.size() && i < result.names.size(); i++) {
-		if (statement.aliases[i].empty()) {
-			throw BinderException("column alias cannot be empty");
-		}
 		result.names[i] = statement.aliases[i];
 	}
 
@@ -118,7 +115,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			}
 			auto &func = entry->Cast<AggregateFunctionCatalogEntry>();
 
-			vector<unique_ptr<Expression>> bound_children;
+			auto bound_children = vector<unique_ptr<Expression>>::WithCapacity(func_expr.GetArguments().size());
 
 			// Bind the children of the aggregate function
 			for (auto &child : func_expr.GetArgumentsMutable()) {

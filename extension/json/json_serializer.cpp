@@ -218,6 +218,15 @@ void JsonSerializer::WriteValue(const string &value) {
 	PushValue(val);
 }
 
+// An empty string means an unset identifier, so a set, empty identifier is written as null
+void JsonSerializer::WriteIdentifier(const Identifier &value) {
+	if (value.IsSet() && value.empty()) {
+		PushValue(yyjson_mut_null(doc));
+		return;
+	}
+	Serializer::WriteIdentifier(value);
+}
+
 void JsonSerializer::WriteValue(const string_t value) {
 	if (skip_if_empty && value.GetSize() == 0 && yyjson_mut_is_obj(Current()) && CurrentPropertyCanBeOmitted()) {
 		return;

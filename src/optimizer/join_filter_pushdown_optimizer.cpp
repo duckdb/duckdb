@@ -879,7 +879,11 @@ void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
 	}
 }
 
-bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op) {
+bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op, GroupingTraversal grouping) {
+	if (grouping == GroupingTraversal::STOP && (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                            op->type == LogicalOperatorType::LOGICAL_DISTINCT)) {
+		return false;
+	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op->Cast<LogicalGet>();
@@ -893,7 +897,7 @@ bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> 
 	}
 	default:
 		for (const unique_ptr<LogicalOperator> &child : op->children) {
-			if (IsFiltering(child)) {
+			if (IsFiltering(child, grouping)) {
 				return true;
 			}
 		}
@@ -970,8 +974,7 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdownColumn &column,
                                         ExpressionType comparison) {
 	if (comparison != ExpressionType::COMPARE_EQUAL || column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
-	    !IsJoinFilterPushdownIntegralType(column.storage_type) || !column.input_expression ||
-	    column.value_preserving_input) {
+	    !IsJoinFilterPushdownIntegralType(column.storage_type) || !column.input_expression) {
 		return;
 	}
 	auto &cast_functions = CastFunctionSet::Get(context);
@@ -1015,7 +1018,7 @@ static bool IsScanKeyConstraint(const LogicalGet &get, ProjectionIndex column_in
 		return false;
 	}
 	auto &expression = filter.Cast<ExpressionFilter>();
-	if (!expression.column_indexes.empty()) {
+	if (expression.GetColumnIndexes().size() > 1) {
 		return false;
 	}
 	auto &column = get.GetColumnIds()[column_index];
@@ -1073,7 +1076,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		}
 		auto &probe_expression = probe_filter->Cast<ExpressionFilter>();
 		auto &build_expression = build_filter->Cast<ExpressionFilter>();
-		if (!probe_expression.Equals(build_expression)) {
+		if (!probe_expression.expr->Equals(*build_expression.expr)) {
 			continue;
 		}
 		// The build predicate and equality still enforce this constraint on every output row.
@@ -1175,9 +1178,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		JoinFilterPushdownFilter get_filter;
 		get_filter.dynamic_filters = get.dynamic_filters;
 		get_filter.columns = std::move(get_columns);
-		if (get.has_estimated_cardinality) {
-			get_filter.estimated_scan_cardinality = get.estimated_cardinality;
-		}
+		get_filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 		pushdown_info->probe_info.push_back(std::move(get_filter));
 	}
 

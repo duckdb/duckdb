@@ -54,15 +54,15 @@ static unique_ptr<ParsedExpression> RestoreQuantifiedList(SubqueryExpression &su
 		return nullptr;
 	}
 	auto &from = select.from_table;
-	if (!from || from->type != TableReferenceType::EMPTY_FROM || !from->alias.empty() || from->sample ||
+	if (!from || from->type != TableReferenceType::EMPTY_FROM || from->alias.IsSet() || from->sample ||
 	    from->query_location != QueryLocation::Invalid()) {
 		return nullptr;
 	}
 	auto &fn = select.select_list[0]->Cast<FunctionExpression>();
 	auto &args = fn.GetArgumentsMutable();
 	if (fn.GetQualifiedName().Path().size() != 1 || fn.FunctionName().GetIdentifierName() != "unnest" ||
-	    !fn.GetAlias().empty() || fn.GetQueryLocation() != QueryLocation::Invalid() || fn.IsOperator() ||
-	    fn.Distinct() || fn.ExportState() || fn.IsLegacyFunctionCall() || fn.Filter() || !fn.OrderBy() ||
+	    fn.HasAlias() || fn.GetQueryLocation() != QueryLocation::Invalid() || fn.IsOperator() || fn.Distinct() ||
+	    fn.ExportState() || fn.IsLegacyFunctionCall() || fn.Filter() || !fn.OrderBy() ||
 	    !fn.OrderBy()->orders.empty() || args.size() != 1 || args[0].HasName()) {
 		return nullptr;
 	}

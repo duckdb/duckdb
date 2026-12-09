@@ -37,7 +37,7 @@ void QueryGraphManager::BuildPredicateModel() {
 		}
 		predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
 	}
-	predicate_model.BuildEqualityClosure(set_manager);
+	predicate_model.BuildEqualityClosure();
 	BuildLeftJoinPredicates();
 }
 
@@ -167,10 +167,17 @@ void QueryGraphManager::BuildInnerCompanionSets() {
 			}
 		}
 	};
+	bool unconstrained_product = candidate_constraints.empty() && predicate_model.GetPredicates().empty();
 	for (auto &op : join_operators) {
+		unconstrained_product &= op->type == JoinOrderOperatorType::CROSS_PRODUCT;
 		if (op->type == JoinOrderOperatorType::INNER) {
 			merge_set(op->syntactic_set);
 		}
+	}
+	if (unconstrained_product) {
+		// Explicit products already permit every partition inside this unrestricted region.
+		std::fill(inner_companion_roots.begin(), inner_companion_roots.end(), 0);
+		return;
 	}
 	for (auto &filter : filters_and_bindings) {
 		if (!filter->source_operator_index.IsValid() && filter->join_type == JoinType::INNER) {
@@ -247,8 +254,12 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping);
 	candidate_constraints.clear();
 	for (auto &join_operator : join_operators) {
-		if (join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT ||
-		    JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
+		// An unconstrained cross product is always applicable when first completed.
+		auto constrained_product =
+		    join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT &&
+		    (!join_operator->left_total_set.get().Empty() || !join_operator->right_total_set.get().Empty() ||
+		     !join_operator->conflict_rules.empty());
+		if (constrained_product || JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
 		}
 		for (auto predicate_index : join_operator->costing_predicate_indices) {

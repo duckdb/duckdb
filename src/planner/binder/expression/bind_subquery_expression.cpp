@@ -173,6 +173,9 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 
 	auto result = make_uniq<BoundSubqueryExpression>(return_type);
 	if (expr.GetSubqueryType() == SubqueryType::ANY) {
+		result->ChildTypesMutable().reserve(bound_node.types.size());
+		result->ChildTargetsMutable().reserve(bound_node.types.size());
+		result->GetChildrenMutable().reserve(child_expressions.size());
 		// ANY comparison
 		// cast child and subquery child to equivalent types
 		// Special case: if we have a single struct child and multiple subquery types,

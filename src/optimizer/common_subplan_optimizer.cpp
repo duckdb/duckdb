@@ -14,6 +14,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 
@@ -125,6 +126,16 @@ enum class ConversionType {
 	RESTORE_ORIGINAL,
 };
 
+static void ClearPrivatePredicateMetadata(Expression &expression) {
+	expression.SetAlias(Identifier());
+	expression.SetQueryLocation(QueryLocation());
+	ExpressionIterator::EnumerateChildren(expression, [&](Expression &child) { ClearPrivatePredicateMetadata(child); });
+	auto predicate = ExpressionFilter::GetOptionalFilterChildMutable(expression);
+	if (predicate) {
+		ClearPrivatePredicateMetadata(*predicate);
+	}
+}
+
 class PlanSignatureColumnIndexMap {
 public:
 	explicit PlanSignatureColumnIndexMap(ArenaAllocator &allocator)
@@ -178,14 +189,25 @@ public:
 		table_index_map.at(table_index).Insert(original, canonical);
 	}
 
-	template <ConversionType TYPE>
-	bool Convert(LogicalOperator &op) {
+	bool Canonicalize(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::TO_CANONICAL;
 		Initialize<TYPE>(op);
 		ConvertTableIndices<TYPE>(op);
 		ConvertProjectionMaps<TYPE>(op);
 		auto can_materialize = ConvertColumnIndices<TYPE>(op);
 		ConvertChildren<TYPE>(op);
 		return ConvertExpressions<TYPE>(op) && can_materialize;
+	}
+
+	bool Restore(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::RESTORE_ORIGINAL;
+		Initialize<TYPE>(op);
+		ConvertTableIndices<TYPE>(op);
+		ConvertProjectionMaps<TYPE>(op);
+		// Restore table-filter expressions while the scan columns still have canonical indexes.
+		ConvertChildren<TYPE>(op);
+		auto can_materialize = ConvertExpressions<TYPE>(op);
+		return ConvertColumnIndices<TYPE>(op) && can_materialize;
 	}
 
 private:
@@ -202,6 +224,7 @@ private:
 			table_indices.clear();
 			projection_maps.clear();
 			expression_info.clear();
+			D_ASSERT(optional_filter_bindings.empty());
 
 			// Store temporary mapping
 			for (const auto &child_op : op.children) {
@@ -480,19 +503,25 @@ private:
 	bool ConvertExpressions(LogicalOperator &op) {
 		idx_t info_idx = 0;
 		bool can_materialize = true;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
-			ExpressionIterator::EnumerateExpression(*expr, [&](unique_ptr<Expression> &child) {
+		auto convert = [&](unique_ptr<Expression> &expr) {
+			ExpressionIterator::EnumerateExpression(expr, [&](unique_ptr<Expression> &child) {
 				ConvertExpression<TYPE>(child, info_idx, can_materialize);
 			});
-		});
+		};
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { convert(*expr); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			for (auto &entry : get.table_filters.ColumnFilters()) {
-				auto &expression_filter =
-				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer::ConvertExpressions");
-				ConvertExpression<TYPE>(expression_filter.expr, info_idx, can_materialize);
+			for (auto entry : get.table_filters.GetFilters()) {
+				convert(ExpressionFilter::GetExpressionFilter(*entry, "CommonSubplanOptimizer").expr);
 			}
 		}
+		if (TYPE == ConversionType::RESTORE_ORIGINAL) {
+			for (auto &entry : optional_filter_bindings) {
+				entry.first.get().BindInfoMutable() = std::move(entry.second);
+			}
+			optional_filter_bindings.clear();
+		}
+		D_ASSERT(TYPE != ConversionType::RESTORE_ORIGINAL || info_idx == expression_info.size());
 		return can_materialize;
 	}
 
@@ -510,7 +539,7 @@ private:
 			break;
 		case ConversionType::RESTORE_ORIGINAL: {
 			auto &info = expression_info[info_idx++];
-			alias = Identifier(std::move(info.first));
+			alias = std::move(info.first);
 			query_location = info.second;
 			break;
 		}
@@ -535,6 +564,14 @@ private:
 		} else {
 			expr_p->SetAlias(std::move(alias));
 			expr_p->SetQueryLocation(query_location);
+		}
+		if (TYPE == ConversionType::TO_CANONICAL && ExpressionFilter::GetOptionalFilterChild(*expr_p)) {
+			auto &function = expr_p->Cast<BoundFunctionExpression>();
+			auto copy = function.BindInfo()->Copy();
+			optional_filter_bindings.emplace_back(function, std::move(function.BindInfoMutable()));
+			function.BindInfoMutable() = std::move(copy);
+			// Private references index the optional function's arguments, so only clear their metadata.
+			ClearPrivatePredicateMetadata(*ExpressionFilter::GetOptionalFilterChildMutable(function));
 		}
 		if (expr_p->IsVolatile()) {
 			can_materialize = false;
@@ -566,7 +603,9 @@ private:
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;
-	vector<pair<string, optional_idx>> expression_info;
+	vector<pair<Identifier, QueryLocation>> expression_info;
+	//! Restore the original shared bind data after serializing the temporary predicate copies.
+	vector<pair<reference<BoundFunctionExpression>, cow_ptr<FunctionData>>> optional_filter_bindings;
 	vector<unique_ptr<LogicalOperator>> children;
 };
 
@@ -633,7 +672,14 @@ private:
 
 	static bool OperatorIsSupported(LogicalOperator &op) {
 		if (!op.SupportSerialization()) {
-			return false;
+			if (op.type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			// signatures only compare scans within this query, they are never deserialized
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.bind_data || !get.bind_data->IsIdentifiedByCall()) {
+				return false;
+			}
 		}
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -721,11 +767,18 @@ struct PlanSignatureEquality {
 class PlanSignatureCreateState {
 public:
 	explicit PlanSignatureCreateState(ClientContext &context)
-	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream), allocator(BufferAllocator::Get(context)),
-	      table_index_map(allocator) {
+	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream, SignatureOptions()),
+	      allocator(BufferAllocator::Get(context)), table_index_map(allocator) {
 	}
 
 private:
+	static SerializationOptions SignatureOptions() {
+		SerializationOptions options;
+		// Signatures live only within this optimizer pass and must include every current plan field.
+		options.storage_compatibility = StorageCompatibility::Latest();
+		return options;
+	}
+
 	//! For serializing operators to a binary string
 	MemoryStream stream;
 	BinarySerializer serializer;
@@ -739,6 +792,18 @@ public:
 
 private:
 	friend class PlanSignature;
+
+	bool SerializeOperator(LogicalOperator &op) {
+		bool serializable = true;
+		serializer.Begin();
+		try {
+			op.Serialize(serializer);
+		} catch (std::exception &) {
+			serializable = false;
+		}
+		serializer.End();
+		return serializable;
+	}
 
 	const PlanSignature &Intern(PlanSignature signature) {
 		auto entry = signatures.find(signature);
@@ -764,24 +829,18 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 		return nullptr;
 	}
 
-	auto can_materialize = state.table_index_map.Convert<ConversionType::TO_CANONICAL>(op);
+	auto can_materialize = state.table_index_map.Canonicalize(op);
 
 	// Serialize canonical representation of operator
 	const auto offset = state.stream.GetPosition();
 	state.serializer.Begin();
 	state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
 	state.serializer.End();
-	state.serializer.Begin();
-	try { // Operators will throw if they cannot serialize, so we need to try/catch here
-		op.Serialize(state.serializer);
-	} catch (std::exception &) {
-		can_materialize = false;
-	}
-	state.serializer.End();
+	can_materialize = state.SerializeOperator(op) && can_materialize;
 	const auto length = state.stream.GetPosition() - offset;
 
 	// Convert back from canonical
-	state.table_index_map.Convert<ConversionType::RESTORE_ORIGINAL>(op);
+	state.table_index_map.Restore(op);
 
 	if (!can_materialize) {
 		return nullptr; // Cannot materialize, no point in adding it

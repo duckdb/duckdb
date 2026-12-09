@@ -20,6 +20,11 @@ SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
 ----
 NULL	true	false	true	NULL
 
+query T
+SELECT "" FROM query(json_deserialize_sql(json_serialize_sql('SELECT 5 = ANY(NULL::BIGINT[]) AS ""')))
+----
+NULL
+
 # ARRAY(SELECT ...) has a scalar-subquery AST, but must keep its list-form meaning on reparse.
 statement ok
 CREATE MACRO list_value() AS NULL::BIGINT[]

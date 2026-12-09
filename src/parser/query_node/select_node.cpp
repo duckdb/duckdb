@@ -235,9 +235,9 @@ SelectNode::SelectListForSerialization(Serializer &serializer) const {
 			continue;
 		}
 		auto alias = ProjectionAlias(expr);
-		const bool legacy_name = legacy_json && alias.empty() && ContainsInScope(expr, UsesExpandedExpressionName) &&
+		const bool legacy_name = legacy_json && !alias.IsSet() && ContainsInScope(expr, UsesExpandedExpressionName) &&
 		                         ContainsListQuantifier(expr);
-		if (alias.empty() && !legacy_name) {
+		if (!alias.IsSet() && !legacy_name) {
 			continue;
 		}
 		if (!copy) {
@@ -289,14 +289,11 @@ string SelectNode::ToString() const {
 		if (i > 0) {
 			result += ", ";
 		}
-		auto &expression = *select_list[i];
+		const auto &expression = *select_list[i];
 		result += expression.ToString();
 		// Leave names that depend on column binding or macro arguments for the receiving binder.
 		auto alias = ProjectionAlias(expression);
-		if (!expression.HasAlias() && !alias.empty() && ContainsColumnReference(expression)) {
-			alias = Identifier();
-		}
-		if (!alias.empty()) {
+		if (alias.IsSet() && (expression.HasAlias() || !ContainsColumnReference(expression))) {
 			result += StringUtil::Format(" AS %s", SQLIdentifier(alias));
 		}
 	}

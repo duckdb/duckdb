@@ -338,6 +338,8 @@ enum class IndexConstraintType : uint8_t;
 
 enum class IndexDeltaType : uint8_t;
 
+enum class InflateStatus : uint8_t;
+
 enum class InsertColumnOrder : uint8_t;
 
 enum class IntegerRounding : uint8_t;
@@ -1197,6 +1199,9 @@ const char* EnumUtil::ToChars<IndexConstraintType>(IndexConstraintType value);
 
 template<>
 const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
+
+template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value);
 
 template<>
 const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value);
@@ -2257,6 +2262,9 @@ IndexConstraintType EnumUtil::FromString<IndexConstraintType>(const char *value)
 
 template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
+
+template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value);
 
 template<>
 InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value);

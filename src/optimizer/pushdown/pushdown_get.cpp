@@ -8,6 +8,7 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -32,18 +33,7 @@ static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const Logica
 			return;
 		}
 		const ColumnIndex &col_idx = column_ids[binding.column_index];
-		if (!col_idx.HasPrimaryIndex()) {
-			slot = RenameColumnRef(ref, Identifier(col_idx.GetFieldName()));
-			return;
-		}
-		const idx_t primary = col_idx.GetPrimaryIndex();
-		if (col_idx.IsVirtualColumn()) {
-			if (const auto it = get.virtual_columns.find(primary); it != get.virtual_columns.end()) {
-				slot = RenameColumnRef(ref, Identifier(it->second.name.GetIdentifierName()));
-			}
-		} else if (primary < get.names.size()) {
-			slot = RenameColumnRef(ref, Identifier(col_idx.GetName(get.names[primary].GetIdentifierName())));
-		}
+		slot = RenameColumnRef(ref, get.GetColumnAlias(col_idx));
 	});
 }
 
@@ -52,6 +42,12 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		// nothing to push, or one of the other filters remains on top of the scan - in that case the barrier filters
 		// have to stay on top as well, so that they are evaluated after it
 		return;
+	}
+	for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter->Cast<ExpressionFilter>().expr)) {
+			// The native unary prefix runs before mapped row predicates.
+			return;
+		}
 	}
 	// only push into a table scan we control the filter order of - external scans may evaluate a pushed-down
 	// expression against values (e.g. partition constants) that no surviving row ever has
@@ -64,8 +60,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// restrict this to single-column expressions - a multi-column expression is only pushed down partially, and
-		// is then also used for zone map pruning
+		// The unary prefix preserves the existing barrier order; mapped barriers stay above the scan.
 		vector<ColumnBinding> bindings;
 		ExtractFilterBindings(expr, bindings);
 		if (bindings.empty()) {
@@ -150,11 +145,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			filters.push_back(std::move(f));
 		}
 	}
-	// Partial type-based filter pushdown is not implemented for table in-out functions.
-	const bool requires_partial_pushdown = !get.children.empty() && get.function.supports_pushdown_type;
-	// WITH ORDINALITY numbers the rows the function emits, so pushing a filter into the function would renumber the
-	// surviving rows rather than report their original positions
-	if (!get.function.filter_pushdown || requires_partial_pushdown || assigns_ordinality) {
+	if (!get.SupportsFilterPushdown()) {
 		// these filters cannot be pushed into the scan: push a LogicalFilter on top
 		restore_barrier_filters();
 		return FinishPushdown(std::move(op));

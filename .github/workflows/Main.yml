@@ -160,6 +160,8 @@ jobs:
           write_output_files: true
           output_dir: .github/outputs
           files_yaml: |
+            tidy:
+              - '**'
             github:
               - .github/**
             osx:
@@ -176,6 +178,7 @@ jobs:
               - test/**/*.test_slow
             format:
               - CMakeLists.txt
+              - api_spec/v2/**
               - src/**
               - benchmark/**
               - test/**
@@ -256,6 +259,33 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+
+      - name: Prepare clang-tidy change manifest
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+          steps.version.outputs.is_release_build != 'true'
+        shell: bash
+        env:
+          TIDY_ANY_CHANGED: ${{ steps.changed.outputs.tidy_any_modified }}
+        run: |
+          if [[ -f .github/outputs/tidy_all_modified_files.txt ]]; then
+            cp .github/outputs/tidy_all_modified_files.txt "$RUNNER_TEMP/changed-tidy-files.txt"
+          elif [[ "$TIDY_ANY_CHANGED" == "false" ]]; then
+            : > "$RUNNER_TEMP/changed-tidy-files.txt"
+          else
+            echo "Missing clang-tidy change manifest" >&2
+            exit 1
+          fi
+
+      - name: Upload clang-tidy change manifest
+        if: >-
+          (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+          steps.version.outputs.is_release_build != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: clang-tidy-changed-files
+          path: ${{ runner.temp }}/changed-tidy-files.txt
+          if-no-files-found: error
 
       - name: Run prepare checks
         timeout-minutes: 10
@@ -414,9 +444,25 @@ jobs:
         fetch_depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
         ref: ${{ needs.prepare.outputs.duckdb_commit }}
 
+    - name: Download clang-tidy change manifest
+      if: >-
+        (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+        needs.prepare.outputs.is_release_build != 'true'
+      uses: actions/download-artifact@v8
+      with:
+        name: clang-tidy-changed-files
+        path: ${{ runner.temp }}/clang-tidy-changed-files
+
     - name: Tidy Check (clang-tidy)
       shell: bash
-      run: python3 scripts/ci/run_clang_tidy_check.py -- make tidy-check TIDY_BINARY=clang-tidy-20
+      env:
+        USE_CHANGED_FILES: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.prepare.outputs.is_release_build != 'true' }}
+      run: |
+        tidy_args=()
+        if [[ "$USE_CHANGED_FILES" == "true" ]]; then
+          tidy_args+=("TIDY_CHANGED_FILES=$RUNNER_TEMP/clang-tidy-changed-files/changed-tidy-files.txt")
+        fi
+        python3 scripts/ci/run_clang_tidy_check.py -- make tidy-check TIDY_BINARY=clang-tidy-20 "${tidy_args[@]}"
 
     - name: Upload clang-tidy log
       if: ${{ failure() }}
@@ -942,7 +988,7 @@ jobs:
     - name: Test runner regressions
       env:
         DUCKDB_TEST_BINARY: build/release/duckdb
-      run: python -m unittest scripts.ci.test_test_extension
+      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load
 
     - name: Tools Tests
       run: python -m pytest tools/shell/tests --shell-binary build/release/duckdb

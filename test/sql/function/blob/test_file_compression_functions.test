@@ -1,0 +1,144 @@
+# name: test/sql/function/blob/test_file_compression_functions.test
+# description: The codec functions of the compression schema
+# group: [blob]
+
+query I
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB))
+----
+hello world
+
+query II
+SELECT system.compression.gzip_decompress(c) = repeat('abc', 100000)::BLOB, octet_length(c) < 1000
+FROM (SELECT system.compression.gzip_compress(repeat('abc', 100000)::BLOB, 9) c)
+----
+true	true
+
+query I
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress(''::BLOB))
+----
+(empty)
+
+query I
+SELECT system.compression.gzip_decompress(NULL::BLOB)
+----
+NULL
+
+# a stream of two members
+query I
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('ab'::BLOB) || system.compression.gzip_compress('cd'::BLOB))
+----
+abcd
+
+statement error
+SELECT system.compression.gzip_decompress('not gzip'::BLOB)
+----
+Input is not a GZIP stream
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress(repeat('x', 1000)::BLOB)[1:10])
+----
+Unexpected end of GZIP stream
+
+statement error
+SELECT system.compression.gzip_compress('x'::BLOB, 42)
+----
+the level must be between 1 and 9
+
+# the streaming overload, with room for 4 bytes
+query III
+SELECT s.decompressed, s.consumed > 0, s.finished
+FROM (SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), true, true, 4) s)
+----
+hell	true	false
+
+query II
+SELECT s.decompressed, s.finished
+FROM (SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), true, true, 100) s)
+----
+hello world	true
+
+# a stream that spans rows: the rows are decompressed in order, as pieces of one stream
+statement ok
+CREATE TABLE stream_pieces AS
+WITH input AS (SELECT string_agg(md5(i::VARCHAR), '' ORDER BY i)::BLOB AS data FROM range(1000) t(i)),
+c AS (SELECT data, system.compression.gzip_compress(data) AS c FROM input)
+SELECT i, c[i * 1000 + 1:(i + 1) * 1000] piece, i = 0 is_first, (i + 1) * 1000 >= octet_length(c) is_last, data
+FROM c, range(0, 100) t(i) WHERE i * 1000 < octet_length(c)
+
+# the compressed stream is cut into several pieces
+query I
+SELECT count(*) > 10 FROM stream_pieces
+----
+true
+
+query III
+SELECT string_agg(s.decompressed::VARCHAR, '' ORDER BY i) = any_value(data)::VARCHAR, count(*) FILTER (WHERE octet_length(s.decompressed) > 0) > 1, bool_or(s.finished)
+FROM (SELECT i, data, system.compression.gzip_decompress(piece, is_first, is_last, 100000) s FROM stream_pieces ORDER BY i)
+----
+true	true	true
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('x'::BLOB), false, true, 100)
+----
+a stream starts with a row with is_first set
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress(repeat('x', 1000)::BLOB)[1:10], true, true, 100)
+----
+Unexpected end of GZIP stream
+
+# a plain gzip member does not store its compressed size, BGZF members do
+query I
+SELECT system.compression.gzip_frames(system.compression.gzip_compress('hello'::BLOB), true).recognized
+----
+false
+
+query II
+SELECT len(f.frames), f.recognized
+FROM (SELECT system.compression.gzip_frames(content, true) f FROM read_blob('data/csv/test/bgzf_members.csv.gz'))
+----
+25	true
+
+query I
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE schema_name = 'compression' AND function_name LIKE 'gzip%'
+----
+[gzip_compress, gzip_decompress, gzip_frames]
+
+query I
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE schema_name = 'compression' AND function_name LIKE 'zstd%'
+----
+[zstd_compress, zstd_decompress, zstd_frames]
+
+query I
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(repeat('hello', 1000)::BLOB, 19)) = repeat('hello', 1000)::BLOB
+----
+true
+
+query I
+SELECT system.compression.zstd_frames(system.compression.zstd_compress('hello'::BLOB), true)
+----
+{'frames': [{'compressed_end': 14, 'decompressed_size': 5}], 'recognized': true}
+
+# frames without a content size, and an empty frame
+query I
+SELECT [f.decompressed_size FOR f IN system.compression.zstd_frames(content, true).frames]
+FROM read_blob('data/csv/zstd/zstd_frames.csv.zst')
+----
+[NULL, 0, NULL, NULL]
+
+statement error
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(repeat('x', 1000)::BLOB)[1:8])
+----
+Unexpected end of zstd stream
+
+statement error
+SELECT system.compression.zstd_compress('x'::BLOB, 1000)
+----
+the level must be between
+
+query I
+SELECT octet_length(system.compression.zstd_decompress(content)) FROM read_blob('data/csv/zstd/zstd_frames.csv.zst')
+----
+329346
