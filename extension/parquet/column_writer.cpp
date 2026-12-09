@@ -316,7 +316,6 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
                                                              optional_ptr<const ShreddingType> shredding_types,
                                                              optional_ptr<const ChildColumnEncodings> column_encodings,
                                                              idx_t max_repeat, idx_t max_define, bool can_have_nulls) {
-	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	path_in_schema.emplace_back(name);
 
 	if (!can_have_nulls) {
