@@ -21,6 +21,7 @@ struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
 class QueryNode;
+struct CreateViewInfo;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -160,6 +161,23 @@ public:
 	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
 	//! The same check over every expression of a stored query (a view or a table macro)
 	void CheckQueryDecimalsAreSupported(QueryNode &node) const;
+	//! The storage version from which a STRUCT with only empty member names is stored as such (older engines read it
+	//! as a TUPLE) and from which empty argument names (e.g. of {'': x}) can be stored
+	static constexpr StorageVersion EMPTY_MEMBER_NAMES_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Whether a type holds a STRUCT with only empty member names
+	static bool ContainsAllEmptyNamesStruct(const LogicalType &type);
+	//! Throws when a type written to the catalog holds a STRUCT this version cannot store: one with only empty member
+	//! names, an unbound type with an empty member name, or any empty member name in a type read back as a cast
+	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
+	                                       bool read_as_cast = false) const;
+	//! Throws when a stored expression holds an empty alias, column, member or argument name this version cannot store
+	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
+	//! The same check over every expression and column alias list of a stored query (a view or a table macro)
+	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! The same check over a view's column aliases and query
+	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info) const;
+	//! Throws the error for an empty name in a stored expression this version cannot store
+	void ThrowEmptyMemberNamesNotSupported() const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

@@ -369,6 +369,9 @@ void PhysicalStreamingWindow::ExecuteInput(ExecutionContext &context, DataChunk 
 		output.data[col_idx].Reference(input.data[col_idx]);
 		FlatVector::SetSize(output.data[col_idx], count_t(count));
 	}
+	if (input.ColumnCount() == 0) {
+		output.SetChildCardinality(count);
+	}
 
 	ExecuteFunctions(context, output, state.delayed, gstate_p);
 }
@@ -399,6 +402,9 @@ void PhysicalStreamingWindow::ExecuteShifted(ExecutionContext &context, DataChun
 		VectorOperations::Copy(input.data[col_idx], delayed.data[col_idx], in, 0, delay - out);
 		FlatVector::SetSize(delayed.data[col_idx], count_t(new_delayed_count));
 	}
+	if (delayed.ColumnCount() == 0) {
+		delayed.SetChildCardinality(new_delayed_count);
+	}
 
 	ExecuteFunctions(context, output, delayed, gstate_p);
 }
@@ -410,6 +416,9 @@ void PhysicalStreamingWindow::ExecuteDelayed(ExecutionContext &context, DataChun
 	for (idx_t col_idx = 0; col_idx < delayed.data.size(); col_idx++) {
 		output.data[col_idx].Reference(delayed.data[col_idx]);
 		FlatVector::SetSize(output.data[col_idx], count_t(count));
+	}
+	if (delayed.ColumnCount() == 0) {
+		output.SetChildCardinality(count);
 	}
 
 	ExecuteFunctions(context, output, input, gstate_p);

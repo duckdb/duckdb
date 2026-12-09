@@ -44,6 +44,7 @@
 #endif
 
 #include <stdlib.h>
+#include <optional>
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/statement_iterator.hpp"
@@ -76,6 +77,7 @@
 
 #if !defined(_WIN32) && !defined(WIN32)
 #include <signal.h>
+#include <sys/wait.h>
 #if !defined(__RTP__) && !defined(_WRS_KERNEL)
 #include <pwd.h>
 #endif
@@ -200,8 +202,8 @@ struct rusage {
 #endif
 
 /* Saved resource information for the beginning of an operation */
-static struct rusage sBegin;     /* CPU time at start */
-static duckdb::TimePoint tBegin; /* Monotonic time at start */
+static struct rusage sBegin;                    /* CPU time at start */
+static std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
 
 /*
 ** Begin timing an operation
@@ -225,7 +227,7 @@ static void endTimer(void) {
 	if (enableTimer) {
 		struct rusage sEnd;
 		getrusage(RUSAGE_SELF, &sEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&sBegin.ru_utime, &sEnd.ru_utime), timeDiff(&sBegin.ru_stime, &sEnd.ru_stime));
 	}
 }
@@ -240,7 +242,7 @@ static void endTimer(void) {
 static HANDLE hProcess;
 static FILETIME ftKernelBegin;
 static FILETIME ftUserBegin;
-static duckdb::TimePoint tBegin;
+static std::optional<duckdb::TimePoint> tBegin;
 typedef BOOL(WINAPI *GETPROCTIMES)(HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME);
 static GETPROCTIMES getProcessTimesAddr = NULL;
 
@@ -298,7 +300,7 @@ static void endTimer(void) {
 	if (enableTimer && getProcessTimesAddr) {
 		FILETIME ftCreation, ftExit, ftKernelEnd, ftUserEnd;
 		getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernelEnd, &ftUserEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&ftUserBegin, &ftUserEnd), timeDiff(&ftKernelBegin, &ftKernelEnd));
 	}
 }
@@ -336,15 +338,6 @@ bool ShellState::HighlightResults() const {
 	}
 	return highlight_results == OptionType::ON;
 }
-
-/* Used with ShellState::EvaluateSQL to indicate special result states */
-const string EVAL_SQL_ERROR = "#ERROR#:";
-const string EVAL_SQL_NOT_A_QUERY = "#NOT A QUERY#";
-const string EVAL_SQL_NO_RESULT = "#NO RESULT#";
-const string EVAL_SQL_TOO_MANY_ROWS = "#TOO MANY ROWS#";
-const string EVAL_SQL_TOO_MANY_COLUMNS = "#TOO MANY COLUMNS#";
-const string EVAL_SQL_NULL = "#NULL#";
-const string EVAL_SQL_EMPTY = "#EMPTY#";
 
 void ShellState::Print(PrintOutput output, const char *str, idx_t len) {
 	if (seenInterrupt) {
@@ -500,6 +493,11 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 		if (rc && bail) {
 			return rc == 2 ? false : rc;
 		}
+	} else if (sql[0] == '!') {
+		rc = RunSystemCommand(sql + 1);
+		if (rc && bail) {
+			return rc;
+		}
 	} else {
 		string zErrMsg;
 		BEGIN_TIMER;
@@ -509,6 +507,33 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 			return 1;
 		}
 	}
+	return 0;
+}
+
+int ShellState::RunSystemCommand(const string &command) {
+	if (safe_mode) {
+		Print(PrintOutput::STDERR, "!/.shell/.system cannot be used in -safe mode\n");
+		return 1;
+	}
+	string cmd = command;
+	StringUtil::Trim(cmd);
+	if (cmd.empty()) {
+		PrintDatabaseError("Invalid Command Error: Invalid usage of command '!'\n\nUsage: '!CMD ARGS...'");
+		return 1;
+	}
+	// flush pending output so it is not interleaved with the output of the command
+	fflush(out);
+	fflush(stdout);
+	int status = system(cmd.c_str());
+#if !defined(_WIN32) && !defined(WIN32)
+	if (WIFEXITED(status)) {
+		status = WEXITSTATUS(status);
+	}
+#endif
+	if (status) {
+		PrintF(PrintOutput::STDERR, "System command returns %d\n", status);
+	}
+	// a failing command is reported but, like .shell, does not count as a shell error
 	return 0;
 }
 
@@ -3125,6 +3150,19 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 			continue;
 		}
+		if (zLine[0] == '!' && nSql == 0) {
+			// "!CMD ARGS..." runs CMD in the system shell
+			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
+				printf("%s\n", zLine);
+			}
+			if (mode == InputMode::STANDARD) {
+				ShellAddHistory(zLine);
+			}
+			if (RunSystemCommand(zLine + 1)) {
+				errCnt++;
+			}
+			continue;
+		}
 		nLine = StringLength(zLine);
 		if (nSql + nLine + 2 >= nAlloc) {
 			nAlloc = nSql + nLine + 100;
@@ -3278,7 +3316,7 @@ static char *linenoise_format(const char *zLine) {
 	if (!state.conn) {
 		return nullptr;
 	}
-	if (zLine[0] == '.' || zLine[0] == '#' || zLine[0] == '\3') {
+	if (zLine[0] == '.' || zLine[0] == '#' || zLine[0] == '!' || zLine[0] == '\3') {
 		return nullptr;
 	}
 	try {
@@ -3313,7 +3351,7 @@ static void linenoise_completion(const char *zLine, linenoiseCompletions *lc) {
 			}
 			return;
 		}
-		if (zLine[0] == '#') {
+		if (zLine[0] == '#' || zLine[0] == '!') {
 			return;
 		}
 		auto zSql = StringUtil::Format("CALL sql_auto_complete(%s)", SQLString(zLine));
@@ -3907,6 +3945,11 @@ int RunShell(int argc, const char **argv) {
 				rc = data.DoMetaCommand(cmd);
 				if (rc) {
 					return rc == 2 ? 0 : rc;
+				}
+			} else if (cmd[0] == '!') {
+				rc = data.RunSystemCommand(cmd.substr(1));
+				if (rc) {
+					return rc;
 				}
 			} else {
 				auto success = data.ExecuteSQL(cmd.c_str());

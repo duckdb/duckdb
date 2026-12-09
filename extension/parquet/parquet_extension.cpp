@@ -327,12 +327,12 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			}
 			bind_data->data_page_size_limit = val;
 		} else if (option_name == "write_bloom_filter") {
-			bind_data->enable_bloom_filters = BooleanValue::Get(option_values[0].CastAs(context, LogicalType::BOOLEAN));
+			bind_data->enable_bloom_filters = option_values[0].GetValue<bool>();
 		} else if (option_name == "bloom_filter_fallback_max_bytes") {
 			bind_data->bloom_filter_fallback_max_bytes =
 			    ParseBytesArg(context.GetContext(), option_name, option_values[0]);
 		} else if (option_name == "write_page_index") {
-			bind_data->write_page_index = BooleanValue::Get(option_values[0].CastAs(context, LogicalType::BOOLEAN));
+			bind_data->write_page_index = option_values[0].GetValue<bool>();
 		} else if (option_name == "bloom_filter_false_positive_ratio") {
 			auto val = option_values[0].GetValue<double>();
 			if (!(val > 0 && val <= 1)) {
@@ -371,8 +371,7 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				throw BinderException("Expected geoparquet_version 'NONE', 'V1' or 'BOTH'");
 			}
 		} else if (option_name == "write_timestamp_as_int96") {
-			bind_data->write_timestamp_as_int96 =
-			    BooleanValue::Get(option_values[0].CastAs(context, LogicalType::BOOLEAN));
+			bind_data->write_timestamp_as_int96 = option_values[0].GetValue<bool>();
 		} else if (option_name == "timestamp_is_adjusted_to_utc") {
 			bind_data->timestamp_is_adjusted_to_utc =
 			    EnumUtil::FromString<TimeStampIsAdjustedToUTC>(StringUtil::Upper(option_values[0].ToString()));

@@ -1,0 +1,76 @@
+# name: test/sql/sql_export/scan_filter_collation_multi_column.test
+# description: Multi-column scan predicates preserve collations through SQL export and serialization
+# group: [sql_export]
+
+statement ok
+CREATE TABLE collated_inputs(k INTEGER, c VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "POSIX");
+
+statement ok
+INSERT INTO collated_inputs VALUES (1, 'a', 'a', 'A'), (2, 'A', 'a', 'A'), (3, 'é', 'e', 'e'), (4, NULL, 'A', 'A'), (5, 'B', 'b', 'B'), (6, 'b', 'B', 'B');
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+statement ok
+SET debug_verify_serializer=true;
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE "C" = a COLLATE "C" ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE noaccent = a COLLATE noaccent ORDER BY k;
+----
+1
+3
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE nocase = a COLLATE nocase ORDER BY k;
+----
+1
+2
+5
+6
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE "POSIX" = b COLLATE "POSIX" ORDER BY k;
+----
+2
+5
+
+query I
+SELECT k FROM collated_inputs WHERE concat(c COLLATE "C", b COLLATE "C") = concat(a COLLATE "C", b COLLATE "C") ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE "C" = b COLLATE "C" OR a COLLATE "C" = b COLLATE "C" ORDER BY k;
+----
+2
+3
+4
+5
+6
+
+query I
+SELECT k FROM collated_inputs WHERE list_contains([c COLLATE "C", a COLLATE "C"], b COLLATE "C") ORDER BY k;
+----
+2
+3
+4
+5
+6
+
+query I
+SELECT k FROM collated_inputs WHERE k > 2 AND c COLLATE "C" = b COLLATE "C" ORDER BY k;
+----
+5
+
+statement ok
+SET default_collation='nocase';
+
+query I
+SELECT k FROM collated_inputs WHERE c COLLATE "C" = a COLLATE "C" ORDER BY k;
+----
+1

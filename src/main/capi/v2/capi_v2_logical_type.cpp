@@ -128,12 +128,7 @@ LogicalType BindBuiltinTypeV2(const QualifiedName &name, const vector<TypeArgume
 		throw InvalidInputException("a qualified type name requires a catalog: use the factory of a connection or a "
 		                            "context");
 	}
-	vector<pair<string, Value>> params;
-	params.reserve(args.size());
-	for (auto &arg : args) {
-		params.emplace_back(arg.GetName(), arg.GetValue());
-	}
-	auto type = DefaultTypeGenerator::TryDefaultBind(name.Name().GetIdentifierName(), params);
+	auto type = DefaultTypeGenerator::TryDefaultBind(name.Name().GetIdentifierName(), args);
 	if (type.id() == LogicalTypeId::INVALID) {
 		throw InvalidInputException("type \"%s\" is not a built-in type", name.Name().GetIdentifierName());
 	}

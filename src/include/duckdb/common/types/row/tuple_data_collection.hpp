@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"

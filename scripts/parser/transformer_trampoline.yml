@@ -45,6 +45,11 @@ rules:
     init: InitializePrefixExpressionTrampoline
     finalize: FinalizePrefixExpressionTrampoline
 
+  PrefixedCustomExpression:
+    mode: manual
+    init: InitializePrefixExpressionTrampoline
+    finalize: FinalizePrefixedCustomExpressionTrampoline
+
   OverClause:
     mode: manual
     init: InitializeOverClauseTrampoline

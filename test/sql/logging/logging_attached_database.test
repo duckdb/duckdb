@@ -1,0 +1,122 @@
+# name: test/sql/logging/logging_attached_database.test
+# description: FileSystem logging follows configuration changes for an attached database
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+CALL disable_logging();
+
+statement ok
+ATTACH '{TEST_DIR}/logging_attached_database.duckdb' AS logged_db;
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory');
+
+statement ok
+CREATE TABLE logged_db.t AS SELECT range AS i FROM range(1000);
+
+statement ok
+CHECKPOINT logged_db;
+
+# FileSystem messages contain unescaped path separators on Windows.
+query III
+SELECT count_if(contains(message, 'logging_attached_database.duckdb","op":"WRITE"')) > 0,
+       count_if(contains(message, 'logging_attached_database.duckdb.wal","op":"WRITE"')) > 0,
+       count_if(contains(message, 'logging_attached_database.duckdb","op":"OPEN"')) = 0
+FROM duckdb_logs WHERE type = 'FileSystem';
+----
+1	1	1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL disable_logging();
+
+statement ok
+INSERT INTO logged_db.t VALUES (1000);
+
+statement ok
+CHECKPOINT logged_db;
+
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'FileSystem' AND contains(message, 'logging_attached_database.duckdb","op":"WRITE"');
+----
+0
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory');
+
+statement ok
+INSERT INTO logged_db.t VALUES (1001);
+
+statement ok
+CHECKPOINT logged_db;
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs
+WHERE type = 'FileSystem' AND contains(message, 'logging_attached_database.duckdb","op":"WRITE"');
+----
+1
+
+statement ok
+DETACH logged_db;
+
+statement ok
+CALL disable_logging();
+
+statement ok
+ATTACH '{TEST_DIR}/late_wal_logging.duckdb' AS logged_db;
+
+# Open the WAL with logging disabled and keep it open across configuration changes.
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TABLE logged_db.t(i INTEGER);
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory');
+
+statement ok
+INSERT INTO logged_db.t VALUES (1);
+
+query II
+SELECT count(*) FILTER (WHERE contains(message, 'late_wal_logging.duckdb.wal","op":"WRITE"')) > 0,
+       count(*) FILTER (WHERE contains(message, 'late_wal_logging.duckdb.wal","op":"OPEN"')) = 0
+FROM duckdb_logs WHERE type = 'FileSystem';
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL disable_logging();
+
+statement ok
+INSERT INTO logged_db.t VALUES (2);
+
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'FileSystem' AND contains(message, 'late_wal_logging.duckdb.wal","op":"WRITE"');
+----
+0
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory');
+
+statement ok
+INSERT INTO logged_db.t VALUES (3);
+
+query II
+SELECT count(*) FILTER (WHERE contains(message, 'late_wal_logging.duckdb.wal","op":"WRITE"')) > 0,
+       count(*) FILTER (WHERE contains(message, 'late_wal_logging.duckdb.wal","op":"OPEN"')) = 0
+FROM duckdb_logs WHERE type = 'FileSystem';
+----
+1	1
+
+statement ok
+DETACH logged_db;

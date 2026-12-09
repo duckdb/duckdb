@@ -10,6 +10,7 @@
 
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
@@ -39,7 +40,7 @@ public:
 	static double GetBuildSize(vector<LogicalType> types, idx_t cardinality);
 
 private:
-	bool TryFlipJoinChildren(LogicalOperator &op) const;
+	bool TryFlipJoinChildren(LogicalOperator &op);
 	static idx_t ChildHasJoins(LogicalOperator &op);
 	RecursiveProbeSidePreference GetRecursiveProbeSidePreference(const LogicalOperator &op) const;
 
@@ -47,6 +48,8 @@ private:
 
 private:
 	ClientContext &context;
+	optional_ptr<const CTEDefinitionScope> cte_scope;
+	RelationStatsExtractor statistics;
 	vector<ColumnBinding> preferred_on_probe_side;
 	unordered_set<TableIndex> active_recursive_cte_indexes;
 };

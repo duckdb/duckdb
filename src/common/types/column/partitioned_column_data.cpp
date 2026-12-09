@@ -29,12 +29,12 @@ PartitionedColumnData::~PartitionedColumnData() {
 }
 
 void PartitionedColumnData::InitializeAppendState(PartitionedColumnDataAppendState &state) const {
-	state.partition_sel.Initialize();
+	state.Initialize(MaxPartitionIndex());
 	InitializeAppendStateInternal(state);
 }
 
 bool PartitionedColumnData::UseFixedSizeMap() const {
-	return MaxPartitionIndex() < PartitionedTupleDataAppendState::MAP_THRESHOLD;
+	return MaxPartitionIndex() < PartitionSelectionState::MAP_THRESHOLD;
 }
 
 void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, DataChunk &input) {
@@ -42,7 +42,7 @@ void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, Data
 	ComputePartitionIndices(state, input);
 
 	// Build the selection vector for the partitions
-	BuildPartitionSel(state, input.size());
+	state.Build(*FlatVector::IncrementalSelectionVector(), input.size(), MaxPartitionIndex());
 
 	// Early out: check if everything belongs to a single partition
 	const auto partition_index = state.GetPartitionIndexIfSinglePartition(UseFixedSizeMap());
@@ -60,93 +60,19 @@ void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, Data
 	}
 }
 
-void PartitionedColumnData::BuildPartitionSel(PartitionedColumnDataAppendState &state, const idx_t append_count) const {
-	if (UseFixedSizeMap()) {
-		BuildPartitionSel<true>(state, append_count);
-	} else {
-		BuildPartitionSel<false>(state, append_count);
-	}
-}
-
-template <class MAP_TYPE>
-MAP_TYPE &PartitionedColumnDataGetMap(PartitionedColumnDataAppendState &) {
-	throw InternalException("Unknown MAP_TYPE for PartitionedTupleDataGetMap");
-}
-
-template <>
-fixed_size_map_t<list_entry_t> &PartitionedColumnDataGetMap(PartitionedColumnDataAppendState &state) {
-	return state.fixed_partition_entries;
-}
-
-template <>
-perfect_map_t<list_entry_t> &PartitionedColumnDataGetMap(PartitionedColumnDataAppendState &state) {
-	return state.partition_entries;
-}
-
-template <bool fixed>
-void PartitionedColumnData::BuildPartitionSel(PartitionedColumnDataAppendState &state, const idx_t append_count) {
-	using GETTER = TemplatedMapGetter<list_entry_t, fixed>;
-	auto &partition_entries = state.GetMap<fixed>();
-	partition_entries.clear();
-	switch (state.partition_indices.GetVectorType()) {
-	case VectorType::FLAT_VECTOR: {
-		const auto partition_indices = FlatVector::GetData<idx_t>(state.partition_indices);
-		for (idx_t i = 0; i < append_count; i++) {
-			const auto &partition_index = partition_indices[i];
-			auto partition_entry = partition_entries.find(partition_index);
-			if (partition_entry == partition_entries.end()) {
-				partition_entries[partition_index] = list_entry_t(0, 1);
-			} else {
-				GETTER::GetValue(partition_entry).length++;
-			}
-		}
-		break;
-	}
-	case VectorType::CONSTANT_VECTOR:
-		partition_entries[*ConstantVector::GetData<idx_t>(state.partition_indices)] = list_entry_t(0, append_count);
-		break;
-	default:
-		throw InternalException("Unexpected VectorType in PartitionedTupleData::Append");
-	}
-
-	// Early out: check if everything belongs to a single partition
-	if (partition_entries.size() == 1) {
-		return;
-	}
-
-	// Compute offsets from the counts
-	idx_t offset = 0;
-	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
-		auto &partition_entry = GETTER::GetValue(it);
-		partition_entry.offset = offset;
-		offset += partition_entry.length;
-	}
-
-	// Now initialize a single selection vector that acts as a selection vector for every partition
-	D_ASSERT(state.partition_indices.GetVectorType() == VectorType::FLAT_VECTOR);
-	const auto partition_indices = FlatVector::GetData<idx_t>(state.partition_indices);
-	auto &partition_sel = state.partition_sel;
-	for (idx_t i = 0; i < append_count; i++) {
-		const auto &partition_index = partition_indices[i];
-		auto &partition_offset = partition_entries[partition_index].offset;
-		partition_sel[partition_offset++] = UnsafeNumericCast<sel_t>(i);
-	}
-}
-
 template <bool fixed>
 void PartitionedColumnData::AppendInternal(PartitionedColumnDataAppendState &state, DataChunk &input) {
 	using GETTER = TemplatedMapGetter<list_entry_t, fixed>;
 	const auto &partition_entries = state.GetMap<fixed>();
 
-	// Each partition receives its stretch of the partition selection, all in one append.  BuildPartitionSel left each
-	// entry's offset at the end of its stretch.
+	// Each partition receives its stretch of the partition selection, all in one append.
 	auto &targets = state.partition_targets;
 	targets.clear();
 	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
 		const auto partition_index = GETTER::GetKey(it);
 		const auto &entry = GETTER::GetValue(it);
-		targets.push_back({*partitions[partition_index], *state.partition_append_states[partition_index],
-		                   entry.offset - entry.length, entry.offset});
+		targets.push_back({*partitions[partition_index], *state.partition_append_states[partition_index], entry.offset,
+		                   entry.offset + entry.length});
 	}
 	ColumnDataCollection::AppendBatch(input, state.partition_sel, input.size(), targets);
 }

@@ -123,3 +123,18 @@ query I
 SELECT json_serialize_plan('select ?') LIKE '%"error_type":"invalid input"%';
 ----
 true
+
+# a prepared statement plans the query again at each execution
+statement ok
+CREATE TABLE renamed(i INTEGER);
+
+statement ok
+PREPARE plan_renamed AS SELECT json_serialize_plan('SELECT j FROM renamed') ->> 'error';
+
+statement ok
+ALTER TABLE renamed RENAME COLUMN i TO j;
+
+query I
+EXECUTE plan_renamed
+----
+false
