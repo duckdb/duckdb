@@ -11,6 +11,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -205,13 +206,14 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 			MemoryStream source(extra_data, extra_data_size);
 			BinaryDeserializer deserializer(source);
 			deserializer.Begin();
-			auto column_name = deserializer.ReadProperty<string>(100, "column_name");
 			auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
 			deserializer.End();
 
 			switch (parent.type) {
-			case CatalogType::TABLE_ENTRY:
-				if (!column_name.empty()) {
+			case CatalogType::TABLE_ENTRY: {
+				// the column whose storage this alter replaced - "" is a valid column name, so check IsSet()
+				auto column_name = parse_info->Cast<AlterInfo>().GetColumnName();
+				if (column_name.IsSet()) {
 					D_ASSERT(entry.type != CatalogType::RENAMED_ENTRY);
 					auto &table_entry = entry.Cast<DuckTableEntry>();
 					D_ASSERT(table_entry.IsDuckTable());
@@ -219,6 +221,7 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 					table_entry.CommitAlter(column_name, drop_state);
 				}
 				break;
+			}
 			case CatalogType::VIEW_ENTRY:
 			case CatalogType::INDEX_ENTRY:
 			case CatalogType::SEQUENCE_ENTRY:
@@ -226,7 +229,6 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 			case CatalogType::MACRO_ENTRY:
 			case CatalogType::TABLE_MACRO_ENTRY:
 			case CatalogType::TRIGGER_ENTRY:
-				(void)column_name;
 				break;
 			default:
 				throw InternalException("Don't know how to alter this type!");

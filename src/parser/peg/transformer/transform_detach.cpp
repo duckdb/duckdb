@@ -7,6 +7,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformDetachStatement(PEGTran
                                                                          const bool &has_result,
                                                                          const optional<bool> &if_exists,
                                                                          const Identifier &catalog_name) {
+	VerifyNonEmptyName(catalog_name, "database");
 	auto result = make_uniq<DetachStatement>();
 	auto info = make_uniq<DetachInfo>();
 	info->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;

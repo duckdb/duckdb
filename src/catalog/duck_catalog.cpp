@@ -101,7 +101,7 @@ void DuckCatalog::AlterSchema(CatalogTransaction transaction, SchemaCatalogEntry
 }
 
 optional_ptr<CatalogEntry> DuckCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
-	D_ASSERT(!info.SchemaName().empty());
+	D_ASSERT(info.SchemaName().IsSet());
 	auto result = CreateSchemaInternal(transaction, info);
 	if (!result) {
 		if (info.ShouldReplaceOnConflict()) {

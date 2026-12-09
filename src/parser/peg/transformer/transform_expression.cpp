@@ -26,7 +26,7 @@ namespace duckdb {
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
 static bool ExpressionIsUnqualifiedStar(const ParsedExpression &expr) {
-	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && expr.Cast<StarExpression>().RelationName().empty();
+	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && !expr.Cast<StarExpression>().RelationName().IsSet();
 }
 
 //! Which syntactic form named the function: f(x) or x.f(y).
@@ -314,8 +314,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 
 		transformer.in_window_definition = true;
 		auto expr = std::move(*over_clause);
-		expr->SetQualifiedName(qualified_function.WithName(Identifier()));
-		expr->SetFunctionName(lowercase_name);
+		expr->SetQualifiedName(qualified_function.WithName(Identifier(lowercase_name)));
 
 		for (auto &arg : function_children) {
 			expr->GetArgumentsMutable().push_back(std::move(arg));
@@ -2182,7 +2181,8 @@ PEGTransformerFactory::TransformStepSliceBound(PEGTransformer &transformer,
 
 unique_ptr<ColumnRefExpression> PEGTransformerFactory::TransformTableReservedColumnName(
     PEGTransformer &transformer, const Identifier &table_qualification, const Identifier &reserved_column_name) {
-	return make_uniq<ColumnRefExpression>(reserved_column_name, table_qualification);
+	// an empty qualifier is kept: it names an empty-named column rather than a table
+	return make_uniq<ColumnRefExpression>(vector<Identifier> {table_qualification, reserved_column_name});
 }
 
 Identifier PEGTransformerFactory::TransformTableQualification(PEGTransformer &transformer,
@@ -2269,6 +2269,10 @@ qualified_column_set_t PEGTransformerFactory::TransformExcludeNameSingle(PEGTran
 
 QualifiedColumnName PEGTransformerFactory::TransformExcludeDottedName(PEGTransformer &transformer,
                                                                       const vector<string> &dotted_identifier) {
+	// the qualification names a relation, which cannot have an empty name
+	for (idx_t i = 0; i + 1 < dotted_identifier.size(); i++) {
+		VerifyNonEmptyName(Identifier(dotted_identifier[i]), "table");
+	}
 	return StringToQualifiedColumnName(dotted_identifier);
 }
 
