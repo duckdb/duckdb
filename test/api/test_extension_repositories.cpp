@@ -770,11 +770,28 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	REQUIRE(mkdtemp(&target_template[0]));
 	auto target = target_template;
 	const string file_name = "loadable_extension_demo.duckdb_extension";
+	auto link = fs.JoinPath(base, "link");
+	// a run that stopped early may have left its link behind
+	unlink(link.c_str());
+
+	// the link goes first: a dangling link stops the removal of the directory that holds it
+	struct SymlinkCleanup {
+		FileSystem &fs;
+		string link;
+		string target;
+		~SymlinkCleanup() {
+			unlink(link.c_str());
+			try {
+				fs.RemoveDirectory(target);
+			} catch (...) {
+			}
+		}
+	} cleanup {fs, link, target};
 
 	// base/link points at target/sub, so base/link/.. is target, not base
 	fs.CreateDirectory(fs.JoinPath(target, "sub"));
 	CopyExtensionFile(fs, demo, fs.JoinPath(target, file_name));
-	REQUIRE(symlink(fs.JoinPath(target, "sub").c_str(), fs.JoinPath(base, "link").c_str()) == 0);
+	REQUIRE(symlink(fs.JoinPath(target, "sub").c_str(), link.c_str()) == 0);
 	// the lexically collapsed path holds a file that does not load as this extension
 	CopyExtensionFile(fs, other, fs.JoinPath(base, file_name));
 
@@ -783,7 +800,6 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 	auto result = con.Query("LOAD './link/../" + file_name + "'");
-	fs.RemoveDirectory(target);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(
 	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'loadable_extension_demo'"), 0,
