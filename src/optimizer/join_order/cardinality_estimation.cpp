@@ -91,7 +91,7 @@ bool DomainEstimate::HasReliableDistinctCount() const {
 }
 
 void DomainEstimate::Restrict(idx_t bound) {
-	// RestrictFilterDomains excludes classes containing combined domains.
+	// RestrictFilterDomain excludes classes containing combined domains.
 	D_ASSERT(!combined_distinct_count);
 	D_ASSERT(estimate);
 	if (!estimate) {
@@ -1378,6 +1378,48 @@ void CardinalityEstimation::ConditionLeafFilters() {
 	}
 }
 
+static bool RestrictFilterDomain(RelationsSetToStats &equivalence, const vector<RelationStats> &relation_stats) {
+	bool all_filtered = !equivalence.predicates.empty();
+	for (auto &predicate : equivalence.predicates) {
+		all_filtered &= predicate.get().IsEquivalencePredicate();
+	}
+	idx_t retained_domain = 0;
+	for (auto &binding : equivalence.equivalent_relations) {
+		if (!all_filtered || binding.table_index.index >= relation_stats.size() ||
+		    binding.column_index.GetIndex() >= relation_stats[binding.table_index.index].columns.size()) {
+			all_filtered = false;
+			break;
+		}
+		auto &column = relation_stats[binding.table_index.index].columns[binding.column_index.GetIndex()];
+		auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
+		// Unknown-NDV filters need their scan selectivities refined before shrinking the join domain.
+		if (!bound.IsValid() || !column.total_domain.CanEstimateCoverage()) {
+			all_filtered = false;
+			break;
+		}
+		retained_domain = MaxValue(retained_domain, bound.GetIndex());
+	}
+	if (all_filtered) {
+		equivalence.domain_estimate.Restrict(retained_domain);
+	}
+	return all_filtered;
+}
+
+static bool HasTwoKnownSources(const RelationsSetToStats &domain, const join_column_sources_t &sources) {
+	column_binding_set_t physical_sources;
+	for (auto &binding : domain.equivalent_relations) {
+		auto source = sources.find(binding);
+		if (source == sources.end()) {
+			return false;
+		}
+		physical_sources.insert(source->second.direct.binding);
+		for (auto &equivalent : source->second.equivalents) {
+			physical_sources.insert(equivalent.binding);
+		}
+	}
+	return physical_sources.size() == 2;
+}
+
 void CardinalityEstimation::Initialize(vector<RelationStats> relations,
                                        const vector<unique_ptr<JoinOrderOperator>> &join_operators,
                                        const join_column_sources_t &sources) {
@@ -1412,10 +1454,32 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
 			}
 		}
 	}
-	RestrictFilterDomains(leaves);
 	for (auto &domain : relation_set_stats) {
+		auto filter_restricted = RestrictFilterDomain(domain, leaves);
 		for (auto &predicate : domain.predicates) {
 			edges.emplace_back(predicate, domain);
+			auto &edge = edges.back();
+			if (filter_restricted || predicate.get().GetPredicateClass() != JoinPredicateClass::INNER_EQUALITY ||
+			    predicate.get().GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+				continue;
+			}
+			auto left = sources.find(predicate.get().GetStatsBinding(true));
+			auto right = sources.find(predicate.get().GetStatsBinding(false));
+			if (left == sources.end() || right == sources.end()) {
+				continue;
+			}
+			for (bool reverse : {false, true}) {
+				auto &filtered = reverse ? right->second : left->second;
+				auto &population = reverse ? left->second.direct : right->second.direct;
+				auto factor = filtered.filter_factors.find(population.binding);
+				if (factor != filtered.filter_factors.end() && HasTwoKnownSources(domain, sources)) {
+					// scaling both domains scales the smaller one, which is the domain of the edge
+					for (auto domain : {&edge.left_domain, &edge.right_domain}) {
+						domain->distinct_count = MaxValue(CardinalityValue(1), domain->distinct_count * factor->second);
+					}
+					break;
+				}
+			}
 		}
 	}
 	std::stable_sort(edges.begin(), edges.end(), SortEdges);
@@ -1494,34 +1558,6 @@ void CardinalityEstimation::UpdateTotalDomains(RelationIndex relation_id, const 
 			}
 			relation_to_tdom.domain_estimate.Update(key, stats.columns[i].total_domain,
 			                                        entry == sources.end() ? nullptr : &entry->second);
-		}
-	}
-}
-
-void CardinalityEstimation::RestrictFilterDomains(const vector<RelationStats> &relation_stats) {
-	for (auto &equivalence : relation_set_stats) {
-		bool all_filtered = !equivalence.predicates.empty();
-		for (auto &predicate : equivalence.predicates) {
-			all_filtered &= predicate.get().IsEquivalencePredicate();
-		}
-		idx_t retained_domain = 0;
-		for (auto &binding : equivalence.equivalent_relations) {
-			if (!all_filtered || binding.table_index.index >= relation_stats.size() ||
-			    binding.column_index.GetIndex() >= relation_stats[binding.table_index.index].columns.size()) {
-				all_filtered = false;
-				break;
-			}
-			auto &column = relation_stats[binding.table_index.index].columns[binding.column_index.GetIndex()];
-			auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
-			// Unknown-NDV filters need their scan selectivities refined before shrinking the join domain.
-			if (!bound.IsValid() || !column.total_domain.CanEstimateCoverage()) {
-				all_filtered = false;
-				break;
-			}
-			retained_domain = MaxValue(retained_domain, bound.GetIndex());
-		}
-		if (all_filtered) {
-			equivalence.domain_estimate.Restrict(retained_domain);
 		}
 	}
 }

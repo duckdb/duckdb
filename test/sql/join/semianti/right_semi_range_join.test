@@ -2,6 +2,10 @@
 # description: A SEMI join on a single range condition builds its smaller side as a RIGHT SEMI join: a piecewise merge join above nested_loop_join_threshold, a nested loop join below it
 # group: [semianti]
 
+# these plans rely on the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 

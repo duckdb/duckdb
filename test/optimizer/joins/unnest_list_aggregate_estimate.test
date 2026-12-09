@@ -2,6 +2,10 @@
 # description: UNNEST of a list aggregate is estimated at the aggregate's input cardinality
 # group: [joins]
 
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 CREATE TABLE vertices AS SELECT i::INT AS v FROM range(1000) t(i);
 

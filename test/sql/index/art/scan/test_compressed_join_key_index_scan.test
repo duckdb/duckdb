@@ -3,6 +3,10 @@
 # group: [scan]
 
 # small build side: compressed materialization compresses the join keys in debug builds only
+# these plans rely on the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 CREATE TABLE t AS SELECT i::BIGINT AS k FROM range(100000) r(i);
 

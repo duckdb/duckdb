@@ -552,7 +552,11 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		for (auto &column : child_stats[0].get().columns) {
 			child_bindings.push_back(column.binding);
 		}
-		return ExtractFilterStats(child_stats[0], op.expressions, child_bindings, get_bindings());
+		auto result = ExtractFilterStats(child_stats[0], op.expressions, child_bindings, get_bindings());
+		if (result) {
+			ApplySampledFilterSelectivity(context, op.Cast<LogicalFilter>(), child_stats[0].get(), *result);
+		}
+		return result;
 	}
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), get_bindings())

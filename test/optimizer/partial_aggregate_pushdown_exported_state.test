@@ -4,6 +4,10 @@
 
 # A fact table with NULL join keys (every 97th row), NULL arguments (every 11th row) and strings that do not convert
 # to INTEGER on the rows of key 500. The dimension lacks key 500, holds key 3 twice and has NULL brands.
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 CREATE TABLE sales AS SELECT CASE WHEN i % 97 = 0 THEN NULL ELSE i % 1000 END::INTEGER AS item_key, CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 7) % 1000 END::INTEGER AS qty, (i % 10)::INTEGER AS grp, CASE WHEN i % 1000 = 500 THEN 'oops' ELSE (i % 50)::VARCHAR END AS s FROM range(200000) t(i);
 
