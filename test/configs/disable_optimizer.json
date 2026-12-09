@@ -8,8 +8,6 @@
       "reason": "Checks optimizer pruning that can suppress errors from fallible filters.",
       "paths": [
         "test/optimizer/pushdown/fallible_filter_safe_outer.test",
-        "test/optimizer/pushdown/join_fallible_on_pullup.test",
-        "test/sql/join/runtime_filter_fallible_probe.test",
         "test/sql/join/runtime_filter_fallible_probe_pruning.test"
       ]
     },
