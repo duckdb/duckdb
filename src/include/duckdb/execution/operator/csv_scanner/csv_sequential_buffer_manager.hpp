@@ -27,7 +27,6 @@ public:
 	bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) override;
 	void SetReadListener(const weak_ptr<InputListener> &listener, idx_t first_scan_buffer = 0) override;
 	bool InScanWindow(const idx_t buffer_idx) override;
-	idx_t ScanWindowBuffers() const override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 	void StartScan(bool per_file_single_threaded) override;
@@ -48,8 +47,6 @@ private:
 	void FinishRead(unique_lock<mutex> &parallel_lock);
 	//! The first buffer of the scan window: the first one that the scan can still return
 	idx_t ScanWindowStart();
-	//! Buffers were released, so the scan window may have moved on
-	void BuffersReleased();
 
 	//! The last buffer it was accessed
 	shared_ptr<CSVBuffer> last_buffer;
@@ -61,16 +58,6 @@ private:
 	bool reading = false;
 	//! Signalled when that thread is done
 	condition_variable read_finished;
-	//! Told when a buffer was read, see SetReadListener. Belongs to the scan that was started last
-	weak_ptr<InputListener> read_listener;
-	//! Whether the scan that was started last stays within a window of the file, see InScanWindow
-	bool windowed_scan = false;
-	//! The size of that window, see ScanWindowBuffers
-	idx_t scan_window_buffers = MIN_SCAN_WINDOW_BUFFERS;
-	//! The buffer the first part of that scan starts in. The buffers before it are never returned
-	idx_t first_scan_buffer = 0;
-	//! The first buffer of the scan window as of the last time it was asked for, see ScanWindowStart
-	idx_t window_start = 0;
 	bool is_pipe;
 };
 

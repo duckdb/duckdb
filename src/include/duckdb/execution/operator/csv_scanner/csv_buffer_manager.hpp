@@ -97,9 +97,7 @@ public:
 	//! window is returned once its parts are done and the next part was handed out, which starts in the second.
 	//! A scan with a listener keeps the size it started with, whatever the number of threads is set to meanwhile:
 	//! the file is admitted with a charge for that size
-	virtual idx_t ScanWindowBuffers() const {
-		return ScanWindowBuffersForThreads();
-	}
+	idx_t ScanWindowBuffers() const;
 	//! The most buffers such a file keeps: the ones of the window, and the one the rows of its last buffer end in
 	idx_t RetainedBufferLimit() const {
 		return ScanWindowBuffers() + 1;
@@ -155,6 +153,25 @@ public:
 	bool sniffing = false;
 
 protected:
+	//! StartScan, with the lock held
+	void StartScanLocked(bool per_file_single_threaded);
+	//! Has the scan that was started last tell the listener and stay within a window, with the lock held. The
+	//! buffers before the first part hold rows that were skipped: no part starts in them and no scan returns them,
+	//! so they are released here unless the file cannot be read again
+	void SetScanWindow(const weak_ptr<InputListener> &listener, idx_t first_scan_buffer, bool release_skipped);
+	//! Whether a part may start in the buffer, for a window that starts at window_start, with the lock held
+	bool StartsInScanWindow(idx_t buffer_idx, idx_t window_start) const {
+		return !windowed_scan || buffer_idx < window_start + scan_window_buffers;
+	}
+	//! Whether the buffer lies behind the one the rows of such a window end in, with the lock held. No part that is
+	//! handed out waits for it: reading it would have the file keep more than RetainedBufferLimit buffers
+	bool BehindScanWindow(idx_t buffer_idx, idx_t window_start) const {
+		return windowed_scan && buffer_idx > window_start + scan_window_buffers;
+	}
+	//! Tells the listener that buffers were returned, so the window may have moved on. Called with the lock of the
+	//! scan of the file held, and with ours: the listener only takes note
+	void ScanWindowMoved();
+
 	//! Whether one thread reads the whole file
 	bool per_file_single_threaded;
 	//! Counts the scans of the file
@@ -169,6 +186,16 @@ protected:
 	idx_t bytes_per_thread;
 	//! Because the buffer manager can be accessed in Parallel we need a mutex.
 	mutable mutex main_mutex;
+	//! Told when a buffer was read or returned, see SetReadListener. Belongs to the scan that was started last
+	weak_ptr<InputListener> read_listener;
+	//! Whether the scan that was started last stays within a window of the file, see InScanWindow
+	bool windowed_scan = false;
+	//! The size of that window, see ScanWindowBuffers
+	idx_t scan_window_buffers = MIN_SCAN_WINDOW_BUFFERS;
+	//! The buffer the first part of that scan starts in. The buffers before it are never returned
+	idx_t first_scan_buffer = 0;
+	//! The first buffer of the scan window as of the last time it was asked for
+	idx_t window_start = 0;
 };
 
 } // namespace duckdb
