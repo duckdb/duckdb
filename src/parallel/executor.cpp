@@ -333,6 +333,12 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
+	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
+	bool interrupted = false;
+	if (!ExecutionIsFinished()) {
+		auto expected = ClientInterruptState::NOT_INTERRUPTED;
+		interrupted = context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
 #ifndef DUCKDB_NO_THREADS
@@ -360,6 +366,12 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
+	// A failing task also interrupted the client to stop the others
+	if (interrupted || HasError()) {
+		// A commit that completed in the meantime suppresses interrupts, which must stay in place
+		auto expected = ClientInterruptState::INTERRUPTED;
+		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
+	}
 	// Now safe to destroy pipelines, events and states — no tasks reference them
 	lock_guard<mutex> elock(executor_lock);
 	for (auto &rec_cte_ref : recursive_ctes) {

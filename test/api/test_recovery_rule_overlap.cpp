@@ -758,28 +758,30 @@ public:
 	}
 
 	//! Statements derived from the grammar: `count` derivations from the rule of a statement, numbered from `first`
-	void CheckDerivedStatements(idx_t count, const string &source) {
+	void CheckDerivedStatements(idx_t first, idx_t count, const string &source) {
 		auto &root = grammar->TopLevelStatementMatcher();
 		sampler.AddRoot(root);
-		CheckDerivedSentences(root, string(), count, source);
+		CheckDerivedSentences(root, string(), first, count, source);
 	}
 
 	//! Statements derived from a rule of the grammar, which is one of many alternatives of a statement and would
 	//! rarely be derived from there: `prefix` and a derivation of the rule
-	void CheckDerivedSentences(const string &rule_name, const string &prefix, idx_t count, const string &source) {
+	void CheckDerivedSentences(const string &rule_name, const string &prefix, idx_t first, idx_t count,
+	                           const string &source) {
 		auto &root = grammar->TopLevelStatementMatcher();
 		sampler.AddRoot(root);
 		auto rule_matcher = sampler.FindRule(rule_name);
 		INFO("the grammar has no rule " + rule_name + ": name the rule that took its place");
 		REQUIRE(rule_matcher);
-		CheckDerivedSentences(*rule_matcher, prefix, count, source);
+		CheckDerivedSentences(*rule_matcher, prefix, first, count, source);
 	}
 
-	void CheckDerivedSentences(const Matcher &root, const string &prefix, idx_t count, const string &source) {
+	void CheckDerivedSentences(const Matcher &root, const string &prefix, idx_t first, idx_t count,
+	                           const string &source) {
 		vector<reference<const Matcher>> roots;
 		roots.push_back(root);
 		const auto seed = DERIVATION_SEED + StableHash(source);
-		for (idx_t i = 0; i < count; i++) {
+		for (idx_t i = first; i < first + count; i++) {
 			SentenceSampler::Sentence sentence;
 			SampleRandom budget(seed + i);
 			if (!sampler.Derive(roots, seed + i, 1 + budget.Below(MAX_DERIVATION_BUDGET), budget.Below(8), nullptr,
@@ -1104,8 +1106,8 @@ string ReadFile(const string &path) {
 	return string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
-//! The statements of the tests of this repository: one in `one_in` of them, picked by where it is
-void CheckTestStatements(OverlapChecker &checker, idx_t one_in) {
+//! The statements of the tests of this repository: the files whose path hashes to `remainder` modulo `one_in`
+void CheckTestStatements(OverlapChecker &checker, idx_t one_in, idx_t remainder = 0) {
 	auto &fs = TestLocalFileSystem();
 	vector<string> files;
 	CollectFiles(fs, "test", {".test", ".test_slow", ".test_coverage"}, files);
@@ -1114,7 +1116,7 @@ void CheckTestStatements(OverlapChecker &checker, idx_t one_in) {
 	REQUIRE(files.size() > 1000);
 	for (auto &path : files) {
 		// (whole files are left out: reading the files takes longer than searching their statements)
-		if (one_in > 1 && StableHash(path) % one_in != 0) {
+		if (StableHash(path) % one_in != remainder) {
 			continue;
 		}
 		for (auto &statement : TestFileStatements(path)) {
@@ -1123,8 +1125,8 @@ void CheckTestStatements(OverlapChecker &checker, idx_t one_in) {
 	}
 }
 
-//! The TPC-H and TPC-DS queries: one in `one_in` of them
-void CheckQueryFiles(OverlapChecker &checker, idx_t one_in) {
+//! The TPC-H and TPC-DS queries: the files whose path hashes to `remainder` modulo `one_in`
+void CheckQueryFiles(OverlapChecker &checker, idx_t one_in, idx_t remainder = 0) {
 	auto &fs = TestLocalFileSystem();
 	vector<string> files;
 	CollectFiles(fs, "extension/tpch/dbgen/queries", {".sql"}, files);
@@ -1132,7 +1134,7 @@ void CheckQueryFiles(OverlapChecker &checker, idx_t one_in) {
 	std::sort(files.begin(), files.end());
 	REQUIRE(files.size() > 100);
 	for (auto &path : files) {
-		if (one_in > 1 && StableHash(path) % one_in != 0) {
+		if (StableHash(path) % one_in != remainder) {
 			continue;
 		}
 		checker.CheckText(ReadFile(path), "tpc");
@@ -1148,11 +1150,12 @@ void CheckValidStatements(OverlapChecker &checker) {
 }
 
 //! Statements derived from the grammar: from the rule of a statement, and - since a query is one of very many
-//! statements, and most rules are about queries and expressions - from the rules of a SELECT and of an expression
-void CheckDerivedStatements(OverlapChecker &checker, idx_t count) {
-	checker.CheckDerivedStatements(count, "derived: statements");
-	checker.CheckDerivedSentences("SimpleSelect", string(), count, "derived: queries");
-	checker.CheckDerivedSentences(INLINED_EXPRESSION_RULE, "SELECT ", count, "derived: expressions");
+//! statements, and most rules are about queries and expressions - from the rules of a SELECT and of an expression.
+//! `count` derivations of each, numbered from `first`
+void CheckDerivedStatements(OverlapChecker &checker, idx_t first, idx_t count) {
+	checker.CheckDerivedStatements(first, count, "derived: statements");
+	checker.CheckDerivedSentences("SimpleSelect", string(), first, count, "derived: queries");
+	checker.CheckDerivedSentences(INLINED_EXPRESSION_RULE, "SELECT ", first, count, "derived: expressions");
 }
 
 string OneLine(const string &text, idx_t max_length = 400) {
@@ -1457,7 +1460,7 @@ TEST_CASE("No recovery rule matches inside a statement that parses", "[api][gram
 	CheckValidStatements(checker);
 	CheckQueryFiles(checker, FAST_QUERY_SHARE);
 	CheckTestStatements(checker, FAST_TEST_SHARE);
-	CheckDerivedStatements(checker, 300);
+	CheckDerivedStatements(checker, 0, 300);
 	checker.CheckRuleSentences(3);
 	RequireNoFindings(checker);
 	// what was searched is there: the files were found, and derivations parse
@@ -1470,13 +1473,61 @@ TEST_CASE("No recovery rule matches inside a statement that parses", "[api][gram
 	REQUIRE(checker.sample_results.size() >= checker.recovery.rules.size());
 }
 
-TEST_CASE("No recovery rule matches inside any statement of the tests", "[api][grammar_extension][.]") {
+// Everything, in hidden tests (`[.]`): the CI test runner gives a batch with a slow test 300 seconds, so the full
+// search is split into cases that each take a fraction of that. Together they cover all query files and test
+// files, 30000 derivations of each kind and 20 random sentences per rule.
+static constexpr idx_t ALL_TEST_SHARES = 6;
+
+static void CheckAllTestStatements(idx_t share) {
+	OverlapChecker checker;
+	CheckTestStatements(checker, ALL_TEST_SHARES, share);
+	RequireNoFindings(checker);
+	// the files were found: the shares are not of the same size
+	REQUIRE(checker.source_counts["tests"].accepted > 80000 / ALL_TEST_SHARES / 2);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 1 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(0);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 2 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(1);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 3 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(2);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 4 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(3);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 5 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(4);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (test files 6 of 6)",
+          "[api][grammar_extension][.]") {
+	CheckAllTestStatements(5);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (query files and rule sentences)",
+          "[api][grammar_extension][.]") {
 	OverlapChecker checker;
 	CheckValidStatements(checker);
 	CheckQueryFiles(checker, 1);
-	CheckTestStatements(checker, 1);
-	CheckDerivedStatements(checker, 30000);
 	checker.CheckRuleSentences(20);
 	RequireNoFindings(checker);
-	REQUIRE(checker.source_counts["tests"].accepted > 80000);
+	REQUIRE(checker.source_counts["tpc"].accepted > 100);
+}
+
+TEST_CASE("No recovery rule matches inside any statement of the tests (derivations)", "[api][grammar_extension][.]") {
+	OverlapChecker checker;
+	CheckDerivedStatements(checker, 0, 30000);
+	RequireNoFindings(checker);
 }
