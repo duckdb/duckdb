@@ -62,3 +62,61 @@ SELECT (SELECT count(*) FROM below_tz WHERE epoch_us(t) <= -9223372036854775806)
        (SELECT count(*) FROM below_tz WHERE epoch_us(t) >= -9223372036854775806);
 ----
 2	2	1
+
+# TIMESTAMPTZ_NS shares the same sentinel layout at nanosecond resolution
+statement ok
+CREATE TABLE edge_tz_ns(t TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO edge_tz_ns VALUES
+  (make_timestamp_ns(-9223372036854775807 - 1)::TIMESTAMPTZ_NS),
+  (make_timestamp_ns(-9223372036854775806)::TIMESTAMPTZ_NS),
+  ('2000-01-01 00:00:00+00'::TIMESTAMPTZ_NS),
+  (make_timestamp_ns(9223372036854775806)::TIMESTAMPTZ_NS),
+  ('-infinity'::TIMESTAMPTZ_NS), ('infinity'::TIMESTAMPTZ_NS), (NULL);
+
+query II
+EXPLAIN SELECT count(*) FROM edge_tz_ns WHERE epoch_ns(t) >= -9223372036854775806;
+----
+logical_opt	<!REGEX>:.*epoch_ns.*
+
+query IIII
+SELECT
+  (SELECT count(*) FROM edge_tz_ns WHERE epoch_ns(t) <= -9223372036854775806),
+  (SELECT count(*) FROM edge_tz_ns WHERE epoch_ns(t) >= -9223372036854775806),
+  (SELECT count(*) FROM edge_tz_ns WHERE epoch_ns(t) > -9223372036854775806),
+  (SELECT count(*) FROM edge_tz_ns WHERE epoch_ns(t) < 9223372036854775807);
+----
+2	3	2	4
+
+# Projections must still preserve NULL for ±infinity
+query I
+SELECT epoch_ns(t) >= 0 FROM edge_tz_ns ORDER BY t NULLS LAST;
+----
+false
+NULL
+false
+true
+true
+NULL
+NULL
+
+foreach op = < <= > >=
+
+foreach c (-9223372036854775807-1) -9223372036854775806 0 9223372036854775806
+
+query I
+SELECT count(*) FROM (
+  SELECT 1 FROM edge_tz_ns WHERE epoch_ns(t) {op} {c}::BIGINT
+  EXCEPT ALL SELECT 1 FROM (SELECT t FROM edge_tz_ns OFFSET 0) WHERE epoch_ns(t) {op} {c}::BIGINT
+) UNION ALL SELECT count(*) FROM (
+  SELECT 1 FROM (SELECT t FROM edge_tz_ns OFFSET 0) WHERE epoch_ns(t) {op} {c}::BIGINT
+  EXCEPT ALL SELECT 1 FROM edge_tz_ns WHERE epoch_ns(t) {op} {c}::BIGINT
+);
+----
+0
+0
+
+endloop
+
+endloop
