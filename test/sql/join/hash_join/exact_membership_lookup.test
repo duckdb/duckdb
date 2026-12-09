@@ -84,10 +84,10 @@ CALL truncate_duckdb_logs();
 statement ok
 CALL enable_logging('PhysicalOperator');
 
-query I
-SELECT count(*) FROM range(262144) p(i) JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+query II
+SELECT count(*), sum(b.k) FROM range(262144) p(i) JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
 ----
-65536
+65536	68718428160
 
 query II
 SELECT count(*), count(b.k) FROM range(262144) p(i) LEFT JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
