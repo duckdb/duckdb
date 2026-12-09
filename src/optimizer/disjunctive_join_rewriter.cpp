@@ -101,11 +101,13 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::OptimizeInternal(unique_ptr
 	                                                                  : CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	auto left_materialize = LogicalSubtreeIsRepeatable(*left_child) ? CTEMaterialize::CTE_MATERIALIZE_DEFAULT
 	                                                                : CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
+	auto right_definition = LogicalProjection::CreateIdentity(NewTableIndex(), std::move(right_child));
+	auto left_definition = LogicalProjection::CreateIdentity(NewTableIndex(), std::move(left_child));
 	epilogue = make_uniq<LogicalMaterializedCTE>("rhs_cte", right_cte.table_index, right_cte.output_types.size(),
-	                                             std::move(right_child), std::move(epilogue), right_materialize);
+	                                             std::move(right_definition), std::move(epilogue), right_materialize);
 
 	epilogue = make_uniq<LogicalMaterializedCTE>("lhs_cte", left_cte.table_index, left_cte.output_types.size(),
-	                                             std::move(left_child), std::move(epilogue), left_materialize);
+	                                             std::move(left_definition), std::move(epilogue), left_materialize);
 
 	epilogue->ResolveOperatorTypes();
 	ColumnBindingRewrite::ValidateOutput(orig_bindings, epilogue->GetColumnBindings(), replacements);
@@ -306,7 +308,8 @@ vector<unique_ptr<LogicalOperator>> DisjunctiveJoinRewriter::CreateMatchedBranch
 	vector<unique_ptr<LogicalOperator>> union_children;
 
 	for (idx_t i = 0; i < branches.size(); i++) {
-		union_children.push_back(CreateBranchJoin(left_cte, right_cte, branches, i));
+		union_children.push_back(
+		    LogicalProjection::CreateIdentity(NewTableIndex(), CreateBranchJoin(left_cte, right_cte, branches, i)));
 	}
 	return union_children;
 }
