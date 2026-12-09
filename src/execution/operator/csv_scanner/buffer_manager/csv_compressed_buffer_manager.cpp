@@ -137,6 +137,12 @@ shared_ptr<CSVBufferHandle> CSVCompressedBufferManager::PinCached(const idx_t bu
 	auto handle = buffer.Pin(*file_handle);
 	// the handle keeps the buffer pinned while it is used: a buffer that is only cached can be spilled
 	buffer.Unpin();
+	if (buffer_idx > 0 && per_file_single_threaded && !sniffing && cached_buffers[buffer_idx - 1]) {
+		// The one thread that reads this file does not return to a buffer it has moved past, and it holds its own
+		// pin on what it still parses. A cached buffer cannot be evicted without a temporary directory, so the file
+		// would stay in memory as a whole. Another scan of the file decodes it again, see NeededAgain
+		cached_buffers[buffer_idx - 1].reset();
+	}
 	return handle;
 }
 
