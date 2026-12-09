@@ -76,3 +76,9 @@ SELECT id, x, n FROM range(3) t(id), LATERAL unnest([id, id]) WITH ORDINALITY u(
 1	1	2
 2	2	1
 2	2	2
+
+# A list supplied by a child plan can prove that the table-in/out call is empty.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM unnest((SELECT []::INTEGER[])) WITH ORDINALITY;
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Filters":\s*"",\s*"Estimated Cardinality":\s*"0".*

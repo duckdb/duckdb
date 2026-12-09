@@ -215,9 +215,12 @@ static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientC
 		auto input = child_columns.Find(get.children[0]->GetColumnBindings()[0]);
 		auto list = input ? input->list_stats.get() : nullptr;
 		auto stats = list ? list : input ? input->base_stats.get() : nullptr;
-		const auto width = RelationStatisticsHelper::GetUnnestWidth(get.children[0]->types[0], stats).Exact();
-		if (width.IsValid()) {
-			result.cardinality = child_stats.cardinality * width.GetIndex();
+		const auto width = RelationStatisticsHelper::GetUnnestWidth(get.children[0]->types[0], stats);
+		result.max_cardinality =
+		    RelationStatisticsHelper::MultiplyCardinalityBounds(child_stats.max_cardinality, width.maximum);
+		const auto exact_width = width.Exact();
+		if (exact_width.IsValid()) {
+			result.cardinality = child_stats.cardinality * exact_width.GetIndex();
 		} else if (list) {
 			auto total = ListStats::TotalListLength(*list);
 			if (total.IsValid()) {
