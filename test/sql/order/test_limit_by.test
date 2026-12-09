@@ -385,6 +385,20 @@ SELECT 'a' AS s UNION ALL SELECT 'A' UNION ALL SELECT 'b' ORDER BY s COLLATE NOC
 A
 b
 
+# also when the ORDER BY is an expression over the result
+query I
+SELECT i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i + 1 AS x FROM (VALUES (1), (3)) u(i) ORDER BY x + 0 LIMIT 1 BY i + 1
+----
+2
+3
+4
+
+query I
+SELECT i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i + 1 AS x FROM (VALUES (1), (3)) u(i) ORDER BY x + 0 DESC, i + 1 LIMIT 1 BY x % 2
+----
+4
+3
+
 # all columns of a set operation: the columns of UNION BY NAME are those of all children
 query II
 SELECT * FROM (VALUES (1)) t(k) UNION ALL BY NAME SELECT * FROM (VALUES (1, 10), (1, 20)) u(k, v) ORDER BY k, v LIMIT 1 BY *
@@ -483,6 +497,11 @@ SELECT TRY((SELECT val FROM limit_by ORDER BY val DESC LIMIT 1 BY id LIMIT 1))
 ----
 21
 
+query I
+SELECT TRY((SELECT CAST(s AS INTEGER) FROM (VALUES ('bad', 1)) t(s, g) ORDER BY g LIMIT 1 BY g))
+----
+NULL
+
 query II
 SELECT * FROM limit_by WHERE val IN (SELECT val FROM limit_by ORDER BY val LIMIT 1 BY id) ORDER BY id
 ----
@@ -579,6 +598,11 @@ SELECT count(*) FROM (
 )
 ----
 0
+
+query II
+SELECT count(*), count(DISTINCT grp) FROM (SELECT * FROM large ORDER BY grp, i LIMIT 2 OFFSET 3 BY grp)
+----
+2000	1000
 
 query I
 SELECT count(*) FROM (
@@ -695,6 +719,40 @@ statement error
 SELECT DISTINCT ON (val) id FROM limit_by ORDER BY 2
 ----
 <REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+# and a column of an unnested struct counts
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY d LIMIT 1 BY 2
+----
+0	0	0
+1	1	1
+
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY d LIMIT 1 BY #2
+----
+0	0	0
+1	1	1
+
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY #2, #3 DESC LIMIT 1 BY #2
+----
+2	0	2
+3	1	3
+
+query III
+SELECT unnest({'a': 1, 'b': 2, 'c': 3}) ORDER BY #3
+----
+1	2	3
+
+statement error
+SELECT unnest({'a': 1, 'b': 2, 'c': 3}) ORDER BY #4
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 3.*
+
+statement error
+SELECT unnest({'a': i, 'b': i % 2}) FROM range(4) t(i) ORDER BY i LIMIT 1 BY #3
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 2.*
 
 statement error
 SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY #2 % 2

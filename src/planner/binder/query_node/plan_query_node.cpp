@@ -158,18 +158,10 @@ unique_ptr<LogicalOperator> Binder::PlanLimitBy(BoundLimitByModifier &limit_by, 
                                                 unique_ptr<LogicalOperator> root) {
 	vector<BoundOrderByNode> orders;
 	for (auto &order_node : order.orders) {
-		// a sort key that is also a target has a single value within a group
-		bool is_target = false;
-		for (auto &target : limit_by.targets) {
-			if (order_node.expression->Equals(*target)) {
-				is_target = true;
-				break;
-			}
-		}
-		if (!is_target) {
-			orders.push_back(order_node.Copy());
-		}
+		orders.push_back(order_node.Copy());
 	}
+	// a sort key that is also a target has a single value within a group
+	BoundOrderModifier::Simplify(orders, limit_by.targets, nullptr);
 	return LogicalLimit::CreatePartitionedLimit(*this, limit_by.limit_val, limit_by.offset_val,
 	                                            std::move(limit_by.targets), std::move(orders), std::move(root));
 }

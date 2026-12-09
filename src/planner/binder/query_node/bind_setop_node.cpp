@@ -7,9 +7,7 @@
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
-#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
-#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -242,27 +240,6 @@ static void GatherSetOpBinders(vector<BoundStatement> &children, vector<shared_p
 	}
 }
 
-// whether an ORDER BY expression of a set operation can be resolved against the select lists of its leaves
-static bool SetOpProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node) {
-	if (node.type == QueryNodeType::SET_OPERATION_NODE) {
-		for (auto &child : node.Cast<SetOperationNode>().children) {
-			if (SetOpProvidesOrderExpression(expr, *child)) {
-				return true;
-			}
-		}
-		return false;
-	}
-	if (node.type != QueryNodeType::SELECT_NODE) {
-		return true;
-	}
-	for (auto &select_expr : node.Cast<SelectNode>().select_list) {
-		if (select_expr->Equals(expr)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 static bool OrderExpressionIsSimple(const ParsedExpression &expr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
@@ -278,66 +255,31 @@ static bool OrderExpressionIsSimple(const ParsedExpression &expr) {
 	}
 }
 
-// ORDER BY expressions over the columns of a set operation (e.g. "ORDER BY col IS NULL, col") cannot be pushed into
-// every child; they are evaluated over the result instead by binding SELECT * FROM (set operation) ORDER BY ...
-static bool SetOpNeedsOrderWrap(const SetOperationNode &statement) {
-	for (auto &modifier : statement.modifiers) {
-		if (modifier->type != ResultModifierType::ORDER_MODIFIER) {
-			continue;
-		}
-		for (auto &order : modifier->Cast<OrderModifier>().orders) {
-			if (!OrderExpressionIsSimple(*order.expression) &&
-			    !SetOpProvidesOrderExpression(*order.expression, statement)) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
-// a SELECT * that takes over the ORDER BY and LIMIT clauses of a set operation, the caller sets its FROM clause
-static unique_ptr<SelectNode> MoveSetOpModifiersToSelect(SetOperationNode &setop) {
-	auto outer = make_uniq<SelectNode>();
-	vector<unique_ptr<ResultModifier>> inner_modifiers;
-	for (auto &modifier : setop.modifiers) {
-		if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
-			inner_modifiers.push_back(std::move(modifier));
-		} else {
-			outer->modifiers.push_back(std::move(modifier));
-		}
-	}
-	setop.modifiers = std::move(inner_modifiers);
-	outer->select_list.push_back(make_uniq<StarExpression>());
-	return outer;
-}
-
-static unique_ptr<SelectNode> WrapSetOpForOrdering(const SetOperationNode &statement) {
-	auto inner = statement.Copy();
-	auto outer = MoveSetOpModifiersToSelect(inner->Cast<SetOperationNode>());
-	auto subquery = make_uniq<SelectStatement>();
-	subquery->node = std::move(inner);
-	outer->from_table = make_uniq<SubqueryRef>(std::move(subquery));
-	return outer;
-}
-
 static bool HasStar(const ParsedExpression &expr) {
 	bool has_star = false;
 	ParsedExpressionIterator::VisitExpression<StarExpression>(expr, [&](const StarExpression &) { has_star = true; });
 	return has_star;
 }
 
-// LIMIT BY * and LIMIT BY expressions that no child provides are evaluated over the result of the set operation
-static bool SetOpLimitByNeedsResult(OrderBinder &order_binder, const SetOperationNode &statement) {
+// ORDER BY and LIMIT BY expressions over the columns of a set operation (e.g. "ORDER BY col IS NULL, col") and
+// LIMIT BY * are evaluated over the result, by binding SELECT * FROM (set operation) ORDER BY ...
+static bool SetOpModifiersNeedResult(OrderBinder &order_binder, const SetOperationNode &statement) {
+	auto needs_result = [&](const ParsedExpression &expr) {
+		// an expression that every child provides is still resolved against the select lists
+		return !OrderExpressionIsSimple(expr) && !order_binder.TryGetProjection(expr).IsValid();
+	};
 	for (auto &modifier : statement.modifiers) {
-		if (modifier->type != ResultModifierType::LIMIT_BY_MODIFIER) {
-			continue;
-		}
-		for (auto &target : modifier->Cast<LimitByModifier>().targets) {
-			if (HasStar(*target)) {
-				return true;
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				if (needs_result(*order.expression)) {
+					return true;
+				}
 			}
-			if (!OrderExpressionIsSimple(*target) && !order_binder.TryGetProjection(*target).IsValid()) {
-				return true;
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				if (HasStar(*target) || needs_result(*target)) {
+					return true;
+				}
 			}
 		}
 	}
@@ -374,10 +316,16 @@ static void ReplaceByPosition(OrderBinder &order_binder, unique_ptr<ParsedExpres
 	}
 }
 
-// the ORDER BY and LIMIT clauses move to a SELECT * over the result, which resolves what the set operation cannot
+// the ORDER BY and LIMIT clauses move to a SELECT * over the result, the caller sets its FROM clause
 static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_binder, SetOperationNode &statement) {
-	auto outer = MoveSetOpModifiersToSelect(statement);
-	for (auto &modifier : outer->modifiers) {
+	auto outer = make_uniq<SelectNode>();
+	outer->select_list.push_back(make_uniq<StarExpression>());
+	vector<unique_ptr<ResultModifier>> inner_modifiers;
+	for (auto &modifier : statement.modifiers) {
+		if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+			inner_modifiers.push_back(std::move(modifier));
+			continue;
+		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
 			for (auto &order : modifier->Cast<OrderModifier>().orders) {
 				ReplaceByPosition(order_binder, order.expression);
@@ -387,15 +335,13 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 				ReplaceByPosition(order_binder, target);
 			}
 		}
+		outer->modifiers.push_back(std::move(modifier));
 	}
+	statement.modifiers = std::move(inner_modifiers);
 	return outer;
 }
 
 BoundStatement Binder::BindNode(SetOperationNode &statement) {
-	if (SetOpNeedsOrderWrap(statement)) {
-		auto wrapped = WrapSetOpForOrdering(statement);
-		return BindNode(*wrapped);
-	}
 	BoundSetOperationNode result;
 	result.setop_type = statement.setop_type;
 	result.setop_all = statement.setop_all;
@@ -467,7 +413,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 
 		// now we perform the actual resolution of the ORDER BY/DISTINCT expressions
 		OrderBinder order_binder(binders, bind_state);
-		if (SetOpLimitByNeedsResult(order_binder, statement)) {
+		if (SetOpModifiersNeedResult(order_binder, statement)) {
 			result_select = MoveSetOpModifiersToResult(order_binder, statement);
 		}
 		PrepareModifiers(order_binder, statement, result);
@@ -486,7 +432,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	if (!result_select) {
 		return result_statement;
 	}
-	// bind SELECT * FROM (set operation) ORDER BY ... LIMIT ... BY ... over the set operation that is already bound
+	// bind SELECT * FROM (set operation) ORDER BY ... over the set operation that is already bound
 	// the columns keep their names, a binding renames duplicates
 	auto names = result_statement.names;
 	auto result_binder = Binder::CreateBinder(context, this);

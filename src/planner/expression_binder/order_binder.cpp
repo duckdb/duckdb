@@ -106,13 +106,7 @@ optional_idx OrderBinder::TryGetProjectionReference(ParsedExpression &expr) cons
 	}
 	case ExpressionClass::POSITIONAL_REFERENCE: {
 		auto &posref = expr.Cast<PositionalReferenceExpression>();
-		auto index = posref.Index() - 1;
-		auto column_count = bind_state.original_expressions.size();
-		if (extra_list && index >= column_count) {
-			// a position is an entry of the select list, not an entry that this binder added to it
-			throw BinderException(expr, "ORDER term out of range - should be between 1 and %lld", column_count);
-		}
-		return index;
+		return posref.Index() - 1;
 	}
 	default:
 		break;
@@ -174,13 +168,13 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	// new expression the new entry will then be bound later during the binding of the SELECT list we also don't do type
 	// resolution here: this only happens after the SELECT list has been bound
 	switch (expr->GetExpressionClass()) {
-	case ExpressionClass::CONSTANT: {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::POSITIONAL_REFERENCE: {
 		// ORDER BY constant
-		// is the ORDER BY expression a constant integer? (e.g. ORDER BY 1)
+		// is the ORDER BY expression a position of the result? (e.g. ORDER BY 1 or ORDER BY #1)
 		return BindConstant(*expr);
 	}
-	case ExpressionClass::COLUMN_REF:
-	case ExpressionClass::POSITIONAL_REFERENCE: {
+	case ExpressionClass::COLUMN_REF: {
 		// COLUMN REF expression
 		// check if we can bind it to an alias in the select list
 		auto index = TryGetProjectionReference(*expr);

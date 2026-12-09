@@ -59,6 +59,27 @@ SELECT i + 1 FROM t1 UNION ALL SELECT i + 1 FROM t2 ORDER BY i + 1
 NULL
 NULL
 
+# also next to an expression over the result
+query I
+SELECT i + 1 AS x FROM t1 UNION ALL SELECT i + 1 AS x FROM t2 ORDER BY x + 0 DESC NULLS LAST, i + 1
+----
+4
+4
+3
+2
+NULL
+NULL
+
+query IT
+SELECT i + 1 AS x, s FROM t1 UNION ALL SELECT i + 1 AS x, s FROM t2 ORDER BY x IS NULL, t1.s DESC, i + 1
+----
+3	d
+4	c
+4	c
+2	a
+NULL	e
+NULL	b
+
 # plain column references and positions keep working
 query IT
 SELECT i, s FROM t1 UNION ALL SELECT i, s FROM t2 ORDER BY 2 DESC, 1

@@ -199,6 +199,9 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 			if (!limit_by.limit) {
 				throw SerializationException("Failed to deserialize query node: missing LIMIT BY limit");
 			}
+			if (limit_by.targets.empty()) {
+				throw SerializationException("Failed to deserialize query node: LIMIT BY without expressions");
+			}
 			for (auto &target : limit_by.targets) {
 				if (!target) {
 					throw SerializationException("Failed to deserialize query node: missing LIMIT BY expression");
