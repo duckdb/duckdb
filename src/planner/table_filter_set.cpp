@@ -706,14 +706,25 @@ static bool IsConstantFalseExpression(const Expression &expr) {
 unique_ptr<Expression> DynamicTableFilterSet::CopyColumnFilter(ProjectionIndex column) const {
 	lock_guard<mutex> l(lock);
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	bool has_false = false;
 	for (auto &entry : filters) {
 		auto filter = entry.second->TryGetFilterByColumnIndex(column);
 		if (filter) {
 			auto &expr = *filter->Cast<ExpressionFilter>().expr;
 			if (IsConstantFalseExpression(expr)) {
-				return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+				has_false = true;
+				continue;
 			}
 			conjunction->GetChildrenMutable().push_back(expr.Copy());
+		}
+	}
+	if (has_false) {
+		bool preserve_errors = false;
+		for (const auto &child : conjunction->GetChildren()) {
+			preserve_errors |= child->CanThrow();
+		}
+		if (!preserve_errors) {
+			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 		}
 	}
 	if (conjunction->GetChildren().empty()) {
@@ -765,12 +776,17 @@ bool DynamicTableFilterSet::HasFilters() const {
 static void PushDynamicFilter(TableFilterSet &result, ProjectionIndex col_idx, unique_ptr<Expression> expr) {
 	auto existing = result.TryGetFilterByColumnIndex(col_idx);
 	if (IsConstantFalseExpression(*expr)) {
-		if (!existing || !existing->Cast<ExpressionFilter>().expr->CanThrow()) {
-			result.SetFilterByColumnIndex(
-			    col_idx, make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+		if (existing && existing->Cast<ExpressionFilter>().expr->CanThrow()) {
 			return;
 		}
-	} else if (existing && IsConstantFalseExpression(*existing->Cast<ExpressionFilter>().expr) && !expr->CanThrow()) {
+		result.SetFilterByColumnIndex(
+		    col_idx, make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+		return;
+	}
+	if (existing && IsConstantFalseExpression(*existing->Cast<ExpressionFilter>().expr)) {
+		if (expr->CanThrow()) {
+			result.SetFilterByColumnIndex(col_idx, make_uniq<ExpressionFilter>(std::move(expr)));
+		}
 		return;
 	}
 	result.PushFilter(col_idx, make_uniq<ExpressionFilter>(std::move(expr)));

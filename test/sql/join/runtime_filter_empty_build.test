@@ -6,6 +6,9 @@ statement ok
 SET threads=2;
 
 statement ok
+SET disabled_optimizers='compressed_materialization';
+
+statement ok
 CREATE TABLE rf_empty_fact AS SELECT (i % 5000)::VARCHAR AS item_id FROM range(100000) t(i);
 
 statement ok
@@ -29,6 +32,20 @@ WHERE p.parent_id = '42' AND p.cls = 'W'
 ORDER BY arm;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+query II
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'W'
+ORDER BY arm;
+----
+1	0
+2	0
 
 # One non-empty and one empty CTE consumer drop the false arm instead of keeping `... OR false`.
 query II
@@ -59,9 +76,8 @@ ORDER BY arm;
 1	40
 2	0
 
-# Two non-empty and one empty CTE consumer retain an OR of only the two non-empty arms.
+# Two non-empty and one empty CTE consumer preserve all consumer results.
 query II
-EXPLAIN (ANALYZE, FORMAT JSON)
 WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
 SELECT 1 arm, count(*)
 FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
@@ -76,7 +92,9 @@ FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
 WHERE p.parent_id = '42' AND p.cls = 'W'
 ORDER BY arm;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"f]|f[^a])* OR (?:[^"f]|f[^a])*"[^}]*},\s*"intermediate_rows": 80,.*
+1	40
+2	40
+3	0
 
 # A CTE consumer combining a non-empty join and an empty join on the same column collapses to false.
 query II
@@ -150,6 +168,21 @@ RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_build WHERE cls = 'W') p
 ORDER BY arm;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_empty_fact"[^}]*"Dynamic Filters": "(?:[^"O]|O[^R])*"[^}]*},\s*"intermediate_rows": 40,.*
+
+query II
+WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
+SELECT 1 arm, count(*)
+FROM shared f JOIN rf_empty_item p ON p.item_id = f.item_id
+WHERE p.parent_id = '42' AND p.cls = 'N'
+UNION ALL
+SELECT 2 arm, count(*)
+FROM shared f
+RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_build WHERE cls = 'W') p
+  ON f.item_id = p.k1 AND f.item_id = p.k2
+ORDER BY arm;
+----
+1	40
+2	2
 
 # Non-CTE comparison joins (PiecewiseMergeJoin, IEJoin, NestedLoopJoin) publish false for empty builds.
 statement ok
@@ -278,6 +311,57 @@ EXECUTE dyn_consumers;
 ----
 1	0
 2	20
+
+statement ok
+RESET disabled_optimizers;
+
+# False runtime filters must not hide errors from throwing probe and static casts.
+statement ok
+CREATE TABLE rf_cast_probe(k BIGINT);
+
+statement ok
+INSERT INTO rf_cast_probe SELECT i FROM range(10000) t(i);
+
+statement ok
+INSERT INTO rf_cast_probe VALUES (3000000000);
+
+statement ok
+CREATE TABLE rf_cast_build(k INTEGER, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_cast_build VALUES (42, 'N'), (NULL, 'W'), (NULL, 'W');
+
+statement error
+SELECT count(*), count(p.k)
+FROM rf_cast_probe p RIGHT JOIN (SELECT k FROM rf_cast_build WHERE cls = 'W') b ON CAST(p.k AS INTEGER) = b.k;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement ok
+CREATE TABLE rf_cast_fact AS SELECT (i % 100)::BIGINT AS k FROM range(100000) t(i);
+
+statement ok
+INSERT INTO rf_cast_fact VALUES (3000000000);
+
+statement ok
+CREATE TABLE rf_cast_dim(k INTEGER, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_cast_dim VALUES (1, 'N'), (2, 'N'), (3, 'W');
+
+statement error
+SELECT count(*)
+FROM (SELECT k, count(*) c FROM (SELECT CAST(k AS INTEGER) AS k FROM rf_cast_fact) GROUP BY k) g
+JOIN (SELECT k FROM rf_cast_dim WHERE cls = 'W' AND k % 2 = 0) p ON g.k = p.k;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement error
+SELECT count(*)
+FROM (SELECT k, count(*) c FROM rf_cast_fact WHERE CAST(k AS INTEGER) > 5 GROUP BY k) g
+JOIN (SELECT k FROM rf_cast_dim WHERE cls = 'W' AND k % 2 = 0) p ON g.k = p.k;
+----
+<REGEX>:Conversion Error:.*out of range.*
 
 statement ok
 RESET threads;

@@ -660,7 +660,8 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 			const bool retain_nulls = cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 			if (min_val_before_cast.IsNull() || max_val_before_cast.IsNull()) {
 				// All build values for this key are NULL (e.g. RIGHT joins).
-				if (!retain_nulls && cmp != ExpressionType::COMPARE_DISTINCT_FROM && op.EmptyResultIfRHSIsEmpty()) {
+				if (!retain_nulls && cmp != ExpressionType::COMPARE_DISTINCT_FROM && op.EmptyResultIfRHSIsEmpty() &&
+				    !RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(pushdown_column)) {
 					info.dynamic_filters->PushFilter(
 					    op, pushdown_column.probe_column_index.column_index,
 					    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
@@ -830,7 +831,7 @@ void JoinFilterPushdownInfo::FinalizeEmpty(const PhysicalComparisonJoin &op) con
 					break;
 				}
 			}
-			if (!duplicate) {
+			if (!duplicate && !RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(info.columns[i])) {
 				info.dynamic_filters->PushFilter(
 				    op, col_idx,
 				    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
