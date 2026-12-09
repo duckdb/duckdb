@@ -811,7 +811,6 @@ TEST_CASE("Test that a loaded extension cannot be loaded again from another repo
 TEST_CASE("Test that a loaded extension matches the spelling and identity of its repository", "[api]") {
 	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
 	auto repository_directory = TestCreatePath("li_repo");
-	auto extension_directory = TestCreatePath("li_ext");
 	auto &fs = TestLocalFileSystem();
 	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
 	if (!fs.FileExists(demo)) {
@@ -819,7 +818,7 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 	const string name = "loadable_extension_demo";
 
-	auto make_db = [&]() {
+	auto make_db = [&](const string &extension_directory) {
 		DBConfig config;
 		config.SetOptionByName("extension_repository_directory", repository_directory);
 		config.SetOptionByName("extension_directory", extension_directory);
@@ -835,32 +834,43 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 
 	string version;
 	{
-		auto db = make_db();
+		auto db = make_db(TestCreatePath("li_ext"));
 		Connection con(*db);
-		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
-		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
-		    TEST_PUBLIC_KEY)));
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
 		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
 		REQUIRE_NO_FAIL(*result);
 		version = result->Collection().GetValue(0, 0).ToString();
-		CopyInstalledExtension(*db->instance, demo, name, "private", "private", version);
 	}
-	// stages the flat copy with the given origin
-	auto install_flat = [&](ExtensionInstallMode mode, const string &repository_name, const string &repository_url) {
-		auto db = make_db();
+	auto stage = [&](const string &extension_directory, const string &folder_repository,
+	                 const ExtensionInstallInfo &info) {
+		auto db = make_db(extension_directory);
+		auto dir = ExtensionHelper::ExtensionDirectory(*db->instance, fs);
+		if (!folder_repository.empty()) {
+			dir = fs.JoinPath(fs.JoinPath(dir, "repositories"), folder_repository);
+		}
+		if (!fs.FileExists(fs.JoinPath(dir, name + ".duckdb_extension"))) {
+			CopyInstalledExtension(*db->instance, demo, name, folder_repository, info);
+		}
+		return db;
+	};
+
+	auto stage_flat = [&](const string &extension_directory, ExtensionInstallMode mode, const string &repository_name,
+	                      const string &repository_url) {
 		ExtensionInstallInfo info;
 		info.mode = mode;
 		info.repository_type = ExtensionRepositoryType::CORE;
 		info.repository_name = repository_name;
 		info.repository_url = repository_url;
 		info.version = version;
-		CopyInstalledExtension(*db->instance, demo, name, "", info);
+		return stage(TestCreatePath(extension_directory), "", info);
 	};
 
 	SECTION("a repository is matched by its normalized name") {
-		auto db = make_db();
+		auto db = stage(TestCreatePath("li_private"), "private", UserRepositoryInstallInfo("private", version));
 		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
+		    TEST_PUBLIC_KEY)));
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM 'PRIVATE'"));
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM Private"));
@@ -868,8 +878,8 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 
 	SECTION("built-in repositories that share the core keys are still different origins") {
-		install_flat(ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
-		auto db = make_db();
+		auto db =
+		    stage_flat("li_core", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
 		Connection con(*db);
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
@@ -884,8 +894,8 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 
 	SECTION("an install that only recorded the url is matched through the url") {
-		install_flat(ExtensionInstallMode::REPOSITORY, "", ExtensionRepository::CORE_NIGHTLY_REPOSITORY_URL);
-		auto db = make_db();
+		auto db = stage_flat("li_url", ExtensionInstallMode::REPOSITORY, "",
+		                     ExtensionRepository::CORE_NIGHTLY_REPOSITORY_URL);
 		Connection con(*db);
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core_nightly"));
@@ -893,8 +903,7 @@ TEST_CASE("Test that a loaded extension matches the spelling and identity of its
 	}
 
 	SECTION("a custom path install is not an install from core") {
-		install_flat(ExtensionInstallMode::CUSTOM_PATH, "", "");
-		auto db = make_db();
+		auto db = stage_flat("li_custom", ExtensionInstallMode::CUSTOM_PATH, "", "");
 		Connection con(*db);
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
 		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
