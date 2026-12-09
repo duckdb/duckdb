@@ -1,0 +1,81 @@
+# name: test/sql/function/list/lambdas/lambda_json_scope.test
+# description: JSON arrow operands use the enclosing scope of a lambda call
+# group: [lambdas]
+
+require json
+
+statement ok
+CREATE MACRO read_a_named(doc JSON) AS
+    invoke(arg1 := (doc -> 'a'), "lambda" := lambda doc: doc::INTEGER + 1);
+
+statement ok
+CREATE MACRO read_a_positional(doc JSON) AS
+    invoke(lambda doc: doc::INTEGER + 1, doc -> 'a');
+
+query II
+SELECT read_a_named('{"a":4}'::JSON), read_a_positional('{"a":4}'::JSON);
+----
+5	5
+
+statement ok
+CREATE TABLE arrow_upsert(id INTEGER PRIMARY KEY, doc JSON, v INTEGER);
+
+statement ok
+INSERT INTO arrow_upsert VALUES (1, '{"a":4}', 0);
+
+query I
+INSERT INTO arrow_upsert VALUES (1, '{"a":17}', 0)
+ON CONFLICT (id) DO UPDATE
+SET v = invoke(arg1 := (doc -> 'a'), "lambda" := lambda doc: doc::INTEGER + 1)
+RETURNING v;
+----
+5
+
+query I
+INSERT INTO arrow_upsert VALUES (1, '{"a":17}', 0)
+ON CONFLICT (id) DO UPDATE
+SET v = invoke(lambda doc: doc::INTEGER + 1, doc -> 'a')
+RETURNING v;
+----
+5
+
+query I
+INSERT INTO arrow_upsert VALUES (1, '{"a":17}', 0)
+ON CONFLICT (id) DO UPDATE
+SET v = invoke(lambda x: x::INTEGER + 1, arrow_upsert.doc -> 'a')
+RETURNING v;
+----
+5
+
+query I
+INSERT INTO arrow_upsert VALUES (1, '{"a":17}', 0)
+ON CONFLICT (id) DO UPDATE
+SET v = invoke(arg1 := (excluded.doc -> 'a'), "lambda" := lambda x: x::INTEGER + 1)
+RETURNING v;
+----
+18
+
+# An arrow forwarded through a macro does not establish a definite lambda scope.
+statement ok
+CREATE SCHEMA arrow_upsert_scope;
+
+statement ok
+CREATE MACRO arrow_upsert_scope.list_transform(xs, f) AS 'a';
+
+statement ok
+CREATE MACRO arrow_passthrough(x) AS x;
+
+statement ok
+CREATE TABLE arrow_schema_upsert(id INTEGER PRIMARY KEY, arrow_upsert_scope JSON, v INTEGER);
+
+statement ok
+INSERT INTO arrow_schema_upsert VALUES (1, '{"a":4}', 0);
+
+query I
+INSERT INTO arrow_schema_upsert VALUES (1, '{"a":17}', 0)
+ON CONFLICT (id) DO UPDATE
+SET v = arrow_passthrough(arrow_schema_upsert.arrow_upsert_scope ->
+                          arrow_upsert_scope.list_transform([1], lambda x: x + 1))::INTEGER
+RETURNING v;
+----
+4

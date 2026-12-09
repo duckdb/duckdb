@@ -244,18 +244,11 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 			function_entry = QualifyFunction(function);
 		}
 		if (function.IsLambdaFunction()) {
-			if (function_entry && function_entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
-				auto &scalar = function_entry->Cast<ScalarFunctionCatalogEntry>();
-				auto lambda_index = ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function);
-				if (lambda_index.IsValid() &&
-				    function.GetArguments()[lambda_index.GetIndex()].GetExpression().GetExpressionClass() ==
-				        ExpressionClass::LAMBDA) {
-					return QualifyColumnNamesInLambda(function, lambda_params, lambda_index);
-				}
-			} else if (!function_entry || function_entry->type == CatalogType::MACRO_ENTRY) {
-				// Keep the old qualification for lambda expressions passed through unexpanded macros.
-				return QualifyColumnNamesInLambda(function, lambda_params);
-			}
+			auto scope = GetLambdaArgumentScope(function, function_entry);
+			VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
+				QualifyColumnNames(child, lambda_params, true);
+			});
+			return;
 		}
 
 		next_within_function_expression = true;
@@ -293,8 +286,7 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	return resolved.entry;
 }
 
-FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                    optional_ptr<const vector<identifier_set_t>> lambda_params) {
+FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -304,9 +296,7 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 	const auto &schema = name.Schema();
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
-	if (name.Catalog().empty() && !schema.empty() &&
-	    (IsActiveLambdaParameter(schema) ||
-	     (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, schema)))) {
+	if (name.Catalog().empty() && !schema.empty() && IsActiveLambdaParameter(schema)) {
 		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
 		                                   OnEntryNotFound::RETURN_NULL);
 		if (func) {
@@ -354,58 +344,70 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 	return {func, QualifiedName(name.Name()), std::move(new_colref)};
 }
 
-void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
-                                                 optional_idx lambda_index) {
-	auto &arguments = function.GetArgumentsMutable();
-	for (idx_t i = 0; i < arguments.size(); i++) {
-		auto &child = arguments[i];
-		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA ||
-		    (lambda_index.IsValid() && lambda_index.GetIndex() != i)) {
-			// not a lambda expression
-			QualifyColumnNames(child.GetExpressionMutable(), lambda_params, true);
-			continue;
+LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(FunctionExpression &function,
+                                                            optional_ptr<CatalogEntry> entry) {
+	if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && function.IsLambdaFunction()) {
+		auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
+		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function), false};
+	}
+	// Preserve the treatment of arrows forwarded through unexpanded macros.
+	return {optional_idx(), !entry || entry->type == CatalogType::MACRO_ENTRY};
+}
+
+LambdaArgumentScope ColumnQualifier::ResolveLambdaArgumentScope(FunctionExpression &function) {
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		return {optional_idx(), true};
+	}
+	auto resolution = ResolveFunction(function);
+	if (resolution.entry && resolution.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && resolution.receiver) {
+		resolution.Apply(function);
+	}
+	return GetLambdaArgumentScope(function, resolution.entry);
+}
+
+void ColumnQualifier::VisitFunctionChildren(FunctionExpression &function, LambdaArgumentScope scope,
+                                            vector<identifier_set_t> &lambda_params,
+                                            const std::function<void(unique_ptr<ParsedExpression> &)> &visit) {
+	optional_ptr<ParsedExpression> lambda_argument;
+	if (scope.index.IsValid()) {
+		lambda_argument = *function.GetArgumentsMutable()[scope.index.GetIndex()].GetExpressionMutable();
+	}
+	ParsedExpressionIterator::EnumerateChildren(function, [&](unique_ptr<ParsedExpression> &child) {
+		if (child->GetExpressionClass() == ExpressionClass::LAMBDA) {
+			VisitLambdaChildren(child->Cast<LambdaExpression>(), lambda_argument.get() == child.get(), scope.unresolved,
+			                    lambda_params, visit);
+		} else {
+			visit(child);
 		}
+	});
+}
 
-		// special-handling for LHS lambda parameters
-		// we do not qualify them, and we add them to the lambda_params vector
-		auto &lambda_expr = child.GetExpressionMutable()->Cast<LambdaExpression>();
-		string error_message;
-		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
-
-		if (!error_message.empty()) {
-			// possibly a JSON function, qualify both LHS and RHS
-			QualifyColumnNames(lambda_expr.LeftMutable(), lambda_params, true);
-			QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
-			continue;
-		}
-
-		// push this level
-		lambda_params.emplace_back();
-		// A forwarded arrow may still turn out to be JSON.
-		const bool definite_lambda =
-		    lambda_index.IsValid() || lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
-		if (definite_lambda) {
-			definite_lambda_params.emplace_back();
-		}
-
-		// push the lambda parameter names
-		for (const auto &column_ref_expr : column_ref_expressions) {
-			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
-			lambda_params.back().emplace(column_ref.GetName());
-			if (definite_lambda) {
-				definite_lambda_params.back().emplace(column_ref.GetName());
+void ColumnQualifier::VisitLambdaChildren(LambdaExpression &lambda, bool lambda_argument, bool unresolved,
+                                          vector<identifier_set_t> &lambda_params,
+                                          const std::function<void(unique_ptr<ParsedExpression> &)> &visit) {
+	const bool definite_lambda = lambda_argument || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+	if (definite_lambda || unresolved) {
+		string error;
+		auto parameters = lambda.ExtractColumnRefExpressions(error);
+		if (error.empty()) {
+			identifier_set_t names;
+			for (auto &parameter : parameters) {
+				names.emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 			}
-		}
-
-		// only qualify in RHS
-		QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
-
-		// pop this level
-		lambda_params.pop_back();
-		if (definite_lambda) {
-			definite_lambda_params.pop_back();
+			if (definite_lambda) {
+				definite_lambda_params.push_back(names);
+			}
+			lambda_params.push_back(std::move(names));
+			visit(lambda.RightMutable());
+			lambda_params.pop_back();
+			if (definite_lambda) {
+				definite_lambda_params.pop_back();
+			}
+			return;
 		}
 	}
+	visit(lambda.LeftMutable());
+	visit(lambda.RightMutable());
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,

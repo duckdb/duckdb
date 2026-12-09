@@ -13,6 +13,7 @@
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 
 namespace duckdb {
@@ -40,11 +41,13 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Table
 	auto eb = ExpressionBinder(*this, this->context);
 
 	eb.macro_binding = new_macro_binding.get();
+	ColumnQualifier qualifier(*this);
 	vector<identifier_set_t> lambda_params;
 
 	auto node = macro_def.Cast<TableMacroFunction>().query_node->Copy();
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
-	    *node, [&](unique_ptr<ParsedExpression> &child) { eb.ReplaceMacroParameters(child, lambda_params); });
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
+		eb.ReplaceMacroParameters(qualifier, child, lambda_params);
+	});
 
 	return node;
 }

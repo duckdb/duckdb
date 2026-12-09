@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
@@ -20,48 +21,13 @@
 
 namespace duckdb {
 
-void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
-                                                      vector<identifier_set_t> &lambda_params) {
-	for (auto &child : function.GetArgumentsMutable()) {
-		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
-			ReplaceMacroParameters(child.GetExpressionMutable(), lambda_params);
-			continue;
-		}
-
-		// Special-handling for LHS lambda parameters.
-		// We do not replace them, and we add them to the lambda_params vector.
-		auto &lambda_expr = child.GetExpressionMutable()->Cast<LambdaExpression>();
-		string error_message;
-		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
-
-		if (!error_message.empty()) {
-			// Possibly a JSON function, replace both LHS and RHS.
-			ReplaceMacroParameters(lambda_expr.LeftMutable(), lambda_params);
-			ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);
-			continue;
-		}
-
-		// Push the lambda parameter names of this level.
-		lambda_params.emplace_back();
-		for (const auto &column_ref_expr : column_ref_expressions) {
-			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
-			lambda_params.back().emplace(column_ref.GetName());
-		}
-
-		// Only replace in the RHS of the expression.
-		ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);
-
-		lambda_params.pop_back();
-	}
-}
-
-void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr,
+void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, unique_ptr<ParsedExpression> &expr,
                                               vector<identifier_set_t> &lambda_params) {
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		// If the expression is a column reference, we replace it with its argument.
 		auto &col_ref = expr->Cast<ColumnRefExpression>();
-		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
+		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
 
@@ -86,18 +52,19 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
-			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
-			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
-			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
-				return ReplaceMacroParametersInLambda(function, lambda_params);
-			}
+			auto scope = qualifier.ResolveLambdaArgumentScope(function);
+			qualifier.VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
+				ReplaceMacroParameters(qualifier, child, lambda_params);
+			});
+			return;
 		}
 		break;
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(
-		    *sq->node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(*sq->node, [&](unique_ptr<ParsedExpression> &child) {
+			ReplaceMacroParameters(qualifier, child, lambda_params);
+		});
 		break;
 	}
 	default:
@@ -105,7 +72,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 	}
 
 	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(child, lambda_params); });
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(qualifier, child, lambda_params); });
 }
 
 // Find aggregate expression children
@@ -201,7 +168,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
-		ReplaceMacroParameters(macro_body, lambda_params);
+		ColumnQualifier qualifier(*dummy_binder);
+		ReplaceMacroParameters(qualifier, macro_body, lambda_params);
 	}
 	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {
 		throw InternalException("Window macro aggregate missing after parameter substitution");

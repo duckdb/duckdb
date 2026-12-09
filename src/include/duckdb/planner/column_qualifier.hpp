@@ -16,6 +16,13 @@ namespace duckdb {
 class ColumnAliasBinder;
 class HavingBinder;
 
+class LambdaExpression;
+
+struct LambdaArgumentScope {
+	optional_idx index;
+	bool unresolved;
+};
+
 struct FunctionResolution {
 	optional_ptr<CatalogEntry> entry;
 	QualifiedName name;
@@ -52,8 +59,18 @@ public:
 	                        const bool within_function_expression = false);
 
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
-	FunctionResolution ResolveFunction(const FunctionExpression &function,
-	                                   optional_ptr<const vector<identifier_set_t>> lambda_params = nullptr);
+	FunctionResolution ResolveFunction(const FunctionExpression &function);
+
+	//! Classify lambda arguments of an already resolved call, including its receiver.
+	static LambdaArgumentScope GetLambdaArgumentScope(FunctionExpression &function, optional_ptr<CatalogEntry> entry);
+	//! Resolve a call for an expression walk and insert its receiver if it resolves to a scalar function.
+	LambdaArgumentScope ResolveLambdaArgumentScope(FunctionExpression &function);
+	void VisitFunctionChildren(FunctionExpression &function, LambdaArgumentScope scope,
+	                           vector<identifier_set_t> &lambda_params,
+	                           const std::function<void(unique_ptr<ParsedExpression> &)> &visit);
+	void VisitLambdaChildren(LambdaExpression &lambda, bool lambda_argument, bool unresolved,
+	                         vector<identifier_set_t> &lambda_params,
+	                         const std::function<void(unique_ptr<ParsedExpression> &)> &visit);
 
 private:
 	Binder &binder;
@@ -64,8 +81,6 @@ private:
 	vector<identifier_set_t> definite_lambda_params;
 
 private:
-	void QualifyColumnNamesInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
-	                                optional_idx lambda_index = optional_idx());
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref, ErrorData &error,
 	                                                                   idx_t &struct_extract_start);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context

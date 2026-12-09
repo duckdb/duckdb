@@ -184,8 +184,7 @@ ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, id
 //! so the resolver sees the same names a real bind would.
 static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpression &expr,
                                      vector<identifier_set_t> &lambda_params,
-                                     vector<reference<ColumnRefExpression>> &result, bool lambda_argument = false,
-                                     bool resolve_arrows = true) {
+                                     vector<reference<ColumnRefExpression>> &result, bool resolve_arrows = true) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -199,52 +198,21 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		result.push_back(col_ref);
 		return;
 	}
-	case ExpressionClass::LAMBDA: {
-		auto &lambda = expr.Cast<LambdaExpression>();
-		string error_message;
-		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty() ||
-		    (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && resolve_arrows && !lambda_argument)) {
-			// JSON arrows have two ordinary expression operands.
-			CollectResolvableColumns(qualifier, *lambda.LeftMutable(), lambda_params, result, false, resolve_arrows);
-			CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
-			return;
-		}
-		lambda_params.emplace_back();
-		for (auto &parameter : parameters) {
-			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
-		}
-		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
-		lambda_params.pop_back();
+	case ExpressionClass::LAMBDA:
+		qualifier.VisitLambdaChildren(expr.Cast<LambdaExpression>(), false, !resolve_arrows, lambda_params,
+		                              [&](unique_ptr<ParsedExpression> &child) {
+			                              CollectResolvableColumns(qualifier, *child, lambda_params, result,
+			                                                       resolve_arrows);
+		                              });
 		return;
-	}
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
 		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			break;
 		}
-		auto resolution = qualifier.ResolveFunction(function, lambda_params);
-		auto entry = resolution.entry;
-		optional_idx lambda_index;
-		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
-			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
-			if (resolution.receiver) {
-				resolution.Apply(function);
-			}
-			if (function.IsLambdaFunction()) {
-				lambda_index = ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function);
-			}
-		}
-		// Macro arguments retain existing ownership handling; selected bodies are not inspected here.
-		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
-		optional_ptr<ParsedExpression> lambda_expr;
-		if (lambda_index.IsValid()) {
-			lambda_expr = *function.GetArgumentsMutable()[lambda_index.GetIndex()].GetExpressionMutable();
-		}
-		ParsedExpressionIterator::EnumerateChildren(function, [&](ParsedExpression &child) {
-			CollectResolvableColumns(qualifier, child, lambda_params, result, lambda_expr.get() == &child,
-			                         !unresolved_macro);
+		auto scope = qualifier.ResolveLambdaArgumentScope(function);
+		qualifier.VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
+			CollectResolvableColumns(qualifier, *child, lambda_params, result, !scope.unresolved);
 		});
 		return;
 	}
@@ -252,7 +220,7 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		break;
 	}
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
-		CollectResolvableColumns(qualifier, child, lambda_params, result, false, resolve_arrows);
+		CollectResolvableColumns(qualifier, child, lambda_params, result, resolve_arrows);
 	});
 }
 
