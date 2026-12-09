@@ -4,4 +4,4 @@ benchmark/micro/string/lpad.benchmark
 benchmark/micro/update/upsert_select_cast_key.benchmark
 benchmark/micro/functions/nested_macros.benchmark
 benchmark/micro/optimizer/topn_window_elimination.benchmark
-Append100KIntegersAPPENDERFlush
+Append1MIntegersAPPENDERFlush

@@ -139,8 +139,8 @@ DUCKDB_BENCHMARK(Append100KIntegersAPPENDER, "[append]")
 APPEND_BENCHMARK_APPENDER("CREATE TABLE integers(i INTEGER)")
 FINISH_BENCHMARK(Append100KIntegersAPPENDER)
 
-DUCKDB_BENCHMARK(Append100KIntegersAPPENDERFlush, "[append]")
-static constexpr int32_t ROW_COUNT = 100000;
+DUCKDB_BENCHMARK(Append1MIntegersAPPENDERFlush, "[append]")
+static constexpr int32_t ROW_COUNT = 1000000;
 
 void Load(DuckDBBenchmarkState *state) override {
 	state->conn.Query("CREATE TABLE integers(i INTEGER)")->ThrowIfError();
@@ -179,9 +179,9 @@ void Cleanup(DuckDBBenchmarkState *state) override {
 }
 
 string BenchmarkInfo() override {
-	return "Append 100K integers and flush after each standard vector";
+	return "Append 1 million integers and flush after each standard vector";
 }
-FINISH_BENCHMARK(Append100KIntegersAPPENDERFlush)
+FINISH_BENCHMARK(Append1MIntegersAPPENDERFlush)
 
 DUCKDB_BENCHMARK(Append100KIntegersAPPENDERDisk, "[append]")
 APPEND_BENCHMARK_APPENDER("CREATE TABLE integers(i INTEGER)")
