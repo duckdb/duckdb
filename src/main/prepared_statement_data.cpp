@@ -103,6 +103,10 @@ void PreparedStatementData::PopulateMissingParameterValues(ClientContext &contex
 	}
 }
 
+bool PreparedStatementData::SearchPathChanged(ClientContext &context) const {
+	return search_path_version != ClientData::Get(context).catalog_search_path->GetVersion();
+}
+
 bool PreparedStatementData::RequireRebind(ClientContext &context,
                                           optional_ptr<identifier_map_t<BoundParameterData>> values) {
 	identifier_map_t<BoundParameterData> empty_values;
@@ -131,7 +135,7 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 			return true;
 		}
 	}
-	if (search_path_version != ClientData::Get(context).catalog_search_path->GetVersion()) {
+	if (SearchPathChanged(context)) {
 		// unqualified names can resolve to other entries, and the old catalogs may be detached
 		return true;
 	}

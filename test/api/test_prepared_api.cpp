@@ -797,4 +797,20 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 	result = prepared->Execute();
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	REQUIRE(post_binds == 0);
+
+	// after a search path change, the statement is prepared again and later executions reuse that plan
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s2.v AS SELECT 2 AS i"));
+	prepared = con.Prepare("SELECT i + $1::INTEGER FROM v");
+	duckdb::vector<std::pair<string, int32_t>> schemas {{"s2", 2}, {"s1", 1}};
+	for (auto &entry : schemas) {
+		REQUIRE_NO_FAIL(con.Query("SET schema = '" + entry.first + "'"));
+		auto base = entry.second;
+		result = prepared->Execute(10);
+		REQUIRE(CHECK_COLUMN(result, 0, {base + 10}));
+		post_binds = 0;
+		result = prepared->Execute(20);
+		REQUIRE(CHECK_COLUMN(result, 0, {base + 20}));
+		REQUIRE(post_binds == 0);
+	}
 }
