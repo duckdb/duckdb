@@ -817,6 +817,27 @@ TEST_CASE("Grouping sets discard inherited SEMI domain evidence", "[optimizer][r
 	REQUIRE_FALSE(duplicate_groups->columns[0].GetSupportedSemiAntiDomainSize().IsValid());
 }
 
+TEST_CASE("An empty grouping-set list is the set of all groups", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	auto child_stats = CreateStats({input}, {10}, 1000);
+	LogicalAggregate aggregate(TableIndex(20), TableIndex(30), vector<unique_ptr<Expression>>());
+	aggregate.groups.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input));
+	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, *connection.context);
+	REQUIRE(stats);
+	REQUIRE(stats->cardinality == 10);
+	REQUIRE(stats->columns[0].GetSupportedSemiAntiDomainSize().IsValid());
+	REQUIRE(stats->columns[0].GetSupportedSemiAntiDomainSize().GetIndex() == 10);
+	// a group expression has no known domain, so the estimate falls back to half the input
+	auto expression = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
+	expression->GetChildrenMutable().push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input));
+	aggregate.groups.push_back(std::move(expression));
+	auto mixed = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, *connection.context);
+	REQUIRE(mixed);
+	REQUIRE(mixed->cardinality == 500);
+}
+
 TEST_CASE("DISTINCT establishes a new statistics source on supported and fallback targets",
           "[optimizer][relation_statistics]") {
 	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));

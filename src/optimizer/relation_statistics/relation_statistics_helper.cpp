@@ -406,6 +406,10 @@ optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(Logica
 				return {};
 			}
 		}
+		// A group expression has no known domain, so the column groups alone would underestimate.
+		if (cardinality_counts.size() < aggregate.groups.size()) {
+			cardinality_counts.clear();
+		}
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		vector<DistinctCount> set_counts;
