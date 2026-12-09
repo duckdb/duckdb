@@ -132,10 +132,10 @@ CHECKPOINT old;
 
 # a table column with a mixed empty-name STRUCT is stored as a type, which older versions read
 statement ok
-CREATE TABLE old.t(s STRUCT("" INTEGER, b INTEGER));
+CREATE TABLE old.t(s STRUCT(b INTEGER, "" INTEGER));
 
 statement ok
-INSERT INTO old.t VALUES ({'': 1, 'b': 2});
+INSERT INTO old.t VALUES ({'b': 2, '': 1});
 
 # temporary views are not stored
 statement ok
@@ -175,6 +175,48 @@ statement ok
 DETACH old;
 
 endloop
+
+# v1.x engines read a STRUCT whose first member name is empty as unnamed
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v1.0.0.db' AS v1 (STORAGE_VERSION 'v1.0.0');
+
+statement error
+CREATE TABLE v1.s1(s STRUCT("" INTEGER, b INTEGER));
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TABLE v1.s2 AS SELECT {'': 2, 'b': 3} AS s;
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TABLE v1.s3(l STRUCT(a STRUCT("" INTEGER, b INTEGER))[]);
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement ok
+DETACH v1;
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v2.0.0.db' AS v2 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v2.s1 AS SELECT {'': 2, 'b': 3} AS s;
+
+statement ok
+DETACH v2;
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v2.0.0.db' AS v2;
+
+query TII
+SELECT typeof(s), s."", s.b FROM v2.s1;
+----
+STRUCT("" INTEGER, b INTEGER)	2	3
+
+statement ok
+DETACH v2;
 
 statement ok
 ATTACH '{TEST_DIR}/empty_names_storage_v2.1.0.db' AS new (STORAGE_VERSION 'v2.1.0');

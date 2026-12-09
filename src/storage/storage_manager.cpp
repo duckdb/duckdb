@@ -364,6 +364,10 @@ string StorageManager::GetUnsupportedTypeReason(const LogicalType &logical_type)
 			           StructType::AllUnnamed(StructType::GetChildTypes(type))) {
 				// older engines read a STRUCT with only empty member names as a TUPLE
 				reason = unsupported("STRUCT columns with only empty member names", EMPTY_MEMBER_NAMES_VERSION_ADDED);
+			} else if (storage_version < StorageVersion::V2_0_0 && IsLoaded() &&
+			           StructType::GetChildName(type, 0).empty()) {
+				// v1.x engines read a STRUCT whose first member name is empty as unnamed
+				reason = unsupported("STRUCT columns with an empty first member name", StorageVersion::V2_0_0);
 			}
 			break;
 		case LogicalTypeId::TUPLE:
