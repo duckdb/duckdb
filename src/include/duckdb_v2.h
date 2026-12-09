@@ -20134,7 +20134,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_schema_create_callback(
  * up to the vcatalog; `duckdb_v2_vcatalog_entry_drop_is_cascade()` tells whether the statement asked for them to be
  * dropped along. The handle of the schema stays owned by the implementation, which must keep it alive as the module
  * notes describe: the transaction dropping it may still be using it. Without a schema drop callback, dropping a schema
- * fails as not supported.
+ * fails as not supported. The callback is never invoked for a schema named `main`, which is internal and cannot be
+ * dropped or replaced, see `duckdb_v2_vcatalog_schema_builder_create()`.
  *
  * history:
  * - unstable: v2.0.0
@@ -20500,6 +20501,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_database_get_catalog_state(duckd
  * The builder starts out with the given name and no state. Configure it with the setter functions, then build the
  * schema with `duckdb_v2_vcatalog_schema_builder_build()`. The caller owns the returned handle and must destroy it with
  * `duckdb_v2_vcatalog_schema_builder_destroy()` unless it is built, and before the database is detached.
+ *
+ * A schema named `main`, in any case, is internal, as DuckDB's own `main` schema: `duckdb_schemas()` reports it as
+ * internal, `EXPORT DATABASE` writes no `CREATE SCHEMA` for it, as the database imported into has its own, and `DROP
+ * SCHEMA` and `CREATE OR REPLACE SCHEMA` refuse it before any callback is invoked.
  *
  * history:
  * - unstable: v2.0.0
@@ -20885,9 +20890,17 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_default
  * This is the form the constraints of a table to create are handed out in, see
  * `duckdb_v2_vcatalog_table_create_get_constraint()`. DuckDB reports the constraint e.g. in `duckdb_constraints()`; it
  * does not check the rows the scan function produces against it. Constraints refer to columns by name, so add the
- * columns first. Fails if the SQL is not a single table constraint, or refers to a column the table does not have. A
- * `NOT NULL` of a column is set with `duckdb_v2_vcatalog_table_builder_set_column_not_null()`; a `PRIMARY KEY` sets it
- * for its columns, as in `CREATE TABLE`.
+ * columns first. Fails if the SQL is not a single table constraint, refers to a column the table does not have, or is a
+ * second `PRIMARY KEY` of the table. A `NOT NULL` of a column is set with
+ * `duckdb_v2_vcatalog_table_builder_set_column_not_null()`; a `PRIMARY KEY` sets it for its columns, as in `CREATE
+ * TABLE`.
+ *
+ * DuckDB binds a `CHECK` where it uses it, as it binds those of its own tables: in `INSERT`, `UPDATE`, `DELETE` and
+ * `MERGE INTO`, and in `EXPORT DATABASE` and `COPY FROM DATABASE`, which write the table as `CREATE TABLE`. These fail
+ * with the error of `CREATE TABLE` for a `CHECK` it refuses, e.g. one with an aggregate, or one calling a function the
+ * session does not have. Finding, listing, reading and dropping the table do not bind it, and `duckdb_constraints()`
+ * lists it by its SQL. `EXPORT DATABASE` and `COPY FROM DATABASE` also refuse a `FOREIGN KEY` as `CREATE TABLE` does:
+ * its referenced table must be a table of the same schema, with a `PRIMARY KEY` or `UNIQUE` on the referenced columns.
  *
  * history:
  * - unstable: v2.0.0
@@ -21861,8 +21874,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_drop_is_cascade(duckdb_v2_
  *
  * Registration is not transactional: it takes effect at once, also inside an explicit transaction, and a rollback does
  * not undo it. Registration requires a name and an attach callback, and fails when a database type of the same name is
- * already registered. The vcatalog must have been created through a factory of the same instance. Its user data passes
- * to the registered vcatalog. The caller still owns the handle after registration and must destroy it with
+ * already registered. It also fails for the names `ATTACH` does not read as the name of a database type: `duckdb`, and
+ * the aliases of extensions, such as `postgres`, `sqlite` and `s3`, which `ATTACH` reads as the extension they alias.
+ * The vcatalog must have been created through a factory of the same instance. Its user data passes to the registered
+ * vcatalog. The caller still owns the handle after registration and must destroy it with
  * `duckdb_v2_vcatalog_destroy()`, which does not affect the registered vcatalog.
  *
  * history:
