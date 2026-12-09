@@ -142,7 +142,7 @@ optional_idx CSVGlobalState::NextPendingBuffer(CSVFileScan &file) const {
 		return optional_idx();
 	}
 	if (!initialized) {
-		// the first part starts in a buffer that was read when the file was opened
+		// the first part starts in a buffer that was read when the file was opened or sniffed, if it was
 		auto first_boundary = file.start_iterator;
 		first_boundary.SetCurrentBoundaryToPosition(single_threaded, file.options);
 		return first_boundary.PendingBuffer(*file.buffer_manager, file.options);

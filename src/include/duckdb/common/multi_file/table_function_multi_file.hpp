@@ -223,6 +223,10 @@ struct TableFunctionMultiFileSettings {
 	table_function_schedule_io_t schedule_io = nullptr;
 	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
+	//! Whether the files are read front to back, so that a scan of several of them waits for input: an unordered
+	//! scan then claims from all of its files (try_claim_batch) instead of reading ahead of one. Without it, a
+	//! function with try_claim_batch does whenever it does not support read-ahead
+	table_function_supports_read_ahead_t reads_front_to_back = nullptr;
 	table_function_try_claim_batch_t try_claim_batch = nullptr;
 	table_function_read_input_t read_input = nullptr;
 	table_function_set_input_listener_t set_input_listener = nullptr;

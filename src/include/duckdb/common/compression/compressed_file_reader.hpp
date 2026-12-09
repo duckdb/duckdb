@@ -70,6 +70,9 @@ public:
 
 	//! What is known about a block without reading or decoding anything
 	DUCKDB_API CompressedBlockExtent GetBlockExtent(idx_t block_idx);
+	//! Whether the block is known to be decoded on its own, from frames that store their sizes, rather than by
+	//! continuing the decoder of the block before it
+	DUCKDB_API bool DecodesIndependently(idx_t block_idx);
 	//! Tasks that read the compressed data the block is decoded from, to run on the async I/O pool. Returns no tasks
 	//! if that data was read already
 	DUCKDB_API vector<unique_ptr<AsyncTask>> ScheduleIO(idx_t block_idx);

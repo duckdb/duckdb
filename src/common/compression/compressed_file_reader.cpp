@@ -305,6 +305,11 @@ void CompressedFileReader::ReadForBlock(idx_t block_idx) {
 	}
 }
 
+bool CompressedFileReader::DecodesIndependently(idx_t block_idx) {
+	lock_guard<mutex> guard(lock);
+	return ClassifyBlock(block_idx) == BlockKind::INDEPENDENT;
+}
+
 vector<unique_ptr<AsyncTask>> CompressedFileReader::ScheduleIO(idx_t block_idx) {
 	vector<unique_ptr<AsyncTask>> tasks;
 	idx_t io_size = 0;

@@ -180,10 +180,13 @@ idx_t RetainedBuffers(CSVBufferManager &buffer_manager, idx_t buffer_count) {
 } // namespace
 
 TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan is held", "[api][csv]") {
-	// parked scans, scans that block their thread, and both again after a cancelled execution
-	for (idx_t mode = 0; mode < 4; mode++) {
+	// Parked scans, scans that block their thread, and both again after a cancelled execution. Each of them for a
+	// file that is read in blocks by a CSVCompressedBufferManager, and for a file in another encoding than UTF-8,
+	// which is read front to back by a CSVSequentialBufferManager
+	for (idx_t mode = 0; mode < 8; mode++) {
 		const bool synchronous = mode % 2 == 1;
-		const bool cancel_first = mode >= 2;
+		const bool cancel_first = (mode / 2) % 2 == 1;
+		const bool sequential = mode >= 4;
 		DuckDB db(nullptr);
 		Connection con(db);
 		Connection observer(db);
@@ -194,6 +197,10 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 		                          "' (FORMAT csv, HEADER false, COMPRESSION gzip)"));
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT printf('%016d', range + " + to_string(SECOND_FILE) + ") FROM range(" +
 		                          rows + ")) TO '" + second_path + "' (FORMAT csv, HEADER false, COMPRESSION gzip)"));
+		auto &fs = FileSystem::GetFileSystem(*con.context);
+		const idx_t compressed_size =
+		    NumericCast<idx_t>(fs.OpenFile(first_path, FileFlags::FILE_FLAGS_READ)->GetFileSize() +
+		                       fs.OpenFile(second_path, FileFlags::FILE_FLAGS_READ)->GetFileSize());
 		auto expected = con.Query("SELECT (sum(range) + sum(range + " + to_string(SECOND_FILE) +
 		                          "))::VARCHAR FROM range(" + rows + ")");
 		REQUIRE_NO_FAIL(*expected);
@@ -213,12 +220,14 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 		}
 		auto statement =
 		    con.Prepare("SELECT sum(hold_scan(i))::VARCHAR FROM read_csv(['" + first_path + "', '" + second_path +
-		                "'], header = false, columns = {'i': 'BIGINT'}, buffer_size = " + to_string(BUFFER_SIZE) + ")");
+		                "'], header = false, columns = {'i': 'BIGINT'}, buffer_size = " + to_string(BUFFER_SIZE) +
+		                (sequential ? ", encoding = 'latin-1'" : "") + ")");
 		REQUIRE(!statement->HasError());
 
 		for (idx_t execution = 0; execution < (cancel_first ? 2U : 1U); execution++) {
 			const bool cancel = cancel_first && execution == 0;
-			INFO("synchronous " << synchronous << ", cancelled first " << cancel_first << ", execution " << execution);
+			INFO("synchronous " << synchronous << ", cancelled first " << cancel_first << ", sequential " << sequential
+			                    << ", execution " << execution);
 			held_scans.Reset(true);
 			RunningStatement running(con, *statement);
 			// The scan of the first part of either file is held at its first row. The other threads scan the parts
@@ -240,7 +249,15 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 			// are allocated. Next to them, the bind data keeps the buffer the first file was sniffed with
 			const idx_t buffer_allocation =
 			    BufferManager::GetAllocSize(BUFFER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-			REQUIRE(retained == (2 * (WINDOW_BUFFERS + 1) + 1) * buffer_allocation);
+			const idx_t retained_buffers = (2 * (WINDOW_BUFFERS + 1) + 1) * buffer_allocation;
+			if (sequential) {
+				REQUIRE(retained == retained_buffers);
+			} else {
+				// The block reader also holds compressed data it has read ahead of the decoder, under a bound of its
+				// own. That is no more than the files, which are a fraction of the 78 buffers they decompress to
+				REQUIRE(retained >= retained_buffers);
+				REQUIRE(retained - retained_buffers <= 2 * compressed_size + 2 * buffer_allocation);
+			}
 
 			if (cancel) {
 				con.Interrupt();
@@ -274,6 +291,8 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		CSVReaderOptions options;
 		// 6 MB of CSV in buffers of 512 KB
 		options.buffer_size_option = 512 * 1024;
+		// a file in another encoding than UTF-8 is read front to back by a CSVSequentialBufferManager
+		options.encoding = "latin-1";
 		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
 		const auto buffer_allocation = buffer_manager->GetBufferAllocationSize();
 		idx_t actual_size;
@@ -385,6 +404,8 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		REQUIRE_NO_FAIL(observer.Query("SET threads=4"));
 		CSVReaderOptions options;
 		options.buffer_size_option = 512 * 1024;
+		// a file in another encoding than UTF-8 is read front to back by a CSVSequentialBufferManager
+		options.encoding = "latin-1";
 		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
 		const auto buffer_allocation = buffer_manager->GetBufferAllocationSize();
 		idx_t actual_size;
