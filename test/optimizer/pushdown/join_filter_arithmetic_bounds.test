@@ -17,6 +17,21 @@ EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact JOIN keys USING (k) WHERE x + y 
 ----
 physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"Table": "[^"]*keys".*"name": "FILTER".*"Table": "[^"]*fact".*
 
+# An empty filtered build must not suppress a volatile expression on the other input.
+statement ok
+SET threads=1;
+CREATE SEQUENCE calls;
+
+query I
+SELECT count(*) FROM fact a JOIN (SELECT nextval('calls') AS k FROM keys) r ON a.k=r.k WHERE a.x+a.y=1;
+----
+0
+
+query I
+SELECT nextval('calls');
+----
+10001
+
 # Equivalent join columns can have different bounds before the join.
 statement ok
 CREATE TABLE wide AS SELECT x FROM fact;
