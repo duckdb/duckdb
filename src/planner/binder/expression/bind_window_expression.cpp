@@ -333,12 +333,10 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		sql_type = window_bound_function->GetReturnType();
 	}
 
-	auto result =
-	    make_uniq<BoundWindowExpression>(sql_type, std::move(aggregate), std::move(window_func), std::move(bind_info));
+	auto result = make_uniq<BoundWindowExpression>(std::move(sql_type), std::move(aggregate), std::move(window_func),
+	                                               std::move(bind_info));
 	result->GetChildrenMutable() = std::move(children);
-	for (auto &bound_partition : bound_partitions) {
-		result->PartitionsMutable().push_back(std::move(bound_partition));
-	}
+	result->PartitionsMutable() = std::move(bound_partitions);
 	result->IgnoreNullsMutable() = window.IgnoreNulls();
 	result->DistinctMutable() = window.Distinct();
 
@@ -460,8 +458,8 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	// move the WINDOW expression into the set of bound windows
 	auto &window_type = result->GetReturnType();
 	auto window_idx = ColumnBinding::PushExpression(node.windows, std::move(result));
-	auto colref =
-	    make_uniq<BoundColumnRefExpression>(name, window_type, ColumnBinding(node.window_index, window_idx), depth);
+	auto colref = make_uniq<BoundColumnRefExpression>(std::move(name), window_type,
+	                                                  ColumnBinding(node.window_index, window_idx), depth);
 	return BindResult(std::move(colref));
 }
 
