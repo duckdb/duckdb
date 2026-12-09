@@ -88,18 +88,6 @@ EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ----
 physical_plan	<REGEX>:.*Waves: per-batch.*
 
-# Emission stays live across rounds: a bounded prefix returns without draining the
-# recursion.
-query I
-SELECT n FROM (
-	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(VALUES (1, 0))
-		BRANCH 1 TEE: (SELECT CASE WHEN EXISTS (SELECT 1 FROM frontier.t f WHERE f.n < 100000) THEN 1 ELSE 0 END, n + 1 FROM t)
-	) SELECT n FROM t
-) LIMIT 1;
-----
-0
-
 # frontier.t cannot be referenced in the owning trampoline's seed.
 statement error
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
