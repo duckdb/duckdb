@@ -1,0 +1,42 @@
+# name: test/sql/subquery/any_all/quantified_list_macro_replace_names.test
+# description: Preserve inferred table macro names when COLUMNS REPLACE uses a parameter
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_macro_replace.db' AS d (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE MACRO d.rep(x) AS TABLE SELECT COLUMNS(* REPLACE (x AS i)) = ANY([5]) FROM (VALUES (0)) t(i)
+
+statement ok
+CREATE MACRO d.rep_wrapped(x) AS TABLE
+SELECT COLUMNS(* REPLACE (COALESCE(x, i) AS i)) = ANY([5]) FROM (VALUES (5)) t(i)
+
+query T
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))" FROM d.rep(5)
+----
+true
+
+query T
+SELECT "(COALESCE(5, i) = ANY(SELECT unnest(list_value(5))))" FROM d.rep_wrapped(5)
+----
+true
+
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_macro_replace.db' AS d
+
+query T
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))" FROM d.rep(5)
+----
+true
+
+query T
+SELECT "(COALESCE(5, i) = ANY(SELECT unnest(list_value(5))))" FROM d.rep_wrapped(5)
+----
+true

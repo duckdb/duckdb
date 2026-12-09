@@ -102,6 +102,20 @@ TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
 	REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
 }
 
+TEST_CASE("COLUMNS replacement with a parameter keeps its name in the v2.0 body", "[serialization]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CreateTableMacroWithoutCatalogTags(connection,
+	                                   "CREATE MACRO m(x) AS TABLE "
+	                                   "SELECT COLUMNS(* REPLACE (x AS i)) = ANY([5]) FROM (VALUES (0)) t(i)");
+	auto result = connection.Query("SELECT * FROM m(5)");
+	result->ThrowIfError();
+	REQUIRE(result->GetNames() == vector<Identifier> {"(5 = ANY(SELECT unnest(list_value(5))))"});
+	auto chunk = result->Fetch();
+	REQUIRE(chunk->size() == 1);
+	CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(true));
+}
+
 TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {
 	const auto restores_quantifier = [](const string &sql, const string &storage_version, idx_t overload = 0) {
 		auto parser = Parser::GetBuiltinParser();

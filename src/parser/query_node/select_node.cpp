@@ -68,7 +68,8 @@ void SelectNode::LowerListQuantifiersForLegacyNames(QueryNode &query) {
 	    query, [](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr); });
 }
 
-static bool ContainsInScope(const ParsedExpression &expr, bool (*matches)(const ParsedExpression &)) {
+template <class MATCH>
+static bool ContainsInScope(const ParsedExpression &expr, const MATCH &matches) {
 	if (matches(expr)) {
 		return true;
 	}
@@ -78,6 +79,10 @@ static bool ContainsInScope(const ParsedExpression &expr, bool (*matches)(const 
 		}
 	}
 	return false;
+}
+
+static bool ContainsInScope(const ParsedExpression &expr, bool (*matches)(const ParsedExpression &)) {
+	return ContainsInScope<decltype(matches)>(expr, matches);
 }
 
 bool SelectNode::HasListQuantifier(QueryNode &query, bool require_column_expansion) {
@@ -182,6 +187,19 @@ static bool ReferencesMacroParameter(const ParsedExpression &expr, const identif
 bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
 	bool found = false;
 	vector<identifier_set_t> lambda_parameters;
+	const auto needs_expanded_name = [&](const ParsedExpression &expr) {
+		if (UsesExpandedExpressionName(expr)) {
+			return true;
+		}
+		if (StarExpression::IsColumns(expr)) {
+			for (auto &replacement : expr.Cast<StarExpression>().ReplaceList()) {
+				if (ReferencesMacroParameter(*replacement.second, parameters, lambda_parameters)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
 	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](const SelectNode &select, idx_t aliased_columns) {
 		for (idx_t i = 0; i < select.select_list.size() && !found; i++) {
 			auto &expr = select.select_list[i];
@@ -195,7 +213,7 @@ bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_se
 				continue;
 			}
 			if (ContainsInScope(*expr, StarExpression::IsColumns)) {
-				found = ContainsInScope(*expr, UsesExpandedExpressionName);
+				found = ContainsInScope(*expr, needs_expanded_name);
 			} else {
 				found = ReferencesMacroParameter(*expr, parameters, lambda_parameters);
 			}
