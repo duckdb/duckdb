@@ -30,11 +30,18 @@ public:
 	MultiFileInputPermit(const MultiFileInputPermit &) = delete;
 	MultiFileInputPermit &operator=(const MultiFileInputPermit &) = delete;
 
+	//! The file has handed out its last scan: no more input is read for it. Its scans still hold what was read, so
+	//! the charge stays. Returns whether this was news, in which case the caller calls InputAdvanced of the state
+	//! once it holds no lock: a file that waits for an admission may now be the only one that reads
+	bool FinishReading();
+
 private:
 	shared_ptr<MultiFileInputState> state;
 	const idx_t charge;
-	//! Whether this is the file that was admitted without room in the budget
+	//! Whether the file was admitted without room in the budget
 	const bool uncharged;
+	//! Whether input is still read for the file
+	atomic<bool> reading {true};
 };
 
 //! What a file and the scans that were handed out for it share. The admission of the file is returned when the file
@@ -61,15 +68,19 @@ public:
 	static shared_ptr<MultiFileInputState> Create(ClientContext &context);
 
 public:
-	//! Admit a file with the given charge. A file is always admitted when no other is, so the scan makes progress
-	//! whatever the budget is. Any other file is admitted when its charge and the charges of the admitted files but
-	//! that one fit the budget: the admitted charges never exceed the budget by more than one file.
-	//! Returns null when it does not fit: the caller tries again once a permit was released
+	//! Admit a file with the given charge. A file is admitted without room in the budget when no admitted file reads
+	//! input anymore and at most one file was admitted that way before it: the scan makes progress whatever the
+	//! budget is, and the next file is read while the last scans of the one before it finish. Any other file is
+	//! admitted when its charge and the charges of the admitted files but those fit the budget. The admitted
+	//! charges exceed the budget by two files at most: one that reads, and one whose last scans run.
+	//! Returns null when it does not fit: the caller tries again once a permit was released or finished reading
 	shared_ptr<MultiFileInputPermit> TryAdmit(idx_t charge);
 	//! The charges of the permits that are alive
 	idx_t AdmittedBytes() const;
 	//! The number of permits that are alive
 	idx_t AdmittedFiles() const;
+	//! The number of permits that are alive and have not finished reading
+	idx_t ReadingFiles() const;
 	//! The most AdmittedBytes has been
 	idx_t PeakAdmittedBytes() const;
 
@@ -98,7 +109,8 @@ private:
 	static constexpr idx_t INTERRUPT_CHECK_MS = 100;
 
 	friend class MultiFileInputPermit;
-	void Release(idx_t charge, bool uncharged);
+	void Release(idx_t charge, bool uncharged, bool reading);
+	void FinishReading();
 
 private:
 	mutable mutex lock;
@@ -106,9 +118,13 @@ private:
 	const idx_t fixed_budget;
 	idx_t admitted_bytes = 0;
 	idx_t admitted_files = 0;
+	//! The admitted files that input is still read for
+	idx_t reading_files = 0;
 	idx_t peak_admitted_bytes = 0;
-	//! The charge of the file that was admitted without room in the budget, which the budget does not have to cover
+	//! The charges of the files that were admitted without room in the budget, which the budget does not have to
+	//! cover: one that reads and one whose last scans run, at most
 	idx_t uncharged_bytes = 0;
+	idx_t uncharged_files = 0;
 
 	//! Changed under the lock of the parked scans, so that a scan does not park after the change it waits for
 	atomic<idx_t> epoch {0};
