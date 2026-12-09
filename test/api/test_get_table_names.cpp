@@ -1104,3 +1104,21 @@ TEST_CASE("GetTableNames discovers dependencies in DML clauses with execution re
 	auto upserted = con.Query("SELECT a FROM policy_target");
 	REQUIRE(CHECK_COLUMN(upserted, 0, {4}));
 }
+
+TEST_CASE("GetTableNames defers positional checks for every unknown-width reference", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE two(a INTEGER, b INTEGER)"));
+	const char *matched_replacement = "SELECT * REPLACE (#5 AS a) FROM two, missing_src";
+	const char *direct_reference = "SELECT #2 FROM missing_src";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(matched_replacement, qualified) == unordered_set<string> {"missing_src", "two"});
+		CHECK(con.GetTableNames(direct_reference, qualified) == unordered_set<string> {"missing_src"});
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT #3 FROM two", qualified),
+		                  Catch::Contains("Positional reference 3 out of range"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_src(a INTEGER, b INTEGER, c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(matched_replacement));
+	REQUIRE_NO_FAIL(con.Query(direct_reference));
+	REQUIRE_FAIL(con.Query("SELECT #3 FROM two"));
+}
