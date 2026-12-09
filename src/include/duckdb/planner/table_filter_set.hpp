@@ -79,10 +79,10 @@ public:
 	};
 
 public:
-	//! Add a filter whose column indexes are already set.
+	//! Add a filter whose column indexes are already set. Insertion does not establish reader support.
+	//! Arbitrary row predicates use LogicalGet::BindPushdownExpression.
 	void PushFilter(unique_ptr<TableFilter> filter);
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
-	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
 	//! Simplify each column's filter; return UNSATISFIABLE if a contradiction is found.
 	//! A contradictory filter is left unchanged.
 	FilterResult Finalize();
@@ -118,11 +118,15 @@ public:
 	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
 	//! Check column indexes and types against the scan.
 	void Verify(const LogicalGet &get) const;
-	//! The callback returns false to remove a filter, or true to keep or replace it.
-	//! Replacements keep the column indexes. The caller must check reader support and preserve evaluation semantics.
-	//! The callback must not change this set or replace a filter it removes.
-	void TransformFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>,
-	                                               unique_ptr<Expression> &)> &transform);
+	//! Return true to retain an entry, false to erase it. Retained entries keep their ownership and bindings.
+	//! Visits unary entries in column order, then mapped entries in insertion order.
+	//! The callback must not modify this set; input indexes are valid only during the callback.
+	void RetainFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>)> &retain);
+
+	//! Install accepted whole-filter bindings after validating the complete batch. Untouched entries retain ownership.
+	//! Replacements carry a nonempty input mapping, including one input for unary results.
+	//! Keys refer to live entries in this set; do not mutate those entries before committing the batch.
+	void ReplaceFilters(reference_map_t<const ExpressionFilter, unique_ptr<ExpressionFilter>> &replacements);
 
 	bool Equals(TableFilterSet &other);
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
@@ -131,6 +135,8 @@ public:
 	//! Copy filters for a new execution of the same scan.
 	unique_ptr<TableFilterSet> CopyForExecution() const;
 
+	//! Required multi-column predicates need a v2.1.0 or newer target. Set SerializationOptions::storage_compatibility
+	//! to StorageCompatibility::Latest() when serializing an optimized plan for the current engine.
 	void Serialize(Serializer &serializer) const;
 	static TableFilterSet Deserialize(Deserializer &deserializer);
 
@@ -232,11 +238,13 @@ public:
 	}
 
 private:
+	friend struct SerializedTableFilters;
+
 	unique_ptr<TableFilterSet> CopyInternal(bool preserve_verification_stats) const;
 	idx_t FindColumnFilter(ProjectionIndex column) const;
 	void SetColumnFilter(idx_t index, unique_ptr<TableFilter> filter);
-	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization() const;
-	vector<optional_ptr<const TableFilter>> GetMappedFiltersForSerialization() const;
+	map<ProjectionIndex, unique_ptr<TableFilter>> GetLegacyColumnFiltersForSerialization() const;
+	vector<optional_ptr<const TableFilter>> GetLegacyMappedFiltersForSerialization() const;
 
 	vector<unique_ptr<TableFilter>> filters;
 	//! Single-column filters are sorted by column index; the remaining filters keep insertion order.

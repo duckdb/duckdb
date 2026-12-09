@@ -45,6 +45,8 @@ blacklist = [
     "ClaimState",
     "MoveBufferResult",
     "CSVBufferResidency",
+    "BlockKind",
+    "DecodeStep",
     "AggregatePartitionState",
     "AppendAdmission",
     "AppendReservationState",

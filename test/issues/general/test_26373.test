@@ -67,11 +67,11 @@ SELECT count(*) FILTER (WHERE a.v < b.v), count(*) FILTER (WHERE a.v = b.v) FROM
 ----
 2	5
 
-# a rank and a delimiter per level, the key 'a' with its delimiter per object, and the bottom value
+# a rank and a delimiter per level, an entry marker and the key 'a' with its delimiter per object, and the bottom value
 query I
 SELECT octet_length(variant_comparator(v)) FROM t WHERE id = 1;
 ----
-300001
+350001
 
 # wide arrays and their elements in order
 query II

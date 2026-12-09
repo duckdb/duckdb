@@ -176,6 +176,7 @@ jobs:
               - test/**/*.test_slow
             format:
               - CMakeLists.txt
+              - api_spec/v2/**
               - src/**
               - benchmark/**
               - test/**

@@ -1611,11 +1611,11 @@ idx_t BlockAllocatorPool::GetReclaimableBlockCount(const ReclaimMode mode, const
 	return available - MinValue(available, retention.Target(RetentionTimeMillis()));
 }
 
-idx_t BlockAllocator::FlushPool(const optional_idx block_limit, const optional_idx task_limit, const ReclaimMode mode,
-                                const optional_idx cache_limit) const noexcept {
+idx_t BlockAllocator::FlushPool(const optional_idx block_limit, const optional_idx task_limit,
+                                const ReclaimMode mode) const noexcept {
 	try {
 		ReturnThreadLocalBlocks();
-		return pool->FreeInternal(block_limit, task_limit, mode, cache_limit);
+		return pool->FreeInternal(block_limit, task_limit, mode);
 	} catch (...) {
 		// Failed reclamation leaves blocks available for reuse.
 		return 0;
@@ -1660,29 +1660,48 @@ idx_t BlockAllocator::GetLargeCachedMemory() const {
 	return allocation_cache->GetCachedMemory();
 }
 
-void BlockAllocator::TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit) const noexcept {
+idx_t CacheTrimBudget::Headroom() const {
+	const auto used = pool ? pool->GetUsedMemory(false) : 0;
+	return limit - MinValue(limit, used);
+}
+
+void BlockAllocator::TrimCachedMemory(const CacheTrimBudget &budget, optional_idx pool_block_limit) const noexcept {
+	const auto allowance = allocation_cache->GetPressureCacheAllowance();
+	const auto get_headroom = [&]() {
+		const auto headroom = budget.Headroom();
+		return headroom + MinValue(allowance, NumericLimits<idx_t>::Maximum() - headroom);
+	};
 	const auto cached = allocation_cache->GetCachedMemory();
-	memory_headroom +=
-	    MinValue(allocation_cache->GetPressureCacheAllowance(), NumericLimits<idx_t>::Maximum() - memory_headroom);
+	const auto memory_headroom = get_headroom();
 	// Avoid reading the fixed pool's per-thread counters when even its capacity fits.
 	if (cached <= memory_headroom && (pool->GetUsableBlockCount() * block_size <= memory_headroom - cached ||
 	                                  pool->GetCachedPoolMemory() <= memory_headroom - cached)) {
 		return;
 	}
-	idx_t pool_headroom;
 	{
 		annotated_lock_guard<annotated_mutex> guard(flush_lock);
 		const auto total = GetCachedMemory();
-		if (total <= memory_headroom) {
+		const auto headroom = get_headroom();
+		if (total <= headroom) {
 			return;
 		}
 		idx_t fallback_freed = 0;
-		allocation_cache->Flush(total - memory_headroom, optional_idx(), &fallback_freed);
+		allocation_cache->Flush(total - headroom, optional_idx(), &fallback_freed);
 		estimated_unflushed_memory.fetch_add(fallback_freed, std::memory_order_relaxed);
-		const auto remaining = allocation_cache->GetCachedMemory();
-		pool_headroom = memory_headroom - MinValue(memory_headroom, remaining);
 	}
-	FlushPool(pool_block_limit, optional_idx(), ReclaimMode::FORCE, pool->DivBlockSize(pool_headroom));
+	// Released reservations can leave room for more cached backing. Recheck
+	// the budget before each batch claim.
+	const auto get_pool_limit = [&]() -> optional_idx {
+		const auto large_cached = allocation_cache->GetCachedMemory();
+		const auto headroom = get_headroom();
+		return pool->DivBlockSize(headroom - MinValue(headroom, large_cached));
+	};
+	try {
+		ReturnThreadLocalBlocks();
+		pool->FreeBatches(pool_block_limit, optional_idx(), ReclaimMode::FORCE, get_pool_limit);
+	} catch (...) {
+		// Failed reclamation leaves blocks available for reuse.
+	}
 }
 
 void BlockAllocator::FlushAll() const noexcept {
@@ -1696,19 +1715,21 @@ void BlockAllocator::FlushOnShutdown() const noexcept {
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const idx_t memory_headroom) const noexcept {
-	TrimCachedMemory(memory_headroom, pool->DivBlockSize(extra_memory));
+void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const CacheTrimBudget &budget) const noexcept {
+	TrimCachedMemory(budget, pool->DivBlockSize(extra_memory));
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memory_headroom) const noexcept {
+bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const CacheTrimBudget &budget) const noexcept {
 	// Pool pages are discarded directly; only fallback frees wait for the allocator purge.
-	TrimCachedMemory(memory_headroom);
+	TrimCachedMemory(budget);
 	auto deallocated = estimated_unflushed_memory.load(std::memory_order_relaxed);
+	idx_t memory_headroom;
 	do {
 		if (deallocated == 0 || deallocated < threshold || !Allocator::SupportsFlush()) {
 			return false;
 		}
+		memory_headroom = budget.Headroom();
 		if (deallocated <= memory_headroom && GetCachedMemory() <= memory_headroom - deallocated) {
 			return false;
 		}
@@ -1755,6 +1776,14 @@ void BlockAllocator::FlushFallbackAllocator(const idx_t deallocated) const noexc
 idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const optional_idx task_limit,
                                        const ReclaimMode mode, const optional_idx cache_limit,
                                        idx_t *freed_blocks) const {
+	return FreeBatches(
+	    block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
+}
+
+template <class GET_CACHE_LIMIT>
+idx_t BlockAllocatorPool::FreeBatches(const optional_idx block_limit, const optional_idx task_limit,
+                                      const ReclaimMode mode, const GET_CACHE_LIMIT &get_cache_limit,
+                                      idx_t *freed_blocks) const {
 	if (!IsInitialized()) {
 		return 0;
 	}
@@ -1762,7 +1791,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	idx_t remaining;
 	{
 		annotated_lock_guard<annotated_mutex> guard(flush_lock);
-		remaining = GetReclaimableBlockCount(mode, cache_limit);
+		remaining = GetReclaimableBlockCount(mode, get_cache_limit());
 	}
 	if (block_limit.IsValid()) {
 		remaining = MinValue(remaining, block_limit.GetIndex());
@@ -1776,7 +1805,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 		idx_t count;
 		{
 			annotated_lock_guard<annotated_mutex> guard(flush_lock);
-			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, cache_limit));
+			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, get_cache_limit()));
 			if (eligible == 0) {
 				return 0;
 			}
