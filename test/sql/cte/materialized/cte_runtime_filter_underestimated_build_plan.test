@@ -1,0 +1,37 @@
+# name: test/sql/cte/materialized/cte_runtime_filter_underestimated_build_plan.test
+# description: An underestimated non-scan build contributes to the CTE's runtime OR filter
+# group: [materialized]
+
+# Debug builds add join pipeline dependencies that prevent this runtime filter.
+require notdebug
+
+statement ok
+SET threads=4;
+
+statement ok
+SET disabled_optimizers='cte_filter_pusher';
+
+# Use exact join enumeration for the non-scan build's filter assertion.
+statement ok
+SET approximate_join_order_threshold=12;
+
+statement ok
+CREATE TABLE facts AS SELECT i%10000 AS k,i AS v FROM range(200000) t(i);
+
+statement ok
+CREATE TABLE dates AS SELECT i AS k,i//10 AS g FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE c AS SELECT i AS g FROM range(500,700) t(i);
+
+statement ok
+SET max_execution_time=60000;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH p AS MATERIALIZED (SELECT d.g,sum(f.v) v FROM facts f JOIN dates d USING(k) GROUP BY d.g)
+SELECT sum(x.v),sum(y.v)
+FROM (SELECT p.* FROM p JOIN (SELECT 100+unnest(range((SELECT 20000)))%200 AS g) t USING(g)) x
+JOIN (SELECT p.* FROM p JOIN c USING(g)) y ON x.g=y.g-400;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]dates"[^}]*"Dynamic Filters": (?:"[^"]* OR [^"]*"|\[[^]]*"[^"]* OR [^"]*"[^]]*\])[^}]*},\s*"intermediate_rows": [4-9][0-9]{3},.*
