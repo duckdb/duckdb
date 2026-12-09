@@ -4,7 +4,6 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
-#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -1654,9 +1653,9 @@ struct ColumnStatisticsPart {
 } // namespace
 
 // The statistics object a path below a column's leads to, following the RETURN_STATS naming of nested columns;
-// nullptr when the path names nothing of the type.
+// nullptr when the path names nothing of the type. "must_fit" says that the entry has to fit the column.
 static optional_ptr<BaseStatistics> DescendColumnStatistics(ColumnStatisticsPart &part, const vector<string> &path,
-                                                            idx_t depth) {
+                                                            idx_t depth, bool must_fit) {
 	auto &stats = part.stats;
 	if (depth >= path.size()) {
 		return &stats;
@@ -1676,26 +1675,29 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(ColumnStatisticsPart
 		}
 		auto position = field->second;
 		return DescendColumnStatistics(part.Child(position, StructStats::GetChildStats(stats, position)), path,
-		                               depth + 1);
+		                               depth + 1, must_fit);
 	}
 	case LogicalTypeId::LIST:
-		if (component == "element") {
-			return DescendColumnStatistics(part.Child(0, ListStats::GetChildStats(stats)), path, depth + 1);
-		}
-		return nullptr;
 	case LogicalTypeId::ARRAY:
 		if (component == "element") {
-			return DescendColumnStatistics(part.Child(0, ArrayStats::GetChildStats(stats)), path, depth + 1);
+			if (type.id() == LogicalTypeId::ARRAY && !must_fit) {
+				// ListStats does not hold the statistics of an ARRAY: its elements are no part of a column that
+				// the entry need not fit
+				return nullptr;
+			}
+			return DescendColumnStatistics(part.Child(0, ListStats::GetChildStats(stats)), path, depth + 1, must_fit);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {
 		// a map's statistics are those of a list of key/value structs
 		auto &entry_stats = ListStats::GetChildStats(stats);
 		if (component == "key") {
-			return DescendColumnStatistics(part.Child(0, StructStats::GetChildStats(entry_stats, 0)), path, depth + 1);
+			return DescendColumnStatistics(part.Child(0, StructStats::GetChildStats(entry_stats, 0)), path, depth + 1,
+			                               must_fit);
 		}
 		if (component == "value") {
-			return DescendColumnStatistics(part.Child(1, StructStats::GetChildStats(entry_stats, 1)), path, depth + 1);
+			return DescendColumnStatistics(part.Child(1, StructStats::GetChildStats(entry_stats, 1)), path, depth + 1,
+			                               must_fit);
 		}
 		return nullptr;
 	}
@@ -1753,7 +1755,7 @@ vector<unique_ptr<BaseStatistics>> MultiFileOptions::BindColumnStatistics(Contex
 			// is not one and a bound that does not cast to its type are errors of the bind. A further column of the
 			// name takes the entry where it fits
 			bool must_fit = column == named->second.front();
-			auto target = DescendColumnStatistics(*parts[column], path, 1);
+			auto target = DescendColumnStatistics(*parts[column], path, 1, must_fit);
 			if (!target) {
 				if (!must_fit) {
 					continue;
