@@ -199,7 +199,7 @@ functions:
 
   scalar_function_set_schema:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-13"]
+      - ["unstable", "v2.1.0", "2026-11-13"]
     description: |
       Sets the schema of the system catalog that the scalar function is registered in.
 
@@ -336,7 +336,7 @@ functions:
 
   scalar_function_set_generic_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-12"]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Sets a generic, named property on the scalar function.
 
@@ -369,7 +369,7 @@ functions:
 
   scalar_function_get_generic_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-12"]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Reads a generic, named property of the scalar function, as set by `[[scalar_function_set_generic_property]]`.
 
@@ -402,7 +402,7 @@ functions:
 
   scalar_function_set_argument_monotonicity:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Declares how the function's result changes with one of its arguments, see `[[FUNCTION_MONOTONICITY]]`.
 
@@ -603,7 +603,7 @@ functions:
 
   scalar_function_bind_set_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Sets a property of the call being bound, overriding the one the function was registered with
       (`[[scalar_function_set_property]]`) for this call only.
@@ -631,7 +631,7 @@ functions:
 
   scalar_function_bind_set_argument_monotonicity:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Changes the monotonicity of the call being bound in one of its arguments, overriding the declaration of
       `[[scalar_function_set_argument_monotonicity]]` for this call only.
@@ -657,7 +657,7 @@ functions:
 
   scalar_function_bind_replace_call:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Replaces the call being bound with a call of another scalar function, on some of its arguments.
 
@@ -1083,7 +1083,7 @@ functions:
 
   scalar_function_stats_propagate_monotone_bounds:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Narrows the statistics of the result as the engine does for a function without a stats callback: from the bounds
       of the arguments, through the monotonicity declared with `[[scalar_function_set_argument_monotonicity]]`.

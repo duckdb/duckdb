@@ -151,7 +151,7 @@ callbacks:
 functions:
   context_get_or_create_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Gets the state registered under a key on the connection of a context, creating it first if there is none.
 
@@ -198,7 +198,7 @@ functions:
 
   connection_get_or_create_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Gets the state registered under a key on a connection, creating it first if there is none. The same as
       `[[context_get_or_create_state]]`, for a connection that is not seen from inside DuckDB.
@@ -239,7 +239,7 @@ functions:
 
   context_get_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Looks up the state registered under a key on the connection of a context, without creating it.
 
@@ -278,7 +278,7 @@ functions:
 
   connection_get_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Looks up the state registered under a key on a connection. The same as `[[context_get_state]]`.
     role: method
     belongs_to: connection
@@ -315,7 +315,7 @@ functions:
 
   context_remove_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Removes the state registered under a key on the connection of a context, destroying its user data. Removing a key
       that has no state is not an error.
@@ -348,7 +348,7 @@ functions:
 
   connection_remove_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Removes the state registered under a key on a connection. The same as `[[context_remove_state]]`.
     role: method
     belongs_to: connection
@@ -375,7 +375,7 @@ functions:
 
   context_state_set_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the user data of the state, handed to all of its callbacks.
 
@@ -399,7 +399,7 @@ functions:
 
   context_state_set_query_begin_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a query starts on the connection.
     parameters:
       state:
@@ -417,7 +417,7 @@ functions:
 
   context_state_set_query_end_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a query ends on the connection.
     parameters:
       state:
@@ -435,7 +435,7 @@ functions:
 
   context_state_set_transaction_begin_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction starts on the connection.
     parameters:
       state:
@@ -453,7 +453,7 @@ functions:
 
   context_state_set_transaction_commit_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction on the connection committed.
     parameters:
       state:
@@ -471,7 +471,7 @@ functions:
 
   context_state_set_transaction_rollback_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction on the connection was rolled back.
     parameters:
       state:
@@ -489,7 +489,7 @@ functions:
 
   context_state_set_profiling_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when the profile of a query is written, to let the state add to it.
     parameters:
       state:
@@ -507,7 +507,7 @@ functions:
 
   context_state_profile_write:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Adds text to the profile being written. The text is borrowed and copied.
     parameters:
       profile:

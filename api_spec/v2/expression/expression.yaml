@@ -375,7 +375,7 @@ functions:
 
   expression_check_statistics:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-30"]
+      - ["unstable", "v2.1.0", "2026-10-30"]
     description: |
       Checks a predicate over one column against the statistics of that column (`ExpressionFilter::CheckStatistics`):
       the statistics of the column are propagated through the expression - comparisons, conjunctions, IS NULL, IN, casts

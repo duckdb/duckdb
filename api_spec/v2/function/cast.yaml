@@ -133,7 +133,7 @@ functions:
 
   cast_function_set_function:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-30"]
+      - ["unstable", "v2.1.0", "2026-11-30"]
     description: |
       Sets the scalar function that implements CAST.
 
@@ -166,7 +166,7 @@ functions:
 
   cast_function_set_try_function:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-30"]
+      - ["unstable", "v2.1.0", "2026-11-30"]
     description: |
       Sets the scalar function that implements TRY_CAST.
 
@@ -258,7 +258,7 @@ functions:
 
   cast_get_implicit_cast_cost:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-01"]
+      - ["unstable", "v2.1.0", "2026-12-01"]
     description: |
       Retrieves the cost the binder assigns to converting `source_type` to `target_type` on its own, or -1 when it does
       not convert them implicitly.

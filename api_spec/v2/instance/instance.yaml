@@ -148,7 +148,7 @@ functions:
     return_type: ERROR
   instance_open_shared:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-18"]
+      - ["unstable", "v2.1.0", "2026-11-18"]
     description: |
       Opens the database file at `path` in an instance shared through the environment: a new handle to the instance that
       already has the file open, or else to a new instance, created with the startup options, with the file attached as
