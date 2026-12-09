@@ -534,6 +534,17 @@ EXPLAIN SELECT label::VARCHAR, signbit(label)::INTEGER, s FROM (SELECT '0'::DOUB
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# constants of a type that only the latest storage version writes (GEOGRAPHY) are compared like any other
+query II
+EXPLAIN SELECT NULL::GEOGRAPHY AS g, count(*) FROM sales WHERE month = 1 UNION ALL SELECT NULL::GEOGRAPHY, count(*) FROM sales WHERE month = 2;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'POINT(1 2)'::GEOGRAPHY AS g, count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'POINT(3 4)'::GEOGRAPHY, count(*) FROM sales WHERE month = 2;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # with the constant of its branch the statistics show that the HAVING removes every group of the first two branches:
 # they are not computed, and the cast that fails for their rows does not fail. They are kept, as one aggregate over all
 # branches would compute their groups first (without the HAVING, or without the cast, the branches are merged)

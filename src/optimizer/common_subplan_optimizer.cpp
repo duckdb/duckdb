@@ -790,7 +790,7 @@ public:
 	      allocator(BufferAllocator::Get(context)), table_index_map(allocator) {
 	}
 
-private:
+	//! The options for every serialization that compares parts of one plan with each other
 	static SerializationOptions SignatureOptions() {
 		SerializationOptions options;
 		// Signatures live only within this optimizer pass and must include every current plan field.
@@ -798,6 +798,7 @@ private:
 		return options;
 	}
 
+private:
 	//! For serializing operators to a binary string
 	MemoryStream stream;
 	BinarySerializer serializer;
@@ -2313,10 +2314,11 @@ private:
 		       SerializedValue(left) == SerializedValue(right);
 	}
 
-	//! The serialized form of a value, its type with all modifiers and the value as it is stored
+	//! The serialized form of a value, its type with all modifiers and the value as it is stored, with the options of
+	//! the signatures so that every type that a plan can hold is serialized
 	static string SerializedValue(const Value &value) {
 		MemoryStream stream;
-		BinarySerializer::Serialize(value, stream);
+		BinarySerializer::Serialize(value, stream, PlanSignatureCreateState::SignatureOptions());
 		return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 	}
 
@@ -2337,7 +2339,7 @@ private:
 			auto copy = expr.Copy();
 			ClearNames(*copy);
 			MemoryStream stream;
-			BinarySerializer::Serialize(*copy, stream);
+			BinarySerializer::Serialize(*copy, stream, PlanSignatureCreateState::SignatureOptions());
 			return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 		} catch (std::exception &) {
 			return string();

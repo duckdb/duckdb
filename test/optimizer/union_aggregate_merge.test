@@ -453,6 +453,21 @@ SELECT count(*) FROM sales WHERE code = 'a' UNION ALL SELECT count(*) FROM sales
 2750
 0
 
+# constants of a type that only the latest storage version writes (GEOGRAPHY) are compared like any other
+
+query II
+SELECT NULL::GEOGRAPHY AS g, count(*) FROM sales WHERE month = 1 UNION ALL SELECT NULL::GEOGRAPHY, count(*) FROM sales WHERE month = 2;
+----
+NULL	250
+NULL	250
+
+query III
+SELECT 'POINT(1 2)'::GEOGRAPHY AS g, sum(amount), count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'POINT(3 4)'::GEOGRAPHY, sum(amount), count(*) FROM sales WHERE month = 2 UNION ALL SELECT NULL::GEOGRAPHY, sum(amount), count(*) FROM sales WHERE month = 4;
+----
+POINT (1 2)	10000	250
+POINT (3 4)	12750	250
+NULL	NULL	0
+
 # the order of a UNION ALL of grouped branches can be observed without a sort above it
 
 query I rowsort
