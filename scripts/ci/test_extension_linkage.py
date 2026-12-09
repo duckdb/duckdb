@@ -161,9 +161,8 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
 
             tpcds_libraries = libraries("tpcds_loadable_extension")
-            self.assertIn("duckdb_cpp_api_loadable", tpcds_libraries)
-            self.assertNotIn("tpcds_extension", tpcds_libraries)
-            self.assertNotIn("duckdb_static", tpcds_libraries)
+            self.assertIn("tpcds_extension", tpcds_libraries)
+            self.assertEqual("duckdb_static" in tpcds_libraries, static_build, tpcds_libraries)
             test_libraries = libraries("test_loadable_extension")
             self.assertEqual("duckdb_static" in test_libraries, static_build, test_libraries)
             for extension in ("core_functions_extension", "tpcds_extension"):
@@ -210,16 +209,13 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
                 for name in ("shell", "test_loadable_extension"):
                     linked = libraries(name).replace("\\", "/")
-                    prebuilt_position = linked.index(test_prebuilt_archive)
-                    # The local extension wrapper can also link the helpers before the prebuilt archive.
-                    helper_position = linked.find("test_helpers", prebuilt_position)
-                    self.assertGreater(helper_position, prebuilt_position, linked)
+                    self.assertLess(linked.index(test_prebuilt_archive), linked.index("test_helpers"), linked)
                     if (
                         name == "shell"
                         or (name == "test_loadable_extension" and static_build)
                         or sys.platform == "win32"
                     ):
-                        self.assertLess(helper_position, linked.rindex("duckdb_static"), linked)
+                        self.assertLess(linked.index("test_helpers"), linked.rindex("duckdb_static"), linked)
             if sanitized and not thread_sanitizer and (force_assert or force_debug or build_type == "Debug"):
                 for name in ("test_extension", "shell"):
                     compile_flags = " ".join(
