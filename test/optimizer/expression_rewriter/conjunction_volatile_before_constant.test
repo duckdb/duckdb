@@ -216,3 +216,87 @@ SELECT i > 0 AND false FROM range(3) t(i);
 false
 false
 false
+
+# in WHERE the conjunction is split into predicates: the constant still does not erase the call in front of it
+statement ok
+CREATE SEQUENCE where_and_false;
+
+query I
+SELECT count(*) FROM range(3) t(i) WHERE nextval('where_and_false') > 0 AND false;
+----
+0
+
+query I
+SELECT currval('where_and_false');
+----
+3
+
+# the call behind another predicate, the constant folded
+statement ok
+CREATE SEQUENCE where_folded;
+
+query I
+SELECT count(*) FROM range(3) t(i) WHERE i >= 0 AND nextval('where_folded') > 0 AND 1 = 0;
+----
+0
+
+query I
+SELECT currval('where_folded');
+----
+3
+
+# a NULL constant empties the result as well
+statement ok
+CREATE SEQUENCE where_null;
+
+query I
+SELECT count(*) FROM range(3) t(i) WHERE nextval('where_null') > 0 AND NULL;
+----
+0
+
+query I
+SELECT currval('where_null');
+----
+3
+
+# the filter of a subquery below a join
+statement ok
+CREATE SEQUENCE where_subquery;
+
+query I
+SELECT count(*) FROM (SELECT i FROM range(3) t(i) WHERE nextval('where_subquery') > 0 AND false) s JOIN range(2) r(j) ON true;
+----
+0
+
+query I
+SELECT currval('where_subquery');
+----
+3
+
+# a filter over a grouped result
+statement ok
+CREATE SEQUENCE where_having;
+
+query I
+SELECT count(*) FROM (SELECT i % 2 AS k, count(*) AS c FROM range(6) t(i) GROUP BY k) g WHERE nextval('where_having') > 0 AND false;
+----
+0
+
+query I
+SELECT currval('where_having');
+----
+2
+
+# the predicates in front of the call are still evaluated first: the call draws once per row they let through
+statement ok
+CREATE SEQUENCE where_behind_predicate;
+
+query I
+SELECT count(*) FROM range(3) t(i) WHERE i = 1 AND nextval('where_behind_predicate') > 0 AND false;
+----
+0
+
+query I
+SELECT currval('where_behind_predicate');
+----
+1
