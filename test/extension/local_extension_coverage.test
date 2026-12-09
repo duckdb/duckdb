@@ -117,6 +117,16 @@ LOAD core_functions FROM community
 ----
 <REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'community'.*
 
+statement error
+LOAD core_functions FROM local_build_debug
+----
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'local_build_debug'.*
+
+statement error
+LOAD core_functions FROM local_build_release
+----
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'local_build_release'.*
+
 statement ok
 SET extension_repository_directory = '{TEST_DIR}/static_load_repositories'
 

@@ -508,26 +508,40 @@ static vector<string> FindUserRepositoryInstalls(DatabaseInstance &db, FileSyste
 }
 #endif
 
-//! Resolves the repository named in a FROM clause; returns false if there is no repository with that name
+//! Resolves the repository named in a FROM clause, with its name normalized; returns false if there is none
 static bool TryResolveLoadRepository(DatabaseInstance &db, FileSystem &fs, const string &repository_name,
-                                     ExtensionRepositoryType &type) {
-	ExtensionRepository repository;
-	if (!ExtensionRepositoryManager::TryGetRepository(db, fs, repository_name, repository) &&
-	    !ExtensionRepository::TryGetKnownRepository(repository_name, repository)) {
+                                     ExtensionRepository &repository) {
+	string name;
+	if (!ExtensionRepositoryManager::TryNormalizeRepositoryName(repository_name, name)) {
+		name = repository_name;
+	}
+	if (!ExtensionRepositoryManager::TryGetRepository(db, fs, name, repository) &&
+	    !ExtensionRepository::TryGetKnownRepository(name, repository)) {
 		return false;
 	}
-	type = repository.type;
+	repository.name = name;
 	return true;
 }
 
-//! Whether an extension with this install info came from the repository named in a FROM clause
-static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, const string &repository_name,
-                                    ExtensionRepositoryType type) {
-	if (type == ExtensionRepositoryType::USER_PROVIDED) {
+//! Whether the keys of the repository named in a FROM clause are the ones trusted for an extension with this info
+static bool TrustedByRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
+	if (repository.type == ExtensionRepositoryType::USER_PROVIDED) {
 		return install_info.repository_type == ExtensionRepositoryType::USER_PROVIDED &&
-		       install_info.repository_name == repository_name;
+		       StringUtil::Lower(install_info.repository_name) == repository.name;
 	}
-	return install_info.repository_type == type;
+	return install_info.repository_type == repository.type;
+}
+
+//! Whether an extension with this install info was installed from exactly this repository
+static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
+	if (install_info.mode != ExtensionInstallMode::REPOSITORY || install_info.repository_type != repository.type) {
+		return false;
+	}
+	if (!install_info.repository_name.empty()) {
+		return StringUtil::Lower(install_info.repository_name) == repository.name;
+	}
+	return install_info.repository_url == repository.path ||
+	       ExtensionRepository::TryConvertUrlToKnownRepository(install_info.repository_url) == repository.name;
 }
 
 bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const string &extension,
@@ -549,17 +563,17 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// the flat top-level layout and only resolves core and community extensions; user-provided repositories live in a
 	// per-repository subfolder, so their extensions require an explicit FROM to be found
 	bool expect_user_repo = false;
-	ExtensionRepositoryType expected_repository_type = ExtensionRepositoryType::CORE;
+	ExtensionRepository expected_repository;
 	if (!repository_name.empty()) {
 		if (ExtensionHelper::IsFullPath(extension)) {
 			error = "Cannot combine a FROM repository with a file path";
 			return false;
 		}
-		if (!TryResolveLoadRepository(db, fs, repository_name, expected_repository_type)) {
+		if (!TryResolveLoadRepository(db, fs, repository_name, expected_repository)) {
 			error = StringUtil::Format("'%s' is not a known extension repository", repository_name);
 			return false;
 		}
-		expect_user_repo = expected_repository_type == ExtensionRepositoryType::USER_PROVIDED;
+		expect_user_repo = expected_repository.type == ExtensionRepositoryType::USER_PROVIDED;
 	}
 
 	// the user-provided repositories that have the extension installed, when a bare load cannot find it
@@ -630,7 +644,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		}
 
 		// Try each directory in sequence until extension is found
-		const string user_repository = expect_user_repo ? repository_name : string();
+		const string user_repository = expect_user_repo ? expected_repository.name : string();
 		bool found = false;
 		for (const auto &directory : search_directories) {
 			filename = ComputeLocalExtensionPath(directory, extension_name, user_repository);
@@ -705,7 +719,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// that repository. This prevents loading an extension under a repository whose signing keys the user did not
 	// intend to trust
 	if (!repository_name.empty() && install_info) {
-		if (!InstalledFromRepository(*install_info, repository_name, expected_repository_type)) {
+		if (!TrustedByRepository(*install_info, expected_repository)) {
 			error =
 			    StringUtil::Format("Extension '%s' was not installed from repository '%s'", extension, repository_name);
 			return false;
@@ -801,9 +815,7 @@ ExtensionInitResult ExtensionHelper::InitialLoad(DatabaseInstance &db, FileSyste
 		// the extension load failed - try installing the extension, from the requested repository if one was given
 		ExtensionInstallOptions options;
 		ExtensionRepository repository;
-		if (repository_name.empty() ||
-		    !(ExtensionRepositoryManager::TryGetRepository(db, fs, repository_name, repository) ||
-		      ExtensionRepository::TryGetKnownRepository(repository_name, repository))) {
+		if (repository_name.empty() || !TryResolveLoadRepository(db, fs, repository_name, repository)) {
 			repository = GetAutoinstallRepository(db);
 		}
 		options.repository = repository;
@@ -881,19 +893,21 @@ static void CheckLoadedOrigin(DatabaseInstance &db, FileSystem &fs, const Extens
 		same_origin = path == loaded->file_path;
 		requested_origin = StringUtil::Format("file '%s'", path);
 	} else {
-		ExtensionRepositoryType type;
-		if (!TryResolveLoadRepository(db, fs, options.repository, type)) {
+		ExtensionRepository repository;
+		if (!TryResolveLoadRepository(db, fs, options.repository, repository)) {
 			throw IOException("'%s' is not a known extension repository", options.repository);
 		}
 		switch (install_info.mode) {
 		case ExtensionInstallMode::STATICALLY_LINKED:
-			same_origin = type == ExtensionRepositoryType::CORE;
+			// the linked copy is the one core and core_nightly serve
+			same_origin = repository.name == "core" || repository.name == "core_nightly";
 			break;
-		case ExtensionInstallMode::NOT_INSTALLED:
-			same_origin = false;
+		case ExtensionInstallMode::REPOSITORY:
+			same_origin = InstalledFromRepository(install_info, repository);
 			break;
 		default:
-			same_origin = InstalledFromRepository(install_info, options.repository, type);
+			// a custom path, a direct load or a missing .info records no repository
+			same_origin = false;
 			break;
 		}
 		requested_origin = StringUtil::Format("repository '%s'", options.repository);
