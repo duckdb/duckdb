@@ -1049,15 +1049,21 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys CREATE TABLE refuses refu
 		const char *s2_other;
 		const char *error;
 	};
-	const Refused refused[] = {// s2.other is not satisfied by main.other
-	                           {"FOREIGN KEY (value) REFERENCES s2.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
-	                            "Creating foreign keys across different schemas or catalogs is not supported"},
-	                           {"FOREIGN KEY (value) REFERENCES other (id)", "", "PRIMARY KEY (id)",
-	                            "there is no primary key or unique constraint for referenced table \"other\""},
-	                           {"FOREIGN KEY (value) REFERENCES other", "UNIQUE (id)", "PRIMARY KEY (id)",
-	                            "there is no primary key for referenced table \"other\""},
-	                           {"FOREIGN KEY (value) REFERENCES other (missing)", "PRIMARY KEY (id)", "",
-	                            "referenced table \"other\" does not have a column named \"missing\""}};
+	const Refused refused[] = {
+	    // s2.other is not satisfied by main.other
+	    {"FOREIGN KEY (value) REFERENCES s2.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
+	     "Creating foreign keys across different schemas or catalogs is not supported"},
+	    // main.other of another catalog, attached or not, is not main.other of v
+	    {"FOREIGN KEY (value) REFERENCES elsewhere.main.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
+	     "Creating foreign keys across different schemas or catalogs is not supported"},
+	    {"FOREIGN KEY (value) REFERENCES target.main.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
+	     "Creating foreign keys across different schemas or catalogs is not supported"},
+	    {"FOREIGN KEY (value) REFERENCES other (id)", "", "PRIMARY KEY (id)",
+	     "there is no primary key or unique constraint for referenced table \"other\""},
+	    {"FOREIGN KEY (value) REFERENCES other", "UNIQUE (id)", "PRIMARY KEY (id)",
+	     "there is no primary key for referenced table \"other\""},
+	    {"FOREIGN KEY (value) REFERENCES other (missing)", "PRIMARY KEY (id)", "",
+	     "referenced table \"other\" does not have a column named \"missing\""}};
 	auto dir = duckdb::TestCreatePath("vcatalog_fk_refused_export");
 	for (auto &fk : refused) {
 		INFO(fk.constraint << " to other " << fk.other);
@@ -1088,9 +1094,12 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys round-trip through EXPORT
 		const char *constraint;
 		const char *other;
 	};
-	const RoundTrip round_trips[] = {{"FOREIGN KEY (value) REFERENCES other (id)", "PRIMARY KEY (id)"},
-	                                 {"FOREIGN KEY (value) REFERENCES other", "PRIMARY KEY (id)"},
-	                                 {"FOREIGN KEY (value) REFERENCES main.other (id)", "UNIQUE (id)"}};
+	const RoundTrip round_trips[] = {
+	    {"FOREIGN KEY (value) REFERENCES other (id)", "PRIMARY KEY (id)"},
+	    {"FOREIGN KEY (value) REFERENCES other", "PRIMARY KEY (id)"},
+	    {"FOREIGN KEY (value) REFERENCES main.other (id)", "UNIQUE (id)"},
+	    // As in CREATE TABLE, a reference naming the catalog of the table is written without it
+	    {"FOREIGN KEY (value) REFERENCES v.main.other (id)", "PRIMARY KEY (id)"}};
 	for (auto &round_trip : round_trips) {
 		INFO(round_trip.constraint << " to other " << round_trip.other);
 		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + round_trip.constraint +

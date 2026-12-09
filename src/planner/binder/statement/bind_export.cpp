@@ -166,6 +166,10 @@ void Binder::VerifyExportedTables(ClientContext &context, const catalog_entry_ve
 			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
 				continue;
 			}
+			auto &reference_catalog = fk.referenced_table.Catalog();
+			if (!reference_catalog.empty() && reference_catalog != table.ParentCatalog().GetName()) {
+				throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
+			}
 			// Ordering the tables has refused foreign keys whose referenced table is not exported
 			auto referenced = FindReferencedTable(table, fk.info, entries);
 			D_ASSERT(referenced);

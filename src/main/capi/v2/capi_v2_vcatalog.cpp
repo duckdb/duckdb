@@ -539,6 +539,11 @@ public:
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			VerifyColumns(fk.fk_columns);
 			VerifyDistinct(fk.fk_columns, "foreign key");
+			// As in CREATE TABLE, a reference to a table of this catalog is stored without the catalog
+			if (fk.referenced_table.Path().size() >= 3 &&
+			    fk.referenced_table.Catalog() == schema.ParentCatalog().GetName()) {
+				fk.referenced_table.StripCatalog();
+			}
 			break;
 		}
 		default:
