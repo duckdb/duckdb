@@ -257,3 +257,41 @@ JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, 
 ON l.k = r.k;
 ----
 logical_opt	<!REGEX>:.*(JOIN|CTE|hash\(hash|"Groups": "k".*"Groups": "k").*
+
+# Readers that order or limit the groups keep their own aggregate, so that the Top-N stays right over it.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(v) FROM (
+  SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2)
+  UNION ALL
+  SELECT * FROM (SELECT k, max(b) AS v FROM grouped_plan GROUP BY k ORDER BY k DESC LIMIT 2));
+----
+logical_opt	<REGEX>:.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(v) FROM (
+  SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2)
+  UNION ALL
+  SELECT * FROM (SELECT k, max(b) AS v FROM grouped_plan GROUP BY k ORDER BY k DESC LIMIT 2));
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(v) FROM (
+  SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k LIMIT 2)
+  UNION ALL
+  SELECT * FROM (SELECT k, max(b) AS v FROM grouped_plan GROUP BY k LIMIT 2));
+----
+logical_opt	<REGEX>:.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*
+
+# The same Top-N over the same aggregate is shared as a whole, and keeps the Top-N over the aggregate.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(v) FROM (
+  SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2)
+  UNION ALL
+  SELECT * FROM (SELECT k, sum(a) AS v FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2));
+----
+logical_opt	<REGEX>:.*"CTE".*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
