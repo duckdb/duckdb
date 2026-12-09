@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -242,6 +243,23 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(C
 	return PropagateMonotoneBounds(context, input.expr, input.child_stats);
 }
 
+unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFallibilityProbe(unique_ptr<Expression> &expr) {
+	if (expr->IsVolatile() || ExpressionBarrier::Contains(*expr)) {
+		return nullptr;
+	}
+	if (!expr->CanThrow()) {
+		return PropagateExpression(expr);
+	}
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return nullptr;
+	}
+	auto &func = expr->Cast<BoundFunctionExpression>();
+	if (!func.Function().HasStatisticsCallback()) {
+		return nullptr;
+	}
+	return PropagateExpression(func, expr, true);
+}
+
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFunctionExpression &func,
                                                                      unique_ptr<Expression> &expr_ptr,
                                                                      bool probe_fallible) {
@@ -260,7 +278,11 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	bool has_invalidated_parameter = false;
 	bool has_all_null_argument = false;
 	for (auto &child : func.GetChildrenMutable()) {
-		auto stat = PropagateExpression(child);
+		auto stat = probe_fallible ? PropagateFallibilityProbe(child) : PropagateExpression(child);
+		if (probe_fallible && !IsRemovable(*child)) {
+			// A parent callback can replace the expression. Prove its children safe first.
+			return nullptr;
+		}
 		has_all_null_argument = has_all_null_argument || HasNoValidValue(stat.get());
 		// an invalidated parameter has no statistics until it is rebound at execution
 		if (child->GetExpressionType() == ExpressionType::VALUE_PARAMETER &&

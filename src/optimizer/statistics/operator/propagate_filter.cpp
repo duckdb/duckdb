@@ -282,43 +282,55 @@ FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition
 }
 
 void StatisticsPropagator::SimplifyFallibleComparison(unique_ptr<Expression> &condition) {
-	if (!BoundComparisonExpression::IsComparison(*condition) || !condition->CanThrow() || condition->IsVolatile() ||
-	    ExpressionBarrier::Contains(*condition)) {
+	const bool is_between = condition->GetExpressionType() == ExpressionType::COMPARE_BETWEEN;
+	if ((!is_between && !BoundComparisonExpression::IsComparison(*condition)) || !condition->CanThrow() ||
+	    condition->IsVolatile() || ExpressionBarrier::Contains(*condition)) {
 		return;
 	}
 	// Statistics callbacks can replace a checked function with an unchecked one. Such a replacement
 	// is valid here, but a surviving operand can still move to an input with different bounds.
 	auto get_stats = [&](const Expression &operand) -> unique_ptr<BaseStatistics> {
 		auto copy = operand.Copy();
-		unique_ptr<BaseStatistics> stats;
-		if (operand.CanThrow()) {
-			if (operand.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
-			    !operand.Cast<BoundFunctionExpression>().Function().HasStatisticsCallback()) {
-				return nullptr;
-			}
-			stats = PropagateExpression(copy->Cast<BoundFunctionExpression>(), copy, true);
-		} else {
-			stats = PropagateExpression(copy);
-		}
+		auto stats = PropagateFallibilityProbe(copy);
 		if (!IsRemovable(*copy)) {
 			return nullptr;
 		}
 		return stats;
 	};
+	auto is_false_or_null = [](FilterPropagateResult result) {
+		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	};
 	auto &comparison = condition->Cast<BoundFunctionExpression>();
-	auto left = get_stats(BoundComparisonExpression::Left(comparison));
-	if (!left) {
-		return;
+	auto result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	if (is_between) {
+		auto input = get_stats(BoundBetweenExpression::Input(comparison));
+		auto lower = get_stats(BoundBetweenExpression::LowerBound(comparison));
+		auto upper = get_stats(BoundBetweenExpression::UpperBound(comparison));
+		if (!input || !lower || !upper) {
+			return;
+		}
+		auto lower_result =
+		    PropagateComparison(*input, *lower, BoundBetweenExpression::LowerComparisonType(comparison));
+		auto upper_result =
+		    PropagateComparison(*input, *upper, BoundBetweenExpression::UpperComparisonType(comparison));
+		if (is_false_or_null(lower_result) || is_false_or_null(upper_result)) {
+			result = FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		} else if (lower_result == FilterPropagateResult::FILTER_ALWAYS_TRUE &&
+		           upper_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			result = FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+	} else {
+		auto left = get_stats(BoundComparisonExpression::Left(comparison));
+		auto right = get_stats(BoundComparisonExpression::Right(comparison));
+		if (!left || !right) {
+			return;
+		}
+		result = PropagateComparison(*left, *right, comparison.GetExpressionType());
 	}
-	auto right = get_stats(BoundComparisonExpression::Right(comparison));
-	if (!right) {
-		return;
-	}
-	auto result = PropagateComparison(*left, *right, comparison.GetExpressionType());
 	if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 		condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
-	} else if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-	           result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+	} else if (is_false_or_null(result)) {
 		// FALSE and NULL both reject a row in filter context.
 		condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	}
