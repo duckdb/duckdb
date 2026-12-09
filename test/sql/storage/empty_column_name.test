@@ -2,7 +2,14 @@
 # description: Empty column names survive a restart and can be altered like any other column
 # group: [storage]
 
-load {TEST_DIR}/empty_column_name.db
+load {TEST_DIR}/empty_column_name_base.db
+
+# views with empty names need storage v2.1.0
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+USE ecn;
 
 statement ok
 CREATE TABLE t("" INTEGER, a VARCHAR, s STRUCT("" INTEGER, b INTEGER));
@@ -17,7 +24,16 @@ CREATE VIEW v AS SELECT "" AS "", s."" AS f FROM t;
 statement ok
 CREATE VIEW nested AS SELECT x, p FROM (SELECT 1 AS "", 2 AS x, struct_pack(a := 3, b := 4) AS p) WHERE "" = 1;
 
+statement ok
+USE empty_column_name_base;
+
 restart
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn;
+
+statement ok
+USE ecn;
 
 query IIII
 SELECT "", a, s."", s.b FROM t;
@@ -65,7 +81,16 @@ ALTER TABLE t ADD COLUMN "" INTEGER;
 statement ok
 ALTER TABLE t DROP COLUMN "";
 
+statement ok
+USE empty_column_name_base;
+
 restart
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn;
+
+statement ok
+USE ecn;
 
 query T
 SELECT column_name FROM (DESCRIBE t) ORDER BY ALL;
