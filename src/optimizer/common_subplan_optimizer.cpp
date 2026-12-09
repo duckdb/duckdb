@@ -2016,6 +2016,9 @@ class UnionAggregateMerge {
 	static constexpr idx_t MIN_SAMPLED_ROW_GROUPS = 8;
 	static constexpr idx_t MAX_ZONEMAP_CHECKS = 100000;
 	static constexpr idx_t MAX_ZONEMAP_ROW_GROUPS = 16384;
+	//! The rows that reach the aggregates of the branches are estimated for at most this many branches, spread evenly
+	//! over the branches, as an estimate checks the filters of a branch against the statistics of every row group
+	static constexpr idx_t MAX_SAMPLED_BRANCHES = 128;
 
 	//! The table filters of a scan as conjuncts over its columns
 	struct ScanFilters {
@@ -2709,6 +2712,28 @@ private:
 		}
 	}
 
+	//! The rows that the aggregates of all branches together, or their inputs, are estimated to return, as every branch
+	//! estimates them for itself. With many branches a sample of them, spread evenly over the branches, is estimated
+	//! and scaled by their count, as join ordering repeats the estimates for the branches that stay separate. False
+	//! where a branch has no estimate
+	static bool EstimateBranchRows(RelationStatsExtractor &extractor, const vector<reference<Branch>> &merged,
+	                               bool of_input, double &rows) {
+		const auto stride = (merged.size() + MAX_SAMPLED_BRANCHES - 1) / MAX_SAMPLED_BRANCHES;
+		rows = 0;
+		idx_t sampled_count = 0;
+		for (idx_t b = 0; b < merged.size(); b += stride) {
+			auto &aggregate = *merged[b].get().aggregate;
+			auto stats = extractor.Extract(of_input ? *aggregate.children[0] : aggregate);
+			if (!stats) {
+				return false;
+			}
+			rows += stats->cardinality.GetDouble();
+			sampled_count++;
+		}
+		rows *= double(merged.size()) / double(sampled_count);
+		return true;
+	}
+
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
 	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
@@ -2758,16 +2783,12 @@ private:
 			return false;
 		}
 
-		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself: an
-		// estimate of the first branch alone is zero where its constants are outside of the statistics of the table
+		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself, since
+		// an estimate of the first branch alone is zero where its constants are outside of the statistics of the table
 		RelationStatsExtractor extractor(context);
-		double input_rows = 0;
-		for (auto &branch : merged) {
-			auto input_stats = extractor.Extract(*branch.get().aggregate->children[0]);
-			if (!input_stats) {
-				return false;
-			}
-			input_rows += input_stats->cardinality.GetDouble();
+		double input_rows;
+		if (!EstimateBranchRows(extractor, merged, true, input_rows)) {
+			return false;
 		}
 		if (!is_ahead(input_rows)) {
 			return false;
@@ -2785,13 +2806,9 @@ private:
 			// one row per branch
 			return true;
 		}
-		double group_rows = 0;
-		for (auto &branch : merged) {
-			auto aggregate_stats = extractor.Extract(*branch.get().aggregate);
-			if (!aggregate_stats) {
-				return false;
-			}
-			group_rows += aggregate_stats->cardinality.GetDouble();
+		double group_rows;
+		if (!EstimateBranchRows(extractor, merged, false, group_rows)) {
+			return false;
 		}
 		return group_rows * MIN_GROUP_REDUCTION <= input_rows;
 	}
