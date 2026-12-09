@@ -161,3 +161,19 @@ query II
 SELECT * EXCLUDE ("") FROM (SELECT 1 AS "", 2 AS b, 3 AS c) t;
 ----
 2	3
+
+# dot access on an empty column name is resolved by the binder
+query I
+SELECT "".x FROM (SELECT {'x': 1} AS "");
+----
+1
+
+query I
+SELECT s."".x FROM (SELECT {'': {'x': 1}, 'y': 2} AS s);
+----
+1
+
+query I
+SELECT t."".x FROM (SELECT {'x': 1} AS "") t;
+----
+1

@@ -259,7 +259,6 @@ unique_ptr<ColumnRefExpression> PEGTransformerFactory::TransformSchemaReservedTa
 
 Identifier PEGTransformerFactory::TransformReservedTableQualification(PEGTransformer &transformer,
                                                                       const Identifier &reserved_table_name) {
-	VerifyNonEmptyName(reserved_table_name, "table");
 	return reserved_table_name;
 }
 
@@ -2182,12 +2181,12 @@ PEGTransformerFactory::TransformStepSliceBound(PEGTransformer &transformer,
 
 unique_ptr<ColumnRefExpression> PEGTransformerFactory::TransformTableReservedColumnName(
     PEGTransformer &transformer, const Identifier &table_qualification, const Identifier &reserved_column_name) {
-	return make_uniq<ColumnRefExpression>(reserved_column_name, table_qualification);
+	// an empty qualifier is kept: it names an empty-named column rather than a table
+	return make_uniq<ColumnRefExpression>(vector<Identifier> {table_qualification, reserved_column_name});
 }
 
 Identifier PEGTransformerFactory::TransformTableQualification(PEGTransformer &transformer,
                                                               const Identifier &table_name) {
-	VerifyNonEmptyName(table_name, "table");
 	return table_name;
 }
 
