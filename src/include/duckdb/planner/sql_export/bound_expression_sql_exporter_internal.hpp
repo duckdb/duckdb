@@ -58,9 +58,9 @@ public:
 	                                                                          const vector<LogicalType> &arguments,
 	                                                                          const LogicalType &return_type) {
 		LogicalPlanVerificationFunctionIdentity identity;
-		identity.catalog = definition.GetCatalogName().GetIdentifierName();
-		identity.schema = definition.GetSchemaName().GetIdentifierName();
-		identity.name = definition.GetName().GetIdentifierName();
+		identity.catalog = definition.GetCatalogName();
+		identity.schema = definition.GetSchemaName();
+		identity.name = definition.GetName();
 		identity.arguments = arguments;
 		identity.return_type = return_type;
 		return identity;
