@@ -1,0 +1,94 @@
+# name: test/optimizer/statistics/statistics_between_effects.test
+# description: Preserve volatile and throwing operands in BETWEEN simplification
+# group: [statistics]
+
+statement ok
+CREATE SEQUENCE upper_bound_seq;
+
+# An impossible lower bound does not remove the volatile upper bound.
+query I
+SELECT count(*) FROM (VALUES (true), (false)) AS t(flag)
+WHERE (CASE WHEN flag THEN 1::BIGINT ELSE 2::BIGINT END) BETWEEN 100 AND nextval('upper_bound_seq');
+----
+0
+
+query I
+SELECT currval('upper_bound_seq');
+----
+2
+
+# Simplifying to one comparison preserves a volatile bound proven to be true.
+statement ok
+CREATE SEQUENCE true_bound_seq;
+
+query I
+SELECT count(*) FROM (VALUES (true), (false)) AS t(flag)
+WHERE (CASE WHEN flag THEN 1 ELSE 2 END)
+      BETWEEN (CASE WHEN nextval('true_bound_seq') > 0 THEN 0 ELSE -1 END) AND 1;
+----
+1
+
+query I
+SELECT currval('true_bound_seq');
+----
+2
+
+query I
+SELECT count(*) FROM (VALUES (true), (false)) AS t(flag)
+WHERE (CASE WHEN flag THEN 1 ELSE 2 END)
+      BETWEEN 2 AND (CASE WHEN nextval('true_bound_seq') > 0 THEN 3 ELSE 4 END);
+----
+1
+
+query I
+SELECT currval('true_bound_seq');
+----
+4
+
+# Both comparisons are true, but the upper bound still has to execute.
+query I
+SELECT count(*) FROM (VALUES (true), (false)) AS t(flag)
+WHERE (CASE WHEN flag THEN 1 ELSE 2 END)
+      BETWEEN 0 AND (CASE WHEN nextval('true_bound_seq') > 0 THEN 3 ELSE 4 END);
+----
+2
+
+query I
+SELECT currval('true_bound_seq');
+----
+6
+
+# A projected BETWEEN still evaluates its cast when the lower bound is impossible.
+statement error
+SELECT (CASE WHEN flag THEN 1::BIGINT ELSE 2::BIGINT END)
+       BETWEEN 100 AND CAST(CASE WHEN flag THEN 'bad' ELSE '2' END AS BIGINT)
+FROM (VALUES (true), (false)) AS t(flag);
+----
+Could not convert string 'bad' to INT64
+
+statement ok
+CREATE TABLE nullable_input(x INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO nullable_input VALUES (1, 'bad'), (2, '2'), (NULL, '3');
+
+statement ok
+CREATE SEQUENCE nullable_input_seq;
+
+# A false-or-NULL filter still evaluates an effectful BETWEEN input.
+query I
+SELECT count(*) FROM nullable_input
+WHERE (CASE WHEN nextval('nullable_input_seq') > 0 THEN x ELSE x + 1 END) BETWEEN 100 AND 200;
+----
+0
+
+query I
+SELECT currval('nullable_input_seq');
+----
+3
+
+statement error
+SELECT count(*) FROM nullable_input
+WHERE (CASE WHEN CAST(payload AS INTEGER) > 0 THEN x ELSE x + 1 END) BETWEEN 100 AND 200;
+----
+Could not convert string 'bad' to INT32
