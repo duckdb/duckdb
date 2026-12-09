@@ -1,19 +1,18 @@
 #include "duckdb/common/crc.hpp"
 
+#include "duckdb/common/helper.hpp"
+
 // One CRC engine, three instantiations: CRC-32/IEEE (gzip), CRC32C
-// (Castagnoli) and CRC-64/NVMe. Portable kernel: slicing-by-16 with
-// compile-time tables - a CRC is a serial recurrence, so the only parallelism
-// a core can exploit is independent dependency chains; the 16 lookups of one
-// iteration are independent, and from MULTI_THRESHOLD on the buffer is split
-// into contiguous blocks whose recurrences run interleaved in one loop and are
-// merged with Combine. Combine itself: appending n zero bytes is linear over
-// GF(2), so it is a matrix power - the "advance 2^k zero bytes" matrices are
-// precomputed on first use (thread-safe magic static), and because init ==
-// xorout it works directly on finalized values: crc(AB) = M^|B| * crc(A) ^
-// crc(B). The portable code is plain C++17 with no includes beyond
-// <cstddef>/<cstdint>, so the unit builds for any target, including wasm. All
-// thresholds and lane counts were measured; the benchmark table is in the PR
-// text.
+// (Castagnoli) and CRC-64/NVMe. The kernel is slicing-by-16 with compile-time
+// tables. A CRC is a serial recurrence, so the only parallelism a core can
+// exploit is independent dependency chains: the 16 lookups of one iteration
+// are independent, and for the 32-bit CRCs buffers from MULTI_THRESHOLD on are
+// split into contiguous blocks whose recurrences run interleaved in one loop
+// and are merged with Combine. Appending n zero bytes is linear over GF(2), so
+// Combine is a matrix power: the "advance 2^k zero bytes" matrices are built
+// on first use (thread-safe magic static), and because init == xorout they act
+// directly on finalized values: crc(AB) = M^|B| * crc(A) ^ crc(B). Plain C++17
+// without intrinsics or CPU probes, so the unit builds for every target.
 
 namespace duckdb {
 namespace {
@@ -26,19 +25,12 @@ constexpr uint32_t CRC32IEEE_POLY = 0xEDB88320u;           // CRC-32/IEEE (gzip,
 constexpr uint32_t CRC32C_POLY = 0x82F63B78u;              // Castagnoli, reflected
 constexpr uint64_t CRC64NVME_POLY = 0x9A6C9329AC4BC9B5ull; // CRC-64/NVMe, reflected
 
-// Measured lane counts for the portable multi-stream path: 2 streams win for
-// the 32-bit registers, 3 for the 64-bit one, 4 lose for both. The combine
-// overhead amortizes well before 1 KiB.
+// Interleaved streams per CRC. Two streams win for the 32-bit registers; the
+// 64-bit register runs as a single stream (its tables are twice as large and
+// the interleaving does not pay off consistently across cores and compilers).
 constexpr int MULTI_LANES_32 = 2;
-constexpr int MULTI_LANES_64 = 3;
+constexpr int MULTI_LANES_64 = 1;
 constexpr size_t MULTI_THRESHOLD = 1024;
-
-//! Little-endian 64-bit load, written as shifts so it is endian-correct
-//! everywhere; gcc and clang fold it to one load on little-endian targets.
-inline uint64_t Load64LE(const unsigned char *p) {
-	return uint64_t(p[0]) | (uint64_t(p[1]) << 8) | (uint64_t(p[2]) << 16) | (uint64_t(p[3]) << 24) |
-	       (uint64_t(p[4]) << 32) | (uint64_t(p[5]) << 40) | (uint64_t(p[6]) << 48) | (uint64_t(p[7]) << 56);
-}
 
 //! One CRC: a register type T (the width) and a reflected polynomial. All
 //! kernels work in the register domain (register = value ^ XOROUT at the
@@ -81,10 +73,10 @@ struct CrcEngine {
 		return r ^ XOROUT;
 	}
 
-	static inline T Step16Reg(T r, const unsigned char *p) {
+	static inline T Step16Reg(T r, const_data_ptr_t p) {
 		const auto &t = TABLES.t;
-		uint64_t a = Load64LE(p) ^ r; // for 32-bit registers the upper half of r is zero
-		uint64_t b = Load64LE(p + 8);
+		uint64_t a = LoadLE<uint64_t>(p) ^ r; // for 32-bit registers the upper half of r is zero
+		uint64_t b = LoadLE<uint64_t>(p + 8);
 		return t[15][a & 0xFF] ^ t[14][(a >> 8) & 0xFF] ^ t[13][(a >> 16) & 0xFF] ^ t[12][(a >> 24) & 0xFF] ^
 		       t[11][(a >> 32) & 0xFF] ^ t[10][(a >> 40) & 0xFF] ^ t[9][(a >> 48) & 0xFF] ^ t[8][a >> 56] ^
 		       t[7][b & 0xFF] ^ t[6][(b >> 8) & 0xFF] ^ t[5][(b >> 16) & 0xFF] ^ t[4][(b >> 24) & 0xFF] ^
@@ -92,7 +84,7 @@ struct CrcEngine {
 	}
 
 	//! Single-stream slicing-by-16.
-	static T SlicedReg(T r, const unsigned char *p, size_t len) {
+	static T SlicedReg(T r, const_data_ptr_t p, size_t len) {
 		while (len >= 16) {
 			r = Step16Reg(r, p);
 			p += 16;
@@ -153,13 +145,12 @@ struct CrcEngine {
 	}
 
 	//! Multi-stream slicing: LANES independent chains in one loop over LANES
-	//! contiguous blocks, merged with Combine.
+	//! contiguous blocks, merged with Combine. Only called with
+	//! len >= MULTI_THRESHOLD, so every block holds at least one 16-byte step.
 	template <int LANES>
-	static T MultiReg(T r, const unsigned char *p, size_t len) {
+	static T MultiReg(T r, const_data_ptr_t p, size_t len) {
+		static_assert(LANES > 1 && MULTI_THRESHOLD >= LANES * size_t(16), "multi-stream needs a 16-byte step per lane");
 		size_t block = (len / (LANES * size_t(16))) * 16; // bytes per stream, 16-aligned
-		if (block == 0) {
-			return SlicedReg(r, p, len);
-		}
 		T reg[LANES];
 		reg[0] = r;
 		for (int k = 1; k < LANES; k++) {
@@ -182,14 +173,19 @@ using EngineCrc32Ieee = CrcEngine<uint32_t, CRC32IEEE_POLY>;
 using EngineCrc32c = CrcEngine<uint32_t, CRC32C_POLY>;
 using EngineCrc64Nvme = CrcEngine<uint64_t, CRC64NVME_POLY>;
 
-//! The portable path of a public entry point: multi-stream slicing from
-//! MULTI_THRESHOLD on, single-stream below it. Value in, value out.
+//! A public entry point: value in, value out. Multi-stream slicing from
+//! MULTI_THRESHOLD on when the CRC has more than one lane, single-stream
+//! otherwise.
 template <class ENGINE, int LANES, typename T>
 T PortableValue(T crc, const void *data, size_t len) {
-	auto p = static_cast<const unsigned char *>(data);
+	auto p = static_cast<const_data_ptr_t>(data);
 	T r = ENGINE::RegIn(crc);
-	r = len >= MULTI_THRESHOLD ? ENGINE::template MultiReg<LANES>(r, p, len) : ENGINE::SlicedReg(r, p, len);
-	return ENGINE::RegOut(r);
+	if constexpr (LANES > 1) {
+		if (len >= MULTI_THRESHOLD) {
+			return ENGINE::RegOut(ENGINE::template MultiReg<LANES>(r, p, len));
+		}
+	}
+	return ENGINE::RegOut(ENGINE::SlicedReg(r, p, len));
 }
 
 } // namespace
