@@ -92,6 +92,7 @@ TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimiz
 	};
 	auto require_missing = [&](JoinOrderOptimizer &optimizer, idx_t index) {
 		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinition(TableIndex(index)));
+		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinitionStats(TableIndex(index), definition));
 #ifndef DUCKDB_CRASH_ON_ASSERT
 		REQUIRE_THROWS_MATCHES(
 		    optimizer.GetMaterializedCTEStats(TableIndex(index)), std::exception,
@@ -117,6 +118,11 @@ TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimiz
 	require_missing(descendant, 40);
 	REQUIRE(descendant.GetMaterializedCTEStats(TableIndex(30)).cardinality == 30);
 	REQUIRE(descendant.GetMaterializedCTEDefinition(TableIndex(10)).get() == &definition);
+	auto inherited = descendant.GetMaterializedCTEDefinitionStats(TableIndex(10), definition);
+	REQUIRE(inherited);
+	REQUIRE(inherited->cardinality == 10);
+	LogicalDummyScan other_definition(TableIndex(101));
+	REQUIRE_FALSE(descendant.GetMaterializedCTEDefinitionStats(TableIndex(10), other_definition));
 
 	add_stats(child, 10, 999);
 	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
