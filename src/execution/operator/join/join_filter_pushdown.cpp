@@ -404,18 +404,20 @@ static void PublishDeferredRuntimeFilters(ClientContext &context, const Physical
 		            {"uses_try_cast", to_string(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(input))}});
 	}
 	gstate.deferred_column_filters.clear();
-	if (gstate.deferred_composite_filters.empty()) {
+	auto &target = gstate.deferred_composite_filter;
+	if (!target) {
 		return;
 	}
 	const auto &bloom = ht.GetJoinHashBloomFilter();
 	if (TryPublishBloomFilter(bloom)) {
-		for (auto &target : gstate.deferred_composite_filters) {
-			target.dynamic_filters->PushFilter(op, std::move(target.filter));
-			DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "PublishRuntimeFilter",
-			           {{"kind", "composite_bloom"}, {"bitmap_bytes", to_string(bloom->GetBitmapSize())}});
-		}
+		auto &function = target->filter->expr->Cast<BoundFunctionExpression>();
+		D_ASSERT(function.Function().GetName() == BloomFilterScalarFun::NAME && function.GetChildren().size() >= 2);
+		function.BindInfoMutable().write().Cast<BloomFilterFunctionData>().filter = bloom;
+		target->dynamic_filters->PushFilter(op, std::move(target->filter));
+		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "PublishRuntimeFilter",
+		           {{"kind", "composite_bloom"}, {"bitmap_bytes", to_string(bloom->GetBitmapSize())}});
 	}
-	gstate.deferred_composite_filters.clear();
+	target.reset();
 }
 
 static void CreateDynamicMinMaxFilter(const PhysicalComparisonJoin &op, const JoinFilterPushdownFilter &info,
@@ -649,7 +651,7 @@ public:
 	//! A zero bit budget disables runtime filters when the per-key share is too small.
 	idx_t SetRuntimeFilterBudget(const vector<JoinFilterPushdownCandidate> &candidates);
 	void FinalizeCandidate(const JoinFilterPushdownCandidate &candidate, idx_t prefix_range_bit_budget);
-	void FinalizeCompositeFilters();
+	void FinalizeCompositeFilter();
 };
 
 vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::PrepareCandidates() const {
@@ -823,44 +825,28 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	}
 }
 
-static unique_ptr<ExpressionFilter> BindCompositeBloomFilter(const ExpressionFilter &target,
-                                                             shared_ptr<const BloomFilter> bloom) {
-	auto filter = target.Copy();
-	auto &function = filter->expr->Cast<BoundFunctionExpression>();
-	if (function.Function().GetName() != BloomFilterScalarFun::NAME || function.GetChildren().size() < 2 ||
-	    !function.BindInfo()) {
-		throw InternalException("Expected a composite Bloom filter");
-	}
-	function.BindInfoMutable().write().Cast<BloomFilterFunctionData>().filter = std::move(bloom);
-	return filter;
-}
-
-void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilters() {
+void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 	// An external join can only publish a bitmap accumulated over all partitions during Sink.
 	const auto &filter = ht->GetJoinHashBloomFilter();
 	if (!allow_prefix_range_filters && (!filter || !filter->CanPublish())) {
 		return;
 	}
-	bool admitted = false;
 	for (auto &info : pushdown.probe_info) {
 		if (!info.composite_filter ||
 		    !pushdown.CanUseBloomFilter(info, context, op, ExpressionType::COMPARE_EQUAL, ht)) {
 			continue;
 		}
-		if (!admitted) {
-			const auto budget = GetMemoryBudget(context);
-			const auto reserved =
-			    ht->ShouldBuildPrefixRangeFilter()
-			        ? MaxValue(ht->GetPrefixRangeBuildStateSize(), MinValue(budget, MAX_PREFIX_RANGE_BUILD_MEMORY))
-			        : 0;
-			if (!ht->TryInitializeCompositeBloomFilter(MaxValue<idx_t>(ht->Count(), 1), budget, reserved,
-			                                           BloomFilter::Initialization::DEFERRED)) {
-				return;
-			}
-			admitted = true;
+		const auto budget = GetMemoryBudget(context);
+		const auto reserved =
+		    ht->ShouldBuildPrefixRangeFilter()
+		        ? MaxValue(ht->GetPrefixRangeBuildStateSize(), MinValue(budget, MAX_PREFIX_RANGE_BUILD_MEMORY))
+		        : 0;
+		if (ht->TryInitializeCompositeBloomFilter(MaxValue<idx_t>(ht->Count(), 1), budget, reserved,
+		                                          BloomFilter::Initialization::DEFERRED)) {
+			gstate->deferred_composite_filter =
+			    DeferredCompositeBloomFilter {info.dynamic_filters, info.composite_filter->Copy()};
 		}
-		gstate->deferred_composite_filters.push_back(
-		    {info.dynamic_filters, BindCompositeBloomFilter(*info.composite_filter, filter)});
+		return;
 	}
 }
 
@@ -881,7 +867,7 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 		finalizer.FinalizeCandidate(candidate, prefix_range_bit_budget);
 	}
 	if (allow_bloom_filters && ht && !ht->HasSingleEqualityKey() && gstate) {
-		finalizer.FinalizeCompositeFilters();
+		finalizer.FinalizeCompositeFilter();
 	}
 	return final_min_max;
 }

@@ -774,11 +774,11 @@ void DynamicTableFilterSet::PushFilter(const PhysicalOperator &op, unique_ptr<Ta
 }
 
 TableFilterSet &DynamicTableFilterSet::GetOrCreateFilters(const PhysicalOperator &op) {
-	auto &set = filters[op];
-	if (!set) {
-		set = make_uniq<TableFilterSet>();
+	auto entry = filters.find(op);
+	if (entry == filters.end()) {
+		entry = filters.emplace(op, make_uniq<TableFilterSet>()).first;
 	}
-	return *set;
+	return *entry->second;
 }
 
 bool DynamicTableFilterSet::HasFilters() const {

@@ -10,6 +10,7 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/join_type.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/projection_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/runtime_filter_cast.hpp"
@@ -94,8 +95,8 @@ struct JoinFilterGlobalState {
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
 	vector<DeferredColumnFilter> deferred_column_filters;
-	//! Each destination uses the same join-hash bitmap. Publish after all build workers finish.
-	vector<DeferredCompositeBloomFilter> deferred_composite_filters;
+	//! Only the scan that supplies the complete probe key can use the join-hash bitmap.
+	optional<DeferredCompositeBloomFilter> deferred_composite_filter;
 };
 
 struct JoinFilterLocalState {
