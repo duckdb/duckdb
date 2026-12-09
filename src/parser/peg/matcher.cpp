@@ -80,19 +80,26 @@ void Matcher::Print() const {
 	Printer::Print(ToString());
 }
 
+void ParseResult::ThrowCastError(ParseResultType target) const {
+	throw InternalException("Failed to cast parse result of type %s to type %s for rule %s",
+	                        ParseResultToString(target), ParseResultToString(type), Name());
+}
+
 void MatchState::AddSuggestion(MatcherSuggestion suggestion) {
 	suggestion.label = context.active_label;
 	context.suggestions.push_back(std::move(suggestion));
 }
 
 MatcherAllocator::MatcherAllocator() = default;
+MatcherAllocator::MatcherAllocator(idx_t &next_packrat_id) : shared_packrat_ids(next_packrat_id) {
+}
 MatcherAllocator::MatcherAllocator(MatcherAllocator &&) noexcept = default;
 MatcherAllocator &MatcherAllocator::operator=(MatcherAllocator &&) noexcept = default;
 MatcherAllocator::~MatcherAllocator() = default;
 
 Matcher &MatcherAllocator::Allocate(unique_ptr<Matcher> matcher) {
 	auto &result = *matcher;
-	result.packrat_id = optional_idx(matchers.size());
+	result.packrat_id = optional_idx(shared_packrat_ids ? (*shared_packrat_ids)++ : matchers.size());
 	matchers.push_back(std::move(matcher));
 	return result;
 }
@@ -123,11 +130,15 @@ static bool CanGroupList(const ListMatcher &list) {
 }
 
 static bool SameFirstPredicate(const MatcherFirstSet &left, const MatcherFirstSet &right) {
-	return left.computed && right.computed && left.any == right.any && left.nullable == right.nullable &&
-	       left.class_mask == right.class_mask && left.table == right.table && left.literals == right.literals;
+	return left.computed && right.computed && left.nullable == right.nullable && left.table == right.table &&
+	       left.Equals(right);
 }
 
 void MatcherAllocator::InitializeListChains() {
+	if (shared_packrat_ids) {
+		// the chains are found through packrat ids that are positions in this allocator
+		throw InternalException("List chains cannot be prepared for matchers whose packrat ids are shared");
+	}
 	// Clear borrowed links before releasing their owners or making any allocation that can throw.
 	for (auto &matcher : matchers) {
 		if (matcher->IsStructural() && matcher->Type() == MatcherType::LIST) {
@@ -199,6 +210,8 @@ void MatcherAllocator::InitializeListChains() {
 				}
 			}
 		}
+		chain->tail_first_set.Finalize();
+		chain->prefix_first_set.Finalize();
 		// Publish the owner before installing borrowed pointers: vector growth can throw.
 		auto chain_ptr = chain.get();
 		list_chains.push_back(std::move(chain));
@@ -210,7 +223,11 @@ void MatcherAllocator::InitializeListChains() {
 	}
 }
 
-ParseResultAllocator::ParseResultAllocator() : arena(Allocator::DefaultAllocator()), pending_destructors(arena) {
+ParseResultAllocator::ParseResultAllocator() : ParseResultAllocator(Allocator::DefaultAllocator()) {
+}
+
+ParseResultAllocator::ParseResultAllocator(Allocator &allocator)
+    : arena(allocator, PARSER_ARENA_INITIAL_CAPACITY), pending_destructors(arena) {
 }
 
 ParseResultAllocator::~ParseResultAllocator() = default;

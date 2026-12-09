@@ -54,22 +54,12 @@ public:
 		return false;
 	}
 
-	//! Returns a pointer to the bytes in the leaf.
-	//! The pointer's data is valid as long as the leaf is valid.
-	array_ptr<uint8_t> GetBytes() {
-		return array_ptr<uint8_t>(key, count);
-	}
-
-	//! Get the first byte greater than or equal to the byte.
-	//! Returns true, if such a byte exists, else false.
-	bool GetNextByte(uint8_t &byte) const {
+	//! Copies the bytes of the leaf into bytes in ascending order, and returns their count.
+	idx_t GetBytes(array_ptr<uint8_t> bytes) const {
 		for (uint8_t i = 0; i < count; i++) {
-			if (key[i] >= byte) {
-				byte = key[i];
-				return true;
-			}
+			bytes[i] = key[i];
 		}
-		return false;
+		return count;
 	}
 
 private:
@@ -90,7 +80,8 @@ public:
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 	//! Delete a byte.
-	static void DeleteByte(ART &art, NodePtr &node_ptr, NodePtr &parent_ptr, const uint8_t byte, const ARTKey &row_id);
+	static void DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+	                       const ARTKey &row_id);
 
 private:
 	static void ShrinkNode15Leaf(ART &art, NodePtr &node7_leaf_ptr, NodePtr &node15_leaf_ptr);

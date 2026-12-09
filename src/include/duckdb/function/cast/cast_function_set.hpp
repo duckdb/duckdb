@@ -13,6 +13,7 @@
 #include "duckdb/main/context.hpp"
 
 namespace duckdb {
+class Context;
 struct MapCastInfo;
 struct MapCastNode;
 struct DBConfig;
@@ -22,15 +23,28 @@ typedef BoundCastInfo (*bind_cast_function_t)(BindCastInput &input, const Logica
 typedef int64_t (*implicit_cast_cost_t)(const LogicalType &from, const LogicalType &to);
 
 struct GetCastFunctionInput {
-	explicit GetCastFunctionInput(optional_ptr<ClientContext> context = nullptr) : context(context) {
-	}
-	explicit GetCastFunctionInput(ClientContext &context) : context(&context) {
-	}
-	explicit GetCastFunctionInput(Context &context) : context(context.TryGetClientContext()) {
+	DUCKDB_API explicit GetCastFunctionInput(Context &context);
+	DUCKDB_API explicit GetCastFunctionInput(ClientContext &context);
+
+	//! Input for the default casts: there are no services, so GetContext() must not be called
+	DUCKDB_API static GetCastFunctionInput Default();
+
+	//! The services of the cast
+	DUCKDB_API Context &GetContext();
+	//! The services of the cast (if any)
+	optional_ptr<Context> TryGetContext() const {
+		return context;
 	}
 
-	optional_ptr<ClientContext> context;
+	//! The client context - only present if the cast is bound for a client
+	optional_ptr<ClientContext> client_context;
 	QueryLocation query_location;
+
+private:
+	GetCastFunctionInput() = default;
+
+private:
+	optional_ptr<Context> context;
 };
 
 struct BindCastFunction {
@@ -69,16 +83,23 @@ public:
 	                                     int64_t implicit_cast_cost = -1);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t bind, int64_t implicit_cast_cost = -1);
+	//! Register a bind function with per-cast info, visible as input.info while the bind function runs
+	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+	                                     bind_cast_function_t bind, shared_ptr<BindCastInfo> bind_info,
+	                                     int64_t implicit_cast_cost = -1);
 	//! Whether a registered cast can change this default conversion, including nested casts.
 	//! Data-dependent VARIANT conversions are treated conservatively.
 	DUCKDB_API bool CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const;
+
+	//! Returns registered source types that can match this target, without invoking bind callbacks.
+	DUCKDB_API vector<LogicalType> GetRegisteredCastSourceTypes(const LogicalType &target) const;
 
 	//! Register a combine rule for LogicalType::TryGetMaxLogicalType, consulted before previously registered rules
 	//! and the built-in rules
 	DUCKDB_API void RegisterCombineTypesRule(CombineTypesRule rule);
 	//! Run `rules` against (left, right); the first matching rule wins and writes its outcome to `success`.
 	//! Returns false if no rule matched.
-	static bool TryCombineTypes(const vector<CombineTypesRule> &rules, LogicalTypeResolver &resolver,
+	static bool TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
 	                            const LogicalType &left, const LogicalType &right, LogicalType &result, bool &success);
 	//! Same, over this set's rules (registered + built-in)
 	bool TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,

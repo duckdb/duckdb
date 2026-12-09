@@ -20,7 +20,10 @@ struct ColumnDataCopyFunction;
 class ColumnDataAllocator;
 class ColumnDataCollection;
 class ColumnDataCollectionSegment;
+class ColumnDataSharedChildAccounting;
 class ColumnDataRowCollection;
+struct ColumnDataSelectionTarget;
+struct ColumnDataChildSelections;
 
 //! The ColumnDataCollection represents a set of (buffer-managed) data stored in columnar format
 //! It is efficient to read and scan
@@ -84,6 +87,10 @@ public:
 	idx_t SizeInBytes() const;
 	//! The allocation size (in bytes) of this ColumnDataCollection - this property is cached
 	idx_t AllocationSize() const;
+	//! Let NULL-free large list children appended to this (buffer-managed) collection reference shared child storage,
+	//! so lists carried or grown across recursive CTE iterations are not copied per append. Must be called before
+	//! the first append. Other collections copy list children
+	void EnableSharedListChildren();
 	//! Sets the partition index of this ColumnDataCollection
 	void SetPartitionIndex(idx_t index);
 
@@ -94,6 +101,14 @@ public:
 	DUCKDB_API void InitializeAppend(ColumnDataAppendState &state);
 	//! Append a DataChunk to this ColumnDataCollection using the specified append state
 	DUCKDB_API void Append(ColumnDataAppendState &state, DataChunk &new_chunk);
+	//! Append the `count` rows of `input` that `sel` lists, in that order.  Reads the collection's leading columns of
+	//! `input`, which may have more.
+	DUCKDB_API void Append(ColumnDataAppendState &state, DataChunk &input, const SelectionVector &sel, idx_t count);
+	//! Append the rows of `input` that `sel` lists to several collections of the same types, each target the rows at
+	//! its positions of `sel`.  Prepares `input` once for all targets.  Reads the collections' leading columns of
+	//! `input`, which may have more.
+	DUCKDB_API static void AppendBatch(DataChunk &input, const SelectionVector &sel, idx_t sel_count,
+	                                   const vector<ColumnDataSelectionTarget> &targets);
 
 	//! Initializes a chunk with the correct types that can be used to call Scan
 	DUCKDB_API void InitializeScanChunk(DataChunk &chunk) const;
@@ -163,6 +178,9 @@ public:
 	//! Materializes every row on each call, so read many values through GetRows instead
 	DUCKDB_API Value GetValue(idx_t column, idx_t index) const;
 
+	//! Truncates the collection in place. NOP if it is already smaller.
+	void Truncate(idx_t new_count);
+
 	//! Compare two column data collections to another. If they are equal according to result equality rules,
 	//! return true. That means null values are equal, and approx equality is used for floating point values.
 	//! If they are not equal, return false and fill in the error message.
@@ -205,22 +223,42 @@ private:
 	void CreateSegment();
 
 	static ColumnDataCopyFunction GetCopyFunction(const LogicalType &type);
+	//! Builds the formats of the first `column_count` columns of `input`, reading their rows through `sel`
+	static void PrepareSelectedFormats(DataChunk &input, idx_t column_count, const SelectionVector &sel,
+	                                   idx_t sel_count, vector<UnifiedVectorFormat> &formats);
+	//! Appends `count` rows of `input` through `formats`, from position `offset`.  With `keep_compact`, a constant or
+	//! dictionary input may stay compact, as Append(state, chunk) keeps it.
+	void AppendRows(ColumnDataAppendState &state, const vector<UnifiedVectorFormat> &formats, DataChunk &input,
+	                idx_t offset, idx_t count, bool keep_compact, ColumnDataChildSelections &child_selections);
 
 private:
 	//! The Column Data Allocator
-	buffer_ptr<ColumnDataAllocator> allocator;
+	shared_ptr<ColumnDataAllocator> allocator;
 	//! The types of the stored entries
 	vector<LogicalType> types;
 	//! The number of entries stored in the column data collection
 	idx_t count;
 	//! The data segments of the column data collection
 	vector<unique_ptr<ColumnDataCollectionSegment>> segments;
+	//! Accounts the shared child storage the segments reference once per collection (created with the first segment)
+	shared_ptr<ColumnDataSharedChildAccounting> shared_child_accounting;
+	//! Whether appended large list children reference shared child storage
+	bool share_list_children = false;
 	//! The set of copy functions
 	vector<ColumnDataCopyFunction> copy_functions;
 	//! When the column data collection is marked as finished - new tuples can no longer be appended to it
 	bool finished_append;
 	//! Partition index (optional, if partitioned)
 	optional_idx partition_index;
+};
+
+//! One collection's share of ColumnDataCollection::AppendBatch
+struct ColumnDataSelectionTarget {
+	ColumnDataCollection &collection;
+	ColumnDataAppendState &state;
+	//! The positions [begin, end) of the selection that this collection receives
+	idx_t begin;
+	idx_t end;
 };
 
 //! Walks the chunks of a ColumnDataCollection in storage order: exposes the position, the row count and the

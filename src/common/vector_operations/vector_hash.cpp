@@ -69,20 +69,24 @@ void TightLoopHash(const T *__restrict ldata, hash_t *__restrict result_data, co
 
 template <bool HAS_RSEL, class T, bool INPUT_IS_ALREADY_HASH = false>
 void TemplatedLoopHash(const Vector &input, Vector &result, const SelectionVector *rsel, idx_t count) {
-	if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+	const auto &source = INPUT_IS_ALREADY_HASH ? DictionaryVector::GetCachedHashes(input) : input;
+	if (source.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 		FlatVector::SetSize(result, count_t(count));
 
-		auto ldata = ConstantVector::GetData<T>(input);
+		auto ldata = ConstantVector::GetData<T>(source);
 		auto result_data = ConstantVector::GetData<hash_t>(result);
 		*result_data = INPUT_IS_ALREADY_HASH ? CachedHashOp::Operation(*ldata)
-		                                     : HashOp::Operation(*ldata, ConstantVector::IsNull(input));
+		                                     : HashOp::Operation(*ldata, ConstantVector::IsNull(source));
 	} else {
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 		FlatVector::SetSize(result, count_t(count));
 
 		UnifiedVectorFormat idata;
-		input.ToUnifiedFormat(idata);
+		source.ToUnifiedFormat(idata);
+		if constexpr (INPUT_IS_ALREADY_HASH) {
+			idata.sel = &DictionaryVector::SelVector(input);
+		}
 
 		if (idata.sel->IsSet()) {
 			TightLoopHash<HAS_RSEL, true, T, INPUT_IS_ALREADY_HASH>(UnifiedVectorFormat::GetData<T>(idata),
@@ -156,21 +160,14 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 	input.ToUnifiedFormat(idata);
 	const auto ldata = UnifiedVectorFormat::GetData<list_entry_t>(idata);
 
-	// Hash the children into a temporary
 	const auto &child = ListVector::GetChild(input);
 	const auto child_count = ListVector::GetListSize(input);
-
-	Vector child_hashes(LogicalType::HASH, child_count);
-	if (child_count > 0) {
-		VectorOperations::Hash(child, child_hashes, child_count);
-		child_hashes.Flatten();
-	}
-	auto chdata = FlatVector::GetDataMutable<hash_t>(child_hashes);
 
 	// Reduce the number of entries to check to the non-empty ones
 	SelectionVector unprocessed(count);
 	SelectionVector cursor(HAS_RSEL ? STANDARD_VECTOR_SIZE : count);
 	idx_t remaining = 0;
+	idx_t referenced = 0;
 	for (idx_t i = 0; i < count; ++i) {
 		const idx_t ridx = HAS_RSEL ? rsel->get_index(i) : i;
 		const auto lidx = idata.sel->get_index(ridx);
@@ -178,6 +175,7 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 		if (idata.validity.RowIsValid(lidx) && entry.length > 0) {
 			unprocessed.set_index(remaining++, ridx);
 			cursor.set_index(ridx, entry.offset);
+			referenced += entry.length;
 		} else if (FIRST_HASH) {
 			hdata[ridx] = HashOp::NULL_HASH;
 		}
@@ -188,6 +186,28 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 	if (count == 0) {
 		return;
 	}
+
+	// Hash only the referenced child entries when they are under half of the child
+	const bool compact = child_count >= STANDARD_VECTOR_SIZE && referenced < child_count / 2;
+	Vector child_hashes(LogicalType::HASH, compact ? referenced : child_count);
+	if (compact) {
+		SelectionVector child_sel(referenced);
+		idx_t next = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			const auto ridx = unprocessed.get_index(i);
+			const auto &entry = ldata[idata.sel->get_index(ridx)];
+			cursor.set_index(ridx, next);
+			for (idx_t j = 0; j < entry.length; ++j) {
+				child_sel.set_index(next++, entry.offset + j);
+			}
+		}
+		const Vector referenced_child(child, child_sel, referenced);
+		VectorOperations::Hash(referenced_child, child_hashes, referenced);
+	} else {
+		VectorOperations::Hash(child, child_hashes, child_count);
+	}
+	child_hashes.Flatten();
+	auto chdata = FlatVector::GetDataMutable<hash_t>(child_hashes);
 
 	// Merge the first position hash into the main hash
 	idx_t position = 1;
@@ -416,16 +436,23 @@ static inline void TightLoopCombineHash(const T *__restrict ldata, hash_t *__res
 
 template <bool HAS_RSEL, class T, bool INPUT_IS_ALREADY_HASH = false>
 void TemplatedLoopCombineHash(const Vector &input, Vector &hashes, const SelectionVector *rsel, idx_t count) {
-	if (input.GetVectorType() == VectorType::CONSTANT_VECTOR && hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-		auto ldata = ConstantVector::GetData<T>(input);
+	const auto &source = INPUT_IS_ALREADY_HASH ? DictionaryVector::GetCachedHashes(input) : input;
+	if (source.GetVectorType() == VectorType::CONSTANT_VECTOR &&
+	    hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		auto ldata = ConstantVector::GetData<T>(source);
 		auto hash_data = ConstantVector::GetData<hash_t>(hashes);
 
 		auto other_hash = INPUT_IS_ALREADY_HASH ? CachedHashOp::Operation(*ldata)
-		                                        : HashOp::Operation(*ldata, ConstantVector::IsNull(input));
+		                                        : HashOp::Operation(*ldata, ConstantVector::IsNull(source));
 		*hash_data = CombineHashScalar(*hash_data, other_hash);
 	} else {
 		UnifiedVectorFormat idata;
-		input.ToUnifiedFormat(idata);
+		source.ToUnifiedFormat(idata);
+		if constexpr (INPUT_IS_ALREADY_HASH) {
+			idata.sel = source.GetVectorType() == VectorType::CONSTANT_VECTOR
+			                ? ConstantVector::ZeroSelectionVector(input.size(), idata.owned_sel)
+			                : &DictionaryVector::SelVector(input);
+		}
 		if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 			// mix constant with non-constant, first get the constant value
 			auto constant_hash = *ConstantVector::GetData<hash_t>(hashes);
@@ -515,8 +542,7 @@ void CombineHashTypeSwitch(Vector &hashes, const Vector &input, const SelectionV
 
 void VectorOperations::Hash(const Vector &input, Vector &result, idx_t count) {
 	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::CanCacheHashes(input)) {
-		Vector input_hashes(DictionaryVector::GetCachedHashes(input), DictionaryVector::SelVector(input), count);
-		TemplatedLoopHash<false, hash_t, true>(input_hashes, result, nullptr, count);
+		TemplatedLoopHash<false, hash_t, true>(input, result, nullptr, count);
 	} else {
 		HashTypeSwitch<false>(input, result, nullptr, count);
 	}
@@ -524,8 +550,7 @@ void VectorOperations::Hash(const Vector &input, Vector &result, idx_t count) {
 
 void VectorOperations::Hash(const Vector &input, Vector &result, const SelectionVector &sel, idx_t count) {
 	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::CanCacheHashes(input)) {
-		Vector input_hashes(DictionaryVector::GetCachedHashes(input), DictionaryVector::SelVector(input), count);
-		TemplatedLoopHash<true, hash_t, true>(input_hashes, result, &sel, count);
+		TemplatedLoopHash<true, hash_t, true>(input, result, &sel, count);
 	} else {
 		HashTypeSwitch<true>(input, result, &sel, count);
 	}
@@ -537,8 +562,7 @@ void VectorOperations::Hash(const Vector &input, Vector &result) {
 
 void VectorOperations::CombineHash(Vector &hashes, const Vector &input, idx_t count) {
 	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::CanCacheHashes(input)) {
-		Vector input_hashes(DictionaryVector::GetCachedHashes(input), DictionaryVector::SelVector(input), count);
-		TemplatedLoopCombineHash<false, hash_t, true>(input_hashes, hashes, nullptr, count);
+		TemplatedLoopCombineHash<false, hash_t, true>(input, hashes, nullptr, count);
 	} else {
 		CombineHashTypeSwitch<false>(hashes, input, nullptr, count);
 	}
@@ -556,8 +580,7 @@ void VectorOperations::CombineHash(Vector &hashes, const Vector &input) {
 
 void VectorOperations::CombineHash(Vector &hashes, const Vector &input, const SelectionVector &rsel, idx_t count) {
 	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::CanCacheHashes(input)) {
-		Vector input_hashes(DictionaryVector::GetCachedHashes(input), DictionaryVector::SelVector(input), count);
-		TemplatedLoopCombineHash<true, hash_t, true>(input_hashes, hashes, &rsel, count);
+		TemplatedLoopCombineHash<true, hash_t, true>(input, hashes, &rsel, count);
 	} else {
 		CombineHashTypeSwitch<true>(hashes, input, &rsel, count);
 	}

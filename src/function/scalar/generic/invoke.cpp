@@ -1,3 +1,4 @@
+#include "duckdb/main/context.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -19,26 +20,26 @@ static void PropagateLambdaProperties(BoundScalarFunction &function, const Expre
 }
 
 struct LambdaInvokeData final : public LambdaFunctionData {
-	unique_ptr<Expression> lambda_expr;
+	cow_ptr<Expression> lambda_expr;
 
 	explicit LambdaInvokeData(unique_ptr<Expression> lambda_expr_p) : lambda_expr(std::move(lambda_expr_p)) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto lambda_expr_copy = lambda_expr ? lambda_expr->Copy() : nullptr;
-		return make_uniq<LambdaInvokeData>(std::move(lambda_expr_copy));
+		return make_uniq<LambdaInvokeData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<LambdaInvokeData>();
-		return Expression::Equals(lambda_expr, other.lambda_expr);
+		return lambda_expr.shares_with(other.lambda_expr) ||
+		       (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr));
 	}
 
 	//! Serializes a lambda function's bind data
-	static void Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
 	                      const BoundScalarFunction &function) {
 		auto &bind_data = bind_data_p->Cast<LambdaInvokeData>();
-		serializer.WritePropertyWithDefault(101, "lambda_expr", bind_data.lambda_expr, unique_ptr<Expression>());
+		serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", bind_data.lambda_expr);
 	}
 
 	//! Deserializes a lambda function's bind data
@@ -77,7 +78,7 @@ struct LambdaInvokeState final : public FunctionLocalState {
 	}
 
 	static unique_ptr<FunctionLocalState> Init(ExpressionState &state, const BoundFunctionExpression &expr,
-	                                           FunctionData *bind_data) {
+	                                           optional_ptr<const FunctionData> bind_data) {
 		auto &bdata = bind_data->Cast<LambdaInvokeData>();
 		if (!bdata.lambda_expr) {
 			throw InternalException("Invoke function is missing its bound lambda expression");

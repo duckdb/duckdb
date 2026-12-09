@@ -64,6 +64,10 @@ static bool CanRewriteAggregate(const BoundAggregateExpression &aggregate) {
 	}
 	// mirror the requirements of ExportAggregateFunction::Bind so that binding the export cannot fail
 	auto &function = aggregate.Function();
+	if (function.IsHolistic()) {
+		// combining holistic states copies all their values - computing each grouping set separately is cheaper
+		return false;
+	}
 	if (!function.HasStateCombineCallback() || function.HasStateDestructorCallback() ||
 	    !function.HasStateSizeCallback() || !function.HasStateFinalizeCallback() ||
 	    !function.HasGetStateTypeCallback()) {
@@ -472,7 +476,7 @@ unique_ptr<Expression> GroupingSetsOptimizer::VisitReplace(BoundColumnRefExpress
                                                            unique_ptr<Expression> *expr_ptr) {
 	auto entry = replacement_map.find(expr.Binding());
 	if (entry != replacement_map.end()) {
-		expr.BindingMutable() = entry->second;
+		return expr.WithBinding(entry->second);
 	}
 	return nullptr;
 }

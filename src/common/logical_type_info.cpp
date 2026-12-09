@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/string_map_set.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 
@@ -226,9 +227,9 @@ void UnboundTypeInfo::Serialize(Serializer &serializer) const {
 	}
 
 	auto &type_expr = expr->Cast<TypeExpression>();
-	serializer.WritePropertyWithDefault<string>(200, "name", type_expr.GetTypeName().GetIdentifierName());
-	serializer.WritePropertyWithDefault<string>(201, "catalog", type_expr.GetCatalog().GetIdentifierName());
-	serializer.WritePropertyWithDefault<string>(202, "schema", type_expr.GetSchema().GetIdentifierName());
+	serializer.WritePropertyWithDefault<Identifier>(200, "name", type_expr.GetTypeName());
+	serializer.WritePropertyWithDefault<Identifier>(201, "catalog", type_expr.GetCatalog());
+	serializer.WritePropertyWithDefault<Identifier>(202, "schema", type_expr.GetSchema());
 
 	// Try to write the user type mods too
 	vector<Value> user_type_mods;
@@ -244,6 +245,28 @@ void UnboundTypeInfo::Serialize(Serializer &serializer) const {
 	}
 
 	serializer.WritePropertyWithDefault<vector<Value>>(203, "user_type_modifiers", user_type_mods);
+}
+
+// v1.x stores type parameters as typed values: the size of FLOAT[3] is a BIGINT, which reads back as
+// CAST(3 AS BIGINT). The width of an integer parameter does not matter, so keep the literal, as the parser produces it.
+static void UnwrapIntegerParameterCasts(ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::TYPE) {
+		return;
+	}
+	for (auto &param : expr.Cast<TypeExpression>().GetChildren()) {
+		if (param->GetExpressionClass() == ExpressionClass::CAST) {
+			auto &cast = param->Cast<CastExpression>();
+			auto &child = cast.Child();
+			if (child.GetExpressionClass() == ExpressionClass::CONSTANT &&
+			    child.Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::INTEGER &&
+			    UnboundType::TryDefaultBind(cast.TargetType()).IsIntegral()) {
+				auto alias = param->GetAlias();
+				param = std::move(cast.ChildMutable());
+				param->SetAlias(std::move(alias));
+			}
+		}
+		UnwrapIntegerParameterCasts(*param);
+	}
 }
 
 unique_ptr<LogicalTypeInfo> UnboundTypeInfo::Deserialize(Deserializer &deserializer) {
@@ -269,6 +292,7 @@ unique_ptr<LogicalTypeInfo> UnboundTypeInfo::Deserialize(Deserializer &deseriali
 		result->expr = make_uniq<TypeExpression>(
 		    QualifiedName(Identifier(catalog), Identifier(schema), Identifier(name)), std::move(user_type_mods));
 	}
+	UnwrapIntegerParameterCasts(*result->expr);
 
 	return std::move(result);
 }

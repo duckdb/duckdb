@@ -1,3 +1,6 @@
+#include "duckdb/common/bignum.hpp"
+#include "duckdb/common/types/decimal_helper.hpp"
+#include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -13,6 +16,8 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -22,12 +27,13 @@ class WindowValueGlobalState : public WindowExecutorGlobalState {
 public:
 	using WindowCollectionPtr = unique_ptr<WindowCollection>;
 	WindowValueGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
-	                       const ValidityMask &partition_mask, const ValidityMask &order_mask)
+	                       const ValidityMask &partition_mask, const ValidityMask &order_mask,
+	                       const bool unique_value_tree = false)
 	    : WindowExecutorGlobalState(client, executor, payload_count, partition_mask, order_mask),
 	      value_idx(executor.child_idx[0]) {
 		if (!executor.arg_order_idx.empty()) {
-			value_tree =
-			    make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx, payload_count);
+			value_tree = make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx,
+			                                        payload_count, unique_value_tree);
 		}
 	}
 
@@ -248,23 +254,20 @@ unique_ptr<LocalSinkState> WindowValueExecutor::GetLocal(ExecutionContext &conte
 // The functions LEAD and LAG can be extended to a windowed version with
 // two independent ORDER BY clauses just like first_value and other value
 // functions.
-// To evaluate a windowed LEAD/LAG, one has to (1) compute the ROW_NUMBER
-// of the own row, (2) adjust the row number by adding or subtracting an
-// offset, (3) find the row at that offset, and (4) evaluate the expression
-// provided to LEAD/LAG on this row. One can use the algorithm from Section
-// 4.4 to determine the row number of the own row (step 1) and the
-// algorithm from Section 4.5 to find the row with the adjusted position
-// (step 3). Both algorithms are in O(𝑛 log𝑛), so the overall algorithm
-// for LEAD/LAG is also O(𝑛 log𝑛).
-//
-// 4.4: unique WindowTokenTree
-// 4.5: WindowIndexTree
+// To evaluate a windowed LEAD/LAG, one has to (1) compute the position
+// of the own row in the value tree, (2) adjust the position by adding or
+// subtracting an offset, (3) find the value at that position, and
+// (4) evaluate the expression provided to LEAD/LAG on this row.
+// The position is the number of frame values before the own row in the secondary order.
+// For IGNORE NULLS, the value tree omits NULL rows. The row tree still gives the
+// current row a token, so we can find its insertion point even when its value is NULL.
 
 class WindowLeadLagGlobalState : public WindowValueGlobalState {
 public:
 	WindowLeadLagGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
 	                         const ValidityMask &partition_mask, const ValidityMask &order_mask)
-	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask) {
+	    // The value tree must share the row tree's total ordering
+	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask, true) {
 		if (value_tree) {
 			use_framing = true;
 
@@ -633,6 +636,43 @@ unique_ptr<LocalSinkState> WindowLeadLagExecutor::GetLocal(ExecutionContext &con
 	return make_uniq<WindowLeadLagLocalState>(context, glstate);
 }
 
+template <class TREE>
+static idx_t CountValuesBefore(const TREE &values, const WindowTokenTree &tokens, const FrameBounds &frame,
+                               idx_t row_idx, idx_t payload_count) {
+	using Element = typename TREE::ElementType;
+	const auto &rows = values.LowestLevel();
+	if (rows.empty() || frame.start == frame.end) {
+		return 0;
+	}
+
+	// The leaves hold non-NULL row indices in the same secondary order as the tokens.
+	const auto token = tokens.Token(row_idx);
+	const auto pos = std::lower_bound(rows.begin(), rows.end(), token,
+	                                  [&](Element row, idx_t needle) { return tokens.Token(row) < needle; });
+	const auto prefix = NumericCast<idx_t>(pos - rows.begin());
+	if (!prefix || (frame.start == 0 && frame.end == payload_count)) {
+		return prefix;
+	}
+
+	// Count row indices in [frame.start, frame.end) within that prefix.
+	auto count_before = [&](idx_t bound) {
+		idx_t count = 0;
+		values.AggregateLowerBound(0, prefix, NumericCast<Element>(bound),
+		                           [&](idx_t, idx_t begin, idx_t end) { count += end - begin; });
+		return count;
+	};
+	const auto upper = count_before(frame.end);
+	return frame.start ? upper - count_before(frame.start) : upper;
+}
+
+static idx_t CountValuesBefore(const WindowLeadLagGlobalState &state, const FrameBounds &frame, idx_t row_idx) {
+	const auto &values = *state.value_tree;
+	if (values.mst32) {
+		return CountValuesBefore(*values.mst32, *state.row_tree, frame, row_idx, state.payload_count);
+	}
+	return CountValuesBefore(*values.mst64, *state.row_tree, frame, row_idx, state.payload_count);
+}
+
 //! The index of the row at the offset - saturated if it does not fit, as it is outside the partition anyway
 static int64_t LeadLagIndex(ExpressionType type, int64_t row_idx, int64_t offset) {
 	int64_t result;
@@ -668,10 +708,13 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 	auto frame_end = FlatVector::GetData<const idx_t>(bounds.data[FRAME_END]);
 
 	if (glstate.row_tree) {
-		// TODO: Handle subframes (SelectNth can handle it but Rank can't)
+		// TODO: Handle excluded rows when ranking within the frame.
 		auto &frames = llstate.frames;
 		frames.resize(1);
 		auto &frame = frames[0];
+		const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
+		const auto &ignore_nulls = *llstate.ignore_nulls;
+		const auto all_valid = ignore_nulls.CannotHaveNull();
 		for (idx_t i = 0; i < count; ++i, ++row_idx) {
 			int64_t offset = 1;
 			if (has_offset) {
@@ -682,39 +725,38 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 				offset = leadlag_offset.GetCell<int64_t>(i);
 			}
 
-			// (1) compute the ROW_NUMBER of the own row
 			frame = FrameBounds(frame_begin[i], MaxValue(frame_end[i], frame_begin[i]));
-			const auto own_row = glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1;
-			// (2) adjust the row number by adding or subtracting an offset
-			auto val_idx = LeadLagIndex(wexpr.GetExpressionType(), NumericCast<int64_t>(own_row), offset);
-			const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
-			if (row_idx < frame.start || frame.end <= row_idx) {
-				//	An own row outside the frame ranks just before own_row instead of at it,
-				//	so a zero shift is the own row itself and a forward shift lands one row earlier.
-				if (!offset) {
-					cursor.CopyCell(0, row_idx, result, i);
-					continue;
-				}
-				if (is_lead == (offset > 0)) {
-					--val_idx;
-				}
+			if (!offset) {
+				//	A zero shift is always the own row
+				cursor.CopyCell(0, row_idx, result, i);
+				continue;
 			}
+			// (1) count the values in the frame that sort before the own row
+			// (the own row may be NULL, so it is not counted in the value tree)
+			const auto val_count = all_valid ? glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1
+			                                 : CountValuesBefore(glstate, frame, row_idx);
+			// (2) an own row without a value ranks just before val_count instead of at it,
+			// so a forward shift lands one value earlier.
+			const auto has_value =
+			    frame.start <= row_idx && row_idx < frame.end && (all_valid || ignore_nulls.RowIsValid(row_idx));
+			const auto val_idx = (is_lead == (offset > 0)) && !has_value ? int64_t(val_count) - 1 : int64_t(val_count);
+			// (3) adjust the value index by adding or subtracting an offset
+			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
+			// (4) find the value at that index
 			const auto frame_width = NumericCast<int64_t>(frame.end - frame.start);
-			if (val_idx >= 0 && val_idx < frame_width) {
-				// (3) find the row at that offset
-				const auto n = NumericCast<idx_t>(val_idx);
-				const auto nth_index = glstate.value_tree->SelectNth(frames, n);
-				// (4) evaluate the expression provided to LEAD/LAG on this row.
-				if (nth_index.second) {
-					//	Overflow
-					FlatVector::SetNull(result, i, true);
+			pair<idx_t, idx_t> nth_index(0, 1);
+			if (val_offset >= 0 && val_offset < frame_width) {
+				nth_index = glstate.value_tree->SelectNth(frames, NumericCast<idx_t>(val_offset));
+			}
+			if (nth_index.second) {
+				//	Overflow
+				if (has_default) {
+					leadlag_default.CopyCell(result, i);
 				} else {
-					cursor.CopyCell(0, nth_index.first, result, i);
+					FlatVector::SetNull(result, i, true);
 				}
-			} else if (has_default) {
-				leadlag_default.CopyCell(result, i);
 			} else {
-				FlatVector::SetNull(result, i, true);
+				cursor.CopyCell(0, nth_index.first, result, i);
 			}
 		}
 		return;
@@ -1304,6 +1346,12 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
+//! The bignum_t tier of decimals interpolates on the unscaled value, like the fixed-size tiers
+template <>
+double LossyFillCast(bignum_t val) {
+	return DecimalHelper<bignum_t>::ToDouble(val, 0);
+}
+
 template <typename T>
 static double FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
 	//	Cast everything to doubles immediately so we can interpolate backwards (x < x0)
@@ -1353,6 +1401,8 @@ static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 		return FillSlopeFunc<float>;
 	case PhysicalType::DOUBLE:
 		return FillSlopeFunc<double>;
+	case PhysicalType::VARCHAR:
+		return FillSlopeFunc<bignum_t>;
 	default:
 		throw InternalException("Unsupported FILL slope type.");
 	}
@@ -1442,6 +1492,87 @@ static void FillInterpolateFunc(Vector &result, idx_t i, WindowCursor &cursor, i
 	data[i] = InterpolateOperator::Operation<T>(y0, slope, y1);
 }
 
+//! The delta between the ends of a wide FILL scaled by the slope and truncated towards zero, as the hugeint tier
+//! computes it in DOUBLE; beyond the DOUBLE range the slope is applied exactly as mantissa / 2^shift, with the power
+//! of two as a BIGNUM so that a tiny slope keeps every mantissa bit. Reports whether a fraction was dropped and
+//! the sign of the scaled delta, which decide the truncation of an extrapolated sum
+static string ScaleFillDelta(const bignum_t &delta, double slope, StringHeap &heap, BignumArithmeticState &state,
+                             bool &fraction_dropped, bool &negative) {
+	const auto scaled = DecimalHelper<bignum_t>::ToDouble(delta, 0) * slope;
+	if (std::isfinite(scaled)) {
+		const auto integer_part = std::trunc(scaled);
+		fraction_dropped = scaled != integer_part;
+		negative = scaled < 0;
+		return DecimalHelper<bignum_t>::FromDouble(integer_part);
+	}
+	int exponent;
+	const double fraction = std::frexp(std::fabs(slope), &exponent);
+	const auto mantissa = static_cast<int64_t>(std::ldexp(fraction, 53));
+	const int shift = 53 - exponent;
+	const string mantissa_blob = DecimalHelper<bignum_t>::FromInteger(hugeint_t(slope < 0 ? -mantissa : mantissa));
+	const bignum_t mantissa_value {string_t(mantissa_blob)};
+	const BignumIntermediate mantissa_intermediate(mantissa_value);
+	const BignumIntermediate delta_intermediate(delta);
+	const bignum_t product {BignumIntermediate::Multiply(heap, state, delta_intermediate, mantissa_intermediate)};
+	const BignumIntermediate product_intermediate(product);
+	negative = DecimalHelper<bignum_t>::IsNegative(product);
+	fraction_dropped = false;
+	const string power_blob = DecimalHelper<bignum_t>::PowerOfTwo(NumericCast<idx_t>(std::abs(shift)));
+	const bignum_t power_value {string_t(power_blob)};
+	const BignumIntermediate power(power_value);
+	if (shift < 0) {
+		return BignumIntermediate::Multiply(heap, state, product_intermediate, power).GetString();
+	}
+	string_t quotient;
+	string_t remainder;
+	if (!BignumIntermediate::TryDivMod(heap, state, product_intermediate, power, quotient, remainder)) {
+		throw InternalException("FILL: division by a power of two failed");
+	}
+	fraction_dropped = !DecimalHelper<bignum_t>::IsZero(bignum_t(remainder));
+	return quotient.GetString();
+}
+
+//! The bignum_t tier of decimals, which rounds like the hugeint tier: the exact delta between the ends is scaled by the
+//! slope, an interpolation truncates the scaled delta towards zero and an extrapolation the sum, NULL if the result
+//! does not fit the width
+static void FillInterpolateBignum(Vector &result, idx_t i, WindowCursor &cursor, idx_t lo, idx_t hi, double slope) {
+	if (!std::isfinite(slope)) {
+		return;
+	}
+	// an intermediate refers to the bytes of the bignum_t it is built from, which therefore outlives it
+	StringHeap heap;
+	BignumArithmeticState state;
+	const auto y0 = cursor.GetCell<bignum_t>(0, lo);
+	const auto y1 = cursor.GetCell<bignum_t>(0, hi);
+	const BignumIntermediate start(y0);
+	const BignumIntermediate end(y1);
+	const bignum_t negated_start {start.Negate(heap)};
+	const BignumIntermediate negated(negated_start);
+	const bignum_t delta {BignumIntermediate::Add(heap, end, negated)};
+	bool fraction_dropped;
+	bool scaled_negative;
+	const string offset_blob = ScaleFillDelta(delta, slope, heap, state, fraction_dropped, scaled_negative);
+	const bignum_t offset_value {string_t(offset_blob)};
+	const BignumIntermediate offset(offset_value);
+	bignum_t filled {BignumIntermediate::Add(heap, start, offset)};
+	// an extrapolation truncates the sum: a dropped fraction of the opposite sign moves it one towards zero
+	const bool extrapolating = slope < 0 || slope > 1;
+	if (extrapolating && fraction_dropped && !DecimalHelper<bignum_t>::IsZero(filled) &&
+	    DecimalHelper<bignum_t>::IsNegative(filled) != scaled_negative) {
+		const BignumIntermediate sum(filled);
+		const string step_blob =
+		    DecimalHelper<bignum_t>::FromInteger(hugeint_t(DecimalHelper<bignum_t>::IsNegative(filled) ? 1 : -1));
+		const bignum_t step_value {string_t(step_blob)};
+		const BignumIntermediate step(step_value);
+		filled = bignum_t(BignumIntermediate::Add(heap, sum, step));
+	}
+	if (!DecimalHelper<bignum_t>::FitsWidth(filled, DecimalType::GetWidth(result.GetType()))) {
+		return;
+	}
+	FlatVector::GetDataMutable<string_t>(result)[i] = StringVector::AddStringOrBlob(result, filled.data);
+	FlatVector::SetNull(result, i, false);
+}
+
 static fill_interpolate_t GetFillInterpolateFunction(const LogicalType &type) {
 	switch (type.InternalType()) {
 	case PhysicalType::UINT8:
@@ -1468,6 +1599,8 @@ static fill_interpolate_t GetFillInterpolateFunction(const LogicalType &type) {
 		return FillInterpolateFunc<float>;
 	case PhysicalType::DOUBLE:
 		return FillInterpolateFunc<double>;
+	case PhysicalType::VARCHAR:
+		return FillInterpolateBignum;
 	default:
 		throw InternalException("Unsupported FILL interpolation type.");
 	}
@@ -1485,12 +1618,7 @@ static bool FillValidateTime(Vector &result, idx_t i, const LogicalType &type) {
 
 template <typename T>
 static bool FillValidateDecimal(Vector &result, idx_t i, const LogicalType &type) {
-	const auto value = FlatVector::GetData<T>(result)[i];
-	T limit;
-	if (!TryCast::Operation(Hugeint::POWERS_OF_TEN[DecimalType::GetWidth(type)], limit)) {
-		return true;
-	}
-	return value < limit && value > -limit;
+	return DecimalHelper<T>::FitsWidth(FlatVector::GetData<T>(result)[i], DecimalType::GetWidth(type));
 }
 
 template <typename T>
@@ -1535,6 +1663,8 @@ static fill_validate_t GetFillValidateFunction(const LogicalType &type) {
 			return FillValidateDecimal<int64_t>;
 		case PhysicalType::INT128:
 			return FillValidateDecimal<hugeint_t>;
+		case PhysicalType::VARCHAR:
+			return FillValidateDecimal<bignum_t>;
 		default:
 			throw InternalException("Unsupported FILL decimal type.");
 		}
@@ -1548,6 +1678,10 @@ typedef bool (*fill_value_t)(idx_t i, WindowCursor &cursor);
 template <typename T>
 static bool FillValueFunction(idx_t row_idx, WindowCursor &cursor) {
 	return !cursor.CellIsNull(0, row_idx) && Value::IsFinite(cursor.GetCell<T>(0, row_idx));
+}
+
+static bool FillValueBignum(idx_t row_idx, WindowCursor &cursor) {
+	return !cursor.CellIsNull(0, row_idx);
 }
 
 static fill_value_t GetFillValueFunction(const LogicalType &type) {
@@ -1591,6 +1725,8 @@ static fill_value_t GetFillValueFunction(const LogicalType &type) {
 		return FillValueFunction<float>;
 	case PhysicalType::DOUBLE:
 		return FillValueFunction<double>;
+	case PhysicalType::VARCHAR:
+		return FillValueBignum;
 	default:
 		throw InternalException("Unsupported FILL value type.");
 	}
@@ -1741,6 +1877,8 @@ WindowFunction FillFun::GetFunction() {
 
 	//! Never ignore nulls (that's the point!)
 	fun.SetCanIgnoreNulls(false);
+	//! The ORDER BY values are the X axis of the interpolation
+	fun.SetRequiresOrdering(true);
 
 	return fun;
 }

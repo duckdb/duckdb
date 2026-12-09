@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/struct_column_data.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -150,7 +151,6 @@ static Vector &GetFieldVectorForScan(Vector &result, optional_idx field_index) {
 static void ScanChild(ColumnScanState &state, Vector &result, const std::function<idx_t(Vector &target)> &callback) {
 	if (state.expression_state) {
 		auto &expression_state = *state.expression_state;
-		D_ASSERT(state.context.Valid());
 		auto &executor = expression_state.executor;
 		auto &target = expression_state.target;
 		auto &input = expression_state.input;
@@ -176,7 +176,13 @@ idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, Co
 			if (!ConstantVector::IsNull(result)) {
 				throw InternalException("StructColumnData::Scan returned a constant but not NULL vector ");
 			}
-			// constant NULL struct - we don't need to scan any children, everything is already NULL
+			// constant NULL struct - skip the children instead of scanning them, everything is already NULL
+			auto struct_children = GetStructChildren(state);
+			for (auto &child : struct_children) {
+				if (child.should_scan) {
+					child.col.Skip(child.state, scan_count);
+				}
+			}
 			return scan_count;
 		}
 	}
@@ -344,13 +350,14 @@ void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &
 		auto &child_type = StructType::GetChildTypes(type)[child_index].second;
 		if (!child_storage_index.HasChildren() && child_storage_index.HasType() &&
 		    child_storage_index.GetType() != child_type) {
-			auto context = transaction.transaction->context.lock();
+			auto &cast_set = CastFunctionSet::Get(GetDatabase());
+			GetCastFunctionInput cast_input(state.context);
 			for (idx_t idx = 0; idx < fetch_count; idx++) {
 				const idx_t offset = offsets[sel.get_index(idx)];
 				Vector intermediate(child_type, 1);
 				sub_column.FetchRows(transaction, state, child_storage_index, &offset,
 				                     *FlatVector::IncrementalSelectionVector(), /*count=*/1, intermediate, 0);
-				auto fetched_row = intermediate.GetValue(0).CastAs(*context, result.GetType());
+				auto fetched_row = intermediate.GetValue(0).CastAs(cast_set, cast_input, result.GetType());
 				result.SetValue(result_offset + idx, fetched_row);
 			}
 			return;
@@ -416,9 +423,9 @@ const BaseStatistics &StructColumnData::GetChildStats(const ColumnData &child) c
 }
 
 struct StructColumnCheckpointState : public ColumnCheckpointState {
-	StructColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data,
+	StructColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data, Context &context,
 	                            PartialBlockManager &partial_block_manager)
-	    : ColumnCheckpointState(row_group, column_data, partial_block_manager) {
+	    : ColumnCheckpointState(row_group, column_data, context, partial_block_manager) {
 		global_stats = StructStats::CreateEmpty(column_data.type).ToUnique();
 	}
 
@@ -463,16 +470,17 @@ public:
 	}
 };
 
-unique_ptr<ColumnCheckpointState> StructColumnData::CreateCheckpointState(const RowGroup &row_group,
+unique_ptr<ColumnCheckpointState> StructColumnData::CreateCheckpointState(const RowGroup &row_group, Context &context,
                                                                           PartialBlockManager &partial_block_manager) {
-	return make_uniq<StructColumnCheckpointState>(row_group, *this, partial_block_manager);
+	return make_uniq<StructColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 }
 
 unique_ptr<ColumnCheckpointState> StructColumnData::Checkpoint(const RowGroup &row_group,
                                                                ColumnCheckpointInfo &checkpoint_info,
                                                                const BaseStatistics &old_stats) {
 	auto &partial_block_manager = checkpoint_info.GetPartialBlockManager();
-	auto checkpoint_state = make_uniq<StructColumnCheckpointState>(row_group, *this, partial_block_manager);
+	auto &context = checkpoint_info.GetContext();
+	auto checkpoint_state = make_uniq<StructColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 	checkpoint_state->validity_state = validity->Checkpoint(row_group, checkpoint_info, old_stats);
 
 	for (idx_t col_idx = 0; col_idx < sub_columns.size(); col_idx++) {
@@ -507,6 +515,18 @@ bool StructColumnData::HasAnyChanges() const {
 	return false;
 }
 
+bool StructColumnData::HasAnyUpdates() const {
+	if (validity->HasAnyUpdates()) {
+		return true;
+	}
+	for (auto &child_col : sub_columns) {
+		if (child_col->HasAnyUpdates()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 PersistentColumnData StructColumnData::Serialize() {
 	PersistentColumnData persistent_data(type);
 	persistent_data.child_columns.push_back(validity->Serialize());
@@ -525,7 +545,7 @@ void StructColumnData::InitializeColumn(PersistentColumnData &column_data, BaseS
 	this->count = validity->count.load();
 }
 
-void StructColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void StructColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                             vector<ColumnSegmentInfo> &result,
                                             const ColumnSegmentInfoScanOptions &options) {
 	col_path.push_back(0);

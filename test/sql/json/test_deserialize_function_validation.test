@@ -18,3 +18,19 @@ statement error
 SELECT json_deserialize_sql(replace(json_serialize_sql('SELECT 1 + 2'), '"distinct":false,"is_operator":true', '"distinct":true,"is_operator":true'));
 ----
 <REGEX>:Serialization Error.*an operator cannot be DISTINCT.*
+
+# a function argument that is null
+statement error
+SELECT json_deserialize_sql(json_set(json_serialize_sql('SELECT abs(-1)'), '$.statements[0].node.select_list[0].children[0]', 'null'));
+----
+<REGEX>:Serialization Error.*missing child expression.*
+
+statement error
+SELECT json_deserialize_sql(json_set(json_serialize_sql('SELECT 1 + 2'), '$.statements[0].node.select_list[0].children[0]', 'null'));
+----
+<REGEX>:Serialization Error.*missing child expression.*
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT abs(-1)'), '$.statements[0].node.select_list[0].children[0]', 'null'));
+----
+<REGEX>:Serialization Error.*missing child expression.*

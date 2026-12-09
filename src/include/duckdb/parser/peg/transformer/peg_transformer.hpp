@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/enums/date_part_specifier.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/parser/peg/ast/unpivot_name_values.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
@@ -753,6 +755,8 @@ public:
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
 	static QualifiedName StringToQualifiedName(vector<string> input);
+	//! Throws if a catalog/schema/table name is empty - empty names are only allowed for columns
+	static void VerifyNonEmptyName(const Identifier &name, const char *kind);
 	static QualifiedColumnName StringToQualifiedColumnName(const vector<string> &input);
 	static LogicalType GetIntervalTargetType(DatePartSpecifier date_part);
 	static LogicalType ApplyColumnCollation(const optional<LogicalType> &type, unique_ptr<ParsedExpression> collation);
@@ -803,6 +807,8 @@ public:
 	static void InitializePrefixExpressionTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizePrefixExpressionTrampoline(PEGTransformer &transformer,
 	                                                                          GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizePrefixedCustomExpressionTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static void InitializeOverClauseTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeOverClauseTrampoline(PEGTransformer &transformer,
 	                                                                    GeneratedTransformProcess &process);
@@ -1493,6 +1499,8 @@ public:
 	                                                                           GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeShowExternalResourcesTrampoline(PEGTransformer &transformer,
 	                                                                               GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeShowExternalResourceTypesTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeShowDeprecatedSelectTrampoline(PEGTransformer &transformer,
 	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDescribeSelectTrampoline(PEGTransformer &transformer,
@@ -1529,6 +1537,12 @@ public:
 	                                                                         GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropStatementTrampoline(PEGTransformer &transformer,
 	                                                                       GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeDropMemberStatementTrampoline(PEGTransformer &transformer,
+	                                                                             GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeDropTableFunctionMemberTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeDropFunctionMemberTrampoline(PEGTransformer &transformer,
+	                                                                            GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropTriggerTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropTableTrampoline(PEGTransformer &transformer,
@@ -1537,6 +1551,10 @@ public:
 	                                                                           GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropFunctionTrampoline(PEGTransformer &transformer,
 	                                                                      GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeDropFunctionSignatureTrampoline(PEGTransformer &transformer,
+	                                                                               GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeDropSignatureAnyTypeTrampoline(PEGTransformer &transformer,
+	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropSchemaTrampoline(PEGTransformer &transformer,
 	                                                                    GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeDropIndexTrampoline(PEGTransformer &transformer,
@@ -1979,6 +1997,8 @@ public:
 	FinalizeAtTimeZoneExpressionTailTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCustomPrefixExpressionTrampoline(PEGTransformer &transformer,
 	                                                                                GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeCustomPrefixOperatorTrampoline(PEGTransformer &transformer,
+	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizePrefixOperatorTrampoline(PEGTransformer &transformer,
 	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeMinusPrefixOperatorTrampoline(PEGTransformer &transformer,
@@ -2089,6 +2109,12 @@ public:
 	FinalizeRegisterExternalResourceStmtTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeDestroyExternalResourceStmtTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeExternalResourceTypeTrampoline(PEGTransformer &transformer,
+	                                                                              GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeExternalResourceTypeNameTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeBareNameTrampoline(PEGTransformer &transformer,
+	                                                                  GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeAttachToExternalResourceTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
@@ -2145,6 +2171,8 @@ public:
 	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeFromSourceStringTrampoline(PEGTransformer &transformer,
 	                                                                          GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeFromSourceNameTrampoline(PEGTransformer &transformer,
+	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeVersionNumberTrampoline(PEGTransformer &transformer,
 	                                                                       GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
@@ -2154,7 +2182,12 @@ public:
 	static arena_ptr<TransformResultValue> FinalizeRepositoryPublicKeyTrampoline(PEGTransformer &transformer,
 	                                                                             GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
+	FinalizeCreateExtensionRepositoryFromHostStmtTrampoline(PEGTransformer &transformer,
+	                                                        GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
 	FinalizeDropExtensionRepositoryStmtTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeExtensionRepositoryNameTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeTableMatchRecognizeClauseTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeMatchRecognizeBodyTrampoline(PEGTransformer &transformer,
@@ -2393,6 +2426,8 @@ public:
 	                                                                   GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeParensTableRefTrampoline(PEGTransformer &transformer,
 	                                                                        GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeJoinedTableRefChainTrampoline(PEGTransformer &transformer,
+	                                                                             GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTablePivotClauseTrampoline(PEGTransformer &transformer,
 	                                                                          GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTablePivotClauseBodyTrampoline(PEGTransformer &transformer,
@@ -2658,6 +2693,8 @@ public:
 	                                                                             GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCommitTransactionTrampoline(PEGTransformer &transformer,
 	                                                                           GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeJoinTransactionTrampoline(PEGTransformer &transformer,
+	                                                                         GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeReadOrWriteTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeReadOnlyTrampoline(PEGTransformer &transformer,
@@ -2778,7 +2815,7 @@ public:
 	                                                        unique_ptr<AlterInfo> alter_sequence_options);
 	static QualifiedName TransformQualifiedSequenceName(PEGTransformer &transformer,
 	                                                    const optional<Identifier> &catalog_qualification,
-	                                                    const optional<Identifier> &schema_qualification,
+	                                                    const optional<vector<Identifier>> &schema_qualification,
 	                                                    const Identifier &sequence_name);
 	static unique_ptr<AlterInfo> TransformRenameAlterSequenceOptions(PEGTransformer &transformer,
 	                                                                 unique_ptr<AlterTableInfo> rename_alter);
@@ -3325,7 +3362,9 @@ public:
 	                                                              unique_ptr<QueryNode> child);
 	static unique_ptr<QueryNode> TransformShowExternalResources(PEGTransformer &transformer, const ShowType &show_rule,
 	                                                            const bool &has_result,
-	                                                            optional<Identifier> show_external_resources_type);
+	                                                            optional<string> show_external_resources_type);
+	static unique_ptr<QueryNode> TransformShowExternalResourceTypes(PEGTransformer &transformer,
+	                                                                const ShowType &show_rule);
 	static unique_ptr<QueryNode> TransformShowDeprecatedSelect(PEGTransformer &transformer, const ShowType &show_rule,
 	                                                           unique_ptr<SelectStatement> select_statement_internal);
 	static unique_ptr<QueryNode> TransformDescribeSelect(PEGTransformer &transformer,
@@ -3357,6 +3396,19 @@ public:
 	static unique_ptr<SQLStatement> TransformDropStatement(PEGTransformer &transformer,
 	                                                       unique_ptr<DropStatement> drop_entries,
 	                                                       const optional<bool> &drop_behavior);
+	static unique_ptr<SQLStatement> TransformDropMemberStatement(PEGTransformer &transformer,
+	                                                             unique_ptr<AlterInfo> drop_member,
+	                                                             const optional<bool> &drop_behavior);
+	static unique_ptr<AlterInfo> TransformDropTableFunctionMember(PEGTransformer &transformer,
+	                                                              const CatalogType &comment_macro_table,
+	                                                              const optional<bool> &if_exists,
+	                                                              const QualifiedName &qualified_table_function,
+	                                                              const vector<LogicalType> &drop_function_signature);
+	static unique_ptr<AlterInfo> TransformDropFunctionMember(PEGTransformer &transformer,
+	                                                         const bool &function_type_macro,
+	                                                         const optional<bool> &if_exists,
+	                                                         const QualifiedName &function_identifier,
+	                                                         const vector<LogicalType> &drop_function_signature);
 	static unique_ptr<DropStatement> TransformDropTrigger(PEGTransformer &transformer, const optional<bool> &if_exists,
 	                                                      const Identifier &trigger_name,
 	                                                      unique_ptr<BaseTableRef> base_table_name);
@@ -3370,6 +3422,9 @@ public:
 	static unique_ptr<DropStatement> TransformDropFunction(PEGTransformer &transformer, const bool &function_type_macro,
 	                                                       const optional<bool> &if_exists,
 	                                                       const vector<QualifiedName> &function_identifier);
+	static vector<LogicalType> TransformDropFunctionSignature(PEGTransformer &transformer,
+	                                                          const optional<vector<LogicalType>> &type);
+	static LogicalType TransformDropSignatureAnyType(PEGTransformer &transformer);
 	static unique_ptr<DropStatement> TransformDropSchema(PEGTransformer &transformer, const optional<bool> &if_exists,
 	                                                     const vector<QualifiedName> &qualified_name);
 	static unique_ptr<DropStatement> TransformDropIndex(PEGTransformer &transformer, const optional<bool> &if_exists,
@@ -3380,7 +3435,7 @@ public:
 	                                                  const Identifier &reserved_index_name);
 	static QualifiedName TransformCatalogReservedSchemaIndex(PEGTransformer &transformer,
 	                                                         const Identifier &catalog_qualification,
-	                                                         const Identifier &reserved_schema_qualification,
+	                                                         const vector<Identifier> &reserved_schema_qualification,
 	                                                         const Identifier &reserved_index_name);
 	static unique_ptr<DropStatement> TransformDropSequence(PEGTransformer &transformer, const optional<bool> &if_exists,
 	                                                       const vector<QualifiedName> &qualified_sequence_name);
@@ -3821,9 +3876,9 @@ public:
 	                              optional<vector<unique_ptr<ParsedExpression>>> at_time_zone_expression_tail);
 	static unique_ptr<ParsedExpression>
 	TransformAtTimeZoneExpressionTail(PEGTransformer &transformer, unique_ptr<ParsedExpression> prefix_expression);
-	static unique_ptr<ParsedExpression>
-	TransformCustomPrefixExpression(PEGTransformer &transformer, const string &operator_literal,
-	                                unique_ptr<ParsedExpression> other_operator_expression);
+	static unique_ptr<ParsedExpression> TransformCustomPrefixExpression(PEGTransformer &transformer,
+	                                                                    const string &custom_prefix_operator,
+	                                                                    unique_ptr<ParsedExpression> tilde_expression);
 	static unique_ptr<ParsedExpression>
 	TransformBaseExpression(PEGTransformer &transformer, unique_ptr<ParsedExpression> single_expression,
 	                        optional<vector<unique_ptr<ParsedExpression>>> indirection_list);
@@ -3929,15 +3984,16 @@ public:
 	static unique_ptr<ParsedExpression> TransformExtractStringArgument(PEGTransformer &transformer,
 	                                                                   const string &string_literal);
 	static unique_ptr<SQLStatement>
-	TransformCreateExternalResourceStmt(PEGTransformer &transformer, const string &string_literal,
+	TransformCreateExternalResourceStmt(PEGTransformer &transformer, const string &external_resource_type,
 	                                    const optional<Identifier> &attach_alias,
 	                                    const optional<vector<GenericCopyOption>> &external_resource_creation_options);
 	static unique_ptr<SQLStatement> TransformRegisterExternalResourceStmt(PEGTransformer &transformer,
-	                                                                      const string &string_literal,
+	                                                                      const string &external_resource_type,
 	                                                                      const optional<Identifier> &attach_alias,
 	                                                                      unique_ptr<ParsedExpression> expression);
 	static unique_ptr<SQLStatement> TransformDestroyExternalResourceStmt(PEGTransformer &transformer,
 	                                                                     const Identifier &col_id);
+	static string TransformExternalResourceTypeName(PEGTransformer &transformer, const Identifier &bare_name);
 	static unique_ptr<SQLStatement> TransformAttachToExternalResource(
 	    PEGTransformer &transformer, unique_ptr<ExternalResourceOptions> external_resource_source,
 	    const Identifier &attach_alias, const optional<vector<GenericCopyOption>> &attach_options);
@@ -3946,7 +4002,7 @@ public:
 	                                   unique_ptr<ExternalResourceOptions> external_resource_source,
 	                                   const optional<vector<GenericCopyOption>> &attach_options);
 	static unique_ptr<ExternalResourceOptions> TransformExternalResourceCreateClause(
-	    PEGTransformer &transformer, const string &string_literal,
+	    PEGTransformer &transformer, const string &external_resource_type,
 	    const optional<vector<GenericCopyOption>> &external_resource_creation_options);
 	static unique_ptr<ExternalResourceOptions> TransformExternalResourceReferenceClause(PEGTransformer &transformer,
 	                                                                                    const Identifier &col_id);
@@ -4011,6 +4067,10 @@ public:
 	                                        const string &string_literal);
 	static vector<string> TransformRepositoryPublicKey(PEGTransformer &transformer, const bool &has_result,
 	                                                   const vector<string> &string_literal);
+	static unique_ptr<SQLStatement>
+	TransformCreateExtensionRepositoryFromHostStmt(PEGTransformer &transformer, const optional<bool> &or_replace,
+	                                               const optional<bool> &if_not_exists,
+	                                               const Identifier &extension_repository_name);
 	static unique_ptr<SQLStatement> TransformDropExtensionRepositoryStmt(PEGTransformer &transformer,
 	                                                                     const optional<bool> &if_exists,
 	                                                                     const Identifier &col_id_or_string);
@@ -4264,6 +4324,9 @@ public:
 	                                                    unique_ptr<TableRef> table_ref,
 	                                                    const optional<TableAlias> &table_alias,
 	                                                    optional<unique_ptr<SampleOptions>> sample_clause);
+	static unique_ptr<TableRef> TransformJoinedTableRefChain(PEGTransformer &transformer,
+	                                                         unique_ptr<TableRef> inner_table_ref,
+	                                                         vector<unique_ptr<TableRef>> join_or_pivot);
 	static unique_ptr<TableRef> TransformTablePivotClause(PEGTransformer &transformer,
 	                                                      unique_ptr<TableRef> table_pivot_clause_body,
 	                                                      const optional<TableAlias> &table_alias);
@@ -4350,6 +4413,7 @@ public:
 	                         optional<unique_ptr<ParsedExpression>> number_literal,
 	                         const OrderType &distance_or_similarity, unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TableRef> TransformNearestValuesRef(PEGTransformer &transformer,
+	                                                      const optional<Identifier> &table_alias_colon,
 	                                                      unique_ptr<SelectStatement> values_clause);
 	static unique_ptr<TableRef> TransformNearestTableFunction(PEGTransformer &transformer,
 	                                                          const optional<bool> &lateral,
@@ -4357,13 +4421,16 @@ public:
 	                                                          vector<FunctionArgument> table_function_arguments,
 	                                                          const optional<bool> &with_ordinality);
 	static unique_ptr<TableRef> TransformNearestTableSubquery(PEGTransformer &transformer,
+	                                                          const optional<Identifier> &table_alias_colon,
 	                                                          const optional<bool> &lateral,
 	                                                          unique_ptr<TableRef> subquery_reference);
 	static unique_ptr<TableRef> TransformNearestBaseTableRef(PEGTransformer &transformer,
+	                                                         const optional<Identifier> &table_alias_colon,
 	                                                         unique_ptr<BaseTableRef> base_table_name,
 	                                                         optional<unique_ptr<AtClause>> at_clause,
 	                                                         optional<unique_ptr<SampleOptions>> sample_clause);
 	static unique_ptr<TableRef> TransformNearestParensTableRef(PEGTransformer &transformer,
+	                                                           const optional<Identifier> &table_alias_colon,
 	                                                           unique_ptr<TableRef> table_ref,
 	                                                           optional<unique_ptr<SampleOptions>> sample_clause);
 	static bool TransformNearestApprox(PEGTransformer &transformer);
@@ -4521,6 +4588,7 @@ public:
 	                                                          const optional<TransactionModifierType> &read_or_write);
 	static unique_ptr<SQLStatement> TransformRollbackTransaction(PEGTransformer &transformer, const bool &has_result);
 	static unique_ptr<SQLStatement> TransformCommitTransaction(PEGTransformer &transformer, const bool &has_result);
+	static unique_ptr<SQLStatement> TransformJoinTransaction(PEGTransformer &transformer, const string &share_id);
 	static TransactionModifierType TransformReadOrWrite(PEGTransformer &transformer,
 	                                                    const TransactionModifierType &read_only_or_read_write);
 	static TransactionModifierType TransformReadOnly(PEGTransformer &transformer);

@@ -20,6 +20,7 @@
 #include "duckdb/parallel/pipeline_prepare_finish_event.hpp"
 #include "duckdb/parallel/pipeline_schedule.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 
@@ -37,6 +38,11 @@ Executor::Executor(ClientContext &context) : context(context), executor_tasks(0)
 
 Executor::~Executor() {
 	D_ASSERT(Exception::UncaughtException() || executor_tasks == 0);
+	// A task executor that was never joined must not unregister from a destroyed executor
+	lock_guard<mutex> guard(task_executor_lock);
+	for (auto &task_executor : task_executors) {
+		task_executor.get().DetachFromQuery(*this);
+	}
 }
 
 Executor &Executor::Get(ClientContext &context) {
@@ -63,6 +69,8 @@ struct ScheduleEventData {
 	//! The schedule ResolveExternalInputs validated, reused so the runtime-filter edges the analysis saw are
 	//! exactly the edges that run (nullptr when nothing needed resolution or for reschedules).
 	unique_ptr<PipelineSchedule> resolved_schedule;
+	//! The events without dependencies, which the caller schedules
+	vector<shared_ptr<Event>> ready_events;
 };
 
 static shared_ptr<Event> CreatePipelineScheduleEvent(const PipelineScheduleStage &stage, bool initial_schedule) {
@@ -124,22 +132,21 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	// verify that we have no cyclic dependencies
 	VerifyScheduledEvents(events);
 
-	// schedule the pipelines that do not have dependencies
+	// the events that do not have dependencies start the schedule
 	for (auto &event : events) {
 		if (!event->HasDependencies()) {
-			event->Schedule();
-			if (!event->HasTasks() && !event->IsFinished() && event->AutoFinishWithoutTasks()) {
-				event->Finish();
-			}
+			event_data.ready_events.push_back(event);
 		}
 	}
 }
 
-void Executor::ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-                              unique_ptr<PipelineSchedule> resolved_schedule) {
-	ScheduleEventData event_data(meta_pipelines, events, true);
-	event_data.resolved_schedule = std::move(resolved_schedule);
-	ScheduleEventsInternal(event_data);
+void Executor::ScheduleReadyEvents(const vector<shared_ptr<Event>> &ready_events) {
+	for (auto &event : ready_events) {
+		event->Schedule();
+		if (!event->HasTasks() && !event->IsFinished() && event->AutoFinishWithoutTasks()) {
+			event->Finish();
+		}
+	}
 }
 
 void Executor::VerifyScheduledEvents(const vector<shared_ptr<Event>> &events) {
@@ -205,6 +212,7 @@ void Executor::ReschedulePipelines(const vector<shared_ptr<MetaPipeline>> &pipel
                                    vector<shared_ptr<Event>> &events_p) {
 	ScheduleEventData event_data(pipelines_p, events_p, false);
 	ScheduleEventsInternal(event_data);
+	ScheduleReadyEvents(event_data.ready_events);
 }
 
 bool Executor::NextExecutor() {
@@ -257,6 +265,8 @@ void Executor::Initialize(PhysicalOperator &plan) {
 
 void Executor::InitializeInternal(PhysicalOperator &plan) {
 	auto &scheduler = TaskScheduler::GetScheduler(context);
+	vector<shared_ptr<MetaPipeline>> to_schedule;
+	ScheduleEventData event_data(to_schedule, events, true);
 	{
 		lock_guard<mutex> elock(executor_lock);
 		physical_plan = &plan;
@@ -276,11 +286,10 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		root_pipeline->Build(*physical_plan);
 
 		// Resolve graph-dependent input modes after every pipeline and dependency has been constructed.
-		vector<shared_ptr<MetaPipeline>> to_schedule;
 		root_pipeline->GetMetaPipelines(to_schedule, true, true);
 		// Model the runtime-filter ordering edges under the same condition ScheduleRuntimeFilters uses below:
 		// this is the initial schedule, so only recursive CTEs disable them.
-		auto resolved_schedule = state.ResolveExternalInputs(to_schedule, recursive_ctes.empty());
+		event_data.resolved_schedule = state.ResolveExternalInputs(to_schedule, recursive_ctes.empty());
 
 		profiler->Initialize(plan);
 		root_pipeline->Ready();
@@ -300,11 +309,19 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// collect all pipelines from the root pipelines (recursively) for the progress bar and verify them
 		root_pipeline->GetPipelines(pipelines, true);
+		for (auto &pipeline : pipelines) {
+			for (auto &op : pipeline->GetOperators()) {
+				stateful_operators.push_back(op);
+			}
+		}
 
-		// finally, verify and schedule
+		// finally, verify the pipelines and create the events
 		VerifyPipelines();
-		ScheduleEvents(to_schedule, std::move(resolved_schedule));
+		ScheduleEventsInternal(event_data);
 	}
+	// scheduling creates tasks, and the destructor of a task takes executor_lock: a task destroyed because its
+	// scheduling fails must not find the lock held by this thread
+	ScheduleReadyEvents(event_data.ready_events);
 }
 
 void Executor::CancelTasks() {
@@ -322,6 +339,12 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
+	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
+	bool interrupted = false;
+	if (!ExecutionIsFinished()) {
+		auto expected = ClientInterruptState::NOT_INTERRUPTED;
+		interrupted = context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
 #ifndef DUCKDB_NO_THREADS
@@ -349,6 +372,12 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
+	// A failing task also interrupted the client to stop the others
+	if (interrupted || HasError()) {
+		// A commit that completed in the meantime suppresses interrupts, which must stay in place
+		auto expected = ClientInterruptState::INTERRUPTED;
+		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
+	}
 	// Now safe to destroy pipelines, events and states — no tasks reference them
 	lock_guard<mutex> elock(executor_lock);
 	for (auto &rec_cte_ref : recursive_ctes) {
@@ -359,6 +388,12 @@ void Executor::CancelTasks() {
 	root_pipelines.clear();
 	to_be_rescheduled_tasks.clear();
 	events.clear();
+	// source states can reference the sink and operator states, so release those after the pipelines
+	for (auto &op : stateful_operators) {
+		op.get().op_state.reset();
+		op.get().sink_state.reset();
+	}
+	stateful_operators.clear();
 }
 
 bool Executor::WorkOnTasks() {
@@ -375,6 +410,73 @@ bool Executor::WorkOnTasks() {
 		task_from_producer.reset();
 	}
 	return did_work;
+}
+
+//! The executor whose task this thread runs. A pointer needs no thread_local destructor
+static thread_local Executor *current_task_executor = nullptr; // NOLINT
+
+optional_ptr<Executor> Executor::GetCurrent() {
+	return current_task_executor;
+}
+
+Executor::TaskScope::TaskScope(optional_ptr<Executor> executor) : previous(current_task_executor) {
+	current_task_executor = executor.get();
+}
+
+Executor::TaskScope::~TaskScope() {
+	current_task_executor = previous.get();
+}
+
+void Executor::RegisterTaskExecutor(TaskExecutor &task_executor) {
+	lock_guard<mutex> guard(task_executor_lock);
+	task_executors.push_back(task_executor);
+}
+
+void Executor::UnregisterTaskExecutor(TaskExecutor &task_executor) {
+	lock_guard<mutex> guard(task_executor_lock);
+	for (idx_t i = 0; i < task_executors.size(); i++) {
+		if (RefersToSameObject(task_executors[i].get(), task_executor)) {
+			task_executors.erase_at(i);
+			return;
+		}
+	}
+}
+
+void Executor::SignalTaskExecutorTask() {
+	lock_guard<mutex> guard(executor_lock);
+	task_reschedule.notify_all();
+}
+
+bool Executor::ExecuteTaskExecutorTask() {
+	shared_ptr<Task> task_executor_task;
+	{
+		lock_guard<mutex> guard(task_executor_lock);
+		bool found = false;
+		for (auto &task_executor : task_executors) {
+			if (task_executor.get().GetTask(task_executor_task)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	// A task executor drains its tasks before it is destroyed, so it outlives this task
+	const auto res = task_executor_task->Execute(TaskExecutionMode::PROCESS_ALL);
+	std::ignore = res;
+	D_ASSERT(res == TaskExecutionResult::TASK_FINISHED || res == TaskExecutionResult::TASK_ERROR);
+	return true;
+}
+
+bool Executor::HasTaskExecutorTasks() {
+	lock_guard<mutex> guard(task_executor_lock);
+	for (auto &task_executor : task_executors) {
+		if (task_executor.get().HasQueuedTasks()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void Executor::SignalTaskRescheduled(lock_guard<mutex> &) {
@@ -412,7 +514,7 @@ void Executor::WaitForTask() {
 		blocked_thread_time += blocked_micros;
 		return;
 	}
-	if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0) {
+	if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0 || HasTaskExecutorTasks()) {
 		// A new task is available for the calling thread, the next step will make progress without waiting
 		blocked_thread_time += blocked_micros;
 		return;
@@ -475,6 +577,10 @@ QueryResultState Executor::ExecuteTask() {
 		if (!task) {
 			TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
 		}
+		// A task executor task may wait on the consumer, which is this thread
+		if (!task && !HasError() && !ResultCollectorIsBlocked() && ExecuteTaskExecutorTask()) {
+			return QueryResultState::NOT_READY;
+		}
 		if (!task && !HasError()) {
 #ifdef __EMSCRIPTEN_PTHREADS__
 			// A positive sleep services the dlopen queue while another worker owns the task.
@@ -484,7 +590,11 @@ QueryResultState Executor::ExecuteTask() {
 		}
 		if (task) {
 			// partially process the task
-			auto result = task->Execute(TaskExecutionMode::PROCESS_PARTIAL);
+			TaskExecutionResult result;
+			{
+				PipelineTask::PartialChunkBound bound(PartialChunkCount());
+				result = task->Execute(TaskExecutionMode::PROCESS_PARTIAL);
+			}
 			if (result == TaskExecutionResult::TASK_BLOCKED) {
 				task->Deschedule();
 				task.reset();
@@ -573,6 +683,7 @@ void Executor::Reset() {
 	cancelled = false;
 	root_executor.reset();
 	root_pipelines.clear();
+	stateful_operators.clear();
 	root_pipeline_idx = 0;
 	completed_pipelines = 0;
 	total_pipelines = 0;
@@ -715,6 +826,21 @@ bool Executor::ResultStoreCanPark() {
 	auto buffer = GetResultBuffer();
 	// The store was settled on retained at submission: producers append and never park
 	return !buffer || buffer->Lifetime() != ResultLifetime::RETAINED;
+}
+
+idx_t Executor::PartialChunkCount() {
+	// A thread that runs tasks here while worker threads produce a streaming result is that result's consumer: the
+	// producers park as soon as the buffer is full, and only its pop frees them. When a unit nearly fills the buffer,
+	// one unit fits at a time, so after every pop the consumer reschedules a producer, finds the buffer empty and
+	// takes a task - often the one it just rescheduled, before the woken worker gets to it. A full slice then stalls
+	// the whole pipeline for its length while every worker finishes its unit and parks. The consumer therefore runs
+	// one chunk per slice and returns to its buffer. A thread with no workers to wait for keeps the full slice:
+	// NumberOfThreads counts the external threads too, so only a count above them means workers exist
+	auto external_threads = Settings::Get<ExternalThreadsSetting>(context);
+	if (TaskScheduler::GetScheduler(context).NumberOfThreads() > external_threads && ResultStoreCanPark()) {
+		return 1;
+	}
+	return PipelineTask::PARTIAL_CHUNK_COUNT;
 }
 
 bool Executor::ResultCollectorIsBlocked() {

@@ -24,17 +24,16 @@ public:
 	      previous_value(ParquetDecodeUtils::ZigzagToInt(ParquetDecodeUtils::VarintDecode<uint64_t>(buffer_))),
 	      // init state to something sane
 	      is_first_value(true), read_values(0), min_delta(NumericLimits<int64_t>::Maximum()),
-	      miniblock_index(number_of_miniblocks_per_block - 1), list_of_bitwidths_of_miniblocks(nullptr),
-	      miniblock_offset(number_of_values_in_a_miniblock),
-	      unpacked_data_offset(BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
+	      miniblock_index(number_of_miniblocks_per_block - 1), list_of_bitwidths_relative_offset(0),
+	      miniblock_offset(number_of_values_in_a_miniblock), unpacked_data_offset(0), unpacked_data_count(0) {
 		if (!(block_size_in_values % number_of_miniblocks_per_block == 0 && number_of_values_in_a_miniblock > 0 &&
 		      number_of_values_in_a_miniblock % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0)) {
 			throw InvalidInputException("Parquet file has invalid block sizes for DELTA_BINARY_PACKED");
 		}
 	}
 
-	ByteBuffer BufferPtr() const {
-		return buffer_;
+	idx_t BytesConsumed() const {
+		return buffer_.GetOffset();
 	}
 
 	uint64_t TotalValues() const {
@@ -68,6 +67,11 @@ public:
 		}
 		auto data = make_unsafe_uniq_array<int64_t>(number_of_values_in_a_miniblock);
 		GetBatchInternal<int64_t>(data_ptr_cast(data.get()), number_of_values_in_a_miniblock - miniblock_offset);
+		D_ASSERT(miniblock_offset == number_of_values_in_a_miniblock);
+	}
+
+	void Rebase(data_ptr_t new_ptr) {
+		buffer_.Rebase(new_ptr);
 	}
 
 private:
@@ -102,25 +106,26 @@ private:
 
 		while (target_values_offset < batch_size) {
 			// Copy over any remaining data
-			const idx_t next = MinValue(batch_size - target_values_offset,
-			                            BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - unpacked_data_offset);
+			const idx_t next = MinValue(batch_size - target_values_offset, unpacked_data_count - unpacked_data_offset);
 			if (next != 0) {
+				auto previous = previous_value;
 				for (idx_t i = 0; i < next; i++) {
 					const auto &unpacked_value = unpacked_data[unpacked_data_offset + i];
-					auto current_value = static_cast<T>(static_cast<uint64_t>(previous_value) +
+					auto current_value = static_cast<T>(static_cast<uint64_t>(previous) +
 					                                    static_cast<uint64_t>(min_delta) + unpacked_value);
 					if (!SKIP_READ) {
 						target_values[target_values_offset + i] = current_value;
 					}
-					previous_value = static_cast<int64_t>(current_value);
+					previous = static_cast<int64_t>(current_value);
 				}
+				previous_value = previous;
 				target_values_offset += next;
 				unpacked_data_offset += next;
 				continue;
 			}
 
 			// Move to next miniblock / block
-			D_ASSERT(unpacked_data_offset == BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
+			D_ASSERT(unpacked_data_offset == unpacked_data_count);
 			D_ASSERT(miniblock_index < number_of_miniblocks_per_block);
 			D_ASSERT(miniblock_offset <= number_of_values_in_a_miniblock);
 			if (miniblock_offset == number_of_values_in_a_miniblock) {
@@ -128,20 +133,28 @@ private:
 				if (++miniblock_index == number_of_miniblocks_per_block) {
 					// <min delta> <list of bitwidths of miniblocks> <miniblocks>
 					min_delta = ParquetDecodeUtils::ZigzagToInt(ParquetDecodeUtils::VarintDecode<uint64_t>(buffer_));
-					buffer_.available(number_of_miniblocks_per_block);
-					list_of_bitwidths_of_miniblocks = buffer_.ptr;
-					buffer_.unsafe_inc(number_of_miniblocks_per_block);
+					buffer_.Available(number_of_miniblocks_per_block);
+					list_of_bitwidths_relative_offset = buffer_.GetOffset();
+					buffer_.UnsafeInc(number_of_miniblocks_per_block);
 					miniblock_index = 0;
 				}
 			}
 
-			// Unpack from current miniblock
-			ParquetDecodeUtils::BitUnpackAligned(buffer_, unpacked_data,
-			                                     BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE,
-			                                     list_of_bitwidths_of_miniblocks[miniblock_index]);
+			// Unpack up to 128 values within this miniblock. Only read the groups needed by this request,
+			// preserving the final partial miniblock's padding and Finalize() behavior.
+			const auto widths = buffer_.GetPtrAt(list_of_bitwidths_relative_offset);
+			const auto width = Load<bitpacking_width_t>(widths + miniblock_index);
+			const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+			const auto remaining = batch_size - target_values_offset;
+			const auto max_count =
+			    MinValue<idx_t>(UNPACKED_CAPACITY, ((remaining + group_size - 1) / group_size) * group_size);
+			unpacked_data_count = MinValue(max_count, number_of_values_in_a_miniblock - miniblock_offset);
+			miniblock_offset += unpacked_data_count;
+			ParquetDecodeUtils::BitUnpackAligned(buffer_, unpacked_data, unpacked_data_count, width);
 			unpacked_data_offset = 0;
-			miniblock_offset += BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 		}
+		// Finalize relies on the cached remainder fitting within one physical bitpacking group.
+		D_ASSERT(unpacked_data_count - unpacked_data_offset < BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
 	}
 
 private:
@@ -158,9 +171,12 @@ private:
 	//! Block stuff
 	int64_t min_delta;
 	idx_t miniblock_index;
-	bitpacking_width_t *list_of_bitwidths_of_miniblocks;
+	idx_t list_of_bitwidths_relative_offset;
 	idx_t miniblock_offset;
-	uint64_t unpacked_data[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
+	//! Four groups reach the 128-value bulk unpacker without crossing a miniblock.
+	static constexpr idx_t UNPACKED_CAPACITY = 4 * BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+	uint64_t unpacked_data[UNPACKED_CAPACITY];
 	idx_t unpacked_data_offset;
+	idx_t unpacked_data_count;
 };
 } // namespace duckdb

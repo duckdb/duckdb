@@ -15,20 +15,21 @@
 
 namespace duckdb {
 
-//! Represents a scan of a base table
+//! Streams positional join inputs and pads shorter inputs with NULLs.
 class PhysicalPositionalScan : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::POSITIONAL_SCAN;
 
 public:
-	//! Regular Table Scan
 	PhysicalPositionalScan(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &left,
 	                       PhysicalOperator &right);
 
-	//! The child table functions
-	vector<reference<PhysicalOperator>> child_tables;
+	//! Sources and the projections fused into their scan.
+	vector<reference<PhysicalOperator>> inputs;
 
 public:
+	static bool IsSupportedInput(const PhysicalOperator &input);
+
 	bool Equals(const PhysicalOperator &other) const override;
 	vector<const_reference<PhysicalOperator>> GetChildren() const override;
 

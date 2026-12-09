@@ -4,6 +4,27 @@
 
 namespace duckdb {
 
+unique_ptr<GlobalSinkState> BoundWindowFunction::GetGlobalState(ClientContext &client, const WindowExecutor &executor,
+                                                                const idx_t payload_count,
+                                                                const ValidityMask &partition_mask,
+                                                                const ValidityMask &order_mask) const {
+	D_ASSERT(HasGlobalCallback());
+	return GetGlobalCallback()(client, executor, payload_count, partition_mask, order_mask);
+}
+
+unique_ptr<LocalSinkState> BoundWindowFunction::GetLocalState(ExecutionContext &context,
+                                                              const GlobalSinkState &gstate) const {
+	D_ASSERT(HasLocalCallback());
+	return GetLocalCallback()(context, gstate);
+}
+
+unique_ptr<WindowExecutorStreamingState>
+BoundWindowFunction::GetStreamingState(ClientContext &client, DataChunk &input,
+                                       const BoundWindowExpression &wexpr) const {
+	D_ASSERT(HasStreamingStateCallback());
+	return GetStreamingStateCallback()(client, input, wexpr);
+}
+
 unique_ptr<BoundWindowExpression> WindowFunction::Bind(ClientContext &context) const {
 	vector<unique_ptr<Expression>> arguments;
 	return Bind(context, std::move(arguments));
@@ -59,8 +80,10 @@ bool BoundWindowFunction::operator!=(const BoundWindowFunction &rhs) const {
 
 BindWindowFunctionInput::BindWindowFunctionInput(ClientContext &context_p, BoundWindowFunction &bound_function_p,
                                                  vector<unique_ptr<Expression>> &arguments_p,
-                                                 OptionalOrderTypes order_types_p, OptionalOrderTypes arg_order_types_p)
-    : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p),
+                                                 OptionalOrderTypes order_types_p, OptionalOrderTypes arg_order_types_p,
+                                                 optional_ptr<Binder> binder_p)
+    : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
+                        binder_p),
       bound_function(bound_function_p), order_types(order_types_p), arg_order_types(arg_order_types_p) {
 }
 

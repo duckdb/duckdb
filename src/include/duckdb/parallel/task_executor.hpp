@@ -18,6 +18,7 @@
 namespace duckdb {
 
 class Context;
+class Executor;
 class TaskExecutor;
 class TaskExecutorTask;
 
@@ -44,9 +45,8 @@ public:
 		ExecuteTask();
 		return TaskExecutionResult::TASK_FINISHED;
 	}
-	//! Called instead of ExecuteTask when the task is retired without running its work, because another task errored,
-	//! because the executor was cancelled, or because the task could not be queued at all. Exactly one of ExecuteTask
-	//! or Cancel runs for every task passed to TaskExecutor::ScheduleTask or ScheduleTasks.
+	//! Called when a task is retired without entering its next step, including task-start notification failure,
+	//! executor cancellation or error, or submission failure. Also settles work left by earlier incremental steps.
 	//! Anything a waiter watches must change on every exit path, or that waiter never wakes up. Either settle it here
 	//! as well as in ExecuteTask, or settle it in the destructor, which also covers a task that was constructed but
 	//! never scheduled. A destructor settle runs after the executor has already counted the task as finished, so it
@@ -95,6 +95,8 @@ public:
 
 	//! Get a task - returns true if a task was found
 	bool GetTask(shared_ptr<Task> &task);
+	//! Whether a task is queued that no thread has started yet
+	bool HasQueuedTasks() const;
 
 public:
 	//! Joins the executor when the scope is left, so that its tasks never outlive the state they reference.
@@ -114,8 +116,13 @@ private:
 	void DrainTasks();
 	//! Label a task as finished - called by the wrapper the executor puts around every scheduled task
 	void FinishTask();
+	//! The query whose driver thread may run the tasks of this executor. The first task scheduled from a task of a
+	//! query attaches the executor to it, a join detaches it again.
+	optional_ptr<Executor> AttachToCurrentQueryLocked(bool &attached) DUCKDB_REQUIRES(token->producer_lock);
+	void DetachFromQuery(Executor &executor);
 
 private:
+	friend class Executor;
 	friend class TaskExecutorTask;
 
 	TaskScheduler &scheduler;
@@ -126,6 +133,7 @@ private:
 	idx_t total_tasks DUCKDB_GUARDED_BY(token->producer_lock) = 0;
 	atomic<bool> cancelled {false};
 	optional_ptr<Context> context;
+	optional_ptr<Executor> query_executor DUCKDB_GUARDED_BY(token->producer_lock);
 };
 
 } // namespace duckdb

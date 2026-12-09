@@ -14,7 +14,7 @@ statement ok
 INSERT INTO tbl VALUES (1), (2), (3), (NULL);
 
 query II
-SELECT * FROM tbl, (SELECT my_func(x)) ORDER BY x NULLS LAST
+SELECT * FROM tbl, LATERAL (SELECT my_func(x)) ORDER BY x NULLS LAST
 ----
 1	2
 2	4

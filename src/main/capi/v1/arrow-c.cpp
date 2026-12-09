@@ -5,6 +5,13 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/query_parameters.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "fmt/format.h"
 
 using duckdb::ArrowConverter;
@@ -105,10 +112,10 @@ duckdb_error_data duckdb_data_chunk_to_arrow(duckdb_arrow_options arrow_options,
 	}
 	auto dchunk = reinterpret_cast<duckdb::DataChunk *>(chunk);
 	auto arrow_options_wrapper = reinterpret_cast<CClientArrowOptionsWrapper *>(arrow_options);
-	auto extension_type_cast = duckdb::ArrowTypeExtensionData::GetExtensionTypes(
-	    *arrow_options_wrapper->properties.client_context, dchunk->GetTypes());
 
 	try {
+		auto extension_type_cast = duckdb::ArrowTypeExtensionData::GetExtensionTypes(
+		    *arrow_options_wrapper->properties.client_context, dchunk->GetTypes());
 		ArrowConverter::ToArrowArray(*dchunk, out_arrow_array, arrow_options_wrapper->properties, extension_type_cast);
 	} catch (const duckdb::Exception &ex) {
 		return duckdb_create_error_data(DUCKDB_ERROR_INVALID_INPUT, ex.what());
@@ -287,7 +294,11 @@ duckdb_state duckdb_prepared_arrow_schema(duckdb_prepared_statement prepared, du
 		D_ASSERT(!result_schema->release);
 	}
 
-	ArrowConverter::ToArrowSchema(result_schema, prepared_types, prepared_names, properties);
+	try {
+		ArrowConverter::ToArrowSchema(result_schema, prepared_types, prepared_names, properties);
+	} catch (...) {
+		return DuckDBError;
+	}
 	return DuckDBSuccess;
 }
 
@@ -320,11 +331,19 @@ void duckdb_result_arrow_array(duckdb_result result, duckdb_data_chunk chunk, du
 	auto dchunk = reinterpret_cast<duckdb::DataChunk *>(chunk);
 	auto &result_data = *(reinterpret_cast<duckdb::DuckDBResultData *>(result.internal_data));
 	auto &client_properties = result_data.GetClientProperties();
-	auto extension_type_cast =
-	    duckdb::ArrowTypeExtensionData::GetExtensionTypes(*client_properties.client_context, result_data.GetTypes());
-
-	ArrowConverter::ToArrowArray(*dchunk, reinterpret_cast<ArrowArray *>(*out_array), client_properties,
-	                             extension_type_cast);
+	auto arrow_array = reinterpret_cast<ArrowArray *>(*out_array);
+	try {
+		auto extension_type_cast = duckdb::ArrowTypeExtensionData::GetExtensionTypes(*client_properties.client_context,
+		                                                                             result_data.GetTypes());
+		ArrowConverter::ToArrowArray(*dchunk, arrow_array, client_properties, extension_type_cast);
+	} catch (...) {
+		// The conversion can fail, for example on a value that has no representation in the requested Arrow format
+		// version. This function has no way to report an error, so the array is left released, which is how the
+		// Arrow C data interface marks an array that holds nothing
+		if (arrow_array) {
+			arrow_array->release = nullptr;
+		}
+	}
 }
 
 idx_t duckdb_arrow_row_count(duckdb_arrow result) {
@@ -494,16 +513,35 @@ duckdb_state Ingest(duckdb_connection connection, const char *table_name, struct
 		if (!input) {
 			return DuckDBError;
 		}
+		// a CONNECT-ed connection routes a statement as its SQL text, which a statement built from parser nodes lacks
+		if (cconn->context->IsConnected()) {
+			return DuckDBError;
+		}
+		// construct the `arrow_scan(...)` function expression
 		auto factory = duckdb::make_shared_ptr<CArrowScanFactory>(*input);
-		cconn->TableFunction("arrow_scan", {}, {}, std::move(factory))
-		    ->CreateView(duckdb::Identifier(table_name), true, true);
+		auto scan = duckdb::make_uniq<duckdb::TableFunctionRef>();
+		scan->function = duckdb::make_uniq<duckdb::FunctionExpression>(
+		    "arrow_scan", duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>>());
+		scan->bind_info = std::move(factory);
+		// construct the `SELECT * FROM arrow_scan(...)` statement
+		auto node = duckdb::make_uniq<duckdb::SelectNode>();
+		node->select_list.push_back(duckdb::make_uniq<duckdb::StarExpression>());
+		node->from_table = std::move(scan);
+		auto select = duckdb::make_uniq<duckdb::SelectStatement>();
+		select->node = std::move(node);
+		// construct the `CREATE TEMP VIEW AS` statement using the select statement
+		auto info = duckdb::make_uniq<duckdb::CreateViewInfo>(duckdb::QualifiedName(
+		    duckdb::Identifier(), duckdb::Identifier::InvalidSchema(), duckdb::Identifier(table_name)));
+		info->query = std::move(select);
+		info->temporary = true;
+		info->on_conflict = duckdb::OnCreateConflict::REPLACE_ON_CONFLICT;
+		auto statement = duckdb::make_uniq<duckdb::CreateStatement>();
+		statement->info = std::move(info);
+		// Execute the CREATE VIEW
+		if (cconn->Query(std::move(statement))->HasError()) {
+			return DuckDBError;
+		}
 	} catch (...) { // LCOV_EXCL_START
-		// Tried covering this in tests, but it proved harder than expected. At the time of writing:
-		// - Passing any name to `CreateView` worked without throwing an exception
-		// - Passing a null Arrow array worked without throwing an exception
-		// - Passing an invalid schema (without any columns) led to an InternalException with SIGABRT, which is meant to
-		//   be un-catchable. This case likely needs to be handled gracefully within `arrow_scan`.
-		// Ref: https://discord.com/channels/909674491309850675/921100573732909107/1115230468699336785
 		return DuckDBError;
 	} // LCOV_EXCL_STOP
 

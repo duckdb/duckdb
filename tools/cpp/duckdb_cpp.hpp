@@ -48,6 +48,19 @@ struct ArrowSchema;
 struct ArrowArray;
 struct ArrowArrayStream;
 
+// <windows.h> defines DELETE and IGNORE, which StatementType and FunctionCollationHandling name: keep the macros out of
+// this header, whatever the include order.
+#ifdef DELETE
+#pragma push_macro("DELETE")
+#undef DELETE
+#define DUCKDB_CPP_RESTORE_DELETE_MACRO
+#endif
+#ifdef IGNORE
+#pragma push_macro("IGNORE")
+#undef IGNORE
+#define DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#endif
+
 namespace duckdb {
 namespace cxx {
 
@@ -97,6 +110,8 @@ class PragmaFunction;
 class LogSink;
 class MacroFunction;
 class ReplacementScan;
+class VirtualCatalog;
+class VirtualScanFunction;
 class QualifiedName;
 class TableDescription;
 class ColumnDescription;
@@ -109,6 +124,7 @@ class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
 class TableFunction;
+class Operator;
 class CopyFunction;
 class Factory;
 class Extension;
@@ -182,7 +198,7 @@ private:
 /// ownership release from inside a member of the consuming wrapper.
 struct HandleFactory {
 	template <class T, class... ARGS>
-	static auto Make(ARGS &&... args) -> T {
+	static auto Make(ARGS &&...args) -> T {
 		return T(std::forward<ARGS>(args)...);
 	}
 };
@@ -329,6 +345,48 @@ public:
 	explicit InterruptException(const std::string &message, std::string raw_message = {});
 };
 
+/// A value could not be converted, e.g. a text that is not a date, or a date outside the range of a type.
+class ConversionException : public Exception {
+public:
+	explicit ConversionException(const std::string &message, std::string raw_message = {});
+};
+
+/// A value is out of the range an operation accepts or can produce.
+class OutOfRangeException : public Exception {
+public:
+	explicit OutOfRangeException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation or a value is not supported, e.g. an unknown time zone.
+class NotImplementedException : public Exception {
+public:
+	explicit NotImplementedException(const std::string &message, std::string raw_message = {});
+};
+
+/// A query cannot be bound, e.g. a function called with arguments it refuses.
+class BinderException : public Exception {
+public:
+	explicit BinderException(const std::string &message, std::string raw_message = {});
+};
+
+/// Memory could not be allocated.
+class OutOfMemoryException : public Exception {
+public:
+	explicit OutOfMemoryException(const std::string &message, std::string raw_message = {});
+};
+
+/// Data that should be valid is not, e.g. a stored string that is not valid UTF-8.
+class DataCorruptionException : public Exception {
+public:
+	explicit DataCorruptionException(const std::string &message, std::string raw_message = {});
+};
+
+/// An internal error: a state that should never be reached.
+class InternalException : public Exception {
+public:
+	explicit InternalException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -468,6 +526,12 @@ public:
 	/// @throws Exception When the text does not name a type.
 	auto ParseType(std::string_view text) const -> LogicalType;
 
+	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
+	/// implicitly. A cast that implements a conversion the engine already knows, e.g. one that applies a time zone,
+	/// passes this to `CastFunction::SetImplicitCastCost` to keep the binder's choices between implicit casts as they
+	/// are. Includes the casts registered on the factory's database so far.
+	auto GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t;
+
 	/// Builds a type from a type name plus parameters. Like a structured version of `ParseType`
 	/// @param name The type's unqualified name, e.g. "LIST" or "DECIMAL".
 	/// @param params The type's parameters, in the order SQL takes them. A `TypeParam` with an empty name is considered
@@ -538,6 +602,19 @@ public:
 		return factory;
 	}
 
+	/// Opens a connection that runs in the transaction of this context, to run SQL from inside a callback, e.g. to read
+	/// a table in a bind callback. It sees the transaction's uncommitted changes and this context's temporary objects;
+	/// a failing statement invalidates the transaction as one of this context would. It starts with the search path of
+	/// this context, so unqualified names resolve as they do here. It cannot start, commit or roll
+	/// back a transaction, and destroying it does neither. Destroy it before the transaction ends, usually before the
+	/// callback returns: a commit while it is still open rolls the transaction back.
+	/// @throws Exception When the context has no active transaction or the transaction was aborted.
+	auto ConnectInTransaction() const -> Connection;
+
+	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
+	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
+	auto InterruptCheck() const -> void;
+
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
 	/// without error.
@@ -607,7 +684,7 @@ public:
 	/// the update callback via `UpdateInput::GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CustomOption & {
+	auto SetUserData(ARGS &&...args) & -> CustomOption & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -948,11 +1025,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -970,6 +1046,11 @@ public:
 	/// be registered only once.
 	/// @throws InvalidInputException When the callback is missing, or the scan is already registered.
 	auto Register(ReplacementScan &replacement_scan) -> void;
+	/// Registers the virtual catalog, making `ATTACH ... (TYPE <name>)` create its databases. Not transactional; the
+	/// virtual catalog lives as long as the database instance. User data set via `SetUserData` is consumed by
+	/// registration. Unstable API.
+	/// @throws InvalidInputException When the name is missing or taken.
+	auto Register(VirtualCatalog &virtual_catalog) -> void;
 
 	/// The config of this connection: its own cascade.
 	auto GetConfig() -> Config & {
@@ -1082,10 +1163,23 @@ public:
 	/// metrics. Unstable API.
 	auto EnableProfiling(bool enabled = true) -> void;
 
-	/// Takes a snapshot of the metrics of the last query this connection finished. What it holds is decided by the
-	/// profiling configuration, e.g. `SET enable_profiling = 'no_output'`. Unstable API.
-	/// @throws Exception While a result on this connection is still live.
+	/// Takes a snapshot of the metrics of the last query this connection profiled, which is not necessarily the last
+	/// query it ran: see GetProfilingInformation. What it holds is decided by the profiling configuration, e.g.
+	/// `SET enable_profiling = 'no_output'`. Unstable API.
+	/// @throws Exception While a result on this connection has not been drained or destroyed.
 	auto GetQueryMetrics() const -> QueryMetrics;
+
+	/// Renders the profile of the last query this connection profiled, as the text the profiler prints for it. The
+	/// profiler keeps that profile while profiling is disabled, so after profiling is enabled again it describes the
+	/// last query run while profiling was enabled until the next query finishes. What it holds is decided by the
+	/// profiling configuration, e.g. `SET enable_profiling = 'json'`; without profiling it is the profiler's note that
+	/// profiling is disabled. Unstable API.
+	/// @param format The profiler format name: "json", "text", "query_tree", "query_tree_optimizer", "html",
+	/// "graphviz", "yaml", "mermaid" or "no_output", which renders nothing. Empty selects the configured format, or a
+	/// query tree when that is "no_output".
+	/// @throws Exception For an unknown format, or while a result on this connection has not been drained or
+	/// destroyed.
+	auto GetProfilingInformation(std::string_view format = {}) const -> std::string;
 
 	/// Prepares a statement into a handle that can be executed repeatedly, borrowing it rather than consuming it.
 	/// @param statement The statement to prepare.
@@ -1190,12 +1284,24 @@ public:
 		return *this;
 	}
 
+	/// Sets any option by name, for options without a dedicated setter above, e.g. `duckdb_api` or `access_mode`.
+	/// Options are applied in the order they are set, after the dedicated setters, so a later value wins. An option
+	/// that needs a running instance (such as `allowed_directories`) makes `Instance` construction throw: write it
+	/// through `Instance::GetConfig` instead.
+	/// @param name The option's canonical name or one of its aliases.
+	/// @param value The value, in the textual form SQL `SET` accepts.
+	auto Set(std::string_view name, std::string_view value) -> StartupOptions & {
+		options.emplace_back(std::string(name), std::string(value));
+		return *this;
+	}
+
 private:
 	std::optional<bool> allow_community_extensions;
 	std::optional<bool> allow_unsigned_extensions;
 	std::optional<bool> allow_unredacted_secrets;
 	std::optional<bool> disable_database_invalidation;
 	std::optional<std::string> custom_user_agent;
+	std::vector<std::pair<std::string, std::string>> options;
 };
 
 class Instance final : public detail::Handle<Instance> {
@@ -1225,6 +1331,38 @@ public:
 	/// @param path The database file, or ":memory:" / the empty string for an in-memory database.
 	/// @param options The options that can only be chosen at startup.
 	Instance(Environment &env, const std::string &path, const StartupOptions &options = {});
+
+	/// Opens the database file `path` in an instance shared through the default environment: a new handle to the
+	/// instance that already has the file open, or else to a new instance with the file attached as its default
+	/// database. Every handle for the same file sees the same database; it is closed once the last handle and the last
+	/// connection on it are destroyed, and opening it meanwhile waits for that rather than opening it twice. See
+	/// `duckdb_v2_instance_open_shared` for the details.
+	/// @param path The database file, or ":memory:" / the empty string for a new in-memory database, which is never
+	/// shared.
+	/// @param options The options that can only be chosen at startup. An instance that is already open is shared only
+	/// when it was created with options that give the same settings: an alias counts as its option, and a value
+	/// counts as equal once converted to the option's type, text regardless of case.
+	/// @throws Exception When the file is open in an instance created with other options, or attached to an instance
+	/// that is not shared.
+	static auto OpenShared(const std::string &path, const StartupOptions &options = {}) -> Instance;
+
+	/// `OpenShared` through `env`, which must outlive the instance.
+	static auto OpenShared(Environment &env, const std::string &path, const StartupOptions &options = {}) -> Instance;
+
+	/// Initializes an instance that `OpenShared` has just created. The instance is borrowed for the duration of the
+	/// call, and must not be moved from: configure it, or connect to it and run SQL.
+	using InitCallback = std::function<void(Instance &instance)>;
+
+	/// `OpenShared`, calling `init` when this call creates the instance, before another call can share it: calls for
+	/// the same file wait for `init` to return. When `init` throws, the instance is destroyed and the exception
+	/// propagates; the next call for the file creates an instance again. `init` is not called when the call shares
+	/// an existing instance, and must not open the same file with `OpenShared`.
+	static auto OpenShared(const std::string &path, const StartupOptions &options, const InitCallback &init)
+	    -> Instance;
+
+	/// `OpenShared` through `env`, which must outlive the instance, calling `init` when this call creates it.
+	static auto OpenShared(Environment &env, const std::string &path, const StartupOptions &options,
+	                       const InitCallback &init) -> Instance;
 
 	~Instance() override;
 	Instance(Instance &&) noexcept = default;
@@ -1358,11 +1496,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -1384,6 +1521,11 @@ public:
 	/// be registered only once.
 	/// @throws InvalidInputException When the callback is missing, or the scan is already registered.
 	auto Register(ReplacementScan &replacement_scan) -> void;
+	/// Registers the virtual catalog, making `ATTACH ... (TYPE <name>)` create its databases. Not transactional; the
+	/// virtual catalog lives as long as the database instance. User data set via `SetUserData` is consumed by
+	/// registration. Unstable API.
+	/// @throws InvalidInputException When the name is missing or taken.
+	auto Register(VirtualCatalog &virtual_catalog) -> void;
 	/// Registers the log sink, making it available to the logging configuration under its name. Not transactional;
 	/// the sink lives as long as the database. User data set via `SetUserData` is consumed by registration.
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
@@ -1529,11 +1671,11 @@ public:
 	// kind they misread that type's parameters or throw, so check the kind first. Names and dictionary entries come
 	// back as owned strings.
 
-	/// The total number of digits a DECIMAL holds.
-	auto GetDecimalWidth() const -> uint8_t;
+	/// The total number of digits a DECIMAL holds; any `uint32_t`, widths above 38 are BIGNUM-backed.
+	auto GetDecimalWidth() const -> uint32_t;
 
 	/// The number of digits a DECIMAL keeps after the point.
-	auto GetDecimalScale() const -> uint8_t;
+	auto GetDecimalScale() const -> uint32_t;
 
 	/// How many entries an ENUM's dictionary holds.
 	auto GetEnumSize() const -> idx_t;
@@ -1579,8 +1721,8 @@ public:
 	/// @param index Member index in [0, GetUnionMemberCount()).
 	auto GetUnionMemberType(idx_t index) const -> LogicalType;
 
-	/// The integer type a DECIMAL's digits are stored in, which is what its vector elements are; determined by the
-	/// width.
+	/// The type a DECIMAL's digits are stored in, which is what its vector elements are; determined by the width:
+	/// SMALLINT, INTEGER, BIGINT or HUGEINT up to 38 digits, BIGNUM (`bignum_t` elements) beyond.
 	auto GetDecimalInternalTypeId() const -> LogicalTypeId;
 
 	/// The unsigned integer type an ENUM's dictionary indices are stored in, which is what its vector elements are;
@@ -1764,10 +1906,11 @@ struct list_entry_t {
 
 /// DECIMAL(WIDTH, SCALE): an exact number, kept as an integer of WIDTH digits with the point SCALE digits from the
 /// right. The width picks the storage integer, so DECIMAL(9, 2) and DECIMAL(18, 2) are different C++ types and their
-/// payloads are not interchangeable.
+/// payloads are not interchangeable. This covers the fixed-size decimals of up to 38 digits; a wider DECIMAL stores
+/// its digits as a `bignum_t`, see `LogicalType::GetDecimalInternalTypeId`.
 template <int8_t WIDTH, uint8_t SCALE>
 struct decimal_t {
-	static_assert(WIDTH >= 1 && WIDTH <= 38, "DECIMAL type width must be between 1 and 38");
+	static_assert(WIDTH >= 1 && WIDTH <= 38, "decimal_t covers fixed-size decimals, with a width between 1 and 38");
 	static_assert(SCALE <= WIDTH, "DECIMAL scale must be less than or equal to width");
 	using storage_type = std::conditional_t<
 	    (WIDTH <= 4), int16_t,
@@ -1783,8 +1926,15 @@ struct decimal_t {
 /// so a long blob is only valid while whatever holds the bytes is: use `Arena::AddBlob` / `Vector::AssignString` to
 /// put bytes somewhere that lives as long as the vector.
 struct blob_t {
+	/// The bytes a vector element has room for next to the length.
+	static constexpr uint32_t INLINE_CAPACITY = 12;
+#ifdef DUCKDB_DEBUG_NO_INLINE
+	/// The engine this is built with stores every non-empty string elsewhere.
+	static constexpr uint32_t INLINE_LENGTH = 0;
+#else
 	/// The longest byte string that fits in a vector element without being stored elsewhere.
-	static constexpr uint32_t INLINE_LENGTH = 12;
+	static constexpr uint32_t INLINE_LENGTH = INLINE_CAPACITY;
+#endif
 	/// How many leading bytes a non-inlined blob keeps alongside the pointer, for comparisons.
 	static constexpr uint32_t PREFIX_LENGTH = 4;
 
@@ -1796,7 +1946,7 @@ struct blob_t {
 		} pointer;
 		struct {
 			uint32_t length;
-			char inlined[INLINE_LENGTH];
+			char inlined[INLINE_CAPACITY];
 		} inlined;
 	} value;
 
@@ -1825,7 +1975,9 @@ struct blob_t {
 			std::memset(&value, 0, sizeof(value));
 			value.pointer.length = size;
 			value.pointer.ptr = const_cast<char *>(data); // NOLINT
+#ifndef DUCKDB_DEBUG_NO_INLINE
 			std::memcpy(value.pointer.prefix, data, PREFIX_LENGTH);
+#endif
 		}
 	}
 
@@ -2023,6 +2175,20 @@ public:
 		}
 	}
 
+	/// A DECIMAL of a width and scale that are only known at runtime, by its backing integer.
+	struct RuntimeDecimal {
+		/// The unscaled value: the DECIMAL is `value / 10^scale`, e.g. 12345 for 123.45 at scale 2.
+		int128_t value;
+		uint32_t width;
+		uint32_t scale;
+	};
+
+	/// Reads a DECIMAL of any width and scale, for when they are not known at compile time; `Get<WIDTH, SCALE>` is the
+	/// typed alternative.
+	/// @throws Exception When the value is NULL or not a DECIMAL, or when the backing integer of a DECIMAL wider than
+	/// 38 digits does not fit in 128 bits; `Get<bignum_t>()` reads the backing integer of any wide DECIMAL exactly.
+	auto GetDecimal() const -> RuntimeDecimal;
+
 	/// A NULL of the given type.
 	/// @param factory The factory to create the value with.
 	/// @param type The type the NULL carries.
@@ -2067,6 +2233,16 @@ public:
 	static auto Create(Factory &factory, decimal_t<WIDTH, SCALE> value) -> Value {
 		return CreateDecimal(factory, WidenDecimal(value.value), WIDTH, SCALE);
 	}
+
+	/// Creates a DECIMAL of a width and scale chosen at runtime; `Create(factory, decimal_t<WIDTH, SCALE>)` is the
+	/// typed alternative.
+	/// @param factory The factory to create the value with.
+	/// @param value The unscaled value, e.g. 12345 for 123.45 at scale 2.
+	/// @param width The number of digits, at least 1 and at most the `max_decimal_width` setting of the factory's
+	/// connection (its default, 1000000, for the factory of an instance); widths above 38 are stored as BIGNUM.
+	/// @param scale The number of digits after the decimal point, at most `width`.
+	/// @throws Exception When the width or scale is out of range, or the value does not fit in `width` digits.
+	static auto CreateDecimal(Factory &factory, int128_t value, uint32_t width, uint32_t scale) -> Value;
 
 	static auto Create(Factory &factory, bit_t value) -> Value;
 	static auto Create(Factory &factory, bignum_t value) -> Value;
@@ -2135,6 +2311,13 @@ public:
 	/// @param index Child index in [0, GetChildCount()).
 	auto GetChild(idx_t index) const -> Value;
 
+	/// The value that a VARIANT value holds, with the type that it was stored with: a TINYINT, a VARCHAR, a LIST of
+	/// STRUCTs, ... A stored list gives a LIST of its elements, a stored object a STRUCT of its fields; elements that
+	/// were stored with different types stay VARIANT values (a LIST of VARIANT), convert those in turn. A NULL VARIANT
+	/// gives a NULL value. The inverse is `Cast` to the VARIANT type, `factory.ParseType("VARIANT")`.
+	/// @throws InvalidInputException When the value is not a VARIANT.
+	auto VariantToValue() const -> Value;
+
 	/// Shorthand for `GetChild`.
 	auto operator[](idx_t index) const -> Value {
 		return GetChild(index);
@@ -2142,11 +2325,7 @@ public:
 
 private:
 	/// @internal Reads the backing integer, throwing unless the value's own width and scale are the ones asked for.
-	void GetDecimal(int128_t &out, uint8_t width, uint8_t scale) const;
-
-	/// @internal The runtime forwarder behind the templated DECIMAL constructors, so those can be defined in the header
-	/// without naming a C type.
-	static auto CreateDecimal(Factory &factory, int128_t value, uint8_t width, uint8_t scale) -> Value;
+	void GetDecimal(int128_t &out, uint32_t width, uint32_t scale) const;
 
 	/// @internal Sign-extends a DECIMAL's backing integer to the widest storage tier, so one entry point can carry
 	/// every tier.
@@ -2407,7 +2586,7 @@ public:
 	/// Place it in the vector owning this heap with `Vector::SetString`.
 	/// @throws Exception On malformed UTF-8 or when the data exceeds the 4 GiB an element can describe.
 	auto AddString(std::string_view data) -> varchar_t {
-		if (data.size() > std::numeric_limits<uint32_t>::max()) {
+		if (data.size() > (std::numeric_limits<uint32_t>::max)()) {
 			ThrowStringTooLong(data.size());
 		}
 		ValidateUTF8(data);
@@ -2422,7 +2601,7 @@ public:
 
 	/// `AddString` for arbitrary bytes rather than text.
 	auto AddBlob(std::string_view data) -> blob_t {
-		if (data.size() > std::numeric_limits<uint32_t>::max()) {
+		if (data.size() > (std::numeric_limits<uint32_t>::max)()) {
 			ThrowStringTooLong(data.size());
 		}
 		const auto size = static_cast<uint32_t>(data.size());
@@ -3449,7 +3628,7 @@ public:
 	/// `GetBindData<T>`. The engine compares bind data when it compares expressions: by `operator==` when `T` has one,
 	/// by identity otherwise.
 	template <class T, class... ARGS>
-	void SetBindData(ARGS &&... args) {
+	void SetBindData(ARGS &&...args) {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 	}
@@ -3525,6 +3704,15 @@ enum class FunctionStability : uint8_t {
 	CONSISTENT_WITHIN_QUERY = 2,
 };
 
+/// How the rows of a table function are named in a query.
+enum class TableFunctionReturnType : uint8_t {
+	/// The function returns a table: an alias names the table, as in `FROM f() t`.
+	TABLE = 0,
+	/// The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	/// single column names that column, so `FROM f() t` lets `t` refer to the value.
+	SET = 1,
+};
+
 /// Whether a function handles NULL inputs itself.
 enum class FunctionNullHandling : uint8_t {
 	/// If any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -3552,6 +3740,24 @@ enum class FunctionCollationHandling : uint8_t {
 	IGNORE = 2,
 };
 
+/// How the result of a scalar function changes with one of its arguments while the others stay the same. The optimizer
+/// relies on it, e.g. to filter row groups by the statistics of the argument: declaring a monotonicity the function
+/// does not have produces wrong query results.
+enum class FunctionMonotonicity : uint8_t {
+	/// Nothing is known (default).
+	UNKNOWN = 0,
+	/// The result does not change with the argument.
+	CONSTANT = 1,
+	/// A greater argument never gives a smaller result.
+	NON_DECREASING = 2,
+	/// A greater argument always gives a greater result.
+	STRICTLY_INCREASING = 3,
+	/// A greater argument never gives a greater result.
+	NON_INCREASING = 4,
+	/// A greater argument always gives a smaller result.
+	STRICTLY_DECREASING = 5,
+};
+
 /// The order guarantee a producer of rows makes about its output.
 enum class OrderPreservation : uint8_t {
 	/// The rows have no meaningful order and may be reordered freely.
@@ -3562,6 +3768,27 @@ enum class OrderPreservation : uint8_t {
 	/// `preserve_insertion_order` setting is disabled.
 	FIXED_ORDER = 2,
 };
+
+/// What an invocation of a scan's exec callback leaves the scan in. Mirrors the result of a table function in the
+/// engine: by default the size of the batch decides.
+enum class ScanResult : uint8_t {
+	/// The default. A batch with rows means the scan goes on, an empty batch that it is finished.
+	IMPLICIT = 0,
+	/// The scan goes on. The batch must have rows.
+	HAVE_MORE_OUTPUT = 1,
+	/// The scan is finished on this thread. The batch must be empty. For a scan that claims its batches this also ends
+	/// the claiming, where an empty batch only ends the claimed batch, except when a multi-file scan claims them.
+	FINISHED = 2,
+	/// The scan cannot go on until the tasks added with `AddTask` have run, after which the exec callback is invoked
+	/// again. The batch must be empty, and at least one task must have been added.
+	BLOCKED = 3,
+};
+
+namespace detail {
+//! Backs `SetResult`, `AddTask` and `Yield` of the exec inputs of the scans: the handle is the exec info
+auto SetScanResult(void *exec_info, ScanResult result) -> void;
+auto AddScanTask(void *exec_info, std::function<void()> task) -> void;
+} // namespace detail
 
 //----------------------------------------------------------------------------------------------------------------------
 // Statistics
@@ -3597,6 +3824,20 @@ public:
 	/// @throws InvalidInputException When the statistics are read-only, such as those of an argument.
 	auto SetCanHaveValid(bool value) -> void;
 
+	/// The statistics as a STRUCT value with one field per known statistic, the shape of the SQL function `stats()`:
+	/// `min` and `max` (values of the column's type), `has_null`, `has_no_null`, `approx_unique`, `child_stats` for
+	/// nested types, ... A field is absent when that statistic is unknown. Unstable API.
+	auto GetValue() const -> Value;
+
+	/// Narrows the statistics from a STRUCT value in the shape `GetValue` returns: a field that is set replaces that
+	/// statistic, a NULL or absent field leaves it unchanged. `{'min': 20, 'max': 30, 'has_null': false}` on an
+	/// INTEGER column reports exactly those bounds and the absence of NULLs. A bound is a value of the column's type,
+	/// or one that casts to it. Every statistic states what can occur: a bound that excludes a value the scan then
+	/// produces, or `has_null: false` for a column with NULLs, produces wrong query results. Unstable API.
+	/// @throws InvalidInputException When the value is not a STRUCT, a field does not exist for the type or does not
+	/// convert, or the statistics are read-only, such as those of an argument.
+	auto SetValue(const Value &value) -> void;
+
 private:
 	explicit Stats(void *impl);
 };
@@ -3617,6 +3858,7 @@ private:
 class ScalarFunction final : public detail::Handle<ScalarFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
+	friend class CastFunction;
 	friend class Extension;
 
 public:
@@ -3651,6 +3893,9 @@ public:
 
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> ScalarFunction &;
+	/// Sets the schema of the system catalog the function is registered in, for example `encodings`. Without it the
+	/// function is registered in the default schema. The schema must exist when the function is registered.
+	auto SetSchema(const std::string &schema) & -> ScalarFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -3680,7 +3925,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> ScalarFunction & {
+	auto SetUserData(ARGS &&...args) & -> ScalarFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -3701,11 +3946,16 @@ public:
 	auto SetFallibility(FunctionFallibility value) & -> ScalarFunction &;
 	/// How the function interacts with collations on its arguments. Defaults to `PROPAGATE`.
 	auto SetCollationHandling(FunctionCollationHandling value) & -> ScalarFunction &;
+	/// How the result changes with the argument at `index`. Defaults to `UNKNOWN`; a call can change it from the bind
+	/// callback with `BindInput::SetArgumentMonotonicity`.
+	auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) & -> ScalarFunction &;
 
 private:
 	explicit ScalarFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	//! Takes the user data back from the C handle after a refused registration, which leaves the handle as it was.
+	auto RestoreUserData() -> void;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -3715,6 +3965,8 @@ private:
 	ExecCallback exec_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	detail::UserData user_data;
+	//! The callback table the last registration attempt handed the C handle, which owns it
+	void *prepared_info = nullptr;
 
 public:
 	/// What the resolve types callback works with. The argument types are the types the caller passed, before they
@@ -3756,7 +4008,7 @@ public:
 		/// callbacks via `GetBindData<T>`. The engine compares bind data when it compares expressions: by
 		/// `operator==` when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -3767,6 +4019,18 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
+
+		/// Overrides the stability the function was registered with, for this call: e.g. a call whose constant
+		/// arguments make it read a setting is `CONSISTENT_WITHIN_QUERY`.
+		auto SetStability(FunctionStability value) -> void;
+		/// Overrides the monotonicity the function was registered with in the argument at `index`, for this call.
+		auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) -> void;
+
+		/// Replaces this call, once the callback returns, with a call of the function `name` of the function's schema
+		/// on the arguments at `arg_indices`, in that order. The replacement's overload is chosen by the argument
+		/// types, and its return type, bind data and properties replace this call's. The bind data set here is
+		/// discarded.
+		auto ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void;
 
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
@@ -3786,7 +4050,7 @@ public:
 		/// Constructs init data of type `T`, owned by this execution thread's function state and readable from the
 		/// exec callback via `GetInitData<T>`.
 		template <class T, class... ARGS>
-		void SetInitData(ARGS &&... args) {
+		void SetInitData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetInitDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -3805,15 +4069,19 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The context the function is initialized in. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		InitInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		InitInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void SetInitDataInternal(void *data, void (*destructor)(void *));
 		void *GetBindDataInternal() const;
@@ -3865,15 +4133,19 @@ public:
 		/// The result vector to fill.
 		auto GetResult() const -> Vector;
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The execution context. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		ExecInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -3915,6 +4187,13 @@ public:
 
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
+
+		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
+		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
+		/// callback that rules out the cases where that is wrong, then calls this.
+		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
+		/// unknown, or a corner of the bounds evaluates to NULL.
+		auto PropagateMonotoneBounds() -> bool;
 
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -4037,7 +4316,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> AggregateFunction & {
+	auto SetUserData(ARGS &&...args) & -> AggregateFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -4525,6 +4804,7 @@ class TableFunction final : public detail::Handle<TableFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
 	friend class Extension;
+	friend class VirtualScanFunction;
 
 public:
 	class BindInput;
@@ -4538,6 +4818,8 @@ public:
 	class ClaimBatchInput;
 	class GetBindInfoInput;
 	class StatsInput;
+	class MetricsInput;
+	class ToStringInput;
 
 	/// Whether, and how, the scan is partitioned by a set of columns. Reported from the partitioning callback.
 	enum class PartitionInfo : uint8_t {
@@ -4584,6 +4866,40 @@ public:
 	/// Called while the query is optimized, once per declared column the query reads, to narrow that column's
 	/// statistics. Optional; without it the engine knows nothing about the columns. Unstable API.
 	using StatsCallback = void (*)(StatsInput &input);
+	/// Called when the engine collects the metrics of the scan, possibly while the scan is still running, to report
+	/// what the scan did. Optional; unstable API.
+	using MetricsCallback = void (*)(MetricsInput &input);
+	/// Called with the bind data of a bound call when the engine renders a query plan that scans the function, e.g.
+	/// for `EXPLAIN`, possibly more than once; reports the key-value pairs the plan shows for the scan. They replace
+	/// the `Function` entry the physical plan shows by default. With profiling enabled (including `EXPLAIN ANALYZE`)
+	/// it is also called while the query executes, once per worker thread and possibly concurrently, so it must not
+	/// modify shared state without synchronization, and an error it throws there fails the query. Optional; unstable
+	/// API.
+	using ToStringCallback = void (*)(ToStringInput &input);
+
+	/// A column a function can produce next to the columns it declares in bind: a query asks for it by name.
+	enum class VirtualColumn : uint8_t {
+		/// `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
+		/// from 0. Produced by a function that reads a single file when it is wrapped in a `MultiFileFunction`.
+		FILE_ROW_NUMBER = 0,
+		/// Stands in for the columns of the table when a query reads none of them (e.g. `count(*)`). Its vector of the
+		/// output chunk carries only the number of rows: set the size of the chunk and write no values, so none of
+		/// the data behind the columns needs to be read. Without it, the scan produces its first column instead.
+		EMPTY = 1,
+	};
+
+	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
+	/// `GetColumnIndex` reports for a virtual column is this plus its value in `VirtualColumn`.
+	static constexpr idx_t VIRTUAL_COLUMN_START = static_cast<idx_t>(1) << 63;
+
+	/// Whether a column index reported by `GetColumnIndex` stands for a virtual column.
+	static auto IsVirtualColumn(idx_t column_index) -> bool {
+		return column_index >= VIRTUAL_COLUMN_START;
+	}
+
+	/// The virtual column a column index reported by `GetColumnIndex` stands for.
+	/// @throws InvalidInputException When the index stands for a declared column.
+	static auto GetVirtualColumn(idx_t column_index) -> VirtualColumn;
 
 	TableFunction(TableFunction &&) noexcept = default;
 	TableFunction &operator=(TableFunction &&) noexcept = default;
@@ -4596,6 +4912,11 @@ public:
 
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> TableFunction &;
+	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
+	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
+	auto SetStability(FunctionStability value) & -> TableFunction &;
+	/// How the function's rows are named in a query. Defaults to `TABLE`.
+	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4624,7 +4945,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> TableFunction & {
+	auto SetUserData(ARGS &&...args) & -> TableFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -4653,10 +4974,46 @@ public:
 	/// output chunk always holds every declared column, and the engine drops the unused ones itself.
 	auto SetProjectionPushdown(bool enable) & -> TableFunction &;
 
+	/// Declares that the function can produce a virtual column, which a query asks for by name. It then takes up a
+	/// vector of the exec callback's output chunk, whose column index (see `GetColumnIndex`) is
+	/// `VIRTUAL_COLUMN_START` plus the value of the column. Requires projection pushdown. Unstable API.
+	auto AddVirtualColumn(VirtualColumn column) & -> TableFunction &;
+
+	/// Lets the function report what the scan did: see `MetricsCallback`. Unstable API.
+	auto SetMetricsCallback(MetricsCallback callback) & -> TableFunction &;
+
+	/// Lets the function describe a bound call in query plans: see `ToStringCallback`. Unstable API.
+	auto SetToStringCallback(ToStringCallback callback) & -> TableFunction &;
+
+	/// Where the input of the function's operator comes from; see `SetOperator`.
+	enum class OperatorInput : uint8_t {
+		/// The positional arguments of a call are the columns of the input, one row per set of arguments.
+		ARGUMENTS = 0,
+		/// The function takes a table as its only positional argument, e.g. `f((SELECT * FROM t))`, and the operator
+		/// receives the rows of that table chunk by chunk, possibly on several threads.
+		TABLE = 1,
+	};
+
+	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
+	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
+	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
+	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
+	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
+	/// this again replaces the operator. Registration rejects the callbacks that are part of scanning (init, exec,
+	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown and
+	/// virtual columns); the operator carries its own init and finalize callbacks. A progress callback still applies,
+	/// and reads the operator's global state.
+	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
+	/// Unstable API.
+	/// @param op The operator producing the function's rows.
+	/// @param input Where the operator's input comes from.
+	auto SetOperator(const Operator &op, OperatorInput input) & -> TableFunction &;
+
 private:
 	explicit TableFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	auto DataSourceHandle() -> void *;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -4671,7 +5028,13 @@ private:
 	ClaimBatchCallback claim_batch_callback = nullptr;
 	GetBindInfoCallback get_bind_info_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
+	MetricsCallback metrics_callback = nullptr;
+	ToStringCallback to_string_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the function scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
+	//! Whether the function transforms an input with an operator instead of scanning a data source
+	bool has_operator = false;
 
 public:
 	/// What the bind callback works with. Borrowed, valid only for the callback duration.
@@ -4691,6 +5054,20 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
+
+		/// How many columns the input of the function's operator has (see `TableFunction::SetOperator`): the vectors of
+		/// the input chunks the operator receives. Unlike `GetArgType`, this also describes arguments that are not
+		/// constant. 0 for a function without an operator. Unstable API.
+		auto GetInputColumnCount() const -> idx_t;
+
+		/// The type of the operator's input column at `index`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnType(idx_t index) const -> LogicalType;
+
+		/// The name of the operator's input column at `index`: the column of the table argument for
+		/// `OperatorInput::TABLE`, empty for the arguments of `OperatorInput::ARGUMENTS`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnName(idx_t index) const -> std::string;
 
 		/// Hints how many rows the scan will produce, for the optimizer. Producing a different number of rows is not
 		/// an error.
@@ -4723,7 +5100,7 @@ public:
 		/// local init, exec and progress callbacks. Since every thread sees the same object, the function must
 		/// synchronize its own access to it.
 		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&... args) {
+		void SetGlobalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -4779,7 +5156,7 @@ public:
 		/// Constructs local state of type `T`, owned by this scanning thread and readable from the exec callback via
 		/// `ExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
 		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&... args) {
+		void SetLocalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -4864,9 +5241,32 @@ public:
 
 		/// The chunk to write the next batch of rows into, with one vector per column declared in bind. It starts out
 		/// empty on every invocation: write the rows, then give the batch its row count with `Vector::SetSize` on the
-		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan.
+		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan, unless
+		/// the invocation declares otherwise with `SetResult` or `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// How many vectors the output chunk holds; see `InitGlobalInput::GetColumnCount`.
 		auto GetColumnCount() const -> idx_t;
@@ -4911,6 +5311,14 @@ public:
 			return *static_cast<T *>(GetGlobalStateInternal());
 		}
 
+		/// The global state set via `InitGlobalInput::SetGlobalState`, or nullptr when the scan has not been
+		/// initialized yet -- which is the case when a `MultiFileFunction` asks about a file it has not started on. The
+		/// state must be read in a thread-safe way.
+		template <class T>
+		auto TryGetGlobalState() const -> T * {
+			return static_cast<T *>(TryGetGlobalStateInternal());
+		}
+
 		/// The user data set via `TableFunction::SetUserData`.
 		/// @throws InvalidInputException When none was set.
 		template <class T>
@@ -4935,6 +5343,7 @@ public:
 
 		void *GetBindDataInternal() const;
 		void *GetGlobalStateInternal() const;
+		void *TryGetGlobalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 
@@ -4946,6 +5355,13 @@ public:
 	/// the engine as usual, so a callback that recognizes nothing can simply return. The optimizer may run the
 	/// callback more than once for the same query, each time with the predicates not yet accepted, and never with
 	/// none.
+	///
+	/// A function that also has projection pushdown is offered the predicates that apply to a single column of it
+	/// once more when a scan starts, just before the global init callback. That is how the callback of a function
+	/// wrapped in a `MultiFileFunction` sees them, since the optimizer only offers them to the wrapper; the bind data
+	/// is then the one of the file being scanned. The engine applies these predicates to the rows the function
+	/// produces itself, so the function may use them to skip what the query can never use (e.g. the parts of a file
+	/// whose statistics rule them out), and accepting one has no effect. Unstable API.
 	class FilterPushdownInput {
 		friend detail::HandleFactory;
 
@@ -4979,7 +5395,7 @@ public:
 		/// `Expression::GetColumnIndex` indexes.
 		auto GetColumnCount() const -> idx_t;
 		/// Resolves the index a column reference node reports to the declared column (in `BindInput::AddResultColumn`
-		/// order) it refers to.
+		/// order) it refers to, or to the index of a virtual column (see `IsVirtualColumn`).
 		/// @throws InvalidInputException When the index is out of bounds.
 		auto GetColumnIndex(idx_t index) const -> idx_t;
 
@@ -5275,6 +5691,392 @@ public:
 		void *GetBindDataInternal() const;
 		void *GetUserDataInternal() const;
 	};
+
+	/// What the metrics callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	///
+	/// The callback runs when the engine collects the metrics of the scan, which can be while the scan is still
+	/// running, and possibly more than once: it adds up what it is told.
+	class MetricsInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `TableFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`, or nullptr when the scan has not been
+		/// initialized or set none. The scan can be running, so the state must be read in a thread-safe way.
+		template <class T>
+		auto GetGlobalState() const -> T * {
+			return static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// Reports an operator metric of the scan by its profiler name, e.g. "operator.row_groups_scanned" or
+		/// "operator.total_row_groups_to_scan". See `duckdb_v2_data_source_metrics_set` for the accepted names.
+		/// @param name The name of the metric.
+		/// @param value The value since the metrics were last collected ("operator.total_row_groups_to_scan": in all).
+		/// @throws InvalidInputException When the name is not a metric a table function can report.
+		auto SetMetric(std::string_view name, uint64_t value) -> void;
+
+		/// The query's context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		MetricsInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the to string callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	class ToStringInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `BindInput::SetBindData` for the bound call being described.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `TableFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports a key-value pair the plan shows for the scan. The pairs are shown in the order they were first
+		/// reported; setting a key again replaces its value.
+		/// @throws InvalidInputException When the key is empty.
+		auto Set(std::string_view key, std::string_view value) -> void;
+
+	private:
+		explicit ToStringInput(void *args) : args(args) {
+		}
+
+		void *args;
+
+		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Operator
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
+/// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function.
+/// Every handover copies the callbacks as they are at that moment: setting or clearing a callback afterwards only
+/// affects later handovers. The user data is not copied: every handover shares the object set at that moment and
+/// keeps it alive, so the operator object may be destroyed after it was handed over.
+///
+/// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
+/// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
+/// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
+/// and finalize on every thread once its input is exhausted, even if it received none, and again for as long as it
+/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A thread whose execute returns `Result::FINISHED` gets
+/// no finalize call. A callback reports failure by throwing. Unstable API.
+class Operator final : public detail::Handle<Operator> {
+	friend detail::HandleFactory;
+	friend class TableFunction;
+
+public:
+	class InitGlobalInput;
+	class InitLocalInput;
+	class ExecInput;
+	class FinalizeInput;
+
+	/// What an execute callback reports about the input chunk it was given.
+	enum class Result : uint8_t {
+		/// The operator is done with the input chunk: the next call gets the next one. The default.
+		NEED_MORE_INPUT = 0,
+		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
+		/// input chunk again, once the output is consumed.
+		HAVE_MORE_OUTPUT = 1,
+		/// The operator needs no more input at all. The engine stops feeding it, and does not call the finalize
+		/// callback on this thread.
+		FINISHED = 2,
+	};
+
+	/// Called once per operator in a query plan, before any input reaches it. Optional.
+	using InitGlobalCallback = void (*)(InitGlobalInput &input);
+	/// Called once per thread running the operator, before its first execute call. Optional.
+	using InitLocalCallback = void (*)(InitLocalInput &input);
+	/// Called for every input chunk: reads the input and writes the output. Required.
+	using ExecCallback = void (*)(ExecInput &input);
+	/// Called on a thread whose input is exhausted, to write the output the operator held back; called again, with an
+	/// empty output chunk, after it set `FinalizeInput::SetHaveMoreOutput`. Optional.
+	using FinalizeCallback = void (*)(FinalizeInput &input);
+
+	Operator(Operator &&) noexcept = default;
+	Operator &operator=(Operator &&) noexcept = default;
+
+	~Operator() override;
+
+	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
+	static auto Create(Factory &factory) -> Operator;
+
+	/// Constructs user data of type `T`, readable from every callback via the inputs' `GetUserData<T>`. The object is
+	/// not copied: every later handover shares it and keeps it alive. Setting it again only affects later handovers.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> Operator & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+	auto SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator &;
+	auto SetInitLocalCallback(InitLocalCallback callback) & -> Operator &;
+	auto SetExecCallback(ExecCallback callback) & -> Operator &;
+	auto SetFinalizeCallback(FinalizeCallback callback) & -> Operator &;
+
+private:
+	explicit Operator(void *impl);
+
+	//! Moves what the callbacks need into the C handle, right before it is handed over.
+	auto PrepareHandover() const -> void;
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	//! The callback table and user data of the operator; every handover takes a copy of it
+	std::shared_ptr<void> info;
+
+public:
+	/// What the global init callback works with. Borrowed, valid only for the callback duration.
+	class InitGlobalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs global state of type `T`, shared by every thread running the operator and readable from the
+		/// other callbacks. Since every thread sees the same object, the operator must synchronize its own access.
+		template <class T, class... ARGS>
+		void SetGlobalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Caps how many threads may run the operator in parallel; by default as many as feed it. It is an upper
+		/// bound, not a request.
+		/// @param max_threads The maximum thread count. Must be at least 1.
+		auto SetMaxThreads(idx_t max_threads) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitGlobalInput(void *args, void *context)
+		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetGlobalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the local init callback works with. Borrowed, valid only for the callback duration.
+	class InitLocalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs local state of type `T`, owned by this thread and readable from its execute and finalize calls.
+		template <class T, class... ARGS>
+		void SetLocalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitLocalInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetLocalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the execute callback works with. Borrowed, valid only for the callback duration.
+	class ExecInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The input chunk. After a `Result::HAVE_MORE_OUTPUT` it is the same chunk as before. Its vectors may be in
+		/// any layout: `Vector::Flatten` one before reading it through `Vector::GetView` if needed.
+		/// @return A borrowed chunk the callback must not modify, valid only for the callback duration.
+		auto GetInputChunk() const -> DataChunk;
+
+		/// The chunk to write the rows this call produces into, with one vector per result column the function
+		/// declared. It starts out empty on every call: write the rows, then give the chunk its row count with
+		/// `Vector::SetSize` on its first vector. It holds at most as many rows as the engine's vector size.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the operator is done with the input chunk. Defaults to `Result::NEED_MORE_INPUT`.
+		auto SetResult(Result result) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the finalize callback works with. Borrowed, valid only for the callback duration.
+	class FinalizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The chunk to write the held-back rows into; laid out like `ExecInput::GetOutputChunk`.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
+		/// this thread. With true, the engine calls the finalize callback again, with an empty output chunk, once it
+		/// consumed the output.
+		auto SetHaveMoreOutput(bool have_more_output) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		FinalizeInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -5405,6 +6207,7 @@ public:
 	class CopyToFlushInput;
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
+	class CopyToFileSizeInput;
 	class CopyFromBindInput;
 	class CopyFromInitGlobalInput;
 	class CopyFromInitLocalInput;
@@ -5428,6 +6231,9 @@ public:
 	/// Called once per output file after its finalize callback, to report the statistics of the written file when the
 	/// statement asks for them (`RETURN_STATS`). Optional: without it, `RETURN_STATS` is rejected. Unstable API.
 	using CopyToStatisticsCallback = void (*)(CopyToStatisticsInput &input);
+	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
+	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
+	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
 
 	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
 	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
@@ -5461,7 +6267,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CopyFunction & {
+	auto SetUserData(ARGS &&...args) & -> CopyFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -5474,6 +6280,7 @@ public:
 	auto SetCopyToFlushCallback(CopyToFlushCallback callback) & -> CopyFunction &;
 	auto SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & -> CopyFunction &;
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
+	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
 	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
 	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
@@ -5486,6 +6293,8 @@ private:
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
 
+	auto DataSourceHandle() -> void *;
+
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
 	CopyToBindCallback copy_to_bind_callback = nullptr;
@@ -5495,12 +6304,15 @@ private:
 	CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
 	CopyFromExecCallback copy_from_exec_callback = nullptr;
 	CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the COPY FROM side scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
 
 public:
 	/// What the `COPY ... TO` bind callback works with. Borrowed, valid only for the callback duration.
@@ -5512,7 +6324,7 @@ public:
 		/// callback via `GetBindData<T>`. The engine compares bind data when it compares statements: by `operator==`
 		/// when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -5621,7 +6433,7 @@ public:
 		/// finalize callbacks of that file via `GetInitData<T>`. Batches may be prepared on several threads at once, so
 		/// the batch callback must synchronize its own access to it.
 		template <class T, class... ARGS>
-		void SetInitData(ARGS &&... args) {
+		void SetInitData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetInitDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -5668,7 +6480,7 @@ public:
 		/// Constructs batch data of type `T`: the prepared form of the batch, handed to the flush callback via
 		/// `CopyToFlushInput::GetBatchData<T>` and freed once the batch has been flushed.
 		template <class T, class... ARGS>
-		void SetBatchData(ARGS &&... args) {
+		void SetBatchData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBatchDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -5843,6 +6655,12 @@ public:
 		/// Reports the size of the file in bytes. Reported as 0 when not set.
 		auto SetFileSize(idx_t file_size_bytes) -> void;
 
+		/// Reports the size of the footer of the file in bytes. Reported as NULL when not set.
+		auto SetFooterSize(idx_t footer_size_bytes) -> void;
+
+		/// Reports a named unsigned integer in the extra information of the file. Setting a name again replaces it.
+		auto SetExtraInfo(const std::string &name, idx_t value) -> void;
+
 		/// The query context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 
@@ -5859,6 +6677,44 @@ public:
 		void *GetUserDataInternal() const;
 	};
 
+	/// What the `COPY ... TO` file size callback works with. Borrowed, valid only for the callback duration. Unstable
+	/// API.
+	class CopyToFileSizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `CopyToBindInput::SetBindData`.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The init data set via `CopyToInitInput::SetInitData` for the file being written.
+		template <class T>
+		auto GetInitData() const -> T & {
+			return *static_cast<T *>(GetInitDataInternal());
+		}
+
+		/// The user data set via `CopyFunction::SetUserData`.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports the current size of the file in bytes.
+		auto SetFileSize(idx_t file_size_bytes) -> void;
+
+	private:
+		explicit CopyToFileSizeInput(void *args) : args(args) {
+		}
+
+		void *args;
+
+		void *GetBindDataInternal() const;
+		void *GetInitDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
 	/// What the `COPY ... FROM` bind callback works with. Borrowed, valid only for the callback duration.
 	class CopyFromBindInput {
 		friend detail::HandleFactory;
@@ -5868,7 +6724,7 @@ public:
 		/// `COPY ... FROM` callback via `GetBindData<T>`. The engine compares bind data when it compares statements:
 		/// by `operator==` when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -5943,7 +6799,7 @@ public:
 		/// init, exec and progress callbacks. Since every thread sees the same object, the function must synchronize
 		/// its own access to it.
 		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&... args) {
+		void SetGlobalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -5991,7 +6847,7 @@ public:
 		/// Constructs local state of type `T`, owned by this reading thread and readable from the exec callback via
 		/// `CopyFromExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
 		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&... args) {
+		void SetLocalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -6072,9 +6928,32 @@ public:
 		/// The chunk to write the next batch of rows into, with one vector per column reported by
 		/// `CopyFromBindInput::GetColumnCount`. It starts out empty on every invocation: write the rows, then give the
 		/// batch its row count with `Vector::SetSize` on the chunk's first vector, which the engine propagates to the
-		/// others. Leaving it empty ends the read.
+		/// others. Leaving it empty ends the read, unless the invocation declares otherwise with `SetResult` or
+		/// `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// The execution context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -6143,7 +7022,7 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
-// Cast Function
+// Cast Mode
 //----------------------------------------------------------------------------------------------------------------------
 
 /// The mode a cast runs in, which decides what a conversion failure means.
@@ -6157,24 +7036,18 @@ enum class CastMode : uint8_t {
 
 /// A user-defined cast between two types, built up with the setters and made live with `Connection::Register` or
 /// `Extension::Register`. Create one through a `Factory` of the database it will be registered in, describe it (source
-/// type, target type, exec callback), then register it with `Connection::Register` or `Extension::Register`. The
-/// function object may be destroyed after registration; the registered cast lives on.
+/// type, target type, the scalar functions), then register it. The function object may be destroyed after
+/// registration; the registered cast lives on.
 ///
 /// A cast is keyed by its (source, target) type pair rather than by a name, and is reached from SQL through CAST and
 /// TRY_CAST -- and, when it declares a non-negative implicit cast cost, through the binder converting argument types
-/// on its own. The exec callback converts a whole batch at a time; whether a per-row failure aborts the query or
-/// becomes a NULL follows from `ExecInput::GetMode`.
+/// on its own. A cast has no callbacks of its own: it is executed by two scalar functions of one parameter, one for
+/// CAST and one for TRY_CAST, so their bind, init and exec callbacks, bind and init data, user data and stability all
+/// apply to the cast.
 class CastFunction final : public detail::Handle<CastFunction> {
 	friend detail::HandleFactory;
-	friend class Connection;
-	friend class Extension;
 
 public:
-	class ExecInput;
-
-	/// Called for every batch of values; must fill the output vector. Required.
-	using ExecCallback = void (*)(ExecInput &input);
-
 	CastFunction(CastFunction &&) noexcept = default;
 	CastFunction &operator=(CastFunction &&) noexcept = default;
 
@@ -6197,68 +7070,28 @@ public:
 	/// @param cost The cost, or a negative value to disable implicit casting.
 	auto SetImplicitCastCost(int64_t cost) & -> CastFunction &;
 
-	/// Constructs user data of type `T`, carried by the registered cast and freed at engine teardown; read it from the
-	/// exec callback via `ExecInput::GetUserData<T>`. Consumed by registration: set it again before
-	/// re-registering.
-	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CastFunction & {
-		auto ptr = new T(std::forward<ARGS>(args)...);
-		SetUserDataInternal(ptr, detail::TypedDelete<T>);
-		return *this;
-	}
+	/// Sets the scalar function that implements CAST. It must take exactly one parameter, of the source type, return
+	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
+	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
+	/// data set via its `SetUserData` is consumed by an accepted function, so give CAST and TRY_CAST an object each.
+	/// Neither can declare a collation handling other than the default. A refused function is left as it was. Their
+	/// bind callbacks cannot call `BindInput::ReplaceCall`: binding the cast then fails.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
 
-	auto SetExecCallback(ExecCallback callback) & -> CastFunction &;
+	/// Sets the scalar function that implements TRY_CAST, with the same shape as the one of `SetFunction`, which it
+	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
+	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
+	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
+	/// value of the result type: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of a non-empty
+	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Every other
+	/// type, such as a DECIMAL wider than 38 digits, GEOGRAPHY, TYPE or an ENUM without members, starts out NULL: the
+	/// function marks each row of it it writes valid.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
 
 private:
 	explicit CastFunction(void *impl);
-	//! Moves what the callbacks need into the C handle, right before it is registered.
-	auto PrepareRegistration() -> void;
-
-	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
-
-	ExecCallback exec_callback = nullptr;
-	detail::UserData user_data;
-
-public:
-	/// What the exec callback works with. Borrowed, valid only for the callback duration.
-	class ExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// How many rows this execution must convert: the callback writes exactly this many entries to the output
-		/// vector. May be less than a full vector; a constant input is converted as a single row and the engine
-		/// expands the result.
-		auto GetRowCount() const -> idx_t;
-
-		/// The input vector holding the values to convert.
-		auto GetInput() const -> Vector;
-
-		/// The output vector to fill.
-		auto GetOutput() const -> Vector;
-
-		/// The mode this cast runs in. In `CastMode::TRY` a failed row should be left NULL rather than reported by
-		/// throwing.
-		auto GetMode() const -> CastMode;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetUserDataInternal() const;
-	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -6327,7 +7160,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered pragma and freed at engine teardown; read it from
 	/// the callback via the input's `GetUserData<T>`. Consumed by registration: set it again before re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> PragmaFunction & {
+	auto SetUserData(ARGS &&...args) & -> PragmaFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -6475,7 +7308,7 @@ enum class LogScope : uint8_t {
 /// Code of your own that receives DuckDB's log entries. Create one through a `Factory` of the database it will be
 /// registered in, give it a name and a write callback, then register it with `Instance::Register` or
 /// `Extension::Register`, which makes it available to the logging configuration under its name; once the
-/// configuration directs entries to it (currently with `SET logging_storage = '<name>'`), the write callback receives
+/// configuration directs entries to it (currently with `SET logging_sink = '<name>'`), the write callback receives
 /// them. A log sink only receives entries: they cannot be read back through `duckdb_logs`.
 ///
 /// Which entries a sink receives, and when and on which thread its callbacks run, are up to DuckDB: the callbacks must
@@ -6511,7 +7344,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered sink and freed at database teardown; read it
 	/// from the callbacks via `GetUserData<T>`. Consumed by registration.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> LogSink & {
+	auto SetUserData(ARGS &&...args) & -> LogSink & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -7016,7 +7849,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered scan and freed when its scope ends; read it from
 	/// the callback via `Input::GetUserData<T>`. Consumed by registration.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> ReplacementScan & {
+	auto SetUserData(ARGS &&...args) & -> ReplacementScan & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -7109,6 +7942,726 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
+// Virtual Catalog
+//----------------------------------------------------------------------------------------------------------------------
+// A virtual catalog is a kind of database of your own, attached with `ATTACH '<path>' AS <name> (TYPE <type>)`: DuckDB
+// asks it for its schemas, tables and views, and reads the tables through a table function. Unstable API.
+//
+// Unlike the rest of this API, a virtual catalog is implemented by deriving from classes: `VirtualDatabase` for an
+// attached database, `VirtualCatalogTransaction` for a transaction on it, and `VirtualSchemaEntry`,
+// `VirtualTableEntry` and `VirtualViewEntry` for what it contains. DuckDB calls their virtual functions; a function
+// reports failure by throwing, and the exception surfaces as the error of the statement. The objects are owned by
+// the implementation, never copied and never moved: DuckDB refers to them by address.
+//
+// Each of those objects has `Cast<T>()`, which gives the object as the class of the implementation without checking
+// that it is one, e.g. `input.GetTransaction().Cast<MyTransaction>()`. Each input of a function that runs in a
+// transaction has `GetTransaction()` and `GetContext()`.
+//
+// An entry handed to DuckDB must stay alive until every transaction it was handed out in has ended, also when it
+// was dropped in the meantime. DuckDB recognizes an entry by its address, so hand out the same object for the same
+// table for as long as it is the same table.
+
+class VirtualCatalogTransaction;
+class VirtualDatabase;
+class VirtualCatalogEntry;
+class VirtualSchemaEntry;
+class VirtualTableEntry;
+class VirtualViewEntry;
+class VirtualScanFunction;
+class VirtualCatalog;
+
+namespace detail {
+struct VirtualCatalogAccess;
+
+/// @internal
+/// Base of every class a virtual catalog implementation derives from. Never copied and never moved, so the address
+/// of an object stays the same for as long as it lives.
+class VirtualCatalogObject {
+public:
+	VirtualCatalogObject(const VirtualCatalogObject &) = delete;
+	VirtualCatalogObject &operator=(const VirtualCatalogObject &) = delete;
+	VirtualCatalogObject(VirtualCatalogObject &&) = delete;
+	VirtualCatalogObject &operator=(VirtualCatalogObject &&) = delete;
+
+	virtual ~VirtualCatalogObject() = default;
+
+	/// This object as the class of the implementation, e.g. `input.GetTransaction().Cast<MyTransaction>()`. Not
+	/// checked: the object must be a `T`.
+	template <class T>
+	auto Cast() -> T & {
+		static_assert(std::is_base_of<VirtualCatalogObject, T>::value, "T must be a class of a virtual catalog");
+		return static_cast<T &>(*this);
+	}
+
+	/// Const overload of the above.
+	template <class T>
+	auto Cast() const -> const T & {
+		static_assert(std::is_base_of<VirtualCatalogObject, T>::value, "T must be a class of a virtual catalog");
+		return static_cast<const T &>(*this);
+	}
+
+protected:
+	VirtualCatalogObject() = default;
+};
+
+/// @internal
+/// What the functions of a virtual catalog that run in a transaction work with. Borrowed, valid only for the call.
+class VirtualCatalogInput {
+public:
+	/// The transaction the call runs in.
+	auto GetTransaction() const -> VirtualCatalogTransaction &;
+
+	/// The context of the connection the call runs for. Borrowed, valid only for the call.
+	auto GetContext() -> Context &;
+
+protected:
+	VirtualCatalogInput(void *transaction, void *context);
+
+private:
+	void *transaction;
+	Context context;
+};
+
+} // namespace detail
+
+/// What the functions that create a schema, a table or a view work with: see the input of each kind.
+class VirtualCatalogCreateInput : public detail::VirtualCatalogInput {
+public:
+	/// The name of the entry to create. Borrowed, valid only for the call.
+	auto GetName() const -> std::string_view;
+
+protected:
+	VirtualCatalogCreateInput(void *info, void *transaction, void *context);
+
+private:
+	void *info;
+};
+
+/// What the functions that drop a schema, a table or a view work with: see the input of each kind.
+class VirtualCatalogDropInput : public detail::VirtualCatalogInput {
+public:
+	/// Whether the statement asks to drop what depends on the entry too (`DROP ... CASCADE`).
+	auto IsCascade() const -> bool;
+
+protected:
+	VirtualCatalogDropInput(void *info, void *transaction, void *context);
+
+private:
+	void *info;
+};
+
+/// A transaction on a database of a virtual catalog. Created by `VirtualDatabase::BeginTransaction`, owned by
+/// DuckDB from then on, and destroyed once it has committed or rolled back. Every other function of the virtual
+/// catalog receives the transaction it runs in.
+class VirtualCatalogTransaction : public detail::VirtualCatalogObject {
+public:
+	/// Commits the transaction. When it throws, DuckDB calls `Rollback` and reports the error of the commit.
+	virtual auto Commit() -> void = 0;
+	/// Rolls the transaction back. The transaction ends also when this throws.
+	virtual auto Rollback() -> void = 0;
+};
+
+/// A kind of database, attached with `ATTACH ... (TYPE <name>)`. Create one for the class that implements its
+/// databases, then register it with `Connection::Register` or `Extension::Register`. The object may be destroyed
+/// after registration; the registered virtual catalog lives as long as the database instance. Unstable API.
+class VirtualCatalog final : public detail::Handle<VirtualCatalog> {
+	friend detail::HandleFactory;
+	friend struct detail::VirtualCatalogAccess;
+	friend class Connection;
+	friend class Extension;
+
+public:
+	class AttachInput;
+
+	VirtualCatalog(VirtualCatalog &&) noexcept = default;
+	VirtualCatalog &operator=(VirtualCatalog &&) noexcept = default;
+
+	~VirtualCatalog() override;
+
+	/// Creates a virtual catalog through `factory`, whose attached databases are objects of `DATABASE`: every
+	/// `ATTACH` constructs one from an `AttachInput &`, and the detach destroys it. An `ATTACH` fails when the
+	/// constructor throws.
+	/// @param name The name of the database type, as `ATTACH ... (TYPE <name>)` refers to it.
+	template <class DATABASE>
+	static auto Create(Factory &factory, const std::string &name) -> VirtualCatalog {
+		static_assert(std::is_base_of<VirtualDatabase, DATABASE>::value, "DATABASE must derive from VirtualDatabase");
+		return CreateInternal(factory, name, AttachDatabase<DATABASE>);
+	}
+
+	/// Constructs user data of type `T`, shared by every database attached with the virtual catalog and freed at
+	/// database instance teardown; read it via `AttachInput::GetUserData<T>`. Consumed by registration.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> VirtualCatalog & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		user_data = detail::UserData(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+private:
+	using AttachFunction = std::unique_ptr<VirtualDatabase> (*)(AttachInput &input);
+
+	template <class DATABASE>
+	static auto AttachDatabase(AttachInput &input) -> std::unique_ptr<VirtualDatabase> {
+		return std::make_unique<DATABASE>(input);
+	}
+
+	explicit VirtualCatalog(void *impl);
+	static auto CreateInternal(Factory &factory, const std::string &name, AttachFunction attach) -> VirtualCatalog;
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
+
+	AttachFunction attach_function = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What the constructor of a database works with: the `ATTACH` it is constructed for. Borrowed, valid only for
+	/// the duration of the constructor.
+	class AttachInput {
+		friend struct detail::VirtualCatalogAccess;
+		friend class duckdb::cxx::VirtualDatabase;
+
+	public:
+		/// The name the database is attached under. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+		/// The path given to `ATTACH`. Borrowed, valid only for the call.
+		auto GetPath() const -> std::string_view;
+		/// Whether the database is attached read-only.
+		auto IsReadOnly() const -> bool;
+		/// The value of an option given to `ATTACH`, matched case-insensitively; nothing when it was not given. An
+		/// option the constructor never asks for fails the `ATTACH`. The options DuckDB interprets itself, such as
+		/// `TYPE` and `READ_ONLY`, are not visible here.
+		auto GetOption(std::string_view name) -> std::optional<Value>;
+
+		/// Sets the default schema of the database: the one a statement refers to when it names the database but no
+		/// schema, as in `<database>.<table>`. Defaults to `main`. The schema need not exist yet.
+		/// @throws InvalidInputException When the name is empty.
+		auto SetDefaultSchema(std::string_view name) -> void;
+
+		/// The user data set via `VirtualCatalog::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The context of the connection that attaches the database. Borrowed, valid only for the call.
+		auto GetContext() -> Context &;
+
+	private:
+		AttachInput(void *info, void *database, void *context, void *user_data);
+
+		void *GetUserDataInternal() const;
+
+		void *info;
+		void *database;
+		void *user_data;
+		Context context;
+	};
+};
+
+/// A database attached with a virtual catalog: derive from it, and name the class in `VirtualCatalog::Create`.
+/// DuckDB constructs one per `ATTACH` and destroys it when the database is detached or the instance closes. Its
+/// functions may be called from several threads at once.
+class VirtualDatabase : public detail::VirtualCatalogObject {
+	friend struct detail::VirtualCatalogAccess;
+	friend class VirtualSchemaEntry;
+	friend class VirtualScanFunction;
+
+public:
+	class BeginTransactionInput;
+	class SchemaFindInput;
+	class SchemaListInput;
+	class SchemaCreateInput;
+	class SchemaDropInput;
+
+	/// Begins a transaction on the database. Called under a lock of the connection, before the transaction is
+	/// first used: keep it cheap, and defer the work of beginning to the first use where possible.
+	virtual auto BeginTransaction(BeginTransactionInput &input) -> std::unique_ptr<VirtualCatalogTransaction> = 0;
+
+	/// The schema of the given name, or null when the database has none. How the name is matched is up to the
+	/// database. DuckDB caches nothing: it asks again for every lookup.
+	virtual auto FindSchema(SchemaFindInput &input) -> VirtualSchemaEntry * = 0;
+	/// Adds every schema of the database to the input.
+	virtual auto ListSchemas(SchemaListInput &input) -> void = 0;
+
+	/// Creates the schema `CREATE SCHEMA` asks for and returns it. Only called for a name `FindSchema` does not
+	/// find: DuckDB handles `IF NOT EXISTS` itself. Fails as not supported unless overridden.
+	virtual auto CreateSchema(SchemaCreateInput &input) -> VirtualSchemaEntry &;
+	/// Drops a schema `FindSchema` found: DuckDB handles `IF EXISTS` itself. The object has to outlive the
+	/// transactions that still use it. Fails as not supported unless overridden.
+	virtual auto DropSchema(VirtualSchemaEntry &schema, SchemaDropInput &input) -> void;
+
+protected:
+	explicit VirtualDatabase(VirtualCatalog::AttachInput &input);
+
+private:
+	void *database;
+
+public:
+	/// What `BeginTransaction` works with. Borrowed, valid only for the call.
+	class BeginTransactionInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Whether the transaction is read-only: the database is, or the transaction was started that way.
+		auto IsReadOnly() const -> bool;
+		/// Whether the transaction commits right after the statement that began it, rather than one the user began
+		/// explicitly.
+		auto IsAutoCommit() const -> bool;
+
+	private:
+		explicit BeginTransactionInput(void *info) : info(info) {
+		}
+
+		void *info;
+	};
+
+	/// What `FindSchema` works with. Borrowed, valid only for the call.
+	class SchemaFindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The name to resolve, as written in the statement. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+
+	private:
+		SchemaFindInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `ListSchemas` works with. Borrowed, valid only for the call.
+	class SchemaListInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Adds a schema of this database to the listing. A schema added twice is listed once.
+		auto Add(VirtualSchemaEntry &schema) -> void;
+
+	private:
+		SchemaListInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `CreateSchema` works with. Borrowed, valid only for the call.
+	class SchemaCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		SchemaCreateInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context) {
+		}
+	};
+
+	/// What `DropSchema` works with. Borrowed, valid only for the call.
+	class SchemaDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		SchemaDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+};
+
+/// Base of the schemas, tables and views of a virtual catalog. An entry is built when it is constructed and
+/// immutable from then on. Destroying it is up to the implementation, within the rule that an entry handed to
+/// DuckDB stays alive until every transaction it was handed out in has ended.
+class VirtualCatalogEntry : public detail::VirtualCatalogObject {
+	friend struct detail::VirtualCatalogAccess;
+	friend class VirtualSchemaEntry;
+	friend class VirtualTableEntry;
+	friend class VirtualViewEntry;
+
+public:
+	~VirtualCatalogEntry() override;
+
+	/// The name of the entry. Borrowed, valid while the entry is.
+	auto GetName() const -> std::string_view;
+
+private:
+	enum class Kind : uint8_t { SCHEMA, TABLE, VIEW };
+
+	explicit VirtualCatalogEntry(Kind kind) : kind(kind), entry(nullptr) {
+	}
+
+	Kind kind;
+	void *entry;
+};
+
+/// A schema of a database attached with a virtual catalog: derive from it. Tables and views share a namespace, so
+/// one pair of functions finds and lists both.
+class VirtualSchemaEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	class TableFindInput;
+	class TableListInput;
+	class TableCreateInput;
+	class ViewCreateInput;
+	class TableDropInput;
+	class ViewDropInput;
+
+	/// The database the schema belongs to.
+	auto GetDatabase() const -> VirtualDatabase & {
+		return database;
+	}
+
+	/// The table or view of the given name, or null when the schema has none. How the name is matched is up to the
+	/// schema. DuckDB caches nothing: it asks again for every lookup.
+	/// @return A `VirtualTableEntry` or a `VirtualViewEntry` of this schema.
+	virtual auto FindTable(TableFindInput &input) -> VirtualCatalogEntry * = 0;
+	/// Adds every table and view of the schema to the input, or only the views when it lists views.
+	virtual auto ListTables(TableListInput &input) -> void = 0;
+
+	/// Creates the table `CREATE TABLE` asks for and returns it. Only called for a name `FindTable` does not
+	/// find: DuckDB handles `IF NOT EXISTS` and `OR REPLACE` itself, the latter by dropping first. Fails as not
+	/// supported unless overridden.
+	virtual auto CreateTable(TableCreateInput &input) -> VirtualTableEntry &;
+	/// Creates the view `CREATE VIEW` asks for and returns it: see `CreateTable`. `CREATE SECURE VIEW` is not
+	/// supported, and never reaches it.
+	virtual auto CreateView(ViewCreateInput &input) -> VirtualViewEntry &;
+	/// Drops a table `FindTable` found: DuckDB handles `IF EXISTS` itself. The object has to outlive the
+	/// transactions that still use it. Fails as not supported unless overridden.
+	virtual auto DropTable(VirtualTableEntry &table, TableDropInput &input) -> void;
+	/// Drops a view `FindTable` found: see `DropTable`.
+	virtual auto DropView(VirtualViewEntry &view, ViewDropInput &input) -> void;
+
+protected:
+	/// Builds a schema of `database` named `name`.
+	VirtualSchemaEntry(VirtualDatabase &database, std::string_view name);
+
+private:
+	VirtualDatabase &database;
+
+public:
+	/// What `FindTable` works with. Borrowed, valid only for the call.
+	class TableFindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The name to resolve, as written in the statement. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+
+	private:
+		TableFindInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `ListTables` works with. Borrowed, valid only for the call.
+	class TableListInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The kind of entry DuckDB lists. `TABLE` lists the tables and the views, as `duckdb_columns()` needs
+		/// both. `VIEW` only needs the views: tables need not be built, and are skipped if added.
+		enum class Kind : uint8_t { TABLE, VIEW };
+
+		/// Which kind of entry is listed.
+		auto GetKind() const -> Kind;
+
+		/// Adds a table or a view of this schema to the listing. An entry added twice is listed once.
+		/// @throws InvalidInputException When the entry is neither a table nor a view.
+		auto Add(VirtualCatalogEntry &entry) -> void;
+
+	private:
+		TableListInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `CreateTable` works with: the table `CREATE TABLE` describes. Borrowed, valid only for the call.
+	class TableCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// How many columns the table has.
+		auto GetColumnCount() const -> idx_t;
+		/// The name of a column. Borrowed, valid only for the call.
+		/// @param index Column index in [0, GetColumnCount()).
+		auto GetColumnName(idx_t index) const -> std::string_view;
+		/// An owned copy of the type of a column.
+		auto GetColumnType(idx_t index) const -> LogicalType;
+		/// Whether a column is declared `NOT NULL`.
+		auto IsColumnNotNull(idx_t index) const -> bool;
+		/// The default of a column as SQL text, in DuckDB's dialect; nothing when the column has none.
+		auto GetColumnDefault(idx_t index) const -> std::optional<std::string_view>;
+		/// How many constraints the table has besides `NOT NULL`.
+		auto GetConstraintCount() const -> idx_t;
+		/// A constraint as SQL text, in DuckDB's dialect, e.g. `PRIMARY KEY(id)`. Borrowed, valid only for the call.
+		/// @param index Constraint index in [0, GetConstraintCount()).
+		auto GetConstraint(idx_t index) const -> std::string_view;
+
+	private:
+		TableCreateInput(void *info, void *table_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), table_info(table_info) {
+		}
+
+		void *table_info;
+	};
+
+	/// What `CreateView` works with: the view `CREATE VIEW` describes. Borrowed, valid only for the call.
+	class ViewCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The query of the view as SQL text, in DuckDB's dialect. Borrowed, valid only for the call.
+		auto GetQuery() const -> std::string_view;
+		/// How many column aliases the view declares.
+		auto GetColumnAliasCount() const -> idx_t;
+		/// A column alias. Borrowed, valid only for the call.
+		/// @param index Alias index in [0, GetColumnAliasCount()).
+		auto GetColumnAlias(idx_t index) const -> std::string_view;
+
+	private:
+		ViewCreateInput(void *info, void *view_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), view_info(view_info) {
+		}
+
+		void *view_info;
+	};
+
+	/// What `DropTable` works with. Borrowed, valid only for the call.
+	class TableDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		TableDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+
+	/// What `DropView` works with. Borrowed, valid only for the call.
+	class ViewDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		ViewDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+};
+
+/// How the tables of a database of a virtual catalog are read: a `TableFunction` with an exec callback and no
+/// parameters, built once for the database and shared by any number of tables. Its init, exec and other callbacks run
+/// as for any table function; its bind callback is never called: `VirtualTableEntry::BindScan` binds the scan
+/// instead, and the bind data set there is what the callbacks read with `GetBindData<T>`. User data set on the
+/// function is consumed here.
+class VirtualScanFunction {
+	friend class VirtualTableEntry;
+
+public:
+	/// Builds the scan for the tables of `database`.
+	/// @throws InvalidInputException When the function has no exec callback or has parameters.
+	VirtualScanFunction(VirtualDatabase &database, TableFunction function);
+	VirtualScanFunction(VirtualScanFunction &&other) noexcept;
+	VirtualScanFunction(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(VirtualScanFunction &&) = delete;
+	~VirtualScanFunction();
+
+private:
+	void *scan;
+};
+
+/// What a table is built from: its name, its columns, and the function it is read with.
+class VirtualTableInfo {
+	friend class VirtualTableEntry;
+
+public:
+	explicit VirtualTableInfo(std::string name_p) : name(std::move(name_p)) {
+	}
+
+	/// Adds a column. A table needs at least one, and the names must differ.
+	auto AddColumn(std::string column_name, LogicalType type) & -> VirtualTableInfo & {
+		column_names.push_back(std::move(column_name));
+		column_types.push_back(std::move(type));
+		return *this;
+	}
+
+	/// Declares the column at `index`, in the order the columns were added, `NOT NULL`. DuckDB reports the column
+	/// as not nullable; it does not check the rows the scan function produces against it.
+	auto SetColumnNotNull(idx_t index) & -> VirtualTableInfo & {
+		not_null_columns.push_back(index);
+		return *this;
+	}
+
+	/// Declares a column's default, as the SQL of an expression in DuckDB's dialect, e.g. `5`. This is the form
+	/// `TableCreateInput::GetColumnDefault` hands out.
+	auto SetColumnDefault(idx_t index, std::string sql) & -> VirtualTableInfo & {
+		column_defaults.emplace_back(index, std::move(sql));
+		return *this;
+	}
+
+	/// Adds a table constraint as SQL in DuckDB's dialect, e.g. `PRIMARY KEY (id)`. This is the form
+	/// `TableCreateInput::GetConstraint` hands out. A `PRIMARY KEY` also declares its columns `NOT NULL`.
+	auto AddConstraint(std::string sql) & -> VirtualTableInfo & {
+		constraints.push_back(std::move(sql));
+		return *this;
+	}
+
+	/// Sets the comment of the table.
+	auto SetComment(std::string text) & -> VirtualTableInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
+	/// Sets the comment of the column at `index`.
+	auto SetColumnComment(idx_t index, std::string text) & -> VirtualTableInfo & {
+		column_comments.emplace_back(index, std::move(text));
+		return *this;
+	}
+
+	/// Sets how the table is read. Borrowed until the table is built. A table without one cannot be read.
+	auto SetScanFunction(const VirtualScanFunction &function) & -> VirtualTableInfo & {
+		scan_function = &function;
+		return *this;
+	}
+
+private:
+	std::string name;
+	std::vector<std::string> column_names;
+	std::vector<LogicalType> column_types;
+	std::vector<idx_t> not_null_columns;
+	std::vector<std::pair<idx_t, std::string>> column_defaults;
+	std::vector<std::string> constraints;
+	std::optional<std::string> comment;
+	std::vector<std::pair<idx_t, std::string>> column_comments;
+	const VirtualScanFunction *scan_function = nullptr;
+};
+
+/// A table of a schema of a virtual catalog. Derive from it to carry the state of the table and to bind its scans.
+class VirtualTableEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	class ScanBindInput;
+
+	/// Builds a table of `schema` from `info`.
+	/// @throws InvalidInputException When the table has no columns or two columns of the same name, a column
+	/// declared `NOT NULL` does not exist, or the scan function has no exec callback or has parameters.
+	VirtualTableEntry(VirtualSchemaEntry &schema, const VirtualTableInfo &info);
+
+	/// The schema the table belongs to.
+	auto GetSchema() const -> VirtualSchemaEntry & {
+		return schema;
+	}
+
+	/// How many columns the table has.
+	auto GetColumnCount() const -> idx_t;
+	/// The name of a column. Borrowed, valid while the table is.
+	/// @param index Column index in [0, GetColumnCount()).
+	auto GetColumnName(idx_t index) const -> std::string_view;
+	/// An owned copy of the type of a column.
+	auto GetColumnType(idx_t index) const -> LogicalType;
+	/// Whether a column was declared `NOT NULL`.
+	auto IsColumnNotNull(idx_t index) const -> bool;
+
+	/// Binds a scan of the table: called once per reference to the table in a query, in place of the bind callback
+	/// of the scan function. Sets what the scan needs as bind data. Does nothing unless overridden.
+	virtual auto BindScan(ScanBindInput &input) -> void;
+
+private:
+	VirtualSchemaEntry &schema;
+
+public:
+	/// What `BindScan` works with. Borrowed, valid only for the call.
+	class ScanBindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Constructs bind data of type `T` for the scan, readable from the callbacks of the scan function via
+		/// their inputs' `GetBindData<T>`. When `T` is equality-comparable, scans with equal bind data count as
+		/// the same scan.
+		template <class T, class... ARGS>
+		void SetBindData(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
+		}
+
+		/// Hints how many rows the scan will produce, for the optimizer.
+		/// @param cardinality The estimated row count.
+		/// @param is_exact Whether the estimate is exact, which also makes it an upper bound.
+		auto SetCardinality(idx_t cardinality, bool is_exact) -> void;
+
+		/// Sets the order guarantee of the rows the scan produces. Defaults to
+		/// `OrderPreservation::INSERTION_ORDER`.
+		/// @throws InvalidInputException When order is not a declared enum value.
+		auto SetOrderPreservation(OrderPreservation order) -> void;
+
+	private:
+		ScanBindInput(void *info, void *transaction, void *context);
+
+		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
+
+		void *info;
+	};
+};
+
+/// What a view is built from: its name, its query, and optionally the names of its columns.
+class VirtualViewInfo {
+	friend class VirtualViewEntry;
+
+public:
+	/// A view named `name` over `query`, a `SELECT` in DuckDB's dialect.
+	VirtualViewInfo(std::string name_p, std::string query_p)
+	    : name(std::move(name_p)), sql(std::move(query_p)), is_create_statement(false) {
+	}
+
+	/// The view a `CREATE VIEW` statement in DuckDB's dialect describes: its name, column aliases and query. The
+	/// catalog and schema the statement names are ignored.
+	static auto FromSQL(std::string create_view_sql) -> VirtualViewInfo {
+		VirtualViewInfo result;
+		result.sql = std::move(create_view_sql);
+		result.is_create_statement = true;
+		return result;
+	}
+
+	/// Names the next column of the view, in place of the name the query gives it.
+	auto AddColumnAlias(std::string alias) & -> VirtualViewInfo & {
+		column_aliases.push_back(std::move(alias));
+		return *this;
+	}
+
+	/// Sets the comment of the view.
+	auto SetComment(std::string text) & -> VirtualViewInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
+private:
+	VirtualViewInfo() : is_create_statement(false) {
+	}
+
+	std::string name;
+	std::string sql;
+	bool is_create_statement;
+	std::vector<std::string> column_aliases;
+	std::optional<std::string> comment;
+};
+
+/// A view of a schema of a virtual catalog. DuckDB binds its query when the view is used, resolving unqualified
+/// names in the database and schema of the view first. Usable as it is, or derive from it to carry state.
+class VirtualViewEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	/// Builds a view of `schema` from `info`.
+	/// @throws InvalidInputException When the query is not a single `SELECT`, or the statement not a `CREATE VIEW`.
+	VirtualViewEntry(VirtualSchemaEntry &schema, const VirtualViewInfo &info);
+
+	/// The schema the view belongs to.
+	auto GetSchema() const -> VirtualSchemaEntry & {
+		return schema;
+	}
+
+private:
+	VirtualSchemaEntry &schema;
+};
+
+//----------------------------------------------------------------------------------------------------------------------
 // Scalar Executor
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -7120,15 +8673,49 @@ template <class T>
 using VectorPerField = Vector;
 
 /// @internal
-/// Reads one argument row as a `T`. The primary template covers the primitive types; the specializations add the
-/// composed forms: `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and
-/// `std::tuple<Ts...>` reads a STRUCT/TUPLE vector's fields through its child vectors, recursively.
-/// `IsValid` reports whether a row can produce a value: false when a non-optional part of it is NULL.
-template <class T>
-struct VectorReader {
-	VectorView view;
+/// A view of `vec` for reading. A layout a view cannot read, such as a sequence or FSST-compressed strings, is
+/// flattened in place first.
+inline auto ReadableView(const Vector &vec) -> VectorView {
+	if (vec.GetVectorType() == VectorType::OTHER) {
+		vec.Flatten();
+	}
+	return vec.GetView();
+}
 
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+} // namespace detail
+
+/// Reads the rows of a vector as `T`, in the forms `ScalarExecutor` takes (see there). The primary template covers the
+/// primitive types; the specializations add the composed forms: `std::string_view` reads a VARCHAR or BLOB row in
+/// place, `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and `std::tuple<Ts...>`
+/// reads a STRUCT/TUPLE vector's fields through its child vectors, recursively. Any layout can be read: constants,
+/// dictionaries, and layouts that are flattened first (sequences, FSST strings). For an exec callback whose rows do
+/// not fit one `ScalarExecutor` call. Valid as long as the vector is. Unstable API.
+template <class T>
+class VectorReader {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
+	}
+	/// Whether no row is NULL, so that `IsValid` need not be asked per row.
+	bool AllValid() const {
+		return view.AllValid();
+	}
+	/// Whether a row can produce a value: false when a non-optional part of it is NULL.
+	bool IsValid(idx_t row) const {
+		return view.IsValid(row);
+	}
+	/// The value of a row for which `IsValid` holds.
+	T Get(idx_t row) const {
+		return view.Data<T>()[view.SelAt(row)];
+	}
+
+private:
+	VectorView view;
+};
+
+template <>
+class VectorReader<std::string_view> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7136,16 +8723,19 @@ struct VectorReader {
 	bool IsValid(idx_t row) const {
 		return view.IsValid(row);
 	}
-	T Get(idx_t row) const {
-		return view.Data<T>()[view.SelAt(row)];
+	/// The bytes of a row, borrowed from the vector.
+	std::string_view Get(idx_t row) const {
+		return view.Data<varchar_t>()[view.SelAt(row)].view();
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::reference_wrapper<const T>> {
-	VectorView view;
-
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+class VectorReader<std::reference_wrapper<const T>> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7156,12 +8746,14 @@ struct VectorReader<std::reference_wrapper<const T>> {
 	std::reference_wrapper<const T> Get(idx_t row) const {
 		return std::cref(view.Data<T>()[view.SelAt(row)]);
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::optional<T>> {
-	VectorReader<T> inner;
-
+class VectorReader<std::optional<T>> {
+public:
 	explicit VectorReader(const Vector &vec) : inner(vec) {
 	}
 	bool AllValid() const {
@@ -7177,15 +8769,16 @@ struct VectorReader<std::optional<T>> {
 		}
 		return inner.Get(row);
 	}
+
+private:
+	VectorReader<T> inner;
 };
 
 template <class... Ts>
-struct VectorReader<std::tuple<Ts...>> {
-	VectorView view;
-	std::tuple<VectorReader<Ts>...> children;
-
+class VectorReader<std::tuple<Ts...>> {
+public:
 	explicit VectorReader(const Vector &vec)
-	    : view(vec.GetView()), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
+	    : view(detail::ReadableView(vec)), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
 	}
 	bool AllValid() const {
 		return AllValidImpl(std::index_sequence_for<Ts...> {});
@@ -7216,25 +8809,23 @@ private:
 	std::tuple<Ts...> GetImpl(idx_t entry, std::index_sequence<Is...>) const {
 		return std::tuple<Ts...> {std::get<Is>(children).Get(entry)...};
 	}
+
+	VectorView view;
+	std::tuple<VectorReader<Ts>...> children;
 };
 
-/// @internal
-/// Writes one result row as a `T` into a FLAT vector, mirroring `VectorReader`'s type forms: primitives write the
-/// element, `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's
-/// fields through its child vectors, recursively. NULLs go through the validity mask directly (fetched on first use, so
-/// the all-valid path allocates no mask): the result's size is set by the engine only after the callback, so the
-/// size-checked `Vector::SetNull` is not usable here. `ResetValidity` readies the masks before a loop that may write
-/// NULLs; nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Writes the rows of a FLAT vector of `count` rows as `T`, mirroring `VectorReader`'s forms: primitives write the
+/// element, `std::string_view` (or `std::string`) copies the bytes of a VARCHAR or BLOB row into the vector's heap,
+/// `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's fields
+/// through its child vectors, recursively. Rows can be written in any order. A NULL marks the row in the validity
+/// mask, which is fetched and reset to all valid on the first NULL, so a run without NULLs touches no mask; the
+/// size-checked `Vector::SetNull` is not usable here, as the engine sets the size of an exec callback's result only
+/// after the callback. Nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Unstable API.
 template <class T>
-struct VectorWriter {
-	Vector &vec;
-	T *data;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec) : vec(vec), data(vec.GetDataMutable<T>()) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
+class VectorWriter {
+public:
+	VectorWriter(Vector &vec, idx_t count) : vec(vec), count(count), data(vec.GetDataMutable<T>()) {
 	}
 	void Set(idx_t row, const T &value) {
 		data[row] = value;
@@ -7247,19 +8838,59 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	T *data;
+	ValidityMask mask {nullptr};
+};
+
+/// A string row is copied into the vector's heap without UTF-8 validation, which would cost a call per row: the
+/// bytes of a VARCHAR result must be valid UTF-8. The source only needs to live for the `Set` call, so a callable can
+/// build each row in one buffer it reuses, and return a view of it, without allocating per row.
+template <>
+class VectorWriter<std::string_view> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), heap(vec.GetHeap()), data(vec.GetDataMutable<varchar_t>()) {
+	}
+	void Set(idx_t row, std::string_view value) {
+		data[row] = heap.AddStringUnsafe(value);
+	}
+	void SetNull(idx_t row) {
+		Mask().SetInvalid(row);
+	}
+
+private:
+	ValidityMask &Mask() {
+		if (!mask.words) {
+			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
+		}
+		return mask;
+	}
+
+	Vector &vec;
+	idx_t count;
+	Arena heap;
+	varchar_t *data;
+	ValidityMask mask {nullptr};
+};
+
+template <>
+class VectorWriter<std::string> : public VectorWriter<std::string_view> {
+public:
+	using VectorWriter<std::string_view>::VectorWriter;
 };
 
 template <class T>
-struct VectorWriter<std::optional<T>> {
-	VectorWriter<T> inner;
-
-	explicit VectorWriter(Vector &vec) : inner(vec) {
-	}
-	void ResetValidity(idx_t count) {
-		inner.ResetValidity(count);
+class VectorWriter<std::optional<T>> {
+public:
+	VectorWriter(Vector &vec, idx_t count) : inner(vec, count) {
 	}
 	void Set(idx_t row, const std::optional<T> &value) {
 		if (value) {
@@ -7271,22 +8902,17 @@ struct VectorWriter<std::optional<T>> {
 	void SetNull(idx_t row) {
 		inner.SetNull(row);
 	}
+
+private:
+	VectorWriter<T> inner;
 };
 
 template <class... Ts>
-struct VectorWriter<std::tuple<Ts...>> {
-	Vector &vec;
-	std::tuple<VectorPerField<Ts>...> child_vectors;
-	std::tuple<VectorWriter<Ts>...> children;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec)
-	    : vec(vec), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
-	      children(MakeChildWriters(child_vectors, std::index_sequence_for<Ts...> {})) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
-		ResetValidityImpl(count, std::index_sequence_for<Ts...> {});
+class VectorWriter<std::tuple<Ts...>> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
+	      children(MakeChildWriters(child_vectors, count, std::index_sequence_for<Ts...> {})) {
 	}
 	void Set(idx_t row, const std::tuple<Ts...> &value) {
 		SetImpl(row, value, std::index_sequence_for<Ts...> {});
@@ -7299,17 +8925,13 @@ struct VectorWriter<std::tuple<Ts...>> {
 
 private:
 	template <size_t... Is>
-	static std::tuple<VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
-		return std::tuple<VectorPerField<Ts>...> {vec.GetChild(Is)...};
+	static std::tuple<detail::VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
+		return std::tuple<detail::VectorPerField<Ts>...> {vec.GetChild(Is)...};
 	}
 	template <size_t... Is>
-	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<VectorPerField<Ts>...> &vectors,
-	                                                        std::index_sequence<Is...>) {
-		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors))...};
-	}
-	template <size_t... Is>
-	void ResetValidityImpl(idx_t count, std::index_sequence<Is...>) {
-		(std::get<Is>(children).ResetValidity(count), ...);
+	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<detail::VectorPerField<Ts>...> &vectors,
+	                                                        idx_t count, std::index_sequence<Is...>) {
+		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors), count)...};
 	}
 	template <size_t... Is>
 	void SetImpl(idx_t row, const std::tuple<Ts...> &value, std::index_sequence<Is...>) {
@@ -7322,12 +8944,69 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	std::tuple<detail::VectorPerField<Ts>...> child_vectors;
+	std::tuple<VectorWriter<Ts>...> children;
+	ValidityMask mask {nullptr};
 };
 
-} // namespace detail
+/// Writes the rows of a FLAT LIST vector of `count` rows whose element type is the primitive `T`, NULLs included. A
+/// list is as long as the elements appended after its `StartList`, until the next `StartList`, `SetNull` or `Finish`;
+/// an empty list is a `StartList` without elements. The elements of all rows go to the child vector in the order they
+/// are appended, which grows as needed, so a row's length need not be known up front. Every row must be started or
+/// nulled, and `Finish` sets the child's size once all rows are written. A list result does not fit
+/// `ScalarExecutor`'s one-value-per-row shape without allocating per row, so this drives the rows instead. Unstable
+/// API.
+template <class T>
+class ListVectorWriter {
+public:
+	ListVectorWriter(Vector &vec, idx_t count)
+	    : child(vec.GetChild(0)), entries(vec.GetDataMutable<list_entry_t>()), writer(vec, count) {
+	}
+
+	/// Starts the list of `row`.
+	void StartList(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = &entries[row];
+	}
+	/// Appends an element to the list last started.
+	void Append(const T &value) {
+		if (size == capacity) {
+			capacity = capacity < 1024 ? 2048 : capacity * 2;
+			child.SetSize(capacity);
+			data = child.GetDataMutable<T>();
+		}
+		data[size++] = value;
+		current->length++;
+	}
+	/// Makes `row` NULL.
+	void SetNull(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = nullptr;
+		writer.SetNull(row);
+	}
+	/// Sets the size of the child vector to the elements appended.
+	void Finish() {
+		child.SetSize(size);
+	}
+
+private:
+	Vector child;
+	list_entry_t *entries;
+	VectorWriter<list_entry_t> writer;
+	list_entry_t *current = nullptr;
+	T *data = nullptr;
+	idx_t size = 0;
+	idx_t capacity = 0;
+};
 
 /// Row-at-a-time execution helper for exec callbacks: give it the value types and a callable and it handles the
 /// vector plumbing -- argument layout (selection vectors, constants), NULL propagation, and writing the result. For a
@@ -7341,16 +9020,22 @@ private:
 /// type. Each type is composed from these forms:
 ///
 /// - A primitive type (`VectorView::Data`'s element types) passes or returns the value itself.
+/// - `std::string_view` passes the bytes of a VARCHAR or BLOB argument, borrowed from the vector. As a result it
+///   copies the returned bytes into the result vector, without UTF-8 validation: the callable must return valid UTF-8
+///   for a VARCHAR. The bytes need only live until the row is written, so the callable can build every row in one
+///   buffer it reuses and return a view of it, which saves an allocation per row over returning a `std::string`.
+///   `std::string` is accepted as a result too, for a callable that builds a new string per row.
 /// - `std::reference_wrapper<const T>` (arguments only) passes a reference into the vector instead of a copy.
 /// - `std::optional<T>` makes NULL part of the value: an argument arrives as nullopt when its row is NULL instead of
 ///   nulling the row, and a result of nullopt makes the row NULL. Meaningful for arguments only when the function
 ///   uses special NULL handling; under the default the engine assumes NULL in, NULL out.
 /// - `std::tuple<Ts...>` maps a STRUCT/TUPLE vector to its fields, read from and written to the child vectors; the
-///   forms nest, so a field can itself be optional, a reference, or a tuple.
+///   forms nest, so a field can itself be optional, a string, a reference, or a tuple.
 ///
 /// Rows follow SQL's default NULL handling: a row where any non-optional part of any argument is NULL yields NULL,
-/// and the callable is not invoked for it. Functions over strings or other unrepresented types drive the vectors
-/// directly instead.
+/// and the callable is not invoked for it. Arguments are read in any layout, see `VectorReader`. An exec callback
+/// whose rows do not fit one call, e.g. one that reports a failure per row, or writes a LIST, drives the rows itself
+/// with `VectorReader`, `VectorWriter` and `ListVectorWriter`.
 class ScalarExecutor {
 public:
 	/// Fills the exec callback's result vector by invoking `fun` once per participating row.
@@ -7380,8 +9065,8 @@ public:
 	/// @param fun The callable computing one row: `RESULT(ARGS...)`.
 	template <class RESULT, class... ARGS, class FUN>
 	static void Execute(detail::VectorPerArg<ARGS>... args, Vector &result, idx_t count, FUN fun) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(args)...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(args)...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, std::index_sequence_for<ARGS...> {});
 	}
 
@@ -7389,14 +9074,14 @@ private:
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
 	static void ExecuteImpl(ScalarFunction::ExecInput &input, Vector &result, idx_t count, FUN &fun,
 	                        std::index_sequence<Is...> seq) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(input.GetArg(Is))...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(input.GetArg(Is))...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, seq);
 	}
 
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
-	static void Run(const std::tuple<detail::VectorReader<ARGS>...> &readers, detail::VectorWriter<RESULT> &writer,
-	                idx_t count, FUN &fun, std::index_sequence<Is...>) {
+	static void Run(const std::tuple<VectorReader<ARGS>...> &readers, VectorWriter<RESULT> &writer, idx_t count,
+	                FUN &fun, std::index_sequence<Is...>) {
 		if ((... && std::get<Is>(readers).AllValid())) {
 			for (idx_t i = 0; i < count; i++) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
@@ -7405,7 +9090,6 @@ private:
 		}
 
 		// Some argument row is NULL: propagate row by row through the result's mask.
-		writer.ResetValidity(count);
 		for (idx_t i = 0; i < count; i++) {
 			if ((... && std::get<Is>(readers).IsValid(i))) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
@@ -7457,3 +9141,12 @@ inline auto PreparedStatement::Execute(const std::vector<NamedParam> &parameters
 
 } // namespace cxx
 } // namespace duckdb
+
+#ifdef DUCKDB_CPP_RESTORE_DELETE_MACRO
+#pragma pop_macro("DELETE")
+#undef DUCKDB_CPP_RESTORE_DELETE_MACRO
+#endif
+#ifdef DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#pragma pop_macro("IGNORE")
+#undef DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#endif

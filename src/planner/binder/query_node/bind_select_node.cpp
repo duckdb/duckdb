@@ -137,6 +137,7 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 			bound_distinct->distinct_type =
 			    distinct.distinct_on_targets.empty() ? DistinctType::DISTINCT : DistinctType::DISTINCT_ON;
 			if (distinct.distinct_on_targets.empty()) {
+				distinct.distinct_on_targets.reserve(result.names.size());
 				for (idx_t i = 0; i < result.names.size(); i++) {
 					distinct.distinct_on_targets.push_back(ConstantExpression::Integer(NumericCast<int64_t>(1 + i)));
 				}
@@ -207,7 +208,7 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 					}
 				}
 			}
-			if (config.options.debug_order_verification == DebugOrderVerification::CREATE_SORT_KEY) {
+			if (Settings::Get<DebugOrderVerificationSetting>(context) == DebugOrderVerification::CREATE_SORT_KEY) {
 				// When this verification is enabled, replace ORDER BY x, y with ORDER BY create_sort_key(x, y)
 				// note that we don't enable this during actual verification since it doesn't always work
 				// e.g. it breaks EXPLAIN output on queries
@@ -224,7 +225,8 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 					can_replace = false;
 				}
 				if (can_replace) {
-					vector<unique_ptr<ParsedExpression>> sort_key_parameters;
+					auto sort_key_parameters =
+					    vector<unique_ptr<ParsedExpression>>::WithCapacity(2 * order.orders.size());
 					for (auto &order_node : order.orders) {
 						sort_key_parameters.push_back(std::move(order_node.expression));
 						auto type = config.ResolveOrder(context, order_node.type);
@@ -315,7 +317,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
 		if (!collation.empty()) {
-			if (sql_types[index].id() != LogicalTypeId::VARCHAR) {
+			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
+				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
 			result->SetReturnType(LogicalType::VARCHAR_COLLATION(std::move(collation)));
@@ -339,7 +342,7 @@ static void AssignReturnType(unique_ptr<Expression> &expr, TableIndex table_inde
 		return;
 	}
 	auto &bound_colref = expr->Cast<BoundColumnRefExpression>();
-	bound_colref.SetReturnType(sql_types[bound_colref.Binding().column_index]);
+	expr = bound_colref.WithReturnType(sql_types[bound_colref.Binding().column_index]);
 }
 
 void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const vector<Identifier> &names,
@@ -394,18 +397,19 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 				auto null_order = order.orders[0].null_order;
 				order.orders.clear();
 				for (idx_t i = 0; i < sql_types.size(); i++) {
-					auto expr = make_uniq<BoundColumnRefExpression>(sql_types[i],
-					                                                ColumnBinding(table_index, ProjectionIndex(i)));
+					Identifier alias;
 					if (i < names.size()) {
-						expr->SetAlias(names[i]);
+						alias = names[i];
 					}
+					auto expr = make_uniq<BoundColumnRefExpression>(std::move(alias), sql_types[i],
+					                                                ColumnBinding(table_index, ProjectionIndex(i)));
 					order.orders.emplace_back(order_type, null_order, std::move(expr));
 				}
 			}
-			auto &config = DBConfig::GetConfig(context);
+			auto order_verification = Settings::Get<DebugOrderVerificationSetting>(context);
 			for (auto &order_node : order.orders) {
 				auto &expr = order_node.expression;
-				if (config.options.debug_order_verification == DebugOrderVerification::VARIANT &&
+				if (order_verification == DebugOrderVerification::VARIANT &&
 				    expr->GetReturnType().id() != LogicalTypeId::VARIANT) {
 					// when this verification is enabled, cast every ORDER BY expression to VARIANT (the
 					// PushCollation below then routes ordering through the VARIANT comparator) to verify it
@@ -527,7 +531,7 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 }
 
 Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
-	if (!expr.GetAlias().empty()) {
+	if (expr.HasAlias()) {
 		return expr.GetAlias();
 	}
 	return expr.GetName();
@@ -570,7 +574,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		auto &expr = statement.select_list[i];
 		result.names.emplace_back(GetExpressionName(*expr));
 		ExpressionBinder::QualifyColumnNames(*this, expr);
-		if (!expr->GetAlias().empty()) {
+		if (expr->HasAlias()) {
 			bind_state.alias_map[expr->GetAlias()] = i;
 			result.names[i] = expr->GetAlias();
 		}
@@ -651,6 +655,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				throw BinderException("UNNEST of struct cannot be used in GROUP BY clause");
 			}
 			D_ASSERT(bound_expr->GetReturnType().id() != LogicalTypeId::INVALID);
+
+			bind_state.RegisterCaseGroup(*parsed_copy, *bound_expr, ProjectionIndex(i));
 
 			// the group and the first(x) aggregate below are separate expression trees, so we need our own
 			// copy - it must be made before pushing the collation, which can replace the expression
@@ -769,7 +775,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			new_names.push_back(std::move(result.names[i]));
 			result.types.push_back(result_type);
 		}
-		internal_sql_types.push_back(result_type);
+		internal_sql_types.push_back(std::move(result_type));
 
 		if (can_group_by_all) {
 			select_binder.ResetBindings();
@@ -777,7 +783,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 
 	// push the GROUP BY ALL expressions into the group set
-	vector<std::pair<idx_t, ProjectionIndex>> group_by_all_groups;
+	auto group_by_all_groups = vector<std::pair<idx_t, ProjectionIndex>>::WithCapacity(group_by_all_indexes.size());
 	for (auto &group_by_all_index : group_by_all_indexes) {
 		auto &expr = result.select_list[group_by_all_index];
 		auto return_type = expr->GetReturnType();
@@ -815,6 +821,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	for (auto &entry : group_by_all_groups) {
 		auto group_copy = bind_state.original_expressions[entry.first]->Copy();
 		bind_state.group_map[*group_copy] = entry.second;
+		if (group_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			bind_state.has_compound_groups = true;
+		}
+		bind_state.RegisterCaseGroup(*group_copy, *result.groups.group_expressions[entry.second], entry.second);
 		bind_state.unbound_groups.push_back(std::move(group_copy));
 	}
 
@@ -831,7 +841,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			group_by_all_indexes_set.emplace(i);
 		}
 		D_ASSERT(result.groups.grouping_sets.empty());
-		result.groups.grouping_sets.push_back(group_by_all_indexes_set);
+		result.groups.grouping_sets.push_back(std::move(group_by_all_indexes_set));
 	}
 	result.column_count = new_names.size();
 	result.names = std::move(new_names);

@@ -1,5 +1,6 @@
 
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/optimizer/rule/in_clause_simplification.hpp"
 #include "duckdb/optimizer/matcher/type_matcher_id.hpp"
@@ -34,7 +35,8 @@ static unique_ptr<Expression> SimplifyEqualityCast(ClientContext &context, Bound
 			new_children.push_back(make_uniq<BoundConstantExpression>(Value(source_type)));
 			continue;
 		}
-		auto source_constant = BoundCastExpression::TryInvertConstant(context, cast_expression, constant_value);
+		auto source_constant =
+		    BoundCastExpression::TryInvertConstant(source_type, cast_expression.GetReturnType(), constant_value);
 		if (source_constant) {
 			new_children.push_back(make_uniq<BoundConstantExpression>(std::move(*source_constant)));
 		}
@@ -53,7 +55,7 @@ static unique_ptr<Expression> SimplifyEqualityCast(ClientContext &context, Bound
 unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                          bool &changes_made, bool is_root) {
 	auto &expr = bindings[0].get().Cast<BoundOperatorExpression>();
-	if (!BoundCastExpression::IsCast(*expr.GetChildrenMutable()[0])) {
+	if (!BoundCastExpression::IsCast(*expr.GetChildren()[0])) {
 		return nullptr;
 	}
 	auto &cast_expression = expr.GetChildrenMutable()[0]->Cast<BoundFunctionExpression>();
@@ -62,7 +64,8 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 		return nullptr;
 	}
 	auto target_type = BoundCastExpression::SourceType(cast_expression);
-	if (BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
+	auto &casts = CastFunctionSet::Get(GetContext());
+	if (BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {
 		return SimplifyEqualityCast(GetContext(), expr, cast_expression, changes_made);
 	}
 	if (BoundCastExpression::Child(cast_expression).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
@@ -72,17 +75,18 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 	//! and apply a cast to the constant expressions. We can only do this
 	//! if the semantics do not change, which only happens when BOTH casts
 	//! are invertible.
-	if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType())) {
+	if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) ||
+	    casts.CanOverrideDefaultCast(target_type, cast_expression.GetReturnType())) {
 		return nullptr;
 	}
 	vector<unique_ptr<BoundConstantExpression>> cast_list;
 	//! First check if we can cast all children
-	for (size_t i = 1; i < expr.GetChildrenMutable().size(); i++) {
-		if (expr.GetChildrenMutable()[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+	for (size_t i = 1; i < expr.GetChildren().size(); i++) {
+		if (expr.GetChildren()[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 			return nullptr;
 		}
-		D_ASSERT(expr.GetChildrenMutable()[i]->IsFoldable());
-		auto constant_value = ExpressionExecutor::EvaluateScalar(GetContext(), *expr.GetChildrenMutable()[i]);
+		D_ASSERT(expr.GetChildren()[i]->IsFoldable());
+		auto constant_value = ExpressionExecutor::EvaluateScalar(GetContext(), *expr.GetChildren()[i]);
 		if (!BoundCastExpression::CastIsInvertible(constant_value.type(), target_type)) {
 			return nullptr;
 		}
@@ -95,7 +99,7 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 		}
 	}
 	//! We can cast, so we move the new constant
-	for (size_t i = 1; i < expr.GetChildrenMutable().size(); i++) {
+	for (size_t i = 1; i < expr.GetChildren().size(); i++) {
 		expr.GetChildrenMutable()[i] = std::move(cast_list[i - 1]);
 
 		//		expr->children[i] = std::move(new_constant_expr);

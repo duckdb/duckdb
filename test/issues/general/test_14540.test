@@ -30,7 +30,7 @@ SELECT
   ObjectAttributes.logica_value AS object_attributes,
   count(DISTINCT x_9.unnested_pod) AS attributes_union
 FROM
-  QueryRequest AS QueryRequest, ObjectAttributes AS ObjectAttributes, (select unnest(((ObjectAttributes.logica_value) || (QueryRequest.query_request))) as unnested_pod) as x_9
+  QueryRequest AS QueryRequest, ObjectAttributes AS ObjectAttributes, LATERAL (select unnest(((ObjectAttributes.logica_value) || (QueryRequest.query_request))) as unnested_pod) as x_9
 WHERE
   (ObjectAttributes.object_id = 'zero')
 GROUP BY QueryRequest.query_request, ObjectAttributes.object_id, ObjectAttributes.logica_value;
