@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/cast_decimal_scale_up_10pct_invalid.benchmark
+# description: TRY_CAST DECIMAL(18,2) -> DECIMAL(6,4) where 10% of values are out of range
+# group: [cast]
+
+name Cast DECIMAL(18,2) -> DECIMAL(6,4), 10% out of range
+group cast
+
+load
+CREATE TABLE decimals AS SELECT CASE WHEN i % 10 = 0 THEN 1000000 + i % 1000 ELSE i % 50 END::DECIMAL(18,2) AS d FROM range(0, 10000000) tbl(i);
+
+run
+SELECT count(TRY_CAST(d AS DECIMAL(6,4))) FROM decimals
+
+result I
+9000000
