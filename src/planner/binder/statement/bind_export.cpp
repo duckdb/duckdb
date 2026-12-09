@@ -46,16 +46,37 @@ string SanitizeExportIdentifier(const Identifier &str) {
 	return result;
 }
 
-bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const Identifier &referenced_table,
-                              catalog_entry_vector_t &ordered) {
-	for (auto &entry : ordered) {
+//! Whether `table` is the table a foreign key of `referencing_table` references
+static bool IsReferencedTable(const TableCatalogEntry &referencing_table, const ForeignKeyInfo &fk,
+                              const TableCatalogEntry &table) {
+	if (table.name != fk.table) {
+		return false;
+	}
+	if (fk.schema.empty() || fk.schema == referencing_table.schema.name) {
+		return &table.ParentSchema() == &referencing_table.ParentSchema();
+	}
+	return table.schema.name == fk.schema;
+}
+
+//! The table among `tables` that a foreign key of `referencing_table` references, if any
+static optional_ptr<TableCatalogEntry> FindReferencedTable(const TableCatalogEntry &referencing_table,
+                                                           const ForeignKeyInfo &fk,
+                                                           const catalog_entry_vector_t &tables) {
+	for (auto &entry : tables) {
+		if (entry.get().type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
 		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		if (&table_entry.ParentSchema() == &referencing_table.ParentSchema() && table_entry.name == referenced_table) {
-			// The referenced table is already ordered
-			return true;
+		if (IsReferencedTable(referencing_table, fk, table_entry)) {
+			return &table_entry;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const ForeignKeyInfo &fk,
+                              catalog_entry_vector_t &ordered) {
+	return FindReferencedTable(referencing_table, fk, ordered) != nullptr;
 }
 
 void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t &unordered,
@@ -80,7 +101,7 @@ void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t
 				// This table references a table, don't move it yet
 				move_to_ordered = false;
 				break;
-			} else if (!ReferencedTableIsOrdered(table_entry, fk.info.table, ordered)) {
+			} else if (!ReferencedTableIsOrdered(table_entry, fk.info, ordered)) {
 				// The table that it references isn't ordered yet
 				move_to_ordered = false;
 				break;
@@ -104,9 +125,63 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 	while (!unordered.empty()) {
 		// Now we will start moving tables that have foreign key constraints
 		// if the tables they reference are already moved
+		auto remaining = unordered.size();
 		ScanForeignKeyTable(ordered, unordered, false);
+		if (unordered.size() == remaining) {
+			// No table moved: none of their referenced tables can be created before them
+			string names;
+			for (auto &entry : unordered) {
+				auto &table = entry.get().Cast<TableCatalogEntry>();
+				if (!names.empty()) {
+					names += ", ";
+				}
+				names += table.schema.name + "." + table.name;
+			}
+			throw BinderException("Cannot order the tables %s by their foreign keys, which reference their own "
+			                      "table, a table that is not exported, or each other",
+			                      names);
+		}
 	}
 	tables = ordered;
+}
+
+void Binder::VerifyExportedTables(ClientContext &context, const catalog_entry_vector_t &entries) {
+	for (auto &entry : entries) {
+		if (entry.get().type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
+		auto &table = entry.get().Cast<TableCatalogEntry>();
+		if (table.IsDuckTable()) {
+			// CREATE TABLE has bound and checked the constraints of DuckDB's own tables
+			continue;
+		}
+		// Bound here, not when the table is looked up: a table whose CHECK does not bind can still be read and dropped
+		BindConstraints(context, table.GetConstraints(), table.name, table.GetColumns());
+		for (auto &constraint : table.GetConstraints()) {
+			if (constraint->type != ConstraintType::FOREIGN_KEY) {
+				continue;
+			}
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
+			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
+				continue;
+			}
+			auto &reference_catalog = fk.referenced_table.Catalog();
+			if (!reference_catalog.empty() && reference_catalog != table.ParentCatalog().GetName()) {
+				throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
+			}
+			// Ordering the tables has refused foreign keys whose referenced table is not exported
+			auto referenced = FindReferencedTable(table, fk.info, entries);
+			D_ASSERT(referenced);
+			if (&referenced->ParentSchema() != &table.ParentSchema()) {
+				throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
+			}
+			auto copy = fk.Copy();
+			auto &bound = copy->Cast<ForeignKeyConstraint>();
+			bound.info.pk_keys.clear();
+			bound.info.fk_keys.clear();
+			BindForeignKeyReference(table.GetColumns(), referenced->GetColumns(), referenced->GetConstraints(), bound);
+		}
+	}
 }
 
 string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
@@ -187,6 +262,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 	// reorder tables because of foreign key constraint
 	ReorderTableEntries(tables);
+	VerifyExportedTables(context, tables);
 
 	// check for self-referencing foreign keys, which cannot be exported currently, until ALTER TABLE constraints
 	// is supported, and we can export additional ALTER TABLEs for the self-references.

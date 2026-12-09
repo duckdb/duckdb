@@ -2,6 +2,7 @@
 #include "duckdb/main/capi_v2/capi_v2_data_source_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
@@ -32,6 +33,9 @@ public:
 
 	vector<Identifier> column_names;
 
+	//! The table this is a scan of, if it is the scan of a catalog table
+	optional_ptr<TableCatalogEntry> table;
+
 	//! For a function with an operator: whether the operator receives its input from a child of the plan, rather than
 	//! once from the constant arguments of the call
 	bool streaming_input = false;
@@ -42,6 +46,7 @@ public:
 		auto copy = make_uniq<CV2TableFunctionData>();
 		CopyTo(*copy);
 		copy->info = info;
+		copy->table = table;
 		copy->cardinality = cardinality;
 		copy->cardinality_is_exact = cardinality_is_exact;
 		copy->cardinality_set = cardinality_set;
@@ -50,9 +55,12 @@ public:
 		copy->accepted_filters = accepted_filters;
 		return std::move(copy);
 	}
-	//! A function of the C API is bound from its call only, unless its scan took over filters of the plan
+	auto Equals(const FunctionData &other) const -> bool override {
+		return table == other.Cast<CV2TableFunctionData>().table && CV2DataSourceBindData::Equals(other);
+	}
+	//! A function of the C API is bound from its call only, unless it scans a catalog table or took over filters
 	auto IsIdentifiedByCall() const -> bool override {
-		return !accepted_filters;
+		return !accepted_filters && !table;
 	}
 };
 
@@ -103,9 +111,9 @@ static_assert(static_cast<int>(OrderPreservationType::INSERTION_ORDER) == DUCKDB
 static_assert(static_cast<int>(OrderPreservationType::FIXED_ORDER) == DUCKDB_V2_ORDER_PRESERVATION_FIXED_ORDER,
               "OrderPreservationType::FIXED_ORDER mismatch");
 
-static auto CV2ConvertOrderPreservation(DUCKDB_V2_ORDER_PRESERVATION value) -> OrderPreservationType {
+auto CV2ConvertOrderPreservation(DUCKDB_V2_ORDER_PRESERVATION value) -> OrderPreservationType {
 	if (static_cast<uint32_t>(value) > DUCKDB_V2_ORDER_PRESERVATION_FIXED_ORDER) {
-		throw duckdb::InvalidInputException("Invalid value in duckdb_v2_table_function_bind_set_order_preservation");
+		throw duckdb::InvalidInputException("Invalid order preservation value");
 	}
 	return static_cast<OrderPreservationType>(value);
 }
@@ -658,6 +666,8 @@ static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData
 	return result;
 }
 
+static auto CV2TableScanGetTableEntry(optional_ptr<const FunctionData> bind_data) -> optional_ptr<TableCatalogEntry>;
+
 class CV2TableFunction {
 public:
 	explicit CV2TableFunction(DatabaseInstance &db) : db(db) {
@@ -672,6 +682,40 @@ public:
 		if (!info.bind_cb) {
 			throw InvalidInputException("Bind callback must be set for the function.");
 		}
+		VerifyConfiguration();
+		auto function = CreateFunction(BuildSignature());
+		// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
+		FinishInfo(info, name);
+		info.name = name;
+		function.function_info = make_shared_ptr<CV2TableFunctionInfo>(std::move(info));
+		return function;
+	}
+
+	//! Validates the configuration and builds the function the tables of `target` are scanned with. It has no bind
+	//! callback: CV2BindTableScan binds it. Leaves the configuration as it was, so one function builds many scans.
+	TableFunction BuildTableScan(DatabaseInstance &target, const Identifier &default_name) const {
+		CheckRegistrationTarget(db, target, "table function");
+		if (info.op) {
+			throw InvalidInputException("The scan function of a table cannot have an operator.");
+		}
+		if (signature.GetParameterCount() > 0) {
+			throw InvalidInputException("The scan function of a table cannot have parameters.");
+		}
+		VerifyConfiguration();
+		auto function = CreateFunction(BuildSignature());
+		auto scan_info = info;
+		auto scan_name = name.empty() ? default_name : name;
+		function.bind = nullptr;
+		function.name = scan_name;
+		function.get_table_entry = CV2TableScanGetTableEntry;
+		FinishInfo(scan_info, scan_name);
+		scan_info.name = scan_name;
+		function.function_info = make_shared_ptr<CV2TableFunctionInfo>(std::move(scan_info));
+		return function;
+	}
+
+private:
+	void VerifyConfiguration() const {
 		// A table function declares the columns it returns from its bind callback, not through a return type.
 		if (signature.GetReturnType().id() != LogicalTypeId::INVALID) {
 			throw InvalidInputException("A table function signature cannot set a return type.");
@@ -693,8 +737,17 @@ public:
 			throw InvalidInputException(
 			    "A table function that produces a virtual column requires projection pushdown.");
 		}
+	}
 
-		auto function_signature = BuildSignature();
+	//! The data source gets the name for its error messages, and the user data of the function unless it has some.
+	static void FinishInfo(CV2TableFunctionInfo &function_info, const Identifier &function_name) {
+		function_info.source.name = function_name;
+		function_info.source.InheritUserData(function_info.user_data);
+		function_info.scan.user_data = function_info.user_data;
+	}
+
+	//! The function running the callbacks of the configuration, short of its function info
+	TableFunction CreateFunction(FunctionSignature function_signature) const {
 		function_signature.Verify();
 
 		// A table function holds a signature of its own, so the declared one is handed over as-is
@@ -750,19 +803,9 @@ public:
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
 		function.return_type = return_type;
-
-		// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
-		// The data source gets the name for its error messages, and the user data of the function unless it has some.
-		info.source.name = name;
-		info.source.InheritUserData(info.user_data);
-		info.scan.user_data = info.user_data;
-		info.name = name;
-		function.function_info = make_shared_ptr<CV2TableFunctionInfo>(std::move(info));
-
 		return function;
 	}
 
-private:
 	//! The signature of the registered function: the declared one, preceded by the table input of an operator
 	FunctionSignature BuildSignature() const {
 		if (!info.op || !info.table_input) {
@@ -826,6 +869,36 @@ static auto Convert(duckdb_v2_table_function_handle func) -> CV2TableFunction * 
 }
 static auto Convert(CV2TableFunction *func) -> duckdb_v2_table_function_handle {
 	return reinterpret_cast<duckdb_v2_table_function_handle>(func);
+}
+
+static auto CV2TableScanGetTableEntry(optional_ptr<const FunctionData> bind_data) -> optional_ptr<TableCatalogEntry> {
+	return bind_data ? bind_data->Cast<CV2TableFunctionData>().table : nullptr;
+}
+
+auto CV2BuildTableScanFunction(duckdb_v2_table_function_handle function, DatabaseInstance &target,
+                               const Identifier &default_name) -> TableFunction {
+	return Convert(function)->BuildTableScan(target, default_name);
+}
+
+auto CV2BindTableScan(TableFunction &function, TableCatalogEntry &table, CV2TableScanBindResult bind)
+    -> unique_ptr<FunctionData> {
+	auto &info = function.function_info->Cast<CV2TableFunctionInfo>();
+	auto result = make_uniq<CV2TableFunctionData>();
+	result->info = &info;
+	result->source = &info.source;
+	result->scan = &info.scan;
+	result->handle = std::move(bind.bind_data);
+	result->cardinality = bind.cardinality;
+	result->cardinality_is_exact = bind.cardinality_is_exact;
+	result->cardinality_set = bind.cardinality_set;
+	result->table = table;
+	for (auto &column : table.GetColumns().Logical()) {
+		result->column_types.push_back(column.Type());
+		result->column_names.push_back(column.Name());
+	}
+	// GetScanFunction hands each scan its own copy of the function, so this does not leak into other scans.
+	function.order_preservation_type = bind.order_preservation;
+	return std::move(result);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
