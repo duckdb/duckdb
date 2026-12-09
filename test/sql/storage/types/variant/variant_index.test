@@ -1,19 +1,127 @@
 # name: test/sql/storage/types/variant/variant_index.test
+# description: VARIANT index keys need storage version v2.1.0, older engines cannot load such indexes
 # group: [variant]
 
-load {TEST_DIR}/variant_index.db readwrite v1.5.0
+load {TEST_DIR}/variant_index_v1_5_0.db readwrite v1.5.0
 
 statement error
 CREATE TABLE tbl(col VARIANT UNIQUE, b INTEGER)
 ----
-Invalid type Error: Invalid Type [VARIANT]: Invalid type for index key.
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
 
-# See FIXME in art.cpp:ART::ART to support nested types
-mode skip instable
+statement error
+CREATE TABLE tbl(col VARIANT PRIMARY KEY, b INTEGER)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement error
+CREATE TABLE tbl(a INTEGER, col VARIANT, b INTEGER, UNIQUE (a, col))
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+CREATE TABLE tbl(col VARIANT, b INTEGER)
 
 statement ok
 INSERT into tbl select {'a': i, 'b': i % 5} col, i from range(1000) t(i)
 
+statement error
+CREATE INDEX tbl_idx ON tbl(col)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement error
+CREATE UNIQUE INDEX tbl_idx ON tbl(b, col)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement error
+ALTER TABLE tbl ADD PRIMARY KEY (col)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement error
+ALTER TABLE tbl ADD UNIQUE (col)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+# keys computed from a VARIANT are fine
+statement ok
+CREATE INDEX tbl_idx ON tbl((col.a::INTEGER))
+
 query I
 select b from tbl where col == {'b': 2, 'a': 2}
 ----
+2
+
+statement ok
+ATTACH '{TEST_DIR}/variant_index_v2_0_0.db' AS v2_0_0 (STORAGE_VERSION 'v2.0.0')
+
+statement error
+CREATE TABLE v2_0_0.tbl(col VARIANT PRIMARY KEY)
+----
+<REGEX>:Invalid Input Error: VARIANT index keys are not supported in storage versions prior to v2.1.0.*
+
+statement ok
+DETACH v2_0_0
+
+load {TEST_DIR}/variant_index_v2_1_0.db readwrite v2.1.0
+
+statement ok
+CREATE TABLE tbl(col VARIANT UNIQUE, b INTEGER)
+
+statement ok
+INSERT into tbl select {'a': i, 'b': i % 5} col, i from range(1000) t(i)
+
+statement ok
+CREATE INDEX tbl_idx ON tbl(col)
+
+query I
+select b from tbl where col == {'b': 2, 'a': 2}
+----
+2
+
+statement error
+INSERT INTO tbl VALUES ({'a': 2, 'b': 2}, 2000)
+----
+Constraint Error: Duplicate key
+
+# the variant_comparator bytes are stored as index keys: if they change, VARIANT_COMPARATOR_ENCODING_VERSION must too
+query I
+SELECT variant_comparator(v)::VARCHAR FROM (VALUES (1::VARIANT), (9000::VARIANT), ('hello'::VARIANT), ([1, 2]::VARIANT), ({'b': 1, 'a': 2}::VARIANT), (1.5::DOUBLE::VARIANT)) s(v)
+----
+\x02\x02\x80\x02\x00
+\x02\x02\x83\x0A\x00
+\x04ifmmp\x00
+\x0F\x02\x02\x80\x02\x00\x02\x02\x80\x03\x00\x00
+\x10\x01b\x00\x02\x02\x80\x03\x00\x01c\x00\x02\x02\x80\x02\x00\x00
+\x03\xBF\xF8\x00\x00\x00\x00\x00\x00
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+select b from tbl where col == {'b': 2, 'a': 2}
+----
+2
+
+statement error
+INSERT INTO tbl VALUES ({'b': 2, 'a': 2}, 2000)
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO tbl VALUES ({'a': 2, 'b': 3}, 2000)
+
+statement ok
+DELETE FROM tbl WHERE b = 2
+
+statement ok
+INSERT INTO tbl VALUES ({'a': 2, 'b': 2}, 2001)
+
+query I
+SELECT count(*) FROM tbl
+----
+1001

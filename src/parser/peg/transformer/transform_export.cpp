@@ -42,6 +42,7 @@ PEGTransformerFactory::TransformExportStatement(PEGTransformer &transformer, con
 }
 
 string PEGTransformerFactory::TransformExportSource(PEGTransformer &transformer, const Identifier &catalog_name) {
+	VerifyNonEmptyName(catalog_name, "database");
 	return catalog_name.GetIdentifierName();
 }
 

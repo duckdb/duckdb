@@ -2,7 +2,9 @@
 #include "duckdb/execution/operator/csv_scanner/csv_sequential_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_random_access_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
+#include "duckdb/execution/operator/csv_scanner/csv_compressed_buffer_manager.hpp"
 #include "duckdb/function/table/read_csv.hpp"
+#include "duckdb/parallel/callback_async_task.hpp"
 namespace duckdb {
 
 CSVBufferManager::CSVBufferManager(ClientContext &context_p, const CSVReaderOptions &options,
@@ -20,6 +22,10 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 	if (!file_handle) {
 		file_handle = ReadCSV::OpenCSV(file, options, context);
 	}
+	if (file_handle->GetCompressedReader()) {
+		return make_shared_ptr<CSVCompressedBufferManager>(context, options, file, per_file_single_threaded,
+		                                                   std::move(file_handle));
+	}
 	if (file_handle->HasKnownBufferRanges()) {
 		return make_shared_ptr<CSVRandomAccessBufferManager>(context, options, file, per_file_single_threaded,
 		                                                     std::move(file_handle));
@@ -30,6 +36,33 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 
 bool CSVBufferManager::HasKnownBufferRanges() const {
 	return file_handle->HasKnownBufferRanges();
+}
+
+bool CSVBufferManager::TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state) {
+	GetBuffer(buffer_idx);
+	return true;
+}
+
+bool CSVBufferManager::HasPredictableBufferRanges() const {
+	return false;
+}
+
+CSVBufferExtent CSVBufferManager::GetBufferExtent(const idx_t buffer_idx) {
+	throw InternalException("CSVBufferManager::GetBufferExtent: the buffer ranges of \"%s\" are not predictable",
+	                        GetFilePath());
+}
+
+vector<unique_ptr<AsyncTask>> CSVBufferManager::ScheduleBufferLoad(const idx_t buffer_idx) {
+	vector<unique_ptr<AsyncTask>> tasks;
+	shared_ptr<CSVBufferHandle> buffer_handle;
+	if (GetBufferResidency(buffer_idx, buffer_handle) != CSVBufferResidency::NEEDS_LOAD) {
+		return tasks;
+	}
+	// the task loads the buffer on the async pool, sized for the read-ahead I/O budget
+	const idx_t io_size = HasKnownBufferRanges() ? KnownBufferSize(buffer_idx) : GetBufferSize();
+	auto manager = shared_from_this();
+	tasks.push_back(make_uniq<CallbackAsyncTask>([manager, buffer_idx] { manager->GetBuffer(buffer_idx); }, io_size));
+	return tasks;
 }
 
 idx_t CSVBufferManager::KnownBufferCount() const {
