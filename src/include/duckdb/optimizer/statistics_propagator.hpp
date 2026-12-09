@@ -14,6 +14,7 @@
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/bound_tokens.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/logical_tokens.hpp"
@@ -63,7 +64,7 @@ public:
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
 	}
-	bool RewroteFilters() const {
+	const unordered_set<uintptr_t> &GetRewrittenFilters() const {
 		return rewritten_filters;
 	}
 	bool HasRemovedExpressions() const {
@@ -224,8 +225,8 @@ private:
 	bool removed_expressions = false;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
-	//! Whether early statistics rewrote a filter predicate
-	bool rewritten_filters = false;
+	//! Identities of logical filters rewritten during early propagation. Their ancestors may later discard them.
+	unordered_set<uintptr_t> rewritten_filters;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
 	//! The chain of operators from the root down to the operator currently being propagated

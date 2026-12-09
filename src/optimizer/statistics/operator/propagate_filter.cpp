@@ -378,10 +378,8 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilter &filter,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate to the child
-	const bool rewrote_before_child = rewritten_filters;
 	node_stats = PropagateStatistics(filter.children[0]);
 	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-		rewritten_filters = rewrote_before_child;
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
@@ -401,11 +399,12 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	// the conjuncts are propagated against statistics narrowed by the earlier conjuncts: these hold for the filter
 	// output and the pruning of the later conjuncts, but not for the vectors they are evaluated on
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	bool rewrote_filter = false;
 	unordered_set<const Expression *> rewritten_null_checks;
 	for (idx_t i = 0; i < filter.expressions.size(); i++) {
 		auto &condition = filter.expressions[i];
 		unique_ptr<Expression> original;
-		if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && !rewritten_filters) {
+		if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && !rewrote_filter) {
 			original = condition->Copy();
 		}
 		auto prune_result = HandleFilter(condition);
@@ -429,7 +428,6 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 			// filter is always false or null; this entire filter should be replaced by an empty result block
-			rewritten_filters = rewrote_before_child;
 			ReplaceWithEmptyResult(node_ptr);
 			return make_uniq<NodeStatistics>(0U, 0U);
 		}
@@ -438,23 +436,28 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 				// A later conjunct can make this NULL check redundant.
 				rewritten_null_checks.insert(condition.get());
 			} else {
-				rewritten_filters = true;
+				rewrote_filter = true;
 			}
 		}
 		if (!IsRemovable(*condition)) {
 			// Later predicates must not erase this effect. The pending NULL checks survive too.
-			rewritten_filters |= !rewritten_null_checks.empty();
+			if (rewrote_filter || !rewritten_null_checks.empty()) {
+				rewritten_filters.insert(CastPointerToValue(node_ptr.get()));
+			}
 			return std::move(node_stats);
 		}
 	}
 	SimplifyConstantOrNull(filter.expressions);
-	if (!rewritten_filters && !rewritten_null_checks.empty()) {
+	if (!rewrote_filter && !rewritten_null_checks.empty()) {
 		for (auto &condition : filter.expressions) {
 			if (rewritten_null_checks.count(condition.get())) {
-				rewritten_filters = true;
+				rewrote_filter = true;
 				break;
 			}
 		}
+	}
+	if (rewrote_filter) {
+		rewritten_filters.insert(CastPointerToValue(node_ptr.get()));
 	}
 	if (verify_stats) {
 		// the remaining conjuncts are final: attach the verification statistics derived from the input statistics

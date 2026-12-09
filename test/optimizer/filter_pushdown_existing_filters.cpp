@@ -315,6 +315,7 @@ TEST_CASE("Early filter statistics request pushdown for surviving rewrites", "[o
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(price INTEGER, x INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (10, 1), (20, 2), (NULL, 3)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT 100 AS x"));
 	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	con.BeginTransaction();
 	auto requests_pushdown = [&](const string &query) {
@@ -334,6 +335,18 @@ TEST_CASE("Early filter statistics request pushdown for surviving rewrites", "[o
 	CHECK_FALSE(requests_pushdown("SELECT * FROM (SELECT * FROM t USING SAMPLE 100 PERCENT (system, 42)) "
 	                              "WHERE (price <= 100 OR x < 0) AND price > 15"));
 	CHECK(requests_pushdown("SELECT * FROM t WHERE x > 100 OR price = 10"));
+	const string rewritten = "SELECT x FROM t WHERE x > 100 OR price = 10";
+	const string unchanged = "SELECT x FROM t WHERE price % 2 = x % 3";
+	const string discarded = "SELECT f.x FROM (" + rewritten + ") f JOIN u ON f.x = u.x";
+	// Disjoint join keys discard the only rewritten filter.
+	CHECK_FALSE(requests_pushdown(discarded));
+	CHECK_FALSE(requests_pushdown("SELECT u.x FROM u LEFT JOIN (" + rewritten + ") f ON f.x = u.x"));
+	CHECK_FALSE(requests_pushdown("SELECT u.x FROM u ANTI JOIN (" + rewritten + ") f ON f.x = u.x"));
+	// Only a rewrite in the retained UNION branch should request another pushdown.
+	CHECK_FALSE(requests_pushdown(discarded + " UNION ALL " + unchanged));
+	CHECK_FALSE(requests_pushdown(unchanged + " UNION ALL " + discarded));
+	CHECK(requests_pushdown(discarded + " UNION ALL " + rewritten));
+	CHECK(requests_pushdown(rewritten + " UNION ALL " + discarded));
 	con.Rollback();
 }
 
