@@ -3744,10 +3744,11 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	// Each arm has three rows but only one pair of keys, rather than the UNION's four domain combinations.
 	REQUIRE(stats->cardinality == 2);
 	REQUIRE(stats->MatchesBindings(aggregate.GetColumnBindings()));
-	REQUIRE(cte_lookups == 4);
+	// The alias lookup stops after the first constant arm. The cached extraction performs no further lookups.
+	REQUIRE(cte_lookups == 5);
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 	REQUIRE(extractor.Extract(aggregate) == stats);
-	REQUIRE(cte_lookups == 4);
+	REQUIRE(cte_lookups == 5);
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 }
 
@@ -3808,17 +3809,18 @@ TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][r
 		});
 		auto estimate = RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor);
 		REQUIRE(estimate == expected);
-		// Each request also resolves aliases at the root CTE, stopping at its UNION.
-		REQUIRE(lookups <= 2 * (depth + 1) + 1);
+		// Alias resolution visits the first arm at each level and stops when the leaf proves no aliases.
+		const auto alias_lookups = depth + 1;
+		REQUIRE(lookups <= 2 * (depth + 1) + alias_lookups);
 		// Source extraction stays in the four shared leaf operators.
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		auto first_lookups = lookups;
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {1, 0}, extractor) == expected);
-		REQUIRE(lookups == first_lookups + 1);
+		REQUIRE(lookups == first_lookups + alias_lookups);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		extractor.Invalidate(*input);
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor) == expected);
-		REQUIRE(lookups <= first_lookups + 4);
+		REQUIRE(lookups <= first_lookups + 2 * alias_lookups + 2);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 	}
 }
@@ -4649,6 +4651,18 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	RelationStatsExtractor extractor(*connection.context);
 	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input, {0, 1, 2}, extractor) ==
 	        stats->cardinality);
+	// Both UNION arms prove b=c=d. Only the first proves a=b, so remove that merge and preserve (c,d), (b,c).
+	auto partial = PlanStatisticsQuery(connection, "SELECT x a,y b,z c,z d FROM "
+	                                               "(SELECT x,y,y z FROM (SELECT k x,k y FROM alias_domains)) "
+	                                               "UNION ALL SELECT k+1,b,c,c FROM "
+	                                               "(SELECT k,k b,k c FROM alias_domains)");
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
+	auto common = properties.GetColumnAliases(*partial, {0, 1, 2, 3});
+	REQUIRE(common.size() == 2);
+	REQUIRE(common[0].representative == 2);
+	REQUIRE(common[0].alias == 3);
+	REQUIRE(common[1].representative == 1);
+	REQUIRE(common[1].alias == 2);
 	// A join merges the first two columns before the CTE proves that the third is also equal.
 	// Its smaller domain must reach the live representative, not one already absorbed by the join.
 	auto joined = PlanStatisticsQuery(connection, "WITH r AS MATERIALIZED (SELECT k x,k y FROM alias_domains) "

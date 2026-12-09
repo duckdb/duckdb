@@ -26,23 +26,20 @@ static vector<idx_t> AliasRepresentatives(idx_t count, const vector<ColumnAlias>
 	return representatives;
 }
 
-vector<ColumnAlias> ColumnAlias::Intersect(idx_t count, const vector<ColumnAlias> &left,
-                                           const vector<ColumnAlias> &right) {
+vector<idx_t> ColumnAlias::CommonRepresentatives(idx_t count, const vector<ColumnAlias> &left,
+                                                 const vector<ColumnAlias> &right) {
 	if (left.empty() || right.empty()) {
 		return {};
 	}
 	auto left_representatives = AliasRepresentatives(count, left);
 	auto right_representatives = AliasRepresentatives(count, right);
 	map<pair<idx_t, idx_t>, idx_t> representatives;
-	vector<ColumnAlias> common;
 	for (idx_t i = 0; i < count; i++) {
 		// Two columns belong together only if both streams put them in the same class.
 		auto entry = representatives.emplace(make_pair(left_representatives[i], right_representatives[i]), i);
-		if (!entry.second) {
-			common.push_back({entry.first->second, i});
-		}
+		left_representatives[i] = entry.first->second;
 	}
-	return common;
+	return left_representatives;
 }
 
 class ColumnAliasResolver {
@@ -140,6 +137,28 @@ private:
 	};
 
 	struct UnionAliases {
+		void FinishArm(idx_t column_count) {
+			NormalizeAliasMerges(column_count, arm);
+			if (next_arm == 1 || arm.empty()) {
+				common = std::move(arm);
+			} else {
+				auto roots = ColumnAlias::CommonRepresentatives(column_count, common, arm);
+				idx_t kept = 0;
+				// Preserve the first arm's reduction order. Redirect a merge only if its parent left the class.
+				for (auto merge : common) {
+					if (roots[merge.alias] == merge.alias) {
+						continue;
+					}
+					if (roots[merge.alias] != roots[merge.representative]) {
+						merge.representative = roots[merge.alias];
+					}
+					common[kept++] = merge;
+				}
+				common.resize(kept);
+			}
+			arm.clear();
+		}
+
 		idx_t next_arm = 0;
 		vector<ColumnAlias> arm;
 		vector<ColumnAlias> common;
@@ -154,10 +173,7 @@ private:
 		auto &state = unions.back();
 		auto &children = request.op.get().children;
 		if (state.next_arm > 0) {
-			NormalizeAliasMerges(column_count, state.arm);
-			state.common = state.next_arm == 1 ? std::move(state.arm)
-			                                   : ColumnAlias::Intersect(column_count, state.common, state.arm);
-			state.arm.clear();
+			state.FinishArm(column_count);
 			if (state.common.empty() || state.next_arm == children.size()) {
 				auto common = std::move(state.common);
 				unions.pop_back();
