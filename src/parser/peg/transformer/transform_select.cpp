@@ -356,16 +356,19 @@ unique_ptr<BaseTableRef> PEGTransformerFactory::TransformUnqualifiedBaseTableNam
 
 Identifier PEGTransformerFactory::TransformSchemaQualification(PEGTransformer &transformer,
                                                                const Identifier &schema_name) {
+	VerifyNonEmptyName(schema_name, "schema");
 	return schema_name;
 }
 
 Identifier PEGTransformerFactory::TransformReservedSchemaQualification(PEGTransformer &transformer,
                                                                        const Identifier &reserved_schema_name) {
+	VerifyNonEmptyName(reserved_schema_name, "schema");
 	return reserved_schema_name;
 }
 
 Identifier PEGTransformerFactory::TransformCatalogQualification(PEGTransformer &transformer,
                                                                 const Identifier &catalog_name) {
+	VerifyNonEmptyName(catalog_name, "catalog");
 	return catalog_name;
 }
 
@@ -1099,6 +1102,7 @@ PEGTransformerFactory::TransformWithStatement(PEGTransformer &transformer, const
                                               const optional<vector<string>> &column_aliases,
                                               optional<vector<unique_ptr<ParsedExpression>>> using_key,
                                               const optional<bool> &materialized, unique_ptr<TableRef> cte_body) {
+	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
 	auto cte_name = col_id_or_string;
 	if (column_aliases) {
@@ -1423,6 +1427,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformBaseTableRef(PEGTransformer
 
 Identifier PEGTransformerFactory::TransformTableAliasColon(PEGTransformer &transformer,
                                                            const Identifier &col_id_or_string) {
+	VerifyNonEmptyName(col_id_or_string, "table alias");
 	return col_id_or_string;
 }
 
@@ -1582,6 +1587,7 @@ TableAlias PEGTransformerFactory::TransformTableAliasAs(PEGTransformer &transfor
                                                         const optional<vector<string>> &column_aliases) {
 	TableAlias result;
 	result.name = identifier_or_string_literal.Name();
+	VerifyNonEmptyName(result.name, "table alias");
 	if (column_aliases) {
 		result.column_name_alias = StringsToIdentifiers(*column_aliases);
 	}
@@ -1591,6 +1597,7 @@ TableAlias PEGTransformerFactory::TransformTableAliasAs(PEGTransformer &transfor
 TableAlias PEGTransformerFactory::TransformTableAliasWithoutAs(PEGTransformer &transformer,
                                                                const Identifier &identifier,
                                                                const optional<vector<string>> &column_aliases) {
+	VerifyNonEmptyName(identifier, "table alias");
 	TableAlias result;
 	result.name = identifier;
 	if (column_aliases) {
@@ -1630,9 +1637,6 @@ JoinQualifier PEGTransformerFactory::TransformUsingClause(PEGTransformer &transf
                                                           const vector<Identifier> &column_name) {
 	JoinQualifier result;
 	for (auto &col_identifier : column_name) {
-		if (col_identifier.empty()) {
-			throw ParserException("Column identifier cannot be empty");
-		}
 		result.using_columns.push_back(col_identifier);
 	}
 	return result;

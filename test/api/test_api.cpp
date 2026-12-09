@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/checksum.hpp"
+#include "duckdb/function/type_constructor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -30,6 +31,22 @@ TEST_CASE("Test comment in CPP API", "[api]") {
 	con.Query("--ups");
 	//! Should not crash
 	REQUIRE(1);
+}
+
+TEST_CASE("Test TypeArgument names", "[api]") {
+	TypeArgument literal("width", Value::INTEGER(1));
+	REQUIRE(literal.HasName());
+	REQUIRE(literal.IsNamed("width"));
+
+	string name = "scale";
+	TypeArgument from_string(name, Value::INTEGER(2), QueryLocation());
+	REQUIRE(from_string.IsNamed("scale"));
+
+	// a string name is positional when empty, an Identifier name is named even when empty
+	REQUIRE(!TypeArgument("", Value::INTEGER(3)).HasName());
+	REQUIRE(!TypeArgument(string(), Value::INTEGER(3)).HasName());
+	REQUIRE(!TypeArgument(Identifier(), Value::INTEGER(3)).HasName());
+	REQUIRE(TypeArgument(Identifier(string()), Value::INTEGER(3)).HasName());
 }
 
 TEST_CASE("Test StarExpression replace_list parameter", "[api]") {
