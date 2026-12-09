@@ -259,8 +259,13 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 		}
 		auto &unnest_child = *expr->Cast<BoundUnnestExpression>().Child();
 		auto list_stats = RelationStatisticsHelper::DeriveListStats(unnest_child, child_columns, context);
-		const auto input_width =
-		    RelationStatisticsHelper::GetUnnestWidth(unnest_child.GetReturnType(), list_stats.get());
+		optional_ptr<const BaseStatistics> width_stats = list_stats.get();
+		if (!width_stats && unnest_child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			// Base statistics can cover rows outside the current input, so only use their per-row width.
+			auto column = child_columns.Find(unnest_child.Cast<BoundColumnRefExpression>().Binding());
+			width_stats = column ? column->base_stats.get() : nullptr;
+		}
+		const auto input_width = RelationStatisticsHelper::GetUnnestWidth(unnest_child.GetReturnType(), width_stats);
 		width.ZipWith(input_width);
 		if (input_width.minimum > 0) {
 			element_cardinality = MaxValue(element_cardinality, child_stats.cardinality * input_width.minimum);

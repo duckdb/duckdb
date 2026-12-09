@@ -20,6 +20,20 @@ EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i);
 ----
 logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6".*
 
+# Stored lists supply per-row widths, including after a scan filter.
+statement ok
+CREATE TABLE unnest_stored AS SELECT i, [i, i] AS xs, range(i + 2) AS varying FROM range(3) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(xs) FROM unnest_stored;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"6".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(varying) FROM unnest_stored WHERE i = 1;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(varying\)",\s*"Estimated Cardinality":\s*"2".*
+
 # Side-by-side lists use the largest per-row width.
 query II
 EXPLAIN (FORMAT JSON) SELECT unnest([1, 2]), unnest([4, 5, 6]) FROM range(3);
