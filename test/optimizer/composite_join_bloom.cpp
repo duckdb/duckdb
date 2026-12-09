@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/join_hashtable.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
@@ -235,4 +236,26 @@ TEST_CASE("Composite targets require complete same-row provenance and reader acc
 	check("SELECT count(*) FROM (SELECT *, CASE WHEN a=0 THEN error('barrier') ELSE a END AS x FROM tuple_probe) p "
 	      "JOIN tuple_build b ON p.x=b.a AND p.b=b.b",
 	      0, false);
+
+	// A scan input can occur twice in the hash key, even when the other inputs occur in reverse scan order.
+	const idx_t width = 32;
+	vector<string> columns, equalities;
+	for (idx_t i = 0; i < width; i++) {
+		columns.push_back("(i+" + to_string(i) + ")%256 AS c" + to_string(i));
+		const auto key = "c" + to_string(width - 1 - i);
+		equalities.push_back("p." + key + "=b." + key);
+	}
+	const auto projection = StringUtil::Join(columns, ", ");
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_probe AS SELECT " + projection + " FROM range(8192) r(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE wide_build AS SELECT " + projection + ", (i+1)%256 AS copy1 FROM range(32) r(i)"));
+	equalities.push_back("p.c1=b.copy1");
+	const string wide_join = "SELECT count(*) FROM wide_probe p JOIN wide_build b ON ";
+	const auto wide = wide_join + StringUtil::Join(equalities, " AND ");
+	check(wide, 1, true);
+	auto result = con.Query(wide);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch()->GetValue(0, 0) == Value::BIGINT(1024));
+	equalities[width / 2] = "abs(p.c15-16)=b.c15";
+	check(wide_join + StringUtil::Join(equalities, " AND "), 0, true);
 }
