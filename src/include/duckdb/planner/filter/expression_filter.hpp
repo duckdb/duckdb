@@ -34,8 +34,6 @@ public:
 
 	//! The expression to evaluate
 	unique_ptr<Expression> expr;
-	//! For multi-column filters, maps BoundReferenceExpression indexes to scan projection indexes
-	vector<ProjectionIndex> column_indexes;
 
 public:
 	bool EvaluateWithConstant(ClientContext &context, const Value &val) const;

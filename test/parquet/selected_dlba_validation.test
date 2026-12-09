@@ -1,0 +1,81 @@
+# name: test/parquet/selected_dlba_validation.test
+# description: Sparse DLBA selection validates returned strings and advances over rejected values
+# group: [parquet]
+
+require parquet
+
+require exact_vector_size 2048
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE selected_strings AS
+SELECT i AS id, CASE WHEN i < 4096 THEN i % 100 ELSE 0 END AS k, CASE
+    WHEN i = 200 THEN NULL
+    WHEN i IN (100, 101, 5000) THEN from_hex(repeat('78', 40) || 'C3' || '7461696C')
+    ELSE (repeat('ascii payload ', 4) || i::VARCHAR)::BLOB
+END AS s
+FROM range(8192) t(i);
+
+statement ok
+COPY selected_strings TO '{TEMP_DIR}/selected_strings.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2,
+ DICTIONARY_SIZE_LIMIT 0, ROW_GROUP_SIZE 8192);
+
+query I
+SELECT count(*) FROM parquet_metadata('{TEMP_DIR}/selected_strings.parquet')
+WHERE path_in_schema = 's' AND encodings = 'DELTA_LENGTH_BYTE_ARRAY';
+----
+1
+
+# Like PLAIN selection, sparse DLBA selection does not validate rejected strings.
+# There are matches in the first vector containing two malformed values.
+query I
+SELECT count(*) FROM (
+    (SELECT id, s FROM read_parquet('{TEMP_DIR}/selected_strings.parquet', binary_as_string=true) WHERE k = 2
+     EXCEPT ALL SELECT id, decode(s) FROM selected_strings WHERE k = 2)
+    UNION ALL
+    (SELECT id, decode(s) FROM selected_strings WHERE k = 2
+     EXCEPT ALL
+     SELECT id, s FROM read_parquet('{TEMP_DIR}/selected_strings.parquet', binary_as_string=true) WHERE k = 2)
+);
+----
+0
+
+# k=1 selects malformed row 101 sparsely and excludes the later full-read batches.
+statement error
+SELECT bit_xor(hash(s)) FROM read_parquet(
+    '{TEMP_DIR}/selected_strings.parquet', binary_as_string=true
+) WHERE k = 1;
+----
+is not valid UTF8
+
+# Pins the current >1/64 full-read fallback. Update if validation becomes selection-only at all densities.
+statement error
+SELECT bit_xor(hash(s)) FROM read_parquet(
+    '{TEMP_DIR}/selected_strings.parquet', binary_as_string=true
+) WHERE k BETWEEN 2 AND 4;
+----
+is not valid UTF8
+
+foreach mode replace ignore
+
+# k=0 switches from sparse selection to full reads within the same string page.
+# Malformed non-inline strings in both paths must survive in the result heap.
+query I
+SELECT count(*) FROM (
+    (SELECT id, s FROM read_parquet('{TEMP_DIR}/selected_strings.parquet',
+        binary_as_string=true, utf8_validation='{mode}') WHERE k = 0
+     EXCEPT ALL
+     SELECT id, decode(s, '{mode}') FROM selected_strings WHERE k = 0)
+    UNION ALL
+    (SELECT id, decode(s, '{mode}') FROM selected_strings WHERE k = 0
+     EXCEPT ALL
+     SELECT id, s FROM read_parquet('{TEMP_DIR}/selected_strings.parquet',
+        binary_as_string=true, utf8_validation='{mode}') WHERE k = 0)
+);
+----
+0
+
+endloop

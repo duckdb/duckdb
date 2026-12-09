@@ -196,8 +196,7 @@ BoundExpressionSQLExportState::ExportWindowFunction(const BoundWindowExpression 
 	if (!issues.empty()) {
 		return BoundExpressionSQLExportResult::Failure(std::move(issues));
 	}
-	auto window = make_uniq<WindowExpression>(name->Catalog().GetIdentifierName(), name->Schema().GetIdentifierName(),
-	                                          name->Name().GetIdentifierName());
+	auto window = make_uniq<WindowExpression>(*name);
 	window->SetQualifiedName(*name);
 	idx_t ordinal = 0;
 	for (idx_t i = 0; i < expression.Partitions().size(); i++) {

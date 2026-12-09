@@ -80,8 +80,8 @@ ExpressionFilter::ExpressionFilter(unique_ptr<Expression> expr_p) : ExpressionFi
 }
 
 ExpressionFilter::ExpressionFilter(unique_ptr<Expression> expr_p, vector<ProjectionIndex> column_indexes_p)
-    : TableFilter(TableFilterType::EXPRESSION_FILTER), expr(std::move(expr_p)),
-      column_indexes(std::move(column_indexes_p)) {
+    : TableFilter(TableFilterType::EXPRESSION_FILTER), expr(std::move(expr_p)) {
+	column_indexes = std::move(column_indexes_p);
 }
 
 const ExpressionFilter &ExpressionFilter::GetExpressionFilter(const TableFilter &filter, const char *context) {
@@ -1307,7 +1307,7 @@ void ExpressionFilter::ReplaceExpressionRecursive(unique_ptr<Expression> &expr, 
 }
 
 unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) const {
-	D_ASSERT(column_indexes.empty());
+	D_ASSERT(column_indexes.size() <= 1);
 	auto expr_copy = expr->Copy();
 	ReplaceExpressionRecursive(expr_copy, column);
 	return expr_copy;

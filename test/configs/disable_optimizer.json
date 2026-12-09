@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
+      "paths": [
+        "test/parquet/selected_dlba_validation.test"
+      ]
+    },
+    {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
         "test/optimizer/pushdown/pushdown_constant_row_plan.test"

@@ -98,6 +98,9 @@ PEGTransformerFactory::TransformAlterTableStmt(PEGTransformer &transformer, cons
 		throw ParserException("Only one ALTER command per statement is supported");
 	}
 	auto result = std::move(alter_table_options[0]);
+	if (result->alter_table_type == AlterTableType::RENAME_TABLE) {
+		VerifyNonEmptyName(result->Cast<RenameTableInfo>().new_table_name, "table");
+	}
 	result->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
 	result->SetQualifiedName(base_table_name->GetQualifiedName());
 
@@ -120,6 +123,7 @@ unique_ptr<AlterInfo> PEGTransformerFactory::TransformAlterViewStmt(PEGTransform
                                                                     unique_ptr<BaseTableRef> base_table_name,
                                                                     unique_ptr<AlterTableInfo> rename_alter) {
 	auto rename_table = unique_ptr_cast<AlterTableInfo, RenameTableInfo>(std::move(rename_alter));
+	VerifyNonEmptyName(rename_table->new_table_name, "view");
 	auto result = make_uniq<RenameViewInfo>(AlterEntryData(), rename_table->new_table_name);
 	result->SetQualifiedName(base_table_name->GetQualifiedName());
 	result->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
@@ -175,6 +179,7 @@ QualifiedName PEGTransformerFactory::TransformQualifiedSequenceName(
 unique_ptr<AlterInfo>
 PEGTransformerFactory::TransformRenameAlterSequenceOptions(PEGTransformer &transformer,
                                                            unique_ptr<AlterTableInfo> rename_alter) {
+	VerifyNonEmptyName(rename_alter->Cast<RenameTableInfo>().new_table_name, "sequence");
 	throw NotImplementedException("Renaming sequences is not yet supported");
 }
 
