@@ -144,6 +144,23 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
              duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
 	auto path = std::string(path_view, path_view_length);
+	// Look the secret up before taking the lock: outside a query the lookup takes the client's lock, which a query
+	// holds while it calls into this file system.
+	bool looked_up_secret = false;
+	if (fs.open_looks_up_secret) {
+		duckdb_v2_context_handle secret_context = nullptr;
+		duckdb_v2_vfs_info_try_get_context(info, &secret_context, err);
+		if (secret_context) {
+			duckdb_v2_secret_handle secret = nullptr;
+			auto name = std::string_view("absent");
+			if (duckdb_v2_context_get_secret_by_name(secret_context, name.data(), name.size(), &secret, err) !=
+			    DUCKDB_V2_ERROR_NONE) {
+				return;
+			}
+			duckdb_v2_secret_destroy(&secret);
+			looked_up_secret = true;
+		}
+	}
 	// Opens run on several threads at once, and every one latches what it saw.
 	std::lock_guard<std::mutex> guard(fs.lock);
 
@@ -177,14 +194,7 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	duckdb_v2_file_metadata_view_get_size(listed, &listed_size, &listed_size_known, err);
 	duckdb_v2_context_handle context = nullptr;
 	duckdb_v2_vfs_info_try_get_context(info, &context, err);
-	if (context && fs.open_looks_up_secret) {
-		duckdb_v2_secret_handle secret = nullptr;
-		auto name = std::string_view("absent");
-		if (duckdb_v2_context_get_secret_by_name(context, name.data(), name.size(), &secret, err) !=
-		    DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-		duckdb_v2_secret_destroy(&secret);
+	if (looked_up_secret) {
 		fs.secret_lookups++;
 	}
 
