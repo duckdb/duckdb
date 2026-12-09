@@ -305,8 +305,10 @@ private:
 	//! The reason is that when we start a new pipeline we insert the current minimum batch index as a placeholder
 	//! Which leads to duplicate entries in the set of active batch indexes
 	multiset<idx_t> batch_indexes;
-	//! Reservation shared by the CSV lanes that finish before this pipeline prepares its sink.
+	//! Reservation shared by the scan lanes that finish before this pipeline prepares its sink.
 	unique_ptr<TemporaryMemoryState> scan_lane_reservation;
+	//! This pipeline shares an execute lane budget for exactly one scan task.
+	bool single_worker_scan_lane = false;
 
 private:
 	void RemoveDependency(const shared_ptr<Pipeline> &pipeline);

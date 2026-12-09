@@ -382,6 +382,15 @@ public:
 	                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
 	                                                  TableFunction single_file_function,
 	                                                  TableFunctionMultiFileSettings settings);
+	//! The default bind retrieves the wrapped function and settings from the function info.
+	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,
+	                                     vector<LogicalType> &return_types, vector<Identifier> &names);
+
+	//! Cache resource information produced by the reader during its bind.
+	static void SetBoundScanResourceHint(MultiFileBindData &data, ScanResourceHint hint);
+	//! Only return a cached hint for this wrapper and the same single file after filter pushdown.
+	static optional<ScanResourceHint> GetBoundScanResourceHint(const BoundTableFunction &function,
+	                                                           const FunctionData &data);
 
 	//! Binds a COPY ... FROM over the wrapped function - assign this to CopyFunction::copy_from_bind, together with
 	//! the wrapped multi-file function as CopyFunction::copy_from_function

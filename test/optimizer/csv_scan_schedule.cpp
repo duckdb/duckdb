@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
@@ -13,6 +14,12 @@
 
 using namespace duckdb;
 
+struct WideTestScanState : public GlobalTableFunctionState {
+	idx_t MaxThreads() const override {
+		return MAX_THREADS;
+	}
+};
+
 TEST_CASE("Grouped CSV scans use concurrent execute dependencies when memory permits", "[csv_scan_schedule]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -21,6 +28,7 @@ TEST_CASE("Grouped CSV scans use concurrent execute dependencies when memory per
 
 	idx_t rows = 56000;
 	idx_t expected_width = 1;
+	bool reject_metadata_callback = false;
 	string prefix;
 	unique_ptr<Connection> competing_connection;
 	unique_ptr<TemporaryMemoryState> reservation;
@@ -32,6 +40,11 @@ TEST_CASE("Grouped CSV scans use concurrent execute dependencies when memory per
 		REQUIRE_NO_FAIL(con.Query("SET memory_limit='2GB'"));
 		REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 		expected_width = 4;
+	}
+	SECTION("Scheduling reads the bound scan hint without calling for metadata") {
+		REQUIRE_NO_FAIL(con.Query("SET memory_limit='2GB'"));
+		expected_width = 8;
+		reject_metadata_callback = true;
 	}
 	SECTION("48 MB keeps the serial execute dependencies") {
 		REQUIRE_NO_FAIL(con.Query("SET memory_limit='48MB'"));
@@ -82,6 +95,21 @@ TEST_CASE("Grouped CSV scans use concurrent execute dependencies when memory per
 		root->Build(plan->Root());
 		vector<shared_ptr<MetaPipeline>> meta_pipelines;
 		root->GetMetaPipelines(meta_pipelines, true, true);
+		if (reject_metadata_callback) {
+			for (auto &meta_pipeline : meta_pipelines) {
+				vector<shared_ptr<Pipeline>> pipelines;
+				meta_pipeline->GetPipelines(pipelines, false);
+				for (auto &pipeline : pipelines) {
+					auto source = pipeline->GetSource();
+					if (source && source->type == PhysicalOperatorType::TABLE_SCAN) {
+						source->Cast<PhysicalTableScan>().function.get_bind_info =
+						    [](TableFunctionGetBindInfoInput &) -> BindInfo {
+							throw InternalException("Unexpected scan metadata callback during scheduling");
+						};
+					}
+				}
+			}
+		}
 		auto schedule = state.ResolveExternalInputs(meta_pipelines, true);
 		if (!schedule) {
 			schedule = BuildPipelineSchedule(meta_pipelines);
@@ -109,6 +137,18 @@ TEST_CASE("Grouped CSV scans use concurrent execute dependencies when memory per
 				const auto same_lane = (i - j) % expected_width == 0;
 				REQUIRE(schedule->DependsOn(csv_execute_stages[i], csv_execute_stages[j]) == same_lane);
 			}
+		}
+
+		if (expected_width > 1) {
+			auto &pipeline = *schedule->stages[csv_execute_stages.front()].pipeline;
+			auto &scan = pipeline.GetSource()->Cast<PhysicalTableScan>();
+			// Simulate a source that requests more workers at execution than its admission hint allowed.
+			scan.function.init_global = [](ClientContext &,
+			                               TableFunctionInitInput &) -> unique_ptr<GlobalTableFunctionState> {
+				return make_uniq<WideTestScanState>();
+			};
+			pipeline.ResetSource(true);
+			REQUIRE(pipeline.GetMaxThreads() == 1);
 		}
 	});
 }

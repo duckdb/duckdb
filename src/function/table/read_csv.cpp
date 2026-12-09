@@ -202,8 +202,7 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	return true;
 }
 
-static optional_idx GetSingleWorkerCSVBufferSize(TableFunctionGetBindInfoInput &input) {
-	const auto &multi = input.bind_data->Cast<MultiFileBindData>();
+static optional_idx GetSingleWorkerCSVBufferSize(ClientContext &context, const MultiFileBindData &multi) {
 	if (multi.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
 		return optional_idx();
 	}
@@ -214,34 +213,29 @@ static optional_idx GetSingleWorkerCSVBufferSize(TableFunctionGetBindInfoInput &
 	}
 
 	optional_ptr<const FunctionData> file_bind_data;
-	if (multi.initial_reader) {
+	if (multi.initial_reader && multi.initial_reader->GetFileName() == file.path) {
 		file_bind_data = multi.initial_reader->Cast<TableFunctionFileReader>().bind_data.get();
-	} else if (multi.union_readers.size() == 1) {
+	} else if (multi.union_readers.size() == 1 && multi.union_readers[0]->GetFileName() == file.path) {
 		file_bind_data = multi.union_readers[0]->Cast<TableFunctionUnionData>().bind_data.get();
 	}
-	CSVReaderOptions explicit_options;
-	reference<const CSVReaderOptions> options(explicit_options);
+	if (!file_bind_data) {
+		return optional_idx();
+	}
+	const auto &csv = file_bind_data->Cast<ReadCSVData>();
+	const auto &csv_options = csv.options;
 	idx_t file_bytes;
-	if (file_bind_data && file_bind_data->Cast<ReadCSVData>().buffer_manager) {
-		const auto &csv = file_bind_data->Cast<ReadCSVData>();
+	if (csv.buffer_manager) {
 		if (!csv.buffer_manager->HasKnownBufferRanges() || csv.buffer_manager->KnownBufferCount() != 1) {
 			return optional_idx();
 		}
 		file_bytes = csv.buffer_manager->KnownBufferSize(0);
-		options = csv.options;
 	} else {
-		const auto &wrapped = multi.bind_data->Cast<TableFunctionMultiFileData>();
-		for (const auto &entry : wrapped.options.named_parameters) {
-			explicit_options.ParseOption(input.context, entry.first, entry.second);
-		}
-		auto file_options = multi.file_options;
-		explicit_options.Verify(file_options);
-		if (explicit_options.auto_detect || (explicit_options.compression != FileCompressionType::AUTO_DETECT &&
-		                                     explicit_options.compression != FileCompressionType::UNCOMPRESSED)) {
+		if (csv_options.auto_detect || (csv_options.compression != FileCompressionType::AUTO_DETECT &&
+		                                csv_options.compression != FileCompressionType::UNCOMPRESSED)) {
 			return optional_idx();
 		}
 		try {
-			const auto info = FileSystem::GetFileSystem(input.context).GetStatsIfExists(file);
+			const auto info = FileSystem::GetFileSystem(context).GetStatsIfExists(file);
 			if (!info || info->file_type != FileType::FILE_TYPE_REGULAR || info->file_size < 0) {
 				return optional_idx();
 			}
@@ -250,7 +244,6 @@ static optional_idx GetSingleWorkerCSVBufferSize(TableFunctionGetBindInfoInput &
 			return optional_idx();
 		}
 	}
-	const auto &csv_options = options.get();
 	if (csv_options.encoding != "utf-8" || csv_options.store_rejects.GetValue() ||
 	    file_bytes > csv_options.buffer_size_option.GetValue() ||
 	    file_bytes >= CSVIterator::BytesPerThread(csv_options)) {
@@ -259,22 +252,24 @@ static optional_idx GetSingleWorkerCSVBufferSize(TableFunctionGetBindInfoInput &
 	return file_bytes;
 }
 
-static BindInfo CSVGetBindInfo(TableFunctionGetBindInfoInput &input) {
-	auto info = MultiFileFunction<TableFunctionMultiFileWrapper>::MultiFileGetBindInfo(input);
-	const auto bytes = GetSingleWorkerCSVBufferSize(input);
+static unique_ptr<FunctionData> CSVBind(ClientContext &context, TableFunctionBindInput &input,
+                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto result = TableFunctionMultiFileWrapper::Bind(context, input, return_types, names);
+	auto &multi = result->Cast<MultiFileBindData>();
+	const auto bytes = GetSingleWorkerCSVBufferSize(context, multi);
 	if (bytes.IsValid()) {
-		auto &manager = BufferManager::GetBufferManager(input.context);
+		auto &manager = BufferManager::GetBufferManager(context);
 		const auto size = MaxValue(manager.GetBlockSize(), bytes.GetIndex());
 		const auto allocation = BufferManager::GetAllocSize(size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-		info.InsertOption("single_worker_buffer_bytes", Value::UBIGINT(allocation));
+		TableFunctionMultiFileWrapper::SetBoundScanResourceHint(multi, {1, allocation});
 	}
-	return info;
+	return result;
 }
 
 TableFunction ReadCSVTableFunction::GetFunction() {
 	// the multi-file CSV reader is the single-file CSV reader wrapped into a multi-file function
 	auto read_csv = ReadCSVTableFunction::GetMultiFileFunction("read_csv");
-	read_csv.get_bind_info = CSVGetBindInfo;
+	read_csv.bind = CSVBind;
 	read_csv.serialize = CSVReaderSerialize;
 	read_csv.deserialize = CSVReaderDeserialize;
 	read_csv.projection_expression_pushdown = PushdownProjectionExpressionMultiFile;

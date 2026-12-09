@@ -2,6 +2,7 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/tree_renderer/text_tree_renderer.hpp"
 #include "duckdb/execution/executor.hpp"
@@ -208,6 +209,9 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 		if (sink->sink_state) {
 			max_threads = MinValue<idx_t>(max_threads, sink->sink_state->MaxThreads(max_threads));
 		}
+	}
+	if (single_worker_scan_lane) {
+		max_threads = MinValue<idx_t>(max_threads, 1);
 	}
 
 	return true;
@@ -1479,7 +1483,7 @@ void PipelineBuildState::AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pip
 	data->cte_selections.emplace_back(cte, pipeline, std::move(cte_dependency), dependency_added);
 }
 
-static optional_idx CSVScanLaneBufferSize(Pipeline &pipeline) {
+static optional_idx ScanLaneBufferSize(Pipeline &pipeline) {
 	auto source = pipeline.GetSource();
 	if (!source || source->type != PhysicalOperatorType::TABLE_SCAN || pipeline.IsExternalInput() ||
 	    pipeline.HasDataflowDependencies() || !pipeline.GetDependencies().empty() ||
@@ -1487,8 +1491,11 @@ static optional_idx CSVScanLaneBufferSize(Pipeline &pipeline) {
 		return optional_idx();
 	}
 	const auto &scan = source->Cast<PhysicalTableScan>();
-	const auto &name = scan.function.GetName().GetIdentifierName();
-	if ((name != "read_csv" && name != "read_csv_auto") || !scan.function.get_bind_info || !scan.bind_data) {
+	if (scan.function.stability == FunctionStability::VOLATILE || !scan.bind_data) {
+		return optional_idx();
+	}
+	const auto hint = TableFunctionMultiFileWrapper::GetBoundScanResourceHint(scan.function, scan.bind_data.read());
+	if (!hint || hint->max_workers != 1 || hint->buffer_bytes == 0) {
 		return optional_idx();
 	}
 	for (const auto &entry : pipeline.GetIntermediateOperators()) {
@@ -1502,17 +1509,11 @@ static optional_idx CSVScanLaneBufferSize(Pipeline &pipeline) {
 			}
 		}
 	}
-	TableFunctionGetBindInfoInput input(pipeline.GetClientContext(), &scan.bind_data.read());
-	const auto info = scan.function.get_bind_info(input);
-	const auto size = info.options.find("single_worker_buffer_bytes");
-	if (size == info.options.end() || size->second.type() != LogicalType::UBIGINT || size->second.IsNull()) {
-		return optional_idx();
-	}
-	return size->second.GetValue<uint64_t>();
+	return hint->buffer_bytes;
 }
 
-static optional_idx GetCSVScanLaneBytes(MetaPipeline &meta, idx_t max_thread_memory,
-                                        vector<shared_ptr<Pipeline>> &siblings) {
+static optional_idx GetScanLaneBytes(MetaPipeline &meta, idx_t max_thread_memory,
+                                     vector<shared_ptr<Pipeline>> &siblings) {
 	auto sink = meta.GetSink();
 	if (!sink || sink->type != PhysicalOperatorType::HASH_GROUP_BY || meta.HasRecursiveCTE() ||
 	    !meta.GetChildren().empty()) {
@@ -1545,7 +1546,7 @@ static optional_idx GetCSVScanLaneBytes(MetaPipeline &meta, idx_t max_thread_mem
 		                 edges.front().pipeline.lock().get() != siblings[i - 1].get()) {
 			return optional_idx();
 		}
-		const auto bytes = CSVScanLaneBufferSize(pipeline);
+		const auto bytes = ScanLaneBufferSize(pipeline);
 		if (!bytes.IsValid() || bytes.GetIndex() > max_thread_memory) {
 			return optional_idx();
 		}
@@ -1554,9 +1555,8 @@ static optional_idx GetCSVScanLaneBytes(MetaPipeline &meta, idx_t max_thread_mem
 	return max_bytes;
 }
 
-static unique_ptr<PipelineSchedule> BuildCSVScanLaneSchedule(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-                                                             const vector<shared_ptr<Pipeline>> &siblings,
-                                                             idx_t width) {
+static unique_ptr<PipelineSchedule> BuildScanLaneSchedule(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
+                                                          const vector<shared_ptr<Pipeline>> &siblings, idx_t width) {
 	auto trial = BuildPipelineSchedule(meta_pipelines);
 	// External input dependencies refer to positions in each dependency list.
 	if (!trial->external_input_dependencies.empty()) {
@@ -1608,7 +1608,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 		idx_t max_bytes = 0;
 		for (auto &meta : meta_pipelines) {
 			vector<shared_ptr<Pipeline>> siblings;
-			const auto lane_bytes = GetCSVScanLaneBytes(*meta, max_thread_memory, siblings);
+			const auto lane_bytes = GetScanLaneBytes(*meta, max_thread_memory, siblings);
 			if (!lane_bytes.IsValid()) {
 				continue;
 			}
@@ -1622,7 +1622,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 			return nullptr;
 		}
 		const auto width = MinValue<idx_t>(workers, cohort.size());
-		auto trial = BuildCSVScanLaneSchedule(meta_pipelines, cohort, width);
+		auto trial = BuildScanLaneSchedule(meta_pipelines, cohort, width);
 		if (!trial) {
 			return nullptr;
 		}
@@ -1636,6 +1636,9 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 		auto reservation = memory.TryRegister(context.GetContext(), width * max_bytes, budget);
 		if (!reservation) {
 			return nullptr;
+		}
+		for (auto &pipeline : cohort) {
+			pipeline->single_worker_scan_lane = true;
 		}
 		base.scan_lane_reservation = std::move(reservation);
 		return trial;
