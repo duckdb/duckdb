@@ -62,23 +62,24 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 	// DML targets are names even if the table does not exist or a CTE shadows it.
 	// Read inputs and expressions still need the enclosing binder for CTEs, views and macros.
 	auto reads = CreateBinder(context, *this);
-	QualifiedName target_name;
+	optional_ptr<TableCatalogEntry> target_table;
 	Identifier target_alias;
 	SelectNode returning;
+	// Retain plans while the DML expression bindings use their metadata.
+	vector<BoundStatement> bound_tables;
 	auto bind_target = [&](const QualifiedName &name, const Identifier &alias) {
 		AddTableName(GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES ? name.ToString()
 		                                                                      : name.Name().GetIdentifierName());
-		target_name = name;
 		target_alias = alias.empty() ? name.Name() : alias;
-		reads->BindDummyTableForNames(target_alias);
+		target_table = LookupDMLTargetForNames(entry_retriever, name);
+		bound_tables.push_back(target_table ? reads->BindTableMetadataForNames(*target_table, target_alias)
+		                                    : reads->BindDummyTableForNames(target_alias));
 	};
 	auto bind_table_target = [&](TableRef &target) {
 		bind_target(target.Cast<BaseTableRef>().GetQualifiedName(), target.alias);
 	};
-	// Some source bindings reference column IDs owned by their scan. Retain those plans while binding expressions.
-	vector<BoundStatement> sources;
 	auto bind_source = [&](TableRef &source) {
-		sources.push_back(reads->Bind(source));
+		bound_tables.push_back(reads->Bind(source));
 	};
 	auto bind_expression = [&](unique_ptr<ParsedExpression> &expression) {
 		if (expression && expression->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
@@ -162,9 +163,8 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		throw InternalException("Expected a DML query node during table name extraction");
 	}
 
-	auto table = LookupDMLTargetForNames(entry_retriever, target_name);
-	if (table) {
-		BindTriggerTableNames(node, *table);
+	if (target_table) {
+		BindTriggerTableNames(node, *target_table);
 	}
 
 	// A writable CTE exposes RETURNING columns, including target-only wildcard expansion.
@@ -176,8 +176,8 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		EmptyTableRef from;
 		return BindSelectNode(returning, Bind(from));
 	}
-	if (table) {
-		return BindSelectNode(returning, BindTableMetadataForNames(*table, target_alias));
+	if (target_table) {
+		return BindSelectNode(returning, BindTableMetadataForNames(*target_table, target_alias));
 	}
 	return BindSelectNode(returning, BindDummyTableForNames(target_alias));
 }

@@ -135,6 +135,50 @@ TEST_CASE("GetTableNames uses target metadata for RETURNING", "[api]") {
 	REQUIRE(con.Query("SELECT * FROM wide_target")->RowCount() == 0);
 }
 
+TEST_CASE("GetTableNames uses target metadata for DML expressions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dst(id INTEGER PRIMARY KEY, s VARCHAR, n INTEGER, payload STRUCT(x INTEGER)); "
+	              "INSERT INTO dst VALUES (1, 'xx', 0, {'x': 7}); "
+	              "CREATE TABLE src(id INTEGER); INSERT INTO src VALUES (1); "
+	              "CREATE TABLE integer_dependency(v INTEGER); INSERT INTO integer_dependency VALUES (100); "
+	              "CREATE TABLE string_dependency(v INTEGER); INSERT INTO string_dependency VALUES (200); "
+	              "CREATE MACRO dependency_value(arg INTEGER) AS arg + (SELECT max(v) FROM integer_dependency), "
+	              "(arg VARCHAR) AS length(arg) + (SELECT max(v) FROM string_dependency)"));
+
+	const char *update = "UPDATE dst SET n = dependency_value(s) RETURNING n";
+	const char *update_from = "UPDATE dst AS target SET n = dependency_value(target.s) "
+	                          "FROM missing_src WHERE target.id = missing_src.id";
+	const char *update_struct = "UPDATE dst SET n = (SELECT payload.*) RETURNING n";
+	const char *delete_using = "DELETE FROM dst AS target USING src WHERE target.id = src.id "
+	                           "AND dependency_value(target.s) < 0";
+	const char *merge = "MERGE INTO dst AS target USING src ON target.id = src.id "
+	                    "AND dependency_value(target.s) > 0 WHEN MATCHED THEN UPDATE SET n = 9";
+	const char *upsert = "INSERT INTO dst VALUES (1, 'xx', 0, NULL) ON CONFLICT (id) "
+	                     "DO UPDATE SET n = dependency_value(s) RETURNING n";
+	const unordered_set<string> target_and_dependency {"dst", "string_dependency"};
+	const unordered_set<string> with_source {"dst", "src", "string_dependency"};
+	const unordered_set<string> with_missing_source {"dst", "missing_src", "string_dependency"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(update, qualified) == target_and_dependency);
+		CHECK(con.GetTableNames(update_from, qualified) == with_missing_source);
+		CHECK(con.GetTableNames(update_struct, qualified) == unordered_set<string> {"dst"});
+		CHECK(con.GetTableNames(delete_using, qualified) == with_source);
+		CHECK(con.GetTableNames(merge, qualified) == with_source);
+		CHECK(con.GetTableNames(upsert, qualified) == target_and_dependency);
+	}
+
+	auto updated = con.Query(update);
+	REQUIRE(CHECK_COLUMN(updated, 0, {202}));
+	auto destructured = con.Query(update_struct);
+	REQUIRE(CHECK_COLUMN(destructured, 0, {7}));
+	REQUIRE_NO_FAIL(con.Query(delete_using));
+	REQUIRE_NO_FAIL(con.Query(merge));
+	auto upserted = con.Query(upsert);
+	REQUIRE(CHECK_COLUMN(upserted, 0, {202}));
+}
+
 TEST_CASE("GetTableNames extracts dependencies when the write target qualifier is ambiguous", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
