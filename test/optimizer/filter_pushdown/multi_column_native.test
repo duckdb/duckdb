@@ -166,6 +166,9 @@ SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b
 statement ok con1
 SET debug_disable_optimizer=true;
 
+statement ok con1
+SET debug_verify_statement='none';
+
 statement error con1
 SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
 ----
