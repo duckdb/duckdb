@@ -91,18 +91,28 @@ index b9ac2cc..2a777c0 100644
 +statement ok
 +RESET disabled_optimizers;
 diff --git a/test/sql/join/spatial_join_filter_pushdown.test b/test/sql/join/spatial_join_filter_pushdown.test
-index 8aabb68..65b0f8d 100644
+index 8aabb68..ee34c39 100644
 --- a/test/sql/join/spatial_join_filter_pushdown.test
 +++ b/test/sql/join/spatial_join_filter_pushdown.test
-@@ -19,13 +19,13 @@ CREATE TABLE build AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
+@@ -19,13 +19,24 @@ CREATE TABLE build AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
  
  # INNER: points inside [20,50]x[20,50] -> x in {20,30,40,50}, y in {20,30,40,50} = 16
  query I
--SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
 +SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
++----
++16
++
++# A fallible comma-join predicate is evaluated on the cross product.
++query I
+ SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
  ----
  16
  
++query II
++EXPLAIN (FORMAT JSON) SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++----
++physical_plan	<REGEX>:(?s).*"name": "FILTER".*"name": "CROSS_PRODUCT".*
++
  # INNER: filter is pushed into the probe scan
  query II
 -EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
@@ -110,7 +120,7 @@ index 8aabb68..65b0f8d 100644
  ----
  analyzed_plan	<REGEX>:.*st_intersects_extent.*
  
-@@ -33,7 +33,7 @@ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+@@ -33,7 +44,7 @@ analyzed_plan	<REGEX>:.*st_intersects_extent.*
  # exactly), so it should only prune row groups via zonemaps and feed the deferred R-tree scan its
  # bounds, not be evaluated per row on top of the join's own check.
  query II
@@ -119,7 +129,7 @@ index 8aabb68..65b0f8d 100644
  ----
  analyzed_plan	<REGEX>:.*optional:.*
  
-@@ -76,37 +76,37 @@ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
+@@ -76,37 +87,37 @@ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
  # ST_DWithin with constant distance: box is expanded by the distance before pruning
  # d=10 -> 16 inside + 8 (dx=0,dy=10) + 8 (dx=10,dy=0) = 32
  query I
