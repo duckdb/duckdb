@@ -17059,6 +17059,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * outlives the query that opens it, and so does an operation that no client performs, such as one through
  * `duckdb_v2_vfs_info_get_file_system()`.
  *
+ * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
+ * calls into the file system. A file system must therefore not hold a lock of its own across a call through the
+ * context: the call would wait for the query, and the query for that lock. Make the call first, as the secret lookup of
+ * an open, and take the lock afterwards.
+ *
  * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
  *
  * history:
