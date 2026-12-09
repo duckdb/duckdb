@@ -652,11 +652,25 @@ private:
 	//! Whether or not NULL values are considered equal in each of the comparisons
 	vector<bool> null_values_are_equal;
 
-	//! Bloom filters indexed by equality key. External joins fill them during Sink, in-memory joins during
-	//! finalize. Shared with thread-local hash tables and published scans, so they can outlive a table reset.
-	vector<shared_ptr<BloomFilter>> bloom_filters;
-	//! Complete ordered equality-tuple filter, shared across all build partitions and workers.
-	shared_ptr<BloomFilter> composite_bloom_filter;
+	//! Bitmaps published to scans. The join hash covers all equality keys; individual column hashes are
+	//! needed only when a multi-key join also pushes filters on its individual columns.
+	struct ScanBloomFilters {
+		shared_ptr<BloomFilter> join_hash;
+		vector<shared_ptr<BloomFilter>> columns;
+
+		template <class FUNC>
+		void ForEach(FUNC &&func) const {
+			if (join_hash) {
+				func(*join_hash);
+			}
+			for (auto &filter : columns) {
+				if (filter) {
+					func(*filter);
+				}
+			}
+		}
+	};
+	ScanBloomFilters scan_bloom_filters;
 	//! Which key filters finalize should build from the materialized build side.
 	vector<bool> should_build_bloom_filters;
 	//! Unpublished filter kept from a previous recursive iteration so finalize can reuse its allocation.
@@ -761,40 +775,24 @@ public:
 	//! external joins and perfect-hash joins; the hash table owns filter construction and probe state.
 	void InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
 
-	void SetBloomFilter(idx_t key_idx, shared_ptr<BloomFilter> filter) {
-		D_ASSERT(key_idx < equality_predicate_columns.size());
-		bloom_filters.resize(equality_predicate_columns.size());
-		bloom_filters[key_idx] = std::move(filter);
-	}
-	//! Whether the join has one equality key, so the hash table hashes are that key's hashes
+	//! A single equality key has the same hash as the complete join key.
 	bool HasSingleEqualityKey() const {
 		return equality_predicate_columns.size() == 1;
 	}
-	//! Creates the per-key-column bloom filters that an external join with several equality keys fills during
-	//! Sink. They split the memory budget between them
+	void ShareBuildBloomFilters(const JoinHashTable &global);
+	void ClearBuildBloomFilters() {
+		scan_bloom_filters = {};
+	}
+	void InitializeSingleKeyBloomFilter(idx_t build_estimate, shared_ptr<BloomFilter> recycled_filter);
 	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
 	                            bool composite = false);
 	//! Admit a full-sized tuple bitmap without reducing any existing per-key filter.
 	bool TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
 	                                       BloomFilter::Initialization initialization);
-	void SetCompositeBloomFilter(shared_ptr<BloomFilter> filter) {
-		composite_bloom_filter = std::move(filter);
+	const shared_ptr<BloomFilter> &GetJoinHashBloomFilter() const {
+		return scan_bloom_filters.join_hash;
 	}
-	shared_ptr<BloomFilter> GetCompositeBloomFilter() const {
-		return composite_bloom_filter;
-	}
-	bool HasPublishableCompositeBloomFilter() const;
-	void SetBloomFilters(vector<shared_ptr<BloomFilter>> filters) {
-#ifdef DEBUG
-		for (auto &filter : filters) {
-			D_ASSERT(!filter || !filter->IsSealed());
-		}
-#endif
-		bloom_filters = std::move(filters);
-	}
-	const vector<shared_ptr<BloomFilter>> &GetBloomFilters() const {
-		return bloom_filters;
-	}
+	idx_t GetScanBloomAllocationSize() const;
 	//! Requests a finalize-built bloom filter for a key column (in-memory joins only)
 	void SetBuildBloomFilter(idx_t key_idx);
 	void SetBloomFilterBudget(idx_t bytes) {

@@ -500,7 +500,7 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	const auto expect_bloom = eligible_targets && !expect_prf && allow_bloom;
 	REQUIRE(global_state.deferred_runtime_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
 	for (auto &filter : global_state.deferred_runtime_filters) {
-		REQUIRE(filter.type ==
+		REQUIRE(std::get<DeferredColumnFilter>(filter.target).type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
 	}
 	if (expect_prf) {

@@ -512,8 +512,7 @@ public:
 
 		hash_table = op.InitializeHashTable(context, gstate.hash_table->GetRadixBits());
 		// All threads share these filters; insertion uses atomic updates.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
-		hash_table->SetCompositeBloomFilter(gstate.hash_table->GetCompositeBloomFilter());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		// sink_collection exists only after the layout is published on the first build chunk, so
 		// InitializeAppendState runs lazily inside Sink.
 		keep_hash_table = gstate.keep_local_hash_tables;
@@ -561,8 +560,7 @@ public:
 		}
 		append_state_initialised = false;
 		// The global state resets before any local one, so these filters belong to the new iteration.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
-		hash_table->SetCompositeBloomFilter(gstate.hash_table->GetCompositeBloomFilter());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		keep_hash_table = gstate.keep_local_hash_tables;
 		gstate.active_local_states++;
 		if (gstate.global_filter_state) {

@@ -53,7 +53,7 @@ TEST_CASE("Composite Bloom admission preserves per-key geometry and accounts for
 		ht->InitializeBloomFilters({0, 1}, 10000, 2048, composite);
 		REQUIRE(ht->GetBloomFilter(0)->GetBitmapSize() == 1024);
 		REQUIRE(ht->GetBloomFilter(1)->GetBitmapSize() == 1024);
-		REQUIRE_FALSE(ht->GetCompositeBloomFilter());
+		REQUIRE_FALSE(ht->GetJoinHashBloomFilter());
 	}
 	const auto bytes = BloomFilter::GetRequiredAllocationSize(1024, NumericLimits<idx_t>::Maximum());
 	for (idx_t reserved : {idx_t(0), idx_t(1)}) {
@@ -66,10 +66,26 @@ TEST_CASE("Composite Bloom admission preserves per-key geometry and accounts for
 	}
 	auto ht = create();
 	ht->InitializeBloomFilters({0, 1}, 1024, 3 * bytes, true);
-	REQUIRE(ht->GetCompositeBloomFilter());
-	REQUIRE(ht->GetBloomFilter(0)->GetAllocationSize() + ht->GetBloomFilter(1)->GetAllocationSize() +
-	            ht->GetCompositeBloomFilter()->GetAllocationSize() ==
-	        3 * bytes);
+	REQUIRE(ht->GetJoinHashBloomFilter());
+	REQUIRE(ht->GetScanBloomAllocationSize() == 3 * bytes);
+
+	auto worker = create();
+	worker->ShareBuildBloomFilters(*ht);
+	REQUIRE(worker->GetJoinHashBloomFilter() == ht->GetJoinHashBloomFilter());
+	for (idx_t key = 0; key < 2; key++) {
+		REQUIRE(worker->GetBloomFilter(key) == ht->GetBloomFilter(key));
+	}
+	ht->ClearBuildBloomFilters();
+	REQUIRE(ht->GetScanBloomAllocationSize() == 0);
+	REQUIRE(worker->GetScanBloomAllocationSize() == 3 * bytes);
+	worker->ShareBuildBloomFilters(*ht);
+	REQUIRE(worker->GetScanBloomAllocationSize() == 0);
+
+	conditions.pop_back();
+	auto single = create();
+	single->InitializeSingleKeyBloomFilter(1024, nullptr);
+	REQUIRE(single->GetBloomFilter(0) == single->GetJoinHashBloomFilter());
+	REQUIRE(single->GetScanBloomAllocationSize() == single->GetBloomFilter(0)->GetAllocationSize());
 }
 
 namespace {

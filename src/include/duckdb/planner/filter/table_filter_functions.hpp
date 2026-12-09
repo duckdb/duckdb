@@ -158,6 +158,9 @@ public:
 	bool IsSealed() const {
 		return sealed;
 	}
+	bool CanPublish() const {
+		return sealed && useful;
+	}
 	//! Whether the sealed filter still rejects enough for pushing it into a scan to pay off
 	bool IsUseful() const {
 		D_ASSERT(sealed);

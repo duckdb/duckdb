@@ -17,6 +17,8 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
+#include <variant>
+
 namespace duckdb {
 class DataChunk;
 class DynamicTableFilterSet;
@@ -75,20 +77,18 @@ enum class DeferredRuntimeFilterType : uint8_t { BLOOM_FILTER, PREFIX_RANGE };
 
 enum class InFilterMode { PRUNING_ONLY, ADAPTIVE_ROW_FILTERING };
 
-struct DeferredRuntimeFilterPushdown {
-	DeferredRuntimeFilterType type = DeferredRuntimeFilterType::BLOOM_FILTER;
-	const PhysicalOperator *op = nullptr;
-	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+struct DeferredColumnFilter {
+	DeferredRuntimeFilterType type;
 	JoinFilterPushdownColumn column;
 	ProjectionIndex filter_col_idx;
-	//! The key column of the hash table the filter is built from
-	idx_t key_idx = 0;
+	idx_t key_idx;
 };
 
-struct DeferredCompositeFilterPushdown {
-	const PhysicalOperator *op = nullptr;
+struct DeferredRuntimeFilterPushdown {
+	reference<const PhysicalOperator> op;
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
-	unique_ptr<TableFilter> filter;
+	//! A column filter is bound after finalize chooses BF or PRF. A tuple filter already has its scan bindings.
+	std::variant<DeferredColumnFilter, unique_ptr<TableFilter>> target;
 };
 
 struct JoinFilterGlobalState {
@@ -97,7 +97,6 @@ struct JoinFilterGlobalState {
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
 	vector<DeferredRuntimeFilterPushdown> deferred_runtime_filters;
-	vector<DeferredCompositeFilterPushdown> deferred_composite_filters;
 };
 
 struct JoinFilterLocalState {

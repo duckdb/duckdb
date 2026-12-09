@@ -14,6 +14,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -434,10 +435,7 @@ static idx_t SelectCompositeBloomFilter(DataChunk &args, const BloomFilterFuncti
 	const auto count = args.size();
 	state.Prepare(count);
 	auto &hashes = state.hashes;
-	VectorOperations::Hash(args.data[0], hashes, count);
-	for (idx_t key = 1; key < args.ColumnCount(); key++) {
-		VectorOperations::CombineHash(hashes, args.data[key], count);
-	}
+	ChunkHasher::HashColumns(args, hashes);
 	const auto view = GetBloomFilterReadView(*data.filter, data.locality);
 	if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		return view.LookupOne(hashes.Values<hash_t>()[0].GetValue()) ? SetAllTrueSelection(count, &selection, nullptr)
