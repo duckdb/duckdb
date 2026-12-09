@@ -417,6 +417,16 @@ EXPLAIN SELECT count(*) FROM (SELECT max(s.v) FROM ids, (SELECT (SELECT dup.v FR
 ----
 physical_plan	<REGEX>:.*Union.*
 
+# and branches with a table function below the aggregate, which can fail on the data it reads
+
+statement ok
+COPY (SELECT 'oops' AS x) TO '{TEST_DIR}/union_aggregate_merge_plan_bad.csv' (HEADER false);
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT max(c.x) FROM ids, read_single_csv_file('{TEST_DIR}/union_aggregate_merge_plan_bad.csv', auto_detect = false, header = false, columns = {'x': 'INTEGER'}) c WHERE ids.k = 1 AND c.x > 0 UNION ALL SELECT max(c.x) FROM ids, read_single_csv_file('{TEST_DIR}/union_aggregate_merge_plan_bad.csv', auto_detect = false, header = false, columns = {'x': 'INTEGER'}) c WHERE ids.k = 2 AND c.x > 0);
+----
+physical_plan	<REGEX>:.*Union.*
+
 # constants among the groups
 
 query II

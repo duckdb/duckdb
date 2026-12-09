@@ -1977,7 +1977,8 @@ private:
 // Branches in which an expression at or below the aggregate (its arguments and groups, a HAVING, the joins, filters
 // and table filters below it) can throw or is volatile are kept as they are, because the merged plan evaluates such
 // an expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). So are
-// branches with an operator below the aggregate that can fail on its own, a SINGLE join of a scalar subquery. The
+// branches with an operator below the aggregate that can fail on its own, a SINGLE join of a scalar subquery or a
+// table function that reads data (a CSV reader), whose scan is dropped where nothing reads the aggregate. The
 // select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
 // as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
 // LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
@@ -2086,8 +2087,9 @@ private:
 		return aggregate.groups.empty();
 	}
 
-	//! Whether an operator fails on its own for some input: a SINGLE join, which a scalar subquery becomes, raises an
-	//! error where the subquery returns more than one row
+	//! Whether an operator fails on its own for some input. A SINGLE join, which a scalar subquery becomes, raises an
+	//! error where the subquery returns more than one row, and a table function (a CSV reader) can fail on the data it
+	//! reads
 	static bool OperatorCanThrow(const LogicalOperator &op) {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_JOIN:
@@ -2097,6 +2099,10 @@ private:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
 			return op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto table = op.Cast<LogicalGet>().GetTable();
+			return !table || !table->IsDuckTable();
+		}
 		default:
 			return false;
 		}
