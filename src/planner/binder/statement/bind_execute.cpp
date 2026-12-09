@@ -10,24 +10,8 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
-#include "duckdb/parser/statement/prepare_statement.hpp"
-#include "duckdb/planner/operator/logical_prepare.hpp"
-#include "duckdb/execution/physical_plan_generator.hpp"
 
 namespace duckdb {
-
-static shared_ptr<PreparedStatementData> PrepareAgain(ClientContext &context, const Identifier &name,
-                                                      const PreparedStatementData &prepared) {
-	auto prepare = make_uniq<PrepareStatement>();
-	prepare->name = name;
-	prepare->statement = prepared.unbound_statement->Copy();
-	Planner planner(context);
-	planner.CreatePlan(std::move(prepare));
-	planner.Optimize();
-	auto result = planner.plan->Cast<LogicalPrepare>().prepared;
-	PhysicalPlanGenerator(context).Plan(std::move(planner.plan));
-	return result;
-}
 
 PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	auto parameter_count = stmt.named_param_map.size();
@@ -86,13 +70,6 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	RebindQueryInfo rebind = RebindQueryInfo::DO_NOT_REBIND;
 	if (prepared->RequireRebind(context, bind_values)) {
 		rebind = RebindQueryInfo::ATTEMPT_TO_REBIND;
-		if (prepared->physical_plan && prepared->SearchPathChanged(context)) {
-			// replace the statement, so that later executions reuse the new plan
-			prepared = PrepareAgain(context, stmt.name, *prepared);
-			client_data.prepared_statements[stmt.name] = prepared;
-			rebind = prepared->RequireRebind(context, bind_values) ? RebindQueryInfo::ATTEMPT_TO_REBIND
-			                                                       : RebindQueryInfo::DO_NOT_REBIND;
-		}
 	}
 	for (auto &state : context.GetContext().GetRegisteredState().States()) {
 		BindPreparedStatementCallbackInfo info {*prepared, bind_values};

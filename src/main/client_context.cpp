@@ -37,6 +37,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -334,6 +335,25 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	return explain.explain_type == ExplainType::EXPLAIN_ANALYZE;
 }
 
+//! After a search path change, prepare the statement of an EXECUTE again, so that later executions reuse the new plan
+static void RefreshPreparedStatement(ClientContext &context, ExecuteStatement &execute) {
+	auto &prepared_statements = ClientData::Get(context).prepared_statements;
+	auto entry = prepared_statements.find(execute.name);
+	if (entry == prepared_statements.end() || !entry->second->physical_plan ||
+	    !entry->second->SearchPathChanged(context)) {
+		return;
+	}
+	auto prepare = make_uniq<PrepareStatement>();
+	prepare->name = execute.name;
+	prepare->statement = entry->second->unbound_statement->Copy();
+	Planner planner(context);
+	planner.CreatePlan(std::move(prepare));
+	planner.Optimize();
+	auto prepared = planner.plan->Cast<LogicalPrepare>().prepared;
+	PhysicalPlanGenerator(context).Plan(std::move(planner.plan));
+	prepared_statements[execute.name] = std::move(prepared);
+}
+
 shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
                                                                                  unique_ptr<SQLStatement> statement,
                                                                                  const QueryParameters &parameters) {
@@ -352,6 +372,9 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 
 	{
 		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
+		if (statement->type == StatementType::EXECUTE_STATEMENT) {
+			RefreshPreparedStatement(*this, statement->Cast<ExecuteStatement>());
+		}
 		logical_planner.reuse_prepared_plans = true;
 		logical_planner.CreatePlan(std::move(statement));
 		D_ASSERT(logical_planner.plan || logical_planner.reused_statement ||
