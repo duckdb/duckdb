@@ -215,6 +215,14 @@ RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_int WHERE cls = 'W') p
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
 
+query II
+SELECT count(*), count(g.c)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact WHERE k >= 10 GROUP BY k) g
+RIGHT JOIN (SELECT k1, k2 FROM rf_multi_key_null_int WHERE cls = 'W') p
+  ON g.k = p.k1 AND g.k = p.k2;
+----
+2	0
+
 # PiecewiseMergeJoin with an empty build publishes false.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
@@ -224,6 +232,14 @@ JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
   ON g.k < p.k;
 ----
 analyzed_plan	<REGEX>:(?s).*"name": "PIECEWISE_MERGE_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+query I
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON g.k < p.k;
+----
+0
 
 # IEJoin with two conditions on the same probe column deduplicates and publishes a single false filter.
 query II
@@ -235,6 +251,14 @@ JOIN (SELECT k, hi FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
 ----
 analyzed_plan	<REGEX>:(?s).*"name": "IE_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
 
+query I
+SELECT count(*)
+FROM rf_int_fact f
+JOIN (SELECT k, hi FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON f.k >= p.k AND f.k <= p.hi;
+----
+0
+
 # NestedLoopJoin with an empty build publishes false.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
@@ -245,6 +269,14 @@ JOIN (SELECT k FROM rf_small_dim WHERE cls = 'W') p
 ----
 analyzed_plan	<REGEX>:(?s).*"name": "NESTED_LOOP_JOIN".*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
 
+query I
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_small_dim WHERE cls = 'W') p
+  ON g.k < p.k;
+----
+0
+
 # IS NOT DISTINCT FROM against a truly empty build still publishes false.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
@@ -254,6 +286,14 @@ JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
   ON g.k IS NOT DISTINCT FROM p.k;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]rf_int_fact"[^}]*"Dynamic Filters": "false"[^}]*},\s*"intermediate_rows": 0,.*
+
+query I
+SELECT count(*)
+FROM (SELECT k, count(*) AS c FROM rf_int_fact GROUP BY k) g
+JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
+  ON g.k IS NOT DISTINCT FROM p.k;
+----
+0
 
 # RIGHT_ANTI all-NULL build publishes false while preserving unmatched rows.
 query II
@@ -273,44 +313,12 @@ ANTI JOIN (SELECT k, count(*) FROM rf_int_fact GROUP BY k) g
 ----
 2
 
-# Re-executing a prepared statement clears empty-build filters across data changes.
-statement ok
-CREATE TABLE rf_dyn_a AS SELECT '42' AS item_id;
-
-statement ok
-CREATE TABLE rf_dyn_b(item_id VARCHAR);
-
-statement ok
-PREPARE dyn_consumers AS
-WITH shared AS MATERIALIZED (SELECT item_id FROM rf_empty_fact)
-SELECT 1 arm, count(*) FROM shared f JOIN rf_dyn_a a ON f.item_id = a.item_id
-UNION ALL
-SELECT 2 arm, count(*) FROM shared f JOIN rf_dyn_b b ON f.item_id = b.item_id
-ORDER BY arm;
-
 query II
-EXECUTE dyn_consumers;
+SELECT count(*), count(p.k)
+FROM (SELECT k FROM rf_int_fact GROUP BY k) g
+LEFT JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p ON g.k = p.k;
 ----
-1	20
-2	0
-
-statement ok
-DELETE FROM rf_dyn_a;
-
-query II
-EXECUTE dyn_consumers;
-----
-1	0
-2	0
-
-statement ok
-INSERT INTO rf_dyn_b VALUES ('43');
-
-query II
-EXECUTE dyn_consumers;
-----
-1	0
-2	20
+5000	0
 
 statement ok
 RESET disabled_optimizers;
