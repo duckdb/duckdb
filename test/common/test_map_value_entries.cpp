@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -44,4 +45,27 @@ TEST_CASE("Value::MAP over entries keeps the entries whose key and value have it
 	map = Value::MAP(child_type, {retyped});
 	REQUIRE(key_at(map, 0).type() == LogicalType::INTEGER);
 	REQUIRE(key_at(map, 0) == Value::INTEGER(1));
+}
+
+// A MAP vector whose producer checked its keys holds no repeated and no NULL key, so only a caller of the constructor
+// passes such entries. Entries that are kept reach no key check besides the one over the entries as given.
+TEST_CASE("Value::MAP over entries checks the keys of the entries it keeps", "[value]") {
+	auto entry_type = LogicalType::STRUCT({{"key", LogicalType::INTEGER}, {"value", LogicalType::VARCHAR}});
+	auto entry = [&](Value key, const char *value) {
+		return Value::STRUCT(entry_type, {std::move(key), Value(value)});
+	};
+	auto map_error = [](const char *message) {
+		return ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Equals(message));
+	};
+
+	// the first repeated or NULL key in the order of the entries is reported
+	REQUIRE_THROWS_MATCHES(Value::MAP(entry_type, {entry(Value::INTEGER(1), "a"), entry(Value::INTEGER(1), "b")}),
+	                       std::exception, map_error("Map keys must be unique."));
+	REQUIRE_THROWS_MATCHES(
+	    Value::MAP(entry_type, {entry(Value::INTEGER(1), "a"), entry(Value(LogicalType::INTEGER), "b"),
+	                            entry(Value::INTEGER(1), "c")}),
+	    std::exception, map_error("Map keys can not be NULL."));
+	REQUIRE_THROWS_MATCHES(Value::MAP(entry_type, {entry(Value::INTEGER(1), "a"), entry(Value::INTEGER(1), "b"),
+	                                               entry(Value(LogicalType::INTEGER), "c")}),
+	                       std::exception, map_error("Map keys must be unique."));
 }
