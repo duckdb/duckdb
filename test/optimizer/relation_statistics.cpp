@@ -2686,6 +2686,15 @@ TEST_CASE("Implicit full grouping sets preserve complete group statistics", "[op
 	REQUIRE(explicit_set);
 	REQUIRE(explicit_set->cardinality == implicit->cardinality);
 	REQUIRE(explicit_set->columns[0].total_domain.distinct_count == implicit->columns[0].total_domain.distinct_count);
+
+	// a group expression has no known domain, so the estimate falls back to half the input
+	aggregate.grouping_sets.clear();
+	auto expression = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
+	expression->GetChildrenMutable().push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, extra));
+	aggregate.groups[1] = std::move(expression);
+	auto mixed = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, *connection.context);
+	REQUIRE(mixed);
+	REQUIRE(mixed->cardinality == 2500);
 }
 
 struct CardinalityProviderData : public TableFunctionData {
