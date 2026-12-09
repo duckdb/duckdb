@@ -1400,12 +1400,7 @@ void ClientContext::Append(unique_ptr<SQLStatement> stmt) {
 }
 
 void ClientContext::Append(TableDescription &description, ColumnDataCollection &collection) {
-	Identifier table_name("__duckdb_internal_appended_data");
-	vector<Identifier> expected_names;
-	auto query = Appender::ConstructQuery(description, table_name, expected_names);
-	auto table_ref = BaseAppender::GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name.GetIdentifierName());
-	Append(std::move(stmt));
+	Append(Appender::CreateInsertStatement(description, collection));
 }
 
 unordered_set<string> ClientContext::GetTableNames(const string &query, const bool qualified) {

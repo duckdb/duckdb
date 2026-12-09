@@ -2,8 +2,37 @@
 #include "test_helpers.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Connection append preserves qualified targets and trigger effects", "[api][appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA \"appender schema\""));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE \"appender schema\".\"select\" (i BIGINT PRIMARY KEY, j AS (i + 1))"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE audit (j BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TRIGGER trg AFTER INSERT ON \"appender schema\".\"select\" "
+	                          "REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT "
+	                          "INSERT INTO memory.main.audit SELECT j FROM inserted"));
+
+	auto target = con.TableInfo("appender schema", "select");
+	REQUIRE(target);
+	vector<LogicalType> types {LogicalType::BIGINT};
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), types);
+	chunk.data[0].Append(Value::BIGINT(42));
+	chunk.CheckCardinality(1);
+	ColumnDataCollection collection(Allocator::DefaultAllocator(), types);
+	collection.Append(chunk);
+
+	con.Append(*target, collection);
+	REQUIRE_THROWS(con.Append(*target, collection));
+	auto result = con.Query("SELECT j FROM \"appender schema\".\"select\"");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(43)}));
+	result = con.Query("SELECT j FROM audit");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(43)}));
+}
 
 template <class SRC>
 void TestAppendingSingleDecimalValue(SRC value, Value expected_result, uint8_t width, uint8_t scale) {

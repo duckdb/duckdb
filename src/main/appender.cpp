@@ -624,25 +624,30 @@ string Appender::ConstructQuery(TableDescription &description_p, const Identifie
 	return query;
 }
 
-void Appender::FlushInternal(ColumnDataCollection &collection) {
-	auto context_ref = context.lock();
-	if (!context_ref) {
-		throw InvalidInputException("Appender: Attempting to flush data to a closed connection");
-	}
-
+unique_ptr<SQLStatement> Appender::CreateInsertStatement(TableDescription &description,
+                                                         ColumnDataCollection &collection,
+                                                         vector<Identifier> expected_names) {
 	Identifier table_name("__duckdb_internal_appended_data");
-	auto expected_names = GetExpectedNames();
 	auto select_node = make_uniq<SelectNode>();
 	select_node->select_list.push_back(make_uniq<StarExpression>());
 	select_node->from_table = GetColumnDataTableRef(collection, table_name, expected_names);
 
 	auto stmt = make_uniq<InsertStatement>();
-	stmt->query = ConstructQuery(*description, table_name, expected_names);
-	stmt->node->qualified_name = description->qualified_name;
+	stmt->query = ConstructQuery(description, table_name, expected_names);
+	stmt->stmt_location = QueryLocation(0, stmt->query.size());
+	stmt->node->qualified_name = description.qualified_name;
 	stmt->node->columns = std::move(expected_names);
 	stmt->node->select_statement = make_uniq<SelectStatement>();
 	stmt->node->select_statement->node = std::move(select_node);
-	context_ref->Append(std::move(stmt));
+	return std::move(stmt);
+}
+
+void Appender::FlushInternal(ColumnDataCollection &collection) {
+	auto context_ref = context.lock();
+	if (!context_ref) {
+		throw InvalidInputException("Appender: Attempting to flush data to a closed connection");
+	}
+	context_ref->Append(CreateInsertStatement(*description, collection, GetExpectedNames()));
 }
 
 void Appender::AppendDefault() {

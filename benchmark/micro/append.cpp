@@ -139,6 +139,50 @@ DUCKDB_BENCHMARK(Append100KIntegersAPPENDER, "[append]")
 APPEND_BENCHMARK_APPENDER("CREATE TABLE integers(i INTEGER)")
 FINISH_BENCHMARK(Append100KIntegersAPPENDER)
 
+DUCKDB_BENCHMARK(Append100KIntegersAPPENDERFlush, "[append]")
+static constexpr int32_t ROW_COUNT = 100000;
+
+void Load(DuckDBBenchmarkState *state) override {
+	state->conn.Query("CREATE TABLE integers(i INTEGER)")->ThrowIfError();
+}
+
+void RunBenchmark(DuckDBBenchmarkState *state) override {
+	Appender appender(state->conn, "integers");
+	for (int32_t i = 0; i < ROW_COUNT; i++) {
+		appender.BeginRow();
+		appender.Append<int32_t>(i);
+		appender.EndRow();
+		if ((i + 1) % STANDARD_VECTOR_SIZE == 0) {
+			appender.Flush();
+		}
+	}
+	appender.Close();
+}
+
+string Verify(BenchmarkState *state_p) override {
+	auto &state = static_cast<DuckDBBenchmarkState &>(*state_p);
+	auto result = state.conn.Query("SELECT count(*) FROM integers", ChunkFormat::BufferManaged());
+	if (result->HasError()) {
+		return result->GetError();
+	}
+	auto count = result->Collection().GetValue(0, 0).GetValue<int64_t>();
+	return count == ROW_COUNT ? string() : "Unexpected row count after appender flushes";
+}
+
+string VerifyResult(QueryResult *result) override {
+	return string();
+}
+
+void Cleanup(DuckDBBenchmarkState *state) override {
+	state->conn.Query("DROP TABLE integers")->ThrowIfError();
+	Load(state);
+}
+
+string BenchmarkInfo() override {
+	return "Append 100K integers and flush after each standard vector";
+}
+FINISH_BENCHMARK(Append100KIntegersAPPENDERFlush)
+
 DUCKDB_BENCHMARK(Append100KIntegersAPPENDERDisk, "[append]")
 APPEND_BENCHMARK_APPENDER("CREATE TABLE integers(i INTEGER)")
 bool InMemory() override {
