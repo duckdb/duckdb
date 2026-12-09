@@ -67,9 +67,6 @@ unique_ptr<FunctionData> UnionExtractBind(BindScalarFunctionInput &input) {
 	auto key_val = input.GetNonNullConstant(1);
 	D_ASSERT(key_val.type().id() == LogicalTypeId::VARCHAR);
 	auto &key_str = StringValue::Get(key_val);
-	if (key_str.empty()) {
-		throw BinderException("Key name for union_extract must not be empty");
-	}
 	auto key = Identifier(key_str);
 
 	LogicalType return_type;
