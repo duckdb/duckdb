@@ -413,6 +413,21 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 	return make_uniq<ExportAggregateBindData>(std::move(wrapper), std::move(reconstructed.second), state_size);
 }
 
+// the result type the state records, or the one of the rebound aggregate if the signature derives it
+LogicalType GetFinalizeType(const LogicalType &state_type, const LogicalType &rebound_type) {
+	auto &properties = state_type.GetExtensionInfo()->properties;
+	auto entry = properties.find("return_type");
+	if (entry == properties.end()) {
+		return rebound_type;
+	}
+	if (entry->second.IsNull() || entry->second.type().id() != LogicalTypeId::TYPE ||
+	    TypeValue::GetType(entry->second) != rebound_type) {
+		throw BinderException("Type mismatch for the result of exported aggregate: recorded %s, bound %s",
+		                      entry->second.ToString(), rebound_type.ToString());
+	}
+	return TypeValue::GetType(entry->second);
+}
+
 unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
@@ -453,7 +468,7 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	}
 
 	if (bound_function.GetName() == "finalize") {
-		bound_function.SetReturnType(bind_data->aggr.GetReturnType());
+		bound_function.SetReturnType(GetFinalizeType(arguments[0]->GetReturnType(), bind_data->aggr.GetReturnType()));
 	} else {
 		D_ASSERT(bound_function.GetName() == "combine");
 		bound_function.SetReturnType(arguments[0]->GetReturnType());
@@ -601,8 +616,11 @@ void CombineAggrFinalize(Vector &state, AggregateFinalizeInputData &aggr_input_d
 // stores the function name and signature (with any constant parameters) into the extension type info, so that the
 // aggregate can be re-bound later (e.g. by FINALIZE/COMBINE)
 void EncodeStateParameters(ExtensionTypeInfo &ext_info, const BoundAggregateFunction &bound_function,
-                           const AggregateStateLayout &layout) {
+                           const AggregateStateLayout &layout, bool record_return_type) {
 	ext_info.properties.emplace("function_name", bound_function.GetName());
+	if (record_return_type) {
+		ext_info.properties.emplace("return_type", Value::TYPE(bound_function.GetReturnType()));
+	}
 	auto &call_arguments = bound_function.GetArguments();
 	vector<Value> arguments;
 	if (layout.constant_parameters.empty()) {
@@ -645,10 +663,10 @@ string OrderModifierToString(OrderType order_type, OrderByNullType null_order) {
 // the state layout (a struct) is aliased to AGGREGATE_STATE, with the function name and signature stored in the
 // extension type info so that the aggregate can be re-bound later (e.g. by FINALIZE/COMBINE)
 LogicalType CreateAggregateStateType(const BoundAggregateFunction &bound_function,
-                                     optional_ptr<const FunctionData> bind_data) {
+                                     optional_ptr<const FunctionData> bind_data, bool record_return_type) {
 	auto layout = bound_function.GetStateType(bind_data);
 	auto ext_info = make_uniq<ExtensionTypeInfo>();
-	EncodeStateParameters(*ext_info, bound_function, layout);
+	EncodeStateParameters(*ext_info, bound_function, layout, record_return_type);
 	return layout.type.WithAlias("AGGREGATE_STATE").WithExtensionInfo(std::move(ext_info));
 }
 
@@ -657,10 +675,10 @@ LogicalType CreateAggregateStateType(const BoundAggregateFunction &bound_functio
 LogicalType CreateSortedAggregateStateType(const BoundAggregateFunction &inner_function,
                                            optional_ptr<const FunctionData> inner_bind_data,
                                            const LogicalType &buffer_struct,
-                                           const vector<SortedAggregateStateOrder> &orders) {
+                                           const vector<SortedAggregateStateOrder> &orders, bool record_return_type) {
 	LogicalType state_layout = LogicalType::LIST(buffer_struct);
 	auto ext_info = make_uniq<ExtensionTypeInfo>();
-	EncodeStateParameters(*ext_info, inner_function, inner_function.GetStateType(inner_bind_data));
+	EncodeStateParameters(*ext_info, inner_function, inner_function.GetStateType(inner_bind_data), record_return_type);
 	// per key: the buffered column it sorts on and the modifier string (the argument count is re-derived on re-bind)
 	vector<Value> order_values;
 	for (auto &order : orders) {
@@ -856,13 +874,13 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		}
 		bound_function.GetArguments()[0] = LogicalType::LIST(buffer_struct);
 		bound_function.SetReturnType(
-		    CreateSortedAggregateStateType(aggr, bind_data->bind_data.get(), buffer_struct, orders));
+		    CreateSortedAggregateStateType(aggr, bind_data->bind_data.get(), buffer_struct, orders, false));
 		return std::move(bind_data);
 	}
 
 	auto state_layout = aggr.GetStateType(bind_data->bind_data.get()).type;
 	bound_function.GetArguments()[0] = state_layout;
-	bound_function.SetReturnType(CreateAggregateStateType(aggr, bind_data->bind_data.get()));
+	bound_function.SetReturnType(CreateAggregateStateType(aggr, bind_data->bind_data.get(), false));
 	return std::move(bind_data);
 }
 
@@ -983,6 +1001,19 @@ void ExportAggregateFunction::SetStateExport(BoundAggregateExpression &aggregate
 	aggregate.SetReturnType(std::move(state_layout));
 }
 
+//! Whether the signature records a collation that its arguments don't have, like min/max do for the default collation.
+//! The result type can then not be derived from the signature.
+static bool SignatureStatesOtherCollations(const BoundAggregateExpression &aggregate) {
+	auto &argument_types = aggregate.Function().GetArguments();
+	auto &children = aggregate.GetChildren();
+	for (idx_t i = 0; i < argument_types.size() && i < children.size(); i++) {
+		if (!argument_types[i].EqualsIncludingCollation(children[i]->GetReturnType())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<BoundAggregateExpression>
 ExportAggregateFunction::Bind(unique_ptr<BoundAggregateExpression> child_aggregate) {
 	auto &bound_function = child_aggregate->Function();
@@ -1011,11 +1042,13 @@ ExportAggregateFunction::Bind(unique_ptr<BoundAggregateExpression> child_aggrega
 		vector<SortedAggregateStateOrder> orders;
 		idx_t argument_count; // re-derived from the inner aggregate on re-bind
 		FunctionBinder::GetSortedAggregateStateLayout(*child_aggregate, buffer_struct, orders, argument_count);
-		SetStateExport(*child_aggregate, CreateSortedAggregateStateType(
-		                                     bound_function, child_aggregate->BindInfo().get(), buffer_struct, orders));
+		SetStateExport(*child_aggregate,
+		               CreateSortedAggregateStateType(bound_function, child_aggregate->BindInfo().get(), buffer_struct,
+		                                              orders, SignatureStatesOtherCollations(*child_aggregate)));
 		return child_aggregate;
 	}
-	SetStateExport(*child_aggregate, CreateAggregateStateType(bound_function, child_aggregate->BindInfo().get()));
+	SetStateExport(*child_aggregate, CreateAggregateStateType(bound_function, child_aggregate->BindInfo().get(),
+	                                                          SignatureStatesOtherCollations(*child_aggregate)));
 	return child_aggregate;
 }
 

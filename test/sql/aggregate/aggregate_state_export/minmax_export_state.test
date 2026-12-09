@@ -278,6 +278,21 @@ SELECT finalize(combine(a.st_n, b.st_n)) FROM saved_default a, saved_explicit b;
 ----
 [D, c]
 
+# finalize of a state built under the default collation keeps the result type of the direct aggregate
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_result AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n, max(s COLLATE nocase) EXPORT_STATE st_explicit FROM (VALUES ('A')) t(s);
+
+statement ok
+RESET default_collation;
+
+query III
+SELECT finalize(st) = 'a', finalize(st_n)[1] = 'a', finalize(st_explicit) = 'a' FROM saved_result;
+----
+false	false	true
+
 require icu
 
 statement ok
