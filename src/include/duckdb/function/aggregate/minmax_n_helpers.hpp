@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -533,22 +534,70 @@ struct MinMaxNSharedOps {
 	void (*export_slots)(const_data_ptr_t state, Vector &entries, idx_t &entry_idx, bool nulls_last);
 };
 
-//! A validated row of an imported state: the destination state and its heap's n and entry list
-struct MinMaxNImportRow {
-	data_ptr_t state;
-	idx_t n;
-	list_entry_t list;
-};
+enum class MinMaxNImportError : uint8_t { NULL_N_OR_ENTRIES, INVALID_N, MORE_ENTRIES_THAN_N };
 
-using minmaxn_import_rows_t = void (*)(AggregateImportInputData &input, const Vector &entry_vec, idx_t child_count,
-                                       bool nulls_last, bool reject_nulls, const vector<MinMaxNImportRow> &rows);
+//! The shared part of a state import: the input rows, flattened, and their per-row validation
+class MinMaxNImportInput {
+public:
+	explicit MinMaxNImportInput(AggregateImportInputData &input);
+
+	//! Validates row i and returns its n and entry list. Returns false when the row imports as an empty state: a NULL
+	//! row, or an empty entry list (an empty heap exports as NULL). The checks run per row and stay inline; only the
+	//! throws are shared
+	bool TryGetRow(idx_t i, idx_t &n, list_entry_t &list) const {
+		if (!input_validity->RowIsValid(i)) {
+			return false;
+		}
+		const auto n_idx = n_format.sel->get_index(i);
+		const auto list_idx = list_format.sel->get_index(i);
+		if (!n_format.validity.RowIsValid(n_idx) || !list_format.validity.RowIsValid(list_idx)) {
+			ThrowInvalidRow(MinMaxNImportError::NULL_N_OR_ENTRIES);
+		}
+		const auto n_value = UnifiedVectorFormat::GetData<int64_t>(n_format)[n_idx];
+		if (n_value <= 0 || n_value >= MIN_MAX_N_MAX_VALUE) {
+			ThrowInvalidRow(MinMaxNImportError::INVALID_N);
+		}
+		list = UnifiedVectorFormat::GetData<list_entry_t>(list_format)[list_idx];
+		if (list.length > UnsafeNumericCast<idx_t>(n_value)) {
+			ThrowInvalidRow(MinMaxNImportError::MORE_ENTRIES_THAN_N);
+		}
+		n = UnsafeNumericCast<idx_t>(n_value);
+		// an empty heap exports as NULL, so it imports as an empty state too
+		return list.length != 0;
+	}
+
+	//! The entries of all rows
+	const Vector &Entries() const {
+		return *entries;
+	}
+	idx_t EntryCount() const {
+		return entry_count;
+	}
+
+public:
+	//! Number of rows
+	const idx_t count;
+	bool nulls_last = true;
+	bool reject_nulls = true;
+
+private:
+	[[noreturn]] static void ThrowInvalidRow(MinMaxNImportError error);
+
+private:
+	//! The input, flattened so the struct and list children can be read by position
+	Vector input_vec;
+	optional_ptr<const ValidityMask> input_validity;
+	UnifiedVectorFormat n_format;
+	UnifiedVectorFormat list_format;
+	optional_ptr<const Vector> entries;
+	idx_t entry_count = 0;
+};
 
 //! Shared drivers: every heap/entry type runs the same scaffolding, only the slot accessors differ
 void MinMaxNFinalizeShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
                            idx_t offset, const MinMaxNSharedOps &ops);
 void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
                               idx_t offset, const MinMaxNSharedOps &ops);
-void MinMaxNImportStateShared(AggregateImportInputData &input, minmaxn_import_rows_t import_rows);
 
 struct MinMaxNOperation {
 	template <class STATE, class OP>
@@ -642,23 +691,23 @@ struct MinMaxNOperation {
 	}
 
 	template <class STATE>
-	static void ImportRows(AggregateImportInputData &input, const Vector &entry_vec, idx_t child_count, bool nulls_last,
-	                       bool reject_nulls, const vector<MinMaxNImportRow> &rows) {
-		typename STATE::ImportData entries(entry_vec, child_count, nulls_last);
-		for (const auto &row : rows) {
-			auto &state = *reinterpret_cast<STATE *>(row.state);
-			state.Initialize(input.allocator, row.n);
-			state.heap.Reserve(input.allocator, row.list.length);
-			for (idx_t entry_idx = row.list.offset; entry_idx < row.list.offset + row.list.length; entry_idx++) {
-				state.ImportSlot(input.allocator, entries, entry_idx, reject_nulls);
+	static void ImportState(AggregateImportInputData &input) {
+		MinMaxNImportInput rows(input);
+		typename STATE::ImportData entries(rows.Entries(), rows.EntryCount(), rows.nulls_last);
+		for (idx_t i = 0; i < rows.count; i++) {
+			idx_t n;
+			list_entry_t list;
+			if (!rows.TryGetRow(i, n, list)) {
+				continue;
+			}
+			auto &state = *reinterpret_cast<STATE *>(input.dest_buffer + i * input.layout.total_state_size);
+			state.Initialize(input.allocator, n);
+			state.heap.Reserve(input.allocator, list.length);
+			for (idx_t entry_idx = list.offset; entry_idx < list.offset + list.length; entry_idx++) {
+				state.ImportSlot(input.allocator, entries, entry_idx, rows.reject_nulls);
 			}
 			state.heap.RestoreHeap();
 		}
-	}
-
-	template <class STATE>
-	static void ImportState(AggregateImportInputData &input) {
-		MinMaxNImportStateShared(input, ImportRows<STATE>);
 	}
 };
 

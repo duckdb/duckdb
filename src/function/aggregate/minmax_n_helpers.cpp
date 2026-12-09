@@ -90,50 +90,33 @@ void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &
 	FlatVector::SetSize(result, offset + count);
 }
 
-void MinMaxNImportStateShared(AggregateImportInputData &input, minmaxn_import_rows_t import_rows) {
-	bool nulls_last = true;
-	bool reject_nulls = true;
+MinMaxNImportInput::MinMaxNImportInput(AggregateImportInputData &input)
+    : count(input.input_vec.size()), input_vec(input.input_vec, 0, count) {
 	if (input.bind_data) {
 		auto &bind_data = input.bind_data->Cast<ArgMinMaxFunctionData>();
 		nulls_last = bind_data.nulls_last;
 		reject_nulls = bind_data.null_handling == ArgMinMaxNullHandling::IGNORE_ANY_NULL;
 	}
-	const auto count = input.input_vec.size();
-	// flatten the input, so the struct and list children can be read by position
-	Vector input_vec(input.input_vec, 0, count);
 	input_vec.Flatten();
+	input_validity = FlatVector::Validity(input_vec);
 	auto &fields = StructVector::GetEntries(input_vec);
-	auto n_values = fields[0].Values<int64_t>();
-	auto entry_lists = fields[1].Values<list_entry_t>();
-	const auto child_count = ListVector::GetListSize(fields[1]);
+	fields[0].ToUnifiedFormat(n_format);
+	fields[1].ToUnifiedFormat(list_format);
+	entries = ListVector::GetChild(fields[1]);
+	entry_count = ListVector::GetListSize(fields[1]);
+}
 
-	auto input_validity = input_vec.Validity();
-	vector<MinMaxNImportRow> rows;
-	for (idx_t i = 0; i < count; i++) {
-		const auto state = input.dest_buffer + i * input.layout.total_state_size;
-		if (!input_validity.IsValid(i)) {
-			continue;
-		}
-		const auto n = n_values[i];
-		const auto entry_list = entry_lists[i];
-		if (!n.IsValid() || !entry_list.IsValid()) {
-			throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n and entries cannot be NULL");
-		}
-		if (n.GetValue() <= 0 || n.GetValue() >= MIN_MAX_N_MAX_VALUE) {
-			throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n must be > 0 and < %d",
-			                            MIN_MAX_N_MAX_VALUE);
-		}
-		const auto &list = entry_list.GetValue();
-		if (list.length > UnsafeNumericCast<idx_t>(n.GetValue())) {
-			throw InvalidInputException("Invalid min/max/arg_min/arg_max state - more entries than n");
-		}
-		if (list.length == 0) {
-			// an empty heap exports as NULL, so it imports as an empty state too
-			continue;
-		}
-		rows.push_back({state, UnsafeNumericCast<idx_t>(n.GetValue()), list});
+void MinMaxNImportInput::ThrowInvalidRow(MinMaxNImportError error) {
+	switch (error) {
+	case MinMaxNImportError::NULL_N_OR_ENTRIES:
+		throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n and entries cannot be NULL");
+	case MinMaxNImportError::INVALID_N:
+		throw InvalidInputException("Invalid min/max/arg_min/arg_max state - n must be > 0 and < %d",
+		                            MIN_MAX_N_MAX_VALUE);
+	case MinMaxNImportError::MORE_ENTRIES_THAN_N:
+		throw InvalidInputException("Invalid min/max/arg_min/arg_max state - more entries than n");
 	}
-	import_rows(input, ListVector::GetChild(fields[1]), child_count, nulls_last, reject_nulls, rows);
+	throw InternalException("Unknown min/max/arg_min/arg_max state import error");
 }
 
 } // namespace duckdb

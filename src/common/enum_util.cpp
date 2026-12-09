@@ -144,6 +144,7 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/execution/reservoir_sample.hpp"
+#include "duckdb/function/aggregate/minmax_n_helpers.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
@@ -4528,6 +4529,25 @@ const char* EnumUtil::ToChars<MetaPipelineType>(MetaPipelineType value) {
 template<>
 MetaPipelineType EnumUtil::FromString<MetaPipelineType>(const char *value) {
 	return static_cast<MetaPipelineType>(StringUtil::StringToEnum(GetMetaPipelineTypeValues(), 2, "MetaPipelineType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetMinMaxNImportErrorValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(MinMaxNImportError::NULL_N_OR_ENTRIES), "NULL_N_OR_ENTRIES" },
+		{ static_cast<uint32_t>(MinMaxNImportError::INVALID_N), "INVALID_N" },
+		{ static_cast<uint32_t>(MinMaxNImportError::MORE_ENTRIES_THAN_N), "MORE_ENTRIES_THAN_N" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<MinMaxNImportError>(MinMaxNImportError value) {
+	return StringUtil::EnumToString(GetMinMaxNImportErrorValues(), 3, "MinMaxNImportError", static_cast<uint32_t>(value));
+}
+
+template<>
+MinMaxNImportError EnumUtil::FromString<MinMaxNImportError>(const char *value) {
+	return static_cast<MinMaxNImportError>(StringUtil::StringToEnum(GetMinMaxNImportErrorValues(), 3, "MinMaxNImportError", value));
 }
 
 const StringUtil::EnumStringLiteral *GetMonotonicityValues() {

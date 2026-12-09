@@ -151,6 +151,13 @@ SELECT finalize(to_aggregate_state({'n': 2, 'entries': [1, NULL]}, 'max', ['BIGI
 ----
 Invalid min/max state - the entries cannot be NULL
 
+# a vector of states is validated and imported row by row: the first row's NULL entry is reported before the second row's n
+statement error
+SELECT finalize(to_aggregate_state(s, 'max', ['BIGINT', 'BIGINT']))
+FROM (VALUES ({'n': 2, 'entries': [1, NULL]}), ({'n': 0, 'entries': [1]})) t(s);
+----
+Invalid min/max state - the entries cannot be NULL
+
 # states with different n values cannot be combined, so a per-row n cannot export its states
 statement error
 SELECT max(x, x) EXPORT_STATE FROM range(1, 3) t(x);
