@@ -39,16 +39,16 @@ public:
 struct ReplacementScanInput {
 public:
 	explicit ReplacementScanInput(QualifiedName name_p)
-	    : name(std::move(name_p)), catalog_name(name.Catalog().GetIdentifierName()),
-	      schema_name(name.Schema().GetIdentifierName()), table_name(name.Name().GetIdentifierName()) {
+	    : name(std::move(name_p)), catalog_name(name.Catalog()), schema_name(name.Schema()),
+	      table_name(name.Name().GetIdentifierName()) {
 	}
 
 public:
 	//! The (optionally qualified) name being looked up
 	QualifiedName name;
-	//! Backwards-compatible accessors pointing into the QualifiedName above
-	const string &catalog_name;
-	const string &schema_name;
+	//! Accessors pointing into the QualifiedName above, the catalog and schema are unset when absent
+	const Identifier &catalog_name;
+	const Identifier &schema_name;
 	const string &table_name;
 };
 

@@ -26,6 +26,7 @@ class AsyncResult;
 class DataChunk;
 struct GlobalTableFunctionState;
 struct LocalTableFunctionState;
+struct TableFunctionInput;
 class ReadAheadOpenFile;
 
 struct BaseFileReaderExpression {
@@ -122,6 +123,12 @@ public:
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;
+	//! Scan a chunk for the table function call input: a reader whose scan waits for other threads can park the
+	//! calling task through input.interrupt_state (if input allows it), returning BLOCKED without tasks. Defaults to
+	//! Scan
+	DUCKDB_API virtual AsyncResult ScanOrPark(ClientContext &context, GlobalTableFunctionState &global_state,
+	                                          LocalTableFunctionState &local_state, DataChunk &chunk,
+	                                          const TableFunctionInput &input);
 	//! Finish scanning a given file
 	DUCKDB_API virtual void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate);
 	//! Get progress within a given file

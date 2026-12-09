@@ -279,7 +279,8 @@ void LogicalOperator::Verify(ClientContext &context) {
 				D_ASSERT(!expr_equal);
 			}
 		}
-		D_ASSERT(!str.empty());
+		// only an expression aliased as "" may render as the empty string
+		D_ASSERT(!str.empty() || (expressions[expr_idx]->HasAlias() && expressions[expr_idx]->GetAlias().empty()));
 
 		// verify that serialization + deserialization round-trips correctly
 		if (expressions[expr_idx]->HasParameter()) {
