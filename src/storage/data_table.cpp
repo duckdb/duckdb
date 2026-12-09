@@ -16,12 +16,15 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parser/constraints/list.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -828,6 +831,13 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	auto sibling_storage = local_storage.GetStorage(data_table);
 	auto sibling_delete_indexes = sibling_storage ? &sibling_storage->GetDeleteIndexes() : nullptr;
 
+	// An unbound constraint index holds stored keys this engine cannot match: binding it refuses the write.
+	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
+	auto fk_index = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	if (fk_index && fk_index->GetBindState() != IndexBindState::BOUND) {
+		data_table.info->BindIndexes(context, ART::TYPE_NAME);
+	}
+
 	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
 
 	// Check if we can insert the chunk into the local storage.
@@ -852,7 +862,6 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	// We construct the error message and throw.
 	shared_ptr<IndexEntry> index_entry;
 	shared_ptr<IndexEntry> transaction_index_entry;
-	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
 
 	// Check whether we can insert into the foreign key table, or delete from the reference table.
 	index_entry = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
@@ -1883,10 +1892,17 @@ void DataTable::AddIndex(const ColumnList &columns, const vector<LogicalIndex> &
 		                           "%s by a different transaction",
 		                           GetTableName(), TableModification());
 	}
+	auto index = CreateConstraintIndex(columns, column_indexes, type, std::move(index_info));
+	info->indexes.AddIndex(std::move(index), index_oid, check_mode);
+}
 
+unique_ptr<Index> DataTable::CreateConstraintIndex(const ColumnList &columns,
+                                                   const vector<LogicalIndex> &column_indexes,
+                                                   const IndexConstraintType type, IndexStorageInfo index_info) {
 	// Fetch the column types and create bound column reference expressions.
 	vector<column_t> physical_ids;
 	vector<unique_ptr<Expression>> expressions;
+	vector<LogicalType> key_types;
 
 	for (const auto column_index : column_indexes) {
 		auto binding = ColumnBinding(TableIndex(0), ProjectionIndex(physical_ids.size()));
@@ -1894,13 +1910,31 @@ void DataTable::AddIndex(const ColumnList &columns, const vector<LogicalIndex> &
 		auto ref = make_uniq<BoundColumnRefExpression>(col.Name(), col.Type(), binding);
 		expressions.push_back(std::move(ref));
 		physical_ids.push_back(col.Physical().index);
+		key_types.push_back(col.Type());
+	}
+
+	auto &io_manager = TableIOManager::Get(*this);
+	if (index_info.IsValid() && !ART::DescribeVariantKeyEncodingDifference(key_types, index_info).empty()) {
+		// Binding the unbound index refuses the writes that would have to maintain it.
+		auto create_info = make_uniq<CreateIndexInfo>();
+		create_info->table = GetTableName();
+		create_info->SetIndexName(index_info.name);
+		create_info->index_type = ART::TYPE_NAME;
+		create_info->constraint_type = type;
+		// the index of a constraint has no catalog entry
+		create_info->internal = true;
+		create_info->column_ids = physical_ids;
+		for (const auto column_index : column_indexes) {
+			auto &name = columns.GetColumn(column_index).Name();
+			create_info->expressions.push_back(make_uniq<ColumnRefExpression>(name));
+			create_info->parsed_expressions.push_back(make_uniq<ColumnRefExpression>(name));
+		}
+		return make_uniq<UnboundIndex>(std::move(create_info), std::move(index_info), io_manager, db);
 	}
 
 	// Create an ART around the expressions.
-	auto &io_manager = TableIOManager::Get(*this);
-	auto art = make_uniq<ART>(index_info.name, type, physical_ids, io_manager, std::move(expressions), db, nullptr,
-	                          index_info);
-	info->indexes.AddIndex(std::move(art), index_oid, check_mode);
+	return make_uniq<ART>(index_info.name, type, physical_ids, io_manager, std::move(expressions), db, nullptr,
+	                      index_info);
 }
 
 } // namespace duckdb

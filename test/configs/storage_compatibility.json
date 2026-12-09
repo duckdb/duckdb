@@ -15,6 +15,7 @@
     "GEOGRAPHY columns are not supported in storage versions prior to v2.1.0",
     "DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0",
     "NUMERIC columns are not supported in storage versions prior to v2.1.0",
+    "VARIANT index keys are not supported in storage versions prior to v2.1.0",
     "Typed macro parameters are only supported for storage versions v1.4.0 and higher",
     "CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher",
     "Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0"
