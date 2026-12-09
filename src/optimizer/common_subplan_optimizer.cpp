@@ -123,8 +123,7 @@ static bool EqualityIsIdentity(const LogicalType &type) {
 	});
 }
 
-//! Whether every constant of the expression has a type whose equality is identity: expressions that differ only in
-//! such constants are different expressions for Expression::Equals too
+//! Whether Expression::Equals tells the expression from one that differs only in a constant
 static bool HasOnlyIdentityConstants(const Expression &expr) {
 	bool result = true;
 	ExpressionIterator::VisitExpression<BoundConstantExpression>(expr, [&](const BoundConstantExpression &constant) {
@@ -1409,8 +1408,7 @@ private:
 	bool CanExpandExpressionOutputs(const LogicalOperator &op) {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
-			// A projection over grouped aggregates, which now match although they compute different things, only
-			// matches as a whole when it has a constant that Expression::Equals does not tell from an equal one
+			// A constant that Expression::Equals equates with another (0.0 and -0.0) is read from one branch only
 			for (const auto &expression : op.expressions) {
 				if (!HasOnlyIdentityConstants(*expression) && ContainsGroupedAggregate(*op.children[0])) {
 					return false;
@@ -1419,8 +1417,7 @@ private:
 			break;
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 			auto &aggregate = op.Cast<LogicalAggregate>();
-			// The groups stay in the signature: aggregates over the same input match when they are ungrouped, or
-			// grouped by the same keys, and then return the same groups whatever they compute per group.
+			// The groups stay in the signature, so matching aggregates return the same groups
 			if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
 				return false;
 			}
@@ -1749,7 +1746,7 @@ private:
 	}
 
 public:
-	//! The first CTE this finder generated: every CTE from this index on is one of its shared subplans
+	//! The first CTE this finder generated, from which on every CTE is one of its shared subplans
 	TableIndex FirstGeneratedCTE() const {
 		return first_cte_index;
 	}
