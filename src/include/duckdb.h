@@ -10053,8 +10053,10 @@ DUCKDB_C_API void duckdb_vector_ensure_validity_writable(duckdb_vector vector);
 
 #if DUCKDB_API_VERSION_AT_LEAST(0, 3, 3)
 /*!
- * Assigns a string element in the vector at the specified location. For VARCHAR vectors, the input is validated as
- * UTF-8; if invalid, a NULL value is assigned at that index.
+ * Assigns a string element in the vector at the specified location. The input is validated as UTF-8; if invalid, a NULL
+ * value is assigned at that index. For BIT vectors, the input is also validated as BIT storage - a padding-header byte
+ * below 8 followed by at least one data byte, with the bits the header counts out set in the first data byte - and a
+ * NULL value is assigned at that index if it is not.
  *
  * Superseded by `duckdb_unsafe_vector_assign_string_element_len`, optionally combined with `duckdb_valid_utf8_check`.
  *

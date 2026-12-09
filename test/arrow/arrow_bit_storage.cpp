@@ -128,12 +128,11 @@ struct BitDictionaryColumn {
 	ArrowArray array {};
 };
 
-// A list of BIT values over a BitColumn child, with the validity and offsets of its rows.
+// A list over an arbitrary child column, with the validity and offsets of its rows.
 struct BitListColumn {
-	BitListColumn(BitColumn &child_p, const uint8_t *validity, const int32_t *offsets, int64_t length,
-	              int64_t null_count)
-	    : child(child_p) {
-		schema_children[0] = &child.schema;
+	BitListColumn(ArrowSchema &child_schema, ArrowArray &child_array, const uint8_t *validity, const int32_t *offsets,
+	              int64_t length, int64_t null_count) {
+		schema_children[0] = &child_schema;
 		schema.format = "+l";
 		schema.name = "b";
 		schema.flags = 2; // ARROW_FLAG_NULLABLE
@@ -142,7 +141,7 @@ struct BitListColumn {
 		schema.release = NoopReleaseSchema;
 		buffers[0] = validity;
 		buffers[1] = offsets;
-		array_children[0] = &child.array;
+		array_children[0] = &child_array;
 		array.length = length;
 		array.null_count = null_count;
 		array.n_buffers = 2;
@@ -153,7 +152,6 @@ struct BitListColumn {
 	}
 	BitListColumn(const BitListColumn &) = delete;
 
-	BitColumn &child;
 	const void *buffers[2] = {nullptr, nullptr};
 	ArrowSchema *schema_children[1];
 	ArrowArray *array_children[1];
@@ -161,17 +159,18 @@ struct BitListColumn {
 	ArrowArray array {};
 };
 
-// A sparse UNION(i int32, b DuckDB.bit): both members hold a slot per row, and the type ids pick one.
+// A sparse UNION(i int32, <member>): both members hold a slot per row, and the type ids pick one.
 struct BitUnionColumn {
-	BitUnionColumn(BitColumn &bits_p, const int8_t *type_ids, const int32_t *ints, int64_t length) : bits(bits_p) {
+	BitUnionColumn(ArrowSchema &member_schema, ArrowArray &member_array, const int8_t *type_ids, const int32_t *ints,
+	               int64_t length, const char *name = "u") {
 		int_schema.format = "i";
 		int_schema.name = "i";
 		int_schema.flags = 2; // ARROW_FLAG_NULLABLE
 		int_schema.release = NoopReleaseSchema;
 		schema_children[0] = &int_schema;
-		schema_children[1] = &bits.schema;
+		schema_children[1] = &member_schema;
 		schema.format = "+us:0,1";
-		schema.name = "u";
+		schema.name = name;
 		schema.n_children = 2;
 		schema.children = schema_children;
 		schema.release = NoopReleaseSchema;
@@ -181,7 +180,7 @@ struct BitUnionColumn {
 		int_array.buffers = int_buffers;
 		int_array.release = NoopReleaseArray;
 		array_children[0] = &int_array;
-		array_children[1] = &bits.array;
+		array_children[1] = &member_array;
 		buffers[0] = type_ids;
 		array.length = length;
 		array.n_buffers = 1;
@@ -192,7 +191,6 @@ struct BitUnionColumn {
 	}
 	BitUnionColumn(const BitUnionColumn &) = delete;
 
-	BitColumn &bits;
 	const void *int_buffers[2] = {nullptr, nullptr};
 	const void *buffers[1] = {nullptr};
 	ArrowSchema *schema_children[2];
@@ -269,7 +267,7 @@ TEST_CASE("Arrow scan of a list of DuckDB.bit with an unreferenced child entry",
 	// the first row is NULL, so only the second entry of the child is reachable
 	const uint8_t validity[] = {0x02};
 	const int32_t offsets[] = {0, 1, 2};
-	BitListColumn col(child, validity, offsets, 2, 1);
+	BitListColumn col(child.schema, child.array, validity, offsets, 2, 1);
 	RequireScanYields(col.schema, col.array, "b::VARCHAR AS v", "SELECT * FROM (VALUES (NULL), ('[10101]')) t(v)");
 }
 
@@ -281,7 +279,7 @@ TEST_CASE("Arrow scan of a union of DuckDB.bit with an unselected member slot", 
 	BitColumn bits_col(bits, bit_offsets, 2);
 	const int8_t type_ids[] = {0, 1};
 	const int32_t ints[] = {7, 0};
-	BitUnionColumn col(bits_col, type_ids, ints, 2);
+	BitUnionColumn col(bits_col.schema, bits_col.array, type_ids, ints, 2);
 	RequireScanYields(col.schema, col.array, "u::VARCHAR AS v", "SELECT * FROM (VALUES ('7'), ('10101')) t(v)");
 }
 
@@ -293,4 +291,35 @@ TEST_CASE("Arrow scan of a dict-encoded DuckDB.bit column", "[arrow]") {
 	BitColumn dict(dict_bits, dict_offsets, 2, nullptr);
 	BitDictionaryColumn col(dict);
 	RequireScanRejects(col.schema, col.array);
+}
+
+// A union member is converted for every row, including the rows an enclosing tag does not select.
+TEST_CASE("Arrow scan of a nested union of DuckDB.bit with an unselected member slot", "[arrow]") {
+	const char header_only[] = {0x00};
+	const int32_t bit_offsets[] = {0, 1};
+	BitColumn bits(header_only, bit_offsets, 1);
+	// the inner union picks the BIT member, and the outer union picks its int32 member instead
+	const int8_t inner_type_ids[] = {1};
+	const int32_t inner_ints[] = {0};
+	BitUnionColumn inner(bits.schema, bits.array, inner_type_ids, inner_ints, 1, "n");
+	const int8_t type_ids[] = {0};
+	const int32_t ints[] = {7};
+	BitUnionColumn col(inner.schema, inner.array, type_ids, ints, 1);
+	RequireScanYields(col.schema, col.array, "u::VARCHAR AS v", "SELECT * FROM (VALUES ('7')) t(v)");
+}
+
+// The child range of a NULL list entry is never selected, including the member slots of a union in it.
+TEST_CASE("Arrow scan of a list of unions of DuckDB.bit with an unreferenced child entry", "[arrow]") {
+	const char header_only[] = {0x00};
+	// the first entry holds the one-byte value, and the second is the empty slot of the int32 member
+	const int32_t bit_offsets[] = {0, 1, 1};
+	BitColumn bits(header_only, bit_offsets, 2, "item_b");
+	const int8_t type_ids[] = {1, 0};
+	const int32_t ints[] = {0, 7};
+	BitUnionColumn child(bits.schema, bits.array, type_ids, ints, 2, "item");
+	// the first row is NULL, so only the second entry of the child is reachable
+	const uint8_t validity[] = {0x02};
+	const int32_t offsets[] = {0, 1, 2};
+	BitListColumn col(child.schema, child.array, validity, offsets, 2, 1);
+	RequireScanYields(col.schema, col.array, "b::VARCHAR AS v", "SELECT * FROM (VALUES (NULL), ('[7]')) t(v)");
 }

@@ -153,6 +153,19 @@ void duckdb_vector_ensure_validity_writable(duckdb_vector vector) {
 	validity.EnsureWritable();
 }
 
+//! A BIT vector takes storage, not arbitrary bytes: every Bit helper indexes past a shorter value.
+//! Assigns NULL at the index and returns false when the bytes are not storage, like the UTF-8 check.
+static bool CheckBitStorage(duckdb_vector vector, idx_t index, const char *str, idx_t str_len) {
+	auto v = reinterpret_cast<duckdb::Vector *>(vector);
+	if (v->GetType().id() != duckdb::LogicalTypeId::BIT ||
+	    duckdb::Bit::IsCanonicalStorage(duckdb::const_data_ptr_cast(str), str_len)) {
+		return true;
+	}
+	duckdb_vector_ensure_validity_writable(vector);
+	duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), index);
+	return false;
+}
+
 void duckdb_vector_assign_string_element(duckdb_vector vector, idx_t index, const char *str) {
 	if (!vector) {
 		return;
@@ -163,6 +176,9 @@ void duckdb_vector_assign_string_element(duckdb_vector vector, idx_t index, cons
 		duckdb_destroy_error_data(&error);
 		duckdb_vector_ensure_validity_writable(vector);
 		duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), index);
+		return;
+	}
+	if (!CheckBitStorage(vector, index, str, str_len)) {
 		return;
 	}
 	duckdb_unsafe_vector_assign_string_element_len(vector, index, str, str_len);
@@ -183,11 +199,7 @@ void duckdb_vector_assign_string_element_len(duckdb_vector vector, idx_t index, 
 			return;
 		}
 	}
-	// storage validation for BIT vectors, which every Bit helper relies on
-	if (v->GetType().id() == duckdb::LogicalTypeId::BIT &&
-	    !duckdb::Bit::IsCanonicalStorage(duckdb::const_data_ptr_cast(str), str_len)) {
-		duckdb_vector_ensure_validity_writable(vector);
-		duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vector), index);
+	if (!CheckBitStorage(vector, index, str, str_len)) {
 		return;
 	}
 	duckdb_unsafe_vector_assign_string_element_len(vector, index, str, str_len);

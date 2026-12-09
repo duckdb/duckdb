@@ -731,7 +731,7 @@ TEST_CASE("Test writing BIT storage to a BIT vector", "[capi]") {
 
 	auto chunk = duckdb_create_data_chunk(types, 1);
 	duckdb_destroy_logical_type(&type);
-	duckdb_data_chunk_set_size(chunk, 3);
+	duckdb_data_chunk_set_size(chunk, 5);
 	auto vector = duckdb_data_chunk_get_vector(chunk, 0);
 
 	// a padding-header byte below 8 followed by at least one data byte, with the padding bits set
@@ -747,10 +747,19 @@ TEST_CASE("Test writing BIT storage to a BIT vector", "[capi]") {
 	const char padding_bits_clear[] = {0x03, 0x15};
 	duckdb_vector_assign_string_element_len(vector, 2, padding_bits_clear, 2);
 
+	// the null-terminated writer checks the same storage, after its own UTF-8 check
+	const char valid_utf8[] = "\x01\xC2\x80";
+	duckdb_vector_assign_string_element(vector, 3, valid_utf8);
+	REQUIRE(duckdb_string_t_length(string_data[3]) == 3);
+	const char clear_padding_bits[] = "\x03\x15";
+	duckdb_vector_assign_string_element(vector, 4, clear_padding_bits);
+
 	auto validity = duckdb_vector_get_validity(vector);
 	REQUIRE(duckdb_validity_row_is_valid(validity, 0));
 	REQUIRE(!duckdb_validity_row_is_valid(validity, 1));
 	REQUIRE(!duckdb_validity_row_is_valid(validity, 2));
+	REQUIRE(duckdb_validity_row_is_valid(validity, 3));
+	REQUIRE(!duckdb_validity_row_is_valid(validity, 4));
 
 	duckdb_destroy_data_chunk(&chunk);
 }

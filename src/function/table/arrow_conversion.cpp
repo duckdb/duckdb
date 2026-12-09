@@ -1,9 +1,11 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
 #include "duckdb/common/exception/conversion_exception.hpp"
@@ -18,6 +20,7 @@
 #include "duckdb/main/error_manager.hpp"
 
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 namespace duckdb {
 
@@ -1387,6 +1390,14 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 			children.push_back(std::move(child));
 		}
 
+		// the members are copied rather than read back through Value: constructing a Value validates the
+		// entry, and a member holds a slot in every row, including the rows its tag does not select
+		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+			VectorOperations::Copy(children[child_idx], UnionVector::GetMember(vector, child_idx), size, 0, 0);
+		}
+		auto &tag_vector = UnionVector::GetTags(vector);
+		auto tags = FlatVector::GetDataMutable<union_tag_t>(tag_vector);
+		auto &tag_validity = FlatVector::ValidityMutable(tag_vector);
 		for (idx_t row_idx = 0; row_idx < size; row_idx++) {
 			auto tag = NumericCast<uint8_t>(type_ids[row_idx]);
 
@@ -1395,8 +1406,16 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 				throw InvalidInputException("Arrow union tag out of range: %d", tag);
 			}
 
-			const Value &value = children[tag].GetValue(row_idx);
-			vector.SetValue(row_idx, value.IsNull() ? Value() : Value::UNION(members, tag, value));
+			// a union row whose selected member is NULL is a NULL row, and only that member is set
+			const auto is_null = !FlatVector::Validity(UnionVector::GetMember(vector, tag)).RowIsValid(row_idx);
+			tags[row_idx] = NumericCast<union_tag_t>(tag);
+			tag_validity.Set(row_idx, !is_null);
+			validity_mask.Set(row_idx, !is_null);
+			for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+				if (child_idx != tag || is_null) {
+					FlatVector::SetNull(UnionVector::GetMember(vector, child_idx), row_idx, true);
+				}
+			}
 		}
 
 		break;
@@ -1563,6 +1582,31 @@ static void FlattenForSetNull(Vector &vector) {
 	}
 }
 
+static void VerifyArrowBitEntries(const Vector &vector, idx_t offset, idx_t count);
+
+//! Verifies the BIT entries of the child ranges that the rows reach, after merging the ranges: a list
+//! view can point many rows at the same children, where a range per row checks a child once per row.
+static void VerifyArrowBitRanges(const Vector &child, duckdb::vector<list_entry_t> &ranges) {
+	if (ranges.empty()) {
+		return;
+	}
+	std::sort(ranges.begin(), ranges.end(),
+	          [](const list_entry_t &lhs, const list_entry_t &rhs) { return lhs.offset < rhs.offset; });
+	auto begin = ranges[0].offset;
+	auto end = begin + ranges[0].length;
+	for (idx_t range_idx = 1; range_idx < ranges.size(); range_idx++) {
+		auto &range = ranges[range_idx];
+		if (range.offset > end) {
+			VerifyArrowBitEntries(child, begin, end - begin);
+			begin = range.offset;
+			end = range.offset + range.length;
+			continue;
+		}
+		end = MaxValue(end, range.offset + range.length);
+	}
+	VerifyArrowBitEntries(child, begin, end - begin);
+}
+
 static void VerifyArrowBitEntries(const Vector &vector, idx_t offset, idx_t count) {
 	if (count == 0 || vector.GetVectorType() != VectorType::FLAT_VECTOR) {
 		// a dictionary is verified where it is built, which is also where it is reused from
@@ -1593,24 +1637,26 @@ static void VerifyArrowBitEntries(const Vector &vector, idx_t offset, idx_t coun
 	}
 	case PhysicalType::LIST: {
 		auto entries = FlatVector::GetData<list_entry_t>(vector);
-		auto &child = ListVector::GetChild(vector);
+		duckdb::vector<list_entry_t> ranges;
 		for (idx_t row_idx = offset; row_idx < offset + count; row_idx++) {
-			if (!validity.RowIsValid(row_idx)) {
+			if (!validity.RowIsValid(row_idx) || entries[row_idx].length == 0) {
 				continue;
 			}
-			VerifyArrowBitEntries(child, entries[row_idx].offset, entries[row_idx].length);
+			ranges.push_back(entries[row_idx]);
 		}
+		VerifyArrowBitRanges(ListVector::GetChild(vector), ranges);
 		break;
 	}
 	case PhysicalType::ARRAY: {
 		auto array_size = ArrayType::GetSize(type);
-		auto &child = ArrayVector::GetChild(vector);
+		duckdb::vector<list_entry_t> ranges;
 		for (idx_t row_idx = offset; row_idx < offset + count; row_idx++) {
 			if (!validity.RowIsValid(row_idx)) {
 				continue;
 			}
-			VerifyArrowBitEntries(child, row_idx * array_size, array_size);
+			ranges.push_back(list_entry_t(row_idx * array_size, array_size));
 		}
+		VerifyArrowBitRanges(ArrayVector::GetChild(vector), ranges);
 		break;
 	}
 	default:
@@ -1621,7 +1667,7 @@ static void VerifyArrowBitEntries(const Vector &vector, idx_t offset, idx_t coun
 //! BIT arrives from the producer as opaque bytes, and every Bit helper indexes past a shorter value.
 //! Only the entries a row reaches are verified: Arrow allows arbitrary bytes in the slots that no row
 //! selects, like the child range of a NULL list entry, or a union member its tag does not pick.
-static void VerifyArrowBit(const Vector &vector, idx_t count) {
+void ArrowToDuckDBConversion::VerifyBitStorage(const Vector &vector, idx_t count) {
 	if (!TypeVisitor::Contains(vector.GetType(), LogicalTypeId::BIT)) {
 		return;
 	}
@@ -1674,7 +1720,7 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		FlattenForSetNull(*base_vector);
 		FlatVector::SetNull(*base_vector, dict_length, true);
 		// the dictionary is cached and the indices of a later chunk select into it, so it is verified whole
-		VerifyArrowBit(*base_vector, dict_length);
+		VerifyBitStorage(*base_vector, dict_length);
 		array_state.AddDictionary(std::move(base_vector), array.dictionary);
 	}
 	auto offset_type = arrow_type.GetDuckType();
@@ -1779,7 +1825,7 @@ void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const ar
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		}
 		FlatVector::SetSize(output.data[idx], count_t(output.size()));
-		VerifyArrowBit(output.data[idx], output.size());
+		ArrowToDuckDBConversion::VerifyBitStorage(output.data[idx], output.size());
 	}
 }
 

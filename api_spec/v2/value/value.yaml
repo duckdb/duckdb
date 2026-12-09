@@ -1864,8 +1864,8 @@ functions:
         indirection: 1
         const: true
         kind: IN
-        description: The wire bytes, a padding header byte below 8 followed by at least one data byte. Must be at
-          least 2 bytes.
+        description: The wire bytes, a padding header byte below 8 followed by at least one data byte. Must be at least
+          2 bytes.
       in_value_length:
         type: idx
         description: The length of `in_value` in bytes. `in_value` need not be null-terminated and may be NULL only when

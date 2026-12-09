@@ -215,6 +215,7 @@ auto CV2ConvertArrowSlice(ClientContext &context, CV2ArrowImporter &importer, Ar
 		if (top_level_mask && chunk->data[i].GetVectorType() == VectorType::FLAT_VECTOR) {
 			CV2ApplyTopLevelMask(chunk->data[i], *top_level_mask, rows);
 		}
+		ArrowToDuckDBConversion::VerifyBitStorage(chunk->data[i], rows);
 	}
 	chunk->CheckCardinality(rows);
 	if (owner) {
