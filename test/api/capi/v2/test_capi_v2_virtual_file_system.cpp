@@ -65,7 +65,7 @@ struct MemFs {
 	bool truncate_fails = false;
 	// Whether the close callback reports an error, as an upload that did not complete would.
 	bool close_fails = false;
-	// Whether the file stat reports every file as a pipe.
+	// Whether both stat callbacks report every file as a pipe.
 	bool report_pipe = false;
 	// Whether the open looks up a secret through its context, as a file system taking credentials from one would.
 	bool open_looks_up_secret = false;
@@ -344,7 +344,8 @@ void MemStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle,
 	if (file != fs.files.end()) {
 		duckdb_v2_file_metadata_create(metadata, err);
 		if (!fs.stat_omits_type) {
-			duckdb_v2_file_metadata_set_type(*metadata, DUCKDB_V2_FILE_TYPE_REGULAR, err);
+			duckdb_v2_file_metadata_set_type(
+			    *metadata, fs.report_pipe ? DUCKDB_V2_FILE_TYPE_PIPE : DUCKDB_V2_FILE_TYPE_REGULAR, err);
 		}
 		duckdb_v2_file_metadata_set_size(*metadata, file->second.size(), err);
 		*exists = !fs.stat_forgets_exists;
@@ -528,6 +529,7 @@ struct MemFsOptions {
 	bool write_at = true;
 	bool path_callbacks = true; // stat path / list / glob / remove / mkdir / rmdir / move
 	bool stat_path = true;      // the stat path callback, when the path callbacks are set
+	bool glob = true;           // the glob callback, when the path callbacks are set
 	bool file_stat = true;      // the file stat callback
 	bool close_callback = true;
 	bool abort_callback = false;
@@ -571,7 +573,9 @@ void RegisterMemFs(duckdb_v2_connection_handle conn, MemFs &fs, const MemFsOptio
 			REQUIRE(duckdb_v2_vfs_set_stat_callback(vfs, MemStatPath, nullptr) == DUCKDB_V2_ERROR_NONE);
 		}
 		REQUIRE(duckdb_v2_vfs_set_list_callback(vfs, MemList, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_vfs_set_glob_callback(vfs, MemGlob, nullptr) == DUCKDB_V2_ERROR_NONE);
+		if (options.glob) {
+			REQUIRE(duckdb_v2_vfs_set_glob_callback(vfs, MemGlob, nullptr) == DUCKDB_V2_ERROR_NONE);
+		}
 		REQUIRE(duckdb_v2_vfs_set_remove_file_callback(vfs, MemRemoveFile, nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(duckdb_v2_vfs_set_create_directory_callback(vfs, MemCreateDirectory, nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(duckdb_v2_vfs_set_remove_directory_callback(vfs, MemRemoveDirectory, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -898,6 +902,30 @@ TEST_CASE("V2 virtual file system: without a glob callback every path names one 
 	auto text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/*.csv')");
 	REQUIRE(text.find("mem://data/*.csv") != std::string::npos);
 	REQUIRE(mem.last_open_path == "mem://data/*.csv");
+}
+
+TEST_CASE("V2 virtual file system: without a glob callback a path stat decides what a path names", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://p.csv"] = CSV_A;
+	MemFsOptions options;
+	options.glob = false;
+	RegisterMemFs(fx.conn, mem, options);
+
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://p.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+	// A pipe exists and is opened as well.
+	mem.report_pipe = true;
+	rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://p.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+	REQUIRE(mem.last_open_path == "mem://p.csv");
+	// A directory or a missing path names no file.
+	mem.dirs.insert("mem://dir");
+	auto text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://dir')");
+	REQUIRE(text.find("mem://dir") != std::string::npos);
+	text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://missing.csv')");
+	REQUIRE(text.find("mem://missing.csv") != std::string::npos);
+	REQUIRE(mem.last_open_path == "mem://p.csv");
 }
 
 // ---------------------------------------------------------------------------

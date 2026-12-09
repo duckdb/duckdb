@@ -624,7 +624,7 @@ protected:
 					result.push_back(ToOpenFileInfo(entry));
 				}
 			}
-		} else if (!cb.stat_path || FileExists(context, path)) {
+		} else if (!cb.stat_path || IsOpenable(StatPath(context, path))) {
 			// Globbing is opt-in: without the callback every path names one file, whatever characters it holds.
 			// Without a stat callback there is no way to check that it exists, so let the open fail.
 			result.emplace_back(path);
@@ -747,6 +747,11 @@ private:
 
 	static bool HasType(const optional<FileMetadata> &metadata, FileType type) {
 		return metadata && metadata->file_type == type;
+	}
+
+	//! Whether a path names something to open as a file: a regular file or a pipe.
+	static bool IsOpenable(const optional<FileMetadata> &metadata) {
+		return HasType(metadata, FileType::FILE_TYPE_REGULAR) || HasType(metadata, FileType::FILE_TYPE_FIFO);
 	}
 
 	//! What the stat callback reports about a path, or nothing for a path that does not exist.
