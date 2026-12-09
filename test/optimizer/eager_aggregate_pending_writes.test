@@ -80,11 +80,11 @@ SELECT count(*), min(i), max(i) FROM t WHERE i < 2048
 ----
 2048	1	2047
 
-# Pending writes in a kept row group block count(*) from statistics
+# Pending writes in a kept row group do not block count(*) from statistics
 query II
 EXPLAIN SELECT count(*) FROM t WHERE i < 2048
 ----
-physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
 
 query I
 SELECT count(*) FROM t WHERE i < 2048

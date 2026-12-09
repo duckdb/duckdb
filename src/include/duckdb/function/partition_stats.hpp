@@ -32,6 +32,7 @@ struct PartitionRowGroup {
 	virtual unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &storage_index) = 0;
 	virtual bool MinMaxIsExact(const StorageIndex &storage_index) = 0;
 	//! Whether this row group has data that has not been durably checkpointed/flushed yet.
+	//! A write that widens the statistics makes this true before it widens them.
 	virtual bool HasPendingWrites() = 0;
 };
 
