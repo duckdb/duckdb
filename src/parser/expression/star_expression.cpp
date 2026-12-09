@@ -23,7 +23,7 @@ string StarExpression::ToString() const {
 	if (columns) {
 		result += "COLUMNS(";
 	}
-	result += relation_name.empty() ? "*" : SQLIdentifier(relation_name) + ".*";
+	result += !relation_name.IsSet() ? "*" : SQLIdentifier(relation_name) + ".*";
 	if (!exclude_list.empty()) {
 		result += " EXCLUDE (";
 		result += StringUtil::Join(exclude_list, ", ", [](const auto &entry) { return entry.ToString(); });
