@@ -1107,6 +1107,10 @@ void CV2VirtualCatalog::DropEntry(CatalogTransaction transaction, CatalogEntry &
 	auto &vcatalog_transaction = info.transaction;
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY: {
+		if (entry.internal) {
+			// As DuckDB's own catalog refuses it, before the implementation is asked
+			throw CatalogException("Cannot drop entry %s because it is an internal system entry", entry.name);
+		}
 		auto drop_cb = definition.schema_drop_cb;
 		check(drop_cb, "schemas");
 		InvokeCatalogCallback(transaction.GetContext(),

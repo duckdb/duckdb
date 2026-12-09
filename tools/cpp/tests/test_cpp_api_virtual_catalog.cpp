@@ -707,6 +707,36 @@ TEST_CASE("Stable C++API: virtual catalog DDL", "[cpp_api][cpp_api_vcatalog]") {
 	}
 }
 
+TEST_CASE("Stable C++API: virtual catalog main schema is not dropped or replaced", "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem)").Drain();
+
+	const char *statements[] = {"DROP SCHEMA mem.main", "DROP SCHEMA mem.main CASCADE",
+	                            "DROP SCHEMA IF EXISTS mem.main CASCADE", "CREATE OR REPLACE SCHEMA mem.main"};
+	for (auto statement : statements) {
+		INFO(statement);
+		REQUIRE_THROWS_WITH(
+		    conn.Execute(statement).Drain(),
+		    Catch::Matchers::Contains("Cannot drop entry \"main\" because it is an internal system entry"));
+		// No callback ran, and the database is still usable.
+		REQUIRE(observed.cascade_drops == 0);
+		REQUIRE(QueryBigint(conn, "SELECT 42::BIGINT") == 42);
+		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM mem.main.numbers") == 33);
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem'") == 3);
+	}
+	conn.Execute("CREATE SCHEMA IF NOT EXISTS mem.main").Drain();
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'mem'") == 1);
+
+	// Other schemas are still replaced and dropped through the callbacks
+	conn.Execute("CREATE SCHEMA mem.extra").Drain();
+	conn.Execute("CREATE OR REPLACE SCHEMA mem.extra").Drain();
+	conn.Execute("DROP SCHEMA mem.extra CASCADE").Drain();
+	REQUIRE(observed.cascade_drops == 1);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'mem'") == 1);
+}
+
 TEST_CASE("Stable C++API: virtual catalog defaults", "[cpp_api][cpp_api_vcatalog]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
@@ -720,8 +750,9 @@ TEST_CASE("Stable C++API: virtual catalog defaults", "[cpp_api][cpp_api_vcatalog
 	// What is not overridden is not supported.
 	REQUIRE_THROWS_WITH(conn.Execute("CREATE SCHEMA bare.extra").Drain(),
 	                    Catch::Matchers::Contains("Creating schemas is not supported"));
+	// main is internal, whether or not dropping schemas is supported
 	REQUIRE_THROWS_WITH(conn.Execute("DROP SCHEMA bare.main").Drain(),
-	                    Catch::Matchers::Contains("Dropping schemas is not supported"));
+	                    Catch::Matchers::Contains("Cannot drop entry \"main\" because it is an internal system entry"));
 	REQUIRE_THROWS_WITH(conn.Execute("CREATE TABLE bare.main.t (i INTEGER)").Drain(),
 	                    Catch::Matchers::Contains("Creating tables is not supported"));
 	REQUIRE_THROWS_WITH(conn.Execute("CREATE VIEW bare.main.v AS SELECT 1").Drain(),
