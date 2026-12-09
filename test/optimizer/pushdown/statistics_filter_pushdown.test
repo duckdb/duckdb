@@ -33,6 +33,26 @@ SELECT sum(id) FROM t WHERE top_val > 999 OR score = 1.0;
 ----
 49600
 
+# A scalar lookup has its own cardinality check. An independent predicate still reaches its scan.
+statement ok
+CREATE TABLE lookup(v INTEGER);
+
+statement ok
+INSERT INTO lookup VALUES (42);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT t.id, (SELECT v FROM lookup) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.t"[^}]*"Filters": "\(score = 1\.0\)".*
+
+statement ok
+INSERT INTO lookup VALUES (43);
+
+statement error
+SELECT t.id, (SELECT v FROM lookup) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+More than one row returned by a subquery used as an expression
+
 # An existing scan filter is preserved when the simplified predicate reaches the scan.
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
