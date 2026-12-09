@@ -369,6 +369,15 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
+void ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> sink) {
+	if (LogManager::IsBuiltInLogSinkName(name)) {
+		throw InvalidInputException("'%s' is a built-in log sink name", name);
+	}
+	if (!db.GetLogManager().RegisterLogSink(name, sink, GetRegisteredExtensionName().GetIdentifierName())) {
+		throw InvalidInputException("Registered log sink '%s' already exists", name);
+	}
+}
+
 void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
 	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
 	db.GetLogManager().RegisterLogType(std::move(type));

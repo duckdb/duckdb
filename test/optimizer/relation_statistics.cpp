@@ -30,6 +30,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_restriction.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_scan_source.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -3766,16 +3767,17 @@ TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][r
 		});
 		auto estimate = RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor);
 		REQUIRE(estimate == expected);
-		REQUIRE(lookups <= 2 * (depth + 1));
+		// Each request also resolves aliases at the root CTE, stopping at its UNION.
+		REQUIRE(lookups <= 2 * (depth + 1) + 1);
 		// Source extraction stays in the four shared leaf operators.
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		auto first_lookups = lookups;
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {1, 0}, extractor) == expected);
-		REQUIRE(lookups == first_lookups);
+		REQUIRE(lookups == first_lookups + 1);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		extractor.Invalidate(*input);
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor) == expected);
-		REQUIRE(lookups <= first_lookups + 2);
+		REQUIRE(lookups <= first_lookups + 4);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 	}
 }
@@ -4603,6 +4605,15 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, input, *connection.context);
 	REQUIRE(stats);
 	REQUIRE(stats->cardinality > CardinalityValue(1));
+	RelationStatsExtractor extractor(*connection.context);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input, {0, 1, 2}, extractor) ==
+	        stats->cardinality);
+	// A join merges the first two columns before the CTE proves that the third is also equal.
+	// Its smaller domain must reach the live representative, not one already absorbed by the join.
+	auto joined = PlanStatisticsQuery(connection, "WITH r AS MATERIALIZED (SELECT k x,k y FROM alias_domains) "
+	                                              "SELECT a.k,r.x,r.y FROM alias_domains a JOIN r ON a.k=r.x");
+	auto joined_stats = CreateStats(joined->GetColumnBindings(), {4, 4, 2}, 100);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*joined, joined_stats, {0, 1, 2}, extractor) == 2);
 	connection.Rollback();
 }
 
@@ -4892,6 +4903,38 @@ static void SummarizeDomainTestPlan(LogicalOperator &root, DomainAnalysis &analy
 		entry->get().ResolveOperatorTypesFromChildren();
 		analysis.Summarize(entry->get());
 	}
+}
+
+TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE alias_input AS SELECT (i%64)::INTEGER k, i::DOUBLE v FROM range(256) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE half_keys AS SELECT i::INTEGER k FROM range(32) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE quarter_keys AS SELECT i::INTEGER k FROM range(16) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("ANALYZE"));
+	connection.BeginTransaction();
+	for (auto keys : {"half_keys", "quarter_keys"}) {
+		CAPTURE(keys);
+		auto plan = PlanStatisticsQuery(
+		    connection, string("SELECT p.x,p.y,sum(p.v) FROM (SELECT k x,k y,v FROM alias_input) p SEMI JOIN "
+		                       "(SELECT k x,k y FROM ") +
+		                    keys + ") q ON p.x=q.x AND p.y=q.y GROUP BY p.x,p.y");
+		auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		DomainRestriction restriction(analysis, aggregate,
+		                              {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_EQUAL});
+		REQUIRE(restriction.GetJoin());
+		REQUIRE(restriction.CanRemove());
+		DomainCostModel costs(analysis, aggregate);
+		auto choice = costs.ChooseRestriction(restriction);
+		// Removing a half-domain restriction saves its join work; a quarter-domain restriction
+		// saves enough aggregate input work to keep. Both alternatives have one grouping dimension.
+		REQUIRE(choice.restriction ==
+		        (string(keys) == "half_keys" ? RestrictionAction::REMOVE : RestrictionAction::KEEP));
+	}
+	connection.Rollback();
 }
 
 TEST_CASE("Domain costing retains join predicate estimates", "[optimizer][relation_statistics]") {
@@ -5603,4 +5646,68 @@ TEST_CASE("Composite factors share only applicable eligible relation bounds", "[
 	auto projected = estimator.ProjectStageStats(root, {}, stage, stats, {}, {});
 	REQUIRE(projected);
 	REQUIRE(projected->cardinality.GetIndex() == expected);
+}
+
+TEST_CASE("Tuple restriction costing removes only common alias dimensions", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tuple_domains(k INTEGER, x INTEGER)"));
+	connection.BeginTransaction();
+	string input_query = "SELECT k a,k b FROM tuple_domains";
+	string key_query = input_query;
+	bool common_alias = true;
+	idx_t input_rows = 100;
+	idx_t key_rows = 4;
+	idx_t key_domain = 2;
+	SECTION("Projection aliases in both inputs") {
+	}
+	SECTION("Equality aliases in both inputs") {
+		input_query = "SELECT l.k a,r.k b FROM tuple_domains l JOIN tuple_domains r ON l.k=r.k";
+		key_query = input_query;
+	}
+	SECTION("Only input keys are aliases") {
+		key_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Only demand keys are aliases") {
+		input_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Current rows do not cap the pre-filter total") {
+		input_rows = key_rows = key_domain = 1;
+	}
+	string conditions = "i.a=d.a AND i.b=d.b";
+	SECTION("Common classes have different representatives") {
+		input_query = "SELECT k a,k b,k c FROM tuple_domains";
+		key_query = "SELECT x a,k b,k c FROM tuple_domains";
+		conditions += " AND i.c=d.c";
+		common_alias = false;
+	}
+	auto plan = PlanStatisticsQuery(connection, "SELECT * FROM (" + input_query + ") i SEMI JOIN (" + key_query +
+	                                                ") d ON " + conditions);
+	auto &restriction = plan->children[0]->Cast<LogicalComparisonJoin>();
+	vector<idx_t> totals(restriction.conditions.size(), 4);
+	auto input = CreateStats(restriction.children[0]->GetColumnBindings(), totals, 100);
+	auto keys = CreateStats(restriction.children[1]->GetColumnBindings(), totals, 100);
+	// Half of each key domain survives; the totals still describe four values.
+	input.cardinality = input_rows;
+	input.row_retention = CardinalityValue(input_rows) / CardinalityValue(100);
+	input.CapCurrentDomainsToCardinality();
+	keys.cardinality = key_rows;
+	keys.row_retention = CardinalityValue(key_rows) / CardinalityValue(8);
+	for (auto &column : keys.columns) {
+		column.current_domain = DistinctCount(key_domain, DistinctCountSource::EXACT);
+	}
+	RelationStatsExtractor extractor(*connection.context);
+	auto estimate = RelationStatisticsHelper::EstimateTupleDomainRestriction(restriction, input, keys, extractor);
+	REQUIRE(estimate);
+	if (common_alias) {
+		REQUIRE(estimate->rows == static_cast<double>(input_rows * key_domain) / 4);
+		REQUIRE(estimate->groups == MinValue(estimate->rows, static_cast<double>(key_domain)));
+	} else {
+		// A one-sided alias still selects tuples from two independent comparison dimensions.
+		REQUIRE(estimate->rows > 10);
+		REQUIRE(estimate->rows < 25);
+	}
+	connection.Rollback();
 }
