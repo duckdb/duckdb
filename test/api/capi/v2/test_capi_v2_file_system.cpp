@@ -379,6 +379,54 @@ TEST_CASE("V2 file system: truncate and abort", "[capi_v2][file_system]") {
 	REQUIRE(!std::filesystem::exists(aborted_path));
 }
 
+TEST_CASE("V2 file system: a positional read comes up short after another handle truncates", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_truncate_other.bin");
+	auto a = FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	auto b = FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE});
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write(a, "abcdef", 6, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	char buffer[6];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 6);
+
+	// `a` last saw 6 bytes, but `b` truncated the file since.
+	REQUIRE(duckdb_v2_file_truncate(b, 2, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "ab");
+	REQUIRE(duckdb_v2_file_truncate(b, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 2, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 0);
+	duckdb_v2_file_destroy(&b);
+	duckdb_v2_file_destroy(&a);
+}
+
+#ifdef __linux__
+TEST_CASE("V2 file system: a positional read of a file that reports no size", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	// Files in /proc report a size of 0 whatever they hold.
+	auto handle = FsOpen(fs, "/proc/self/status", {DUCKDB_V2_FILE_FLAG_READ});
+	char buffer[4];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 4, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 4);
+	REQUIRE(std::string(buffer, 4) == "Name");
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 2, 2, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "me");
+	// The read left the position where it was.
+	REQUIRE(FsTell(handle) == 0);
+	REQUIRE(duckdb_v2_file_read(handle, buffer, 4, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 4);
+	REQUIRE(std::string(buffer, 4) == "Name");
+	duckdb_v2_file_destroy(&handle);
+}
+#endif
+
 TEST_CASE("V2 file system: positional read and write null arguments", "[capi_v2][file_system]") {
 	EnvFixture fx;
 	auto fs = FsOf(fx.conn);

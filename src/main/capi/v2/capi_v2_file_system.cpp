@@ -342,6 +342,40 @@ DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, const void *buf
 	});
 }
 
+namespace {
+
+//! How much of a read of `count` bytes at `location` lies before the end of the file, as it reports it now.
+idx_t ClampToEnd(CV2File &f, idx_t count, idx_t location) {
+	auto size = duckdb::NumericCast<idx_t>(f.Handle().GetFileSize());
+	f.known_size = size;
+	return location >= size ? 0 : duckdb::MinValue<idx_t>(count, size - location);
+}
+
+//! Reads at `location` through the file's position, which is put back afterwards.
+idx_t ReadThroughPosition(CV2File &f, void *buffer, idx_t count, idx_t location) {
+	auto &handle = f.Handle();
+	auto position = handle.SeekPosition();
+	auto *out = static_cast<duckdb::data_ptr_t>(buffer);
+	idx_t done = 0;
+	try {
+		handle.Seek(location);
+		while (done < count) {
+			auto read = handle.Read(f.query, out + done, count - done);
+			if (read <= 0) {
+				break;
+			}
+			done += duckdb::NumericCast<idx_t>(read);
+		}
+	} catch (...) {
+		handle.Seek(position);
+		throw;
+	}
+	handle.Seek(position);
+	return done;
+}
+
+} // namespace
+
 DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size, idx_t location,
                                        idx_t *bytes_read, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(file);
@@ -359,12 +393,26 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 		auto count = buffer_size;
 		if (count > duckdb::NumericLimits<idx_t>::Maximum() - location || location + count > f.known_size) {
 			// The file may have grown since it last reported its size.
-			auto size = duckdb::NumericCast<idx_t>(f.Handle().GetFileSize());
-			f.known_size = size;
-			count = location >= size ? 0 : duckdb::MinValue<idx_t>(count, size - location);
+			count = ClampToEnd(f, buffer_size, location);
 		}
 		if (count > 0) {
-			f.Handle().Read(f.query, buffer, count, location);
+			try {
+				f.Handle().Read(f.query, buffer, count, location);
+			} catch (duckdb::IOException &) {
+				// The file may have shrunk since, through another handle: retry once up to where it ends now.
+				auto clamped = ClampToEnd(f, buffer_size, location);
+				if (clamped >= count) {
+					throw;
+				}
+				count = clamped;
+				if (count > 0) {
+					f.Handle().Read(f.query, buffer, count, location);
+				}
+			}
+		}
+		if (count == 0 && buffer_size > 0 && f.known_size == 0 && f.Handle().CanSeek()) {
+			// A special file, such as one in /proc, reports a size of 0 whatever it holds.
+			count = ReadThroughPosition(f, buffer, buffer_size, location);
 		}
 		*bytes_read = count;
 	});

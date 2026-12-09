@@ -3960,7 +3960,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, co
  * Reads up to `buffer_size` bytes starting at `location`. Like `duckdb_v2_file_read()`, fewer bytes than asked for
  * means the end of the file was reached, and zero means `location` is at or past it; neither is an error. Short of the
  * end of the file the buffer is always filled. The file's read/write position is untouched, which is what makes this
- * safe to call from several threads at once -- provided the file was opened with `FILE_FLAG_PARALLEL_ACCESS`.
+ * safe to call from several threads at once -- provided the file was opened with `FILE_FLAG_PARALLEL_ACCESS`. A file
+ * that reports a size of 0 whatever it holds, such as one in `/proc`, is read through its position, which is put back
+ * afterwards, so such a read must not run alongside others on the same file.
  *
  * The file must have been opened with `FILE_FLAG_READ`.
  *
