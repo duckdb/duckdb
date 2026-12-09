@@ -238,5 +238,40 @@
       }
     ],
     "pointer_type": "none"
+  },
+  {
+    "class": "ParquetColumnEncoding",
+    "includes": [
+      "parquet_column_encoding.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "encoding",
+        "type": "ParquetWriteEncoding"
+      },
+      {
+        "id": 101,
+        "name": "children",
+        "type": "ChildColumnEncodings"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "ChildColumnEncodings",
+    "includes": [
+      "parquet_column_encoding.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "encodings",
+        "type": "identifier_map_t<ParquetColumnEncoding>",
+        "serialize_property": "encodings.operator*()",
+        "deserialize_property": "encodings.operator*()"
+      }
+    ],
+    "pointer_type": "none"
   }
 ]

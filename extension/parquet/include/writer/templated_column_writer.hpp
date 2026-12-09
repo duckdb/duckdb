@@ -252,11 +252,10 @@ private:
 template <class SRC, class TGT, class OP>
 class StandardColumnWriterState : public PrimitiveColumnWriterState {
 public:
-	StandardColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, idx_t col_idx)
+	StandardColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, idx_t col_idx,
+	                          idx_t dictionary_size_limit)
 	    : PrimitiveColumnWriterState(writer, row_group, col_idx),
-	      dictionary(BufferAllocator::Get(writer.GetContext()),
-	                 writer.DictionarySizeLimit().IsValid() ? writer.DictionarySizeLimit().GetIndex()
-	                                                        : NumericCast<idx_t>(row_group.num_rows) / 5,
+	      dictionary(BufferAllocator::Get(writer.GetContext()), dictionary_size_limit,
 	                 writer.StringDictionaryPageSizeLimit()),
 	      encoding(duckdb_parquet::Encoding::PLAIN) {
 	}
@@ -321,7 +320,8 @@ public:
 
 public:
 	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) override {
-		auto result = make_uniq<StandardColumnWriterState<SRC, TGT, OP>>(writer, row_group, row_group.columns.size());
+		auto result = make_uniq<StandardColumnWriterState<SRC, TGT, OP>>(writer, row_group, row_group.columns.size(),
+		                                                                 DictionarySizeLimit(row_group));
 		result->encoding = writer.GetParquetVersion() == ParquetVersion::V1 ? duckdb_parquet::Encoding::PLAIN_DICTIONARY
 		                                                                    : duckdb_parquet::Encoding::RLE_DICTIONARY;
 		RegisterToRowGroup(row_group);
@@ -422,7 +422,9 @@ public:
 		auto &state = state_p.Cast<StandardColumnWriterState<SRC, TGT, OP>>();
 		if (state.dictionary.GetSize() == 0 || state.dictionary.IsFull()) {
 			state.dictionary.Reset();
-			if (writer.GetParquetVersion() == ParquetVersion::V1) {
+			if (HasRequestedEncoding()) {
+				state.encoding = RequestedEncoding();
+			} else if (writer.GetParquetVersion() == ParquetVersion::V1) {
 				// Can't do the cool stuff for V1
 				state.encoding = duckdb_parquet::Encoding::PLAIN;
 			} else {
@@ -544,6 +546,44 @@ public:
 	}
 
 private:
+	//! Whether an encoding other than dictionary encoding was requested for this column
+	bool HasRequestedEncoding() const {
+		return requested_encoding != ParquetWriteEncoding::AUTO &&
+		       requested_encoding != ParquetWriteEncoding::DICTIONARY;
+	}
+
+	duckdb_parquet::Encoding::type RequestedEncoding() const {
+		switch (requested_encoding) {
+		case ParquetWriteEncoding::PLAIN:
+			return duckdb_parquet::Encoding::PLAIN;
+		case ParquetWriteEncoding::DELTA_BINARY_PACKED:
+			return duckdb_parquet::Encoding::DELTA_BINARY_PACKED;
+		case ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY:
+			return duckdb_parquet::Encoding::DELTA_LENGTH_BYTE_ARRAY;
+		case ParquetWriteEncoding::BYTE_STREAM_SPLIT:
+			return duckdb_parquet::Encoding::BYTE_STREAM_SPLIT;
+		default:
+			throw InternalException("Unsupported requested encoding");
+		}
+	}
+
+	//! After how many distinct values dictionary encoding is abandoned
+	idx_t DictionarySizeLimit(const duckdb_parquet::RowGroup &row_group) const {
+		if (HasRequestedEncoding()) {
+			// no dictionary is built
+			return 0;
+		}
+		if (writer.DictionarySizeLimit().IsValid()) {
+			return writer.DictionarySizeLimit().GetIndex();
+		}
+		const auto rows = NumericCast<idx_t>(row_group.num_rows);
+		if (requested_encoding == ParquetWriteEncoding::DICTIONARY) {
+			// dictionary encoding was requested: allow as many distinct values as the row group has rows
+			return rows;
+		}
+		return rows / 5;
+	}
+
 	static void InsertBloomFilterValue(ParquetBloomFilter &bloom_filter, const SRC &src_value, const TGT &tgt_value) {
 		bloom_filter.FilterInsert(OP::template XXHash64<SRC, TGT>(tgt_value));
 		auto extra_hash = OP::template GetExtraBloomFilterHash<SRC, TGT>(src_value, tgt_value);

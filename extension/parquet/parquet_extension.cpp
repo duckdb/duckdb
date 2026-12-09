@@ -122,6 +122,8 @@ struct ParquetWriteBindData : public TableFunctionData {
 
 	ChildFieldIDs field_ids;
 	ShreddingType shredding_types;
+	//! The encodings requested for (the fields of) the columns
+	ChildColumnEncodings column_encodings;
 	//! The compression level, higher value is more
 	int64_t compression_level = ZStdFileSystem::DefaultCompressionLevel();
 	//! Per-column NOT NULL flags
@@ -169,6 +171,7 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["int96_as"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["geoparquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["shredding"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["column_encoding"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["write_timestamp_as_int96"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	copy_options["timestamp_is_adjusted_to_utc"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 
@@ -185,6 +188,7 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
                                                  const vector<LogicalType> &sql_types) {
 	D_ASSERT(names.size() == sql_types.size());
 	bool compression_level_set = false;
+	optional_ptr<const Value> column_encodings;
 	auto bind_data = make_uniq<ParquetWriteBindData>();
 	for (auto &[option_name, option_values] : input.info.options) {
 		if (option_values.size() != 1) {
@@ -278,6 +282,9 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 					bind_data->shredding_types.AddChild(*it, ShreddingType::GetShreddingTypes(child_value, context));
 				}
 			}
+		} else if (option_name == "column_encoding") {
+			// validated below: which encodings can be used depends on other options
+			column_encodings = &option_values[0];
 		} else if (option_name == "kv_metadata") {
 			auto &kv_struct = option_values[0];
 			auto &kv_struct_type = kv_struct.type();
@@ -384,6 +391,11 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 		throw BinderException("Compression level is only supported for the ZSTD compression codec");
 	}
 
+	if (column_encodings) {
+		ParquetColumnEncoding::GetColumnEncodings(*column_encodings, bind_data->column_encodings, names, sql_types,
+		                                          bind_data->parquet_version, bind_data->write_timestamp_as_int96);
+	}
+
 	bind_data->sql_types = sql_types;
 	bind_data->column_names = IdentifiersToStrings(names);
 
@@ -417,6 +429,7 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	options.column_names = parquet_bind.column_names;
 	options.codec = parquet_bind.codec, options.field_ids = parquet_bind.field_ids.Copy();
 	options.shredding_types = parquet_bind.shredding_types.Copy();
+	options.column_encodings = parquet_bind.column_encodings.Copy();
 	options.encryption_config = parquet_bind.encryption_config;
 	options.dictionary_size_limit = parquet_bind.dictionary_size_limit,
 	options.string_dictionary_page_size_limit = parquet_bind.string_dictionary_page_size_limit;
@@ -841,6 +854,8 @@ static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bin
 	serializer.WritePropertyWithDefault(124, "bloom_filter_fallback_max_bytes",
 	                                    bind_data.bloom_filter_fallback_max_bytes,
 	                                    default_value.bloom_filter_fallback_max_bytes);
+	serializer.WritePropertyWithDefault<ChildColumnEncodings>(125, "column_encodings", bind_data.column_encodings,
+	                                                          default_value.column_encodings);
 }
 
 static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserializer, CopyFunction &function) {
@@ -889,6 +904,8 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 	    deserializer.ReadPropertyWithExplicitDefault(123, "enable_bloom_filters", default_value.enable_bloom_filters);
 	data->bloom_filter_fallback_max_bytes = deserializer.ReadPropertyWithExplicitDefault(
 	    124, "bloom_filter_fallback_max_bytes", default_value.bloom_filter_fallback_max_bytes);
+	data->column_encodings = deserializer.ReadPropertyWithExplicitDefault<ChildColumnEncodings>(125, "column_encodings",
+	                                                                                            ChildColumnEncodings());
 
 	return std::move(data);
 }

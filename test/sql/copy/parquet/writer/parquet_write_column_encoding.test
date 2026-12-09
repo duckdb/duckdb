@@ -1,0 +1,567 @@
+# name: test/sql/copy/parquet/writer/parquet_write_column_encoding.test
+# description: Parquet writer COLUMN_ENCODING option: request the encoding of individual columns
+# group: [writer]
+
+require parquet
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+# few distinct values per column: without the option every column (but the BOOLEAN) is dictionary-encoded
+statement ok
+CREATE TABLE base AS SELECT
+	i,
+	(i % 7)::TINYINT AS c_tinyint,
+	(i % 7)::SMALLINT AS c_smallint,
+	(i % 7)::INTEGER AS c_integer,
+	(i % 7)::BIGINT AS c_bigint,
+	(i % 7)::UTINYINT AS c_utinyint,
+	(i % 7)::USMALLINT AS c_usmallint,
+	(i % 7)::UINTEGER AS c_uinteger,
+	(i % 7)::UBIGINT AS c_ubigint,
+	DATE '2020-01-01' + (i % 7)::INTEGER AS c_date,
+	TIME '12:00:00' + to_seconds(i % 7) AS c_time,
+	TIMESTAMP '2020-01-01 12:00:00' + to_seconds(i % 7) AS c_timestamp,
+	(TIMESTAMP '2020-01-01 12:00:00' + to_seconds(i % 7))::TIMESTAMP_S AS c_timestamp_s,
+	(TIMESTAMP '2020-01-01 12:00:00' + to_seconds(i % 7))::TIMESTAMP_MS AS c_timestamp_ms,
+	(TIMESTAMP '2020-01-01 12:00:00' + to_seconds(i % 7))::TIMESTAMP_NS AS c_timestamp_ns,
+	(i % 7)::DECIMAL(4,1) AS c_decimal4,
+	(i % 7)::DECIMAL(9,2) AS c_decimal9,
+	(i % 7)::DECIMAL(18,3) AS c_decimal18,
+	(i % 7)::DECIMAL(38,4) AS c_decimal38,
+	((i % 7) + 0.5)::FLOAT AS c_float,
+	((i % 7) + 0.25)::DOUBLE AS c_double,
+	(i % 7)::HUGEINT - 3 AS c_hugeint,
+	(i % 7)::UHUGEINT AS c_uhugeint,
+	('00000000-0000-0000-0000-00000000000' || (i % 7))::UUID AS c_uuid,
+	to_days((i % 7)::INTEGER) AS c_interval,
+	'string_' || (i % 7) AS c_varchar,
+	('blob_' || (i % 7))::BLOB AS c_blob,
+	i % 2 = 0 AS c_boolean,
+	(['sad', 'ok', 'happy'])[1 + i % 3]::mood AS c_enum
+FROM range(3000) t(i);
+
+# every column has NULL values
+statement ok
+CREATE TABLE tbl AS SELECT CASE WHEN i % 11 = 0 THEN NULL ELSE COLUMNS(* EXCLUDE (i)) END FROM base;
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding_auto_V1.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding_auto_V2.parquet' (FORMAT PARQUET, PARQUET_VERSION V2);
+
+query II
+SELECT encodings, count(*) FROM parquet_metadata('{TEST_DIR}/encoding_auto_V1.parquet') GROUP BY ALL ORDER BY ALL
+----
+PLAIN	2
+PLAIN_DICTIONARY	25
+RLE_DICTIONARY	1
+
+query II
+SELECT encodings, count(*) FROM parquet_metadata('{TEST_DIR}/encoding_auto_V2.parquet') GROUP BY ALL ORDER BY ALL
+----
+PLAIN	2
+RLE_DICTIONARY	26
+
+# PLAIN can be requested for every column that is not an ENUM, with either Parquet version
+foreach version V1 V2
+
+foreach col c_tinyint c_smallint c_integer c_bigint c_utinyint c_usmallint c_uinteger c_ubigint c_date c_time c_timestamp c_timestamp_s c_timestamp_ms c_timestamp_ns c_decimal4 c_decimal9 c_decimal18 c_decimal38 c_float c_double c_hugeint c_uhugeint c_uuid c_interval c_varchar c_blob c_boolean
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION {version}, COLUMN_ENCODING {{col}: 'PLAIN'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = '{col}'
+----
+PLAIN
+
+# the columns that are not listed are written like they are without the option
+query I
+SELECT count(*)
+FROM parquet_metadata('{TEST_DIR}/encoding.parquet') requested
+JOIN parquet_metadata('{TEST_DIR}/encoding_auto_{version}.parquet') auto USING (path_in_schema)
+WHERE path_in_schema <> '{col}' AND requested.encodings = auto.encodings
+----
+27
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+endloop
+
+endloop
+
+# DELTA_BINARY_PACKED: columns stored as INT32 or INT64
+foreach col c_tinyint c_smallint c_integer c_bigint c_utinyint c_usmallint c_uinteger c_ubigint c_date c_time c_timestamp c_timestamp_s c_timestamp_ms c_timestamp_ns c_decimal4 c_decimal9 c_decimal18
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {{col}: 'DELTA_BINARY_PACKED'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = '{col}'
+----
+DELTA_BINARY_PACKED
+
+query I
+SELECT count(*)
+FROM parquet_metadata('{TEST_DIR}/encoding.parquet') requested
+JOIN parquet_metadata('{TEST_DIR}/encoding_auto_V2.parquet') auto USING (path_in_schema)
+WHERE path_in_schema <> '{col}' AND requested.encodings = auto.encodings
+----
+27
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+endloop
+
+# BYTE_STREAM_SPLIT: columns stored as INT32, INT64, FLOAT, DOUBLE or FIXED_LEN_BYTE_ARRAY
+foreach col c_tinyint c_smallint c_integer c_bigint c_utinyint c_usmallint c_uinteger c_ubigint c_date c_time c_timestamp c_timestamp_s c_timestamp_ms c_timestamp_ns c_decimal4 c_decimal9 c_decimal18 c_float c_double c_hugeint c_uhugeint c_uuid c_interval
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {{col}: 'BYTE_STREAM_SPLIT'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = '{col}'
+----
+BYTE_STREAM_SPLIT
+
+query I
+SELECT count(*)
+FROM parquet_metadata('{TEST_DIR}/encoding.parquet') requested
+JOIN parquet_metadata('{TEST_DIR}/encoding_auto_V2.parquet') auto USING (path_in_schema)
+WHERE path_in_schema <> '{col}' AND requested.encodings = auto.encodings
+----
+27
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+endloop
+
+# DELTA_LENGTH_BYTE_ARRAY: columns stored as BYTE_ARRAY
+foreach col c_varchar c_blob
+
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {{col}: 'DELTA_LENGTH_BYTE_ARRAY'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = '{col}'
+----
+DELTA_LENGTH_BYTE_ARRAY
+
+query I
+SELECT count(*)
+FROM parquet_metadata('{TEST_DIR}/encoding.parquet') requested
+JOIN parquet_metadata('{TEST_DIR}/encoding_auto_V2.parquet') auto USING (path_in_schema)
+WHERE path_in_schema <> '{col}' AND requested.encodings = auto.encodings
+----
+27
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+endloop
+
+# several columns at once: the example of the feature request, with PARQUET_VERSION V2 for DELTA_BINARY_PACKED
+# column names and encoding names are case-insensitive
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	COLUMN_ENCODING {
+		c_bigint: 'DELTA_BINARY_PACKED',
+		C_VARCHAR: 'rle_dictionary',
+		c_blob: 'PLAIN'
+	}
+);
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet')
+WHERE path_in_schema IN ('c_bigint', 'c_varchar', 'c_blob', 'c_integer') ORDER BY ALL
+----
+c_bigint	DELTA_BINARY_PACKED
+c_blob	PLAIN
+c_integer	RLE_DICTIONARY
+c_varchar	RLE_DICTIONARY
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+# the requested encoding is used for every row group and every data page
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	ROW_GROUP_SIZE 1000,
+	WRITE_PAGE_INDEX true,
+	DATA_PAGE_SIZE_LIMIT 1024,
+	COLUMN_ENCODING {c_bigint: 'DELTA_BINARY_PACKED', c_double: 'BYTE_STREAM_SPLIT', c_varchar: 'DELTA_LENGTH_BYTE_ARRAY'}
+);
+
+query IIII
+SELECT path_in_schema, encodings, (count(*) > 1)::VARCHAR AS multiple_row_groups, (sum(encoding_stats[1].count) > count(*))::VARCHAR AS multiple_pages
+FROM parquet_metadata('{TEST_DIR}/encoding.parquet')
+WHERE path_in_schema IN ('c_bigint', 'c_double', 'c_varchar') GROUP BY ALL ORDER BY ALL
+----
+c_bigint	DELTA_BINARY_PACKED	true	true
+c_double	BYTE_STREAM_SPLIT	true	true
+c_varchar	DELTA_LENGTH_BYTE_ARRAY	true	true
+
+query I
+SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM tbl))
+----
+0
+
+# dictionary encoding: without the option, a column with many distinct values is not dictionary-encoded
+statement ok
+CREATE TABLE distinct_values AS SELECT
+	i::INTEGER AS c_integer,
+	i::DOUBLE AS c_double,
+	'string_' || i AS c_varchar,
+	i::HUGEINT AS c_hugeint,
+	i AS unlisted
+FROM range(10000) t(i);
+
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET);
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+c_double	PLAIN
+c_hugeint	PLAIN
+c_integer	PLAIN
+c_varchar	PLAIN
+unlisted	PLAIN
+
+# when requested, the dictionary may have as many values as the row group has rows
+# the dictionary encoding is called PLAIN_DICTIONARY in a V1 file and RLE_DICTIONARY in a V2 file, either name is accepted
+foreach name RLE_DICTIONARY PLAIN_DICTIONARY
+
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: '{name}', c_double: '{name}', c_varchar: '{name}', c_hugeint: '{name}'});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+c_double	PLAIN_DICTIONARY
+c_hugeint	PLAIN_DICTIONARY
+c_integer	PLAIN_DICTIONARY
+c_varchar	PLAIN_DICTIONARY
+unlisted	PLAIN
+
+query I
+SELECT count(*) FROM ((FROM distinct_values EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM distinct_values))
+----
+0
+
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_integer: '{name}', c_double: '{name}', c_varchar: '{name}', c_hugeint: '{name}'});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+c_double	RLE_DICTIONARY
+c_hugeint	RLE_DICTIONARY
+c_integer	RLE_DICTIONARY
+c_varchar	RLE_DICTIONARY
+unlisted	DELTA_BINARY_PACKED
+
+query I
+SELECT count(*) FROM ((FROM distinct_values EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') UNION ALL (FROM '{TEST_DIR}/encoding.parquet' EXCEPT ALL FROM distinct_values))
+----
+0
+
+endloop
+
+# an explicit DICTIONARY_SIZE_LIMIT still applies: a dictionary that exceeds it falls back like it does without the option
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 100, COLUMN_ENCODING {c_integer: 'RLE_DICTIONARY'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'c_integer'
+----
+PLAIN
+
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, DICTIONARY_SIZE_LIMIT 100, COLUMN_ENCODING {c_integer: 'RLE_DICTIONARY'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'c_integer'
+----
+DELTA_BINARY_PACKED
+
+# so does STRING_DICTIONARY_PAGE_SIZE_LIMIT
+statement ok
+COPY distinct_values TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, STRING_DICTIONARY_PAGE_SIZE_LIMIT 1000, COLUMN_ENCODING {c_varchar: 'RLE_DICTIONARY'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'c_varchar'
+----
+PLAIN
+
+# the dictionary of an ENUM column is its dictionary page
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_enum: 'RLE_DICTIONARY'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'c_enum'
+----
+RLE_DICTIONARY
+
+# nested columns: STRUCT fields by name, "element" for LIST and ARRAY, "key" and "value" for MAP (like FIELD_IDS)
+statement ok
+CREATE TABLE nested AS SELECT
+	{'a': i % 5, 'b': 'string_' || (i % 5), 'c': {'d': (i % 5)::DOUBLE}} AS s,
+	[i % 5, i % 3] AS l,
+	[(i % 5)::DOUBLE, 1.5]::DOUBLE[2] AS arr,
+	MAP {'key_' || (i % 5): i % 5} AS m,
+	[{'x': i % 5, 'y': 'string_' || (i % 5)}] AS ls,
+	i % 5 AS unlisted
+FROM range(3000) t(i);
+
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_nested_auto.parquet' (FORMAT PARQUET, PARQUET_VERSION V2);
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding_nested_auto.parquet') ORDER BY ALL
+----
+arr, list, element	RLE_DICTIONARY
+l, list, element	RLE_DICTIONARY
+ls, list, element, x	RLE_DICTIONARY
+ls, list, element, y	RLE_DICTIONARY
+m, key_value, key	RLE_DICTIONARY
+m, key_value, value	RLE_DICTIONARY
+s, a	RLE_DICTIONARY
+s, b	RLE_DICTIONARY
+s, c, d	RLE_DICTIONARY
+unlisted	RLE_DICTIONARY
+
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_nested.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	COLUMN_ENCODING {
+		s: {a: 'DELTA_BINARY_PACKED', c: {d: 'BYTE_STREAM_SPLIT'}},
+		l: {element: 'PLAIN'},
+		arr: {element: 'BYTE_STREAM_SPLIT'},
+		m: {key: 'DELTA_LENGTH_BYTE_ARRAY', value: 'DELTA_BINARY_PACKED'},
+		ls: {element: {y: 'PLAIN'}}
+	}
+);
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding_nested.parquet') ORDER BY ALL
+----
+arr, list, element	BYTE_STREAM_SPLIT
+l, list, element	PLAIN
+ls, list, element, x	RLE_DICTIONARY
+ls, list, element, y	PLAIN
+m, key_value, key	DELTA_LENGTH_BYTE_ARRAY
+m, key_value, value	DELTA_BINARY_PACKED
+s, a	DELTA_BINARY_PACKED
+s, b	RLE_DICTIONARY
+s, c, d	BYTE_STREAM_SPLIT
+unlisted	RLE_DICTIONARY
+
+query I
+SELECT count(*) FROM (
+	(SELECT s, l, arr::DOUBLE[], m, ls, unlisted FROM nested EXCEPT ALL SELECT s, l, arr, m, ls, unlisted FROM '{TEST_DIR}/encoding_nested.parquet')
+	UNION ALL
+	(SELECT s, l, arr, m, ls, unlisted FROM '{TEST_DIR}/encoding_nested.parquet' EXCEPT ALL SELECT s, l, arr::DOUBLE[], m, ls, unlisted FROM nested)
+)
+----
+0
+
+# an empty specification is allowed
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {});
+
+# error cases
+
+# the option needs an argument
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING);
+----
+Binder Error
+
+# that is a STRUCT
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING 'PLAIN');
+----
+Binder Error: Expected COLUMN_ENCODING to be a STRUCT of column names to encodings
+
+# unknown column
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {does_not_exist: 'PLAIN'});
+----
+Binder Error: Column name "does_not_exist" specified in COLUMN_ENCODING not found
+
+# unknown encoding
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: 'SUPER_ENCODING'});
+----
+Binder Error: Unsupported encoding 'SUPER_ENCODING' specified in COLUMN_ENCODING for column "c_integer". Supported encodings: PLAIN, RLE_DICTIONARY, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, BYTE_STREAM_SPLIT
+
+# Parquet encodings that the writer does not implement
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_varchar: 'DELTA_BYTE_ARRAY'});
+----
+Binder Error: Unsupported encoding 'DELTA_BYTE_ARRAY' specified in COLUMN_ENCODING for column "c_varchar"
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_boolean: 'RLE'});
+----
+Binder Error: Unsupported encoding 'RLE' specified in COLUMN_ENCODING for column "c_boolean"
+
+# the encoding is not a string
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: 42});
+----
+Binder Error: Unsupported encoding 42 specified in COLUMN_ENCODING for column "c_integer"
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: NULL});
+----
+Binder Error: Unsupported encoding NULL specified in COLUMN_ENCODING for column "c_integer"
+
+# the same column twice
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: 'PLAIN', C_INTEGER: 'PLAIN'});
+----
+Binder Error: Duplicate named argument "C_INTEGER"
+
+# encodings that cannot be used for the type of the column
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_varchar: 'DELTA_BINARY_PACKED'});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING cannot be used for column "c_varchar" with type "VARCHAR". Supported encodings for this column: PLAIN, RLE_DICTIONARY, DELTA_LENGTH_BYTE_ARRAY
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_varchar: 'BYTE_STREAM_SPLIT'});
+----
+Binder Error: Encoding BYTE_STREAM_SPLIT specified in COLUMN_ENCODING cannot be used for column "c_varchar" with type "VARCHAR". Supported encodings for this column: PLAIN, RLE_DICTIONARY, DELTA_LENGTH_BYTE_ARRAY
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_integer: 'DELTA_LENGTH_BYTE_ARRAY'});
+----
+Binder Error: Encoding DELTA_LENGTH_BYTE_ARRAY specified in COLUMN_ENCODING cannot be used for column "c_integer" with type "INTEGER". Supported encodings for this column: PLAIN, RLE_DICTIONARY, DELTA_BINARY_PACKED, BYTE_STREAM_SPLIT
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_double: 'DELTA_BINARY_PACKED'});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING cannot be used for column "c_double" with type "DOUBLE". Supported encodings for this column: PLAIN, RLE_DICTIONARY, BYTE_STREAM_SPLIT
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_uuid: 'DELTA_BINARY_PACKED'});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING cannot be used for column "c_uuid" with type "UUID". Supported encodings for this column: PLAIN, RLE_DICTIONARY, BYTE_STREAM_SPLIT
+
+# BOOLEAN and DECIMAL columns of more than 18 digits are always PLAIN
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_boolean: 'RLE_DICTIONARY'});
+----
+Binder Error: Encoding RLE_DICTIONARY specified in COLUMN_ENCODING cannot be used for column "c_boolean" with type "BOOLEAN". Supported encodings for this column: PLAIN
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {c_decimal38: 'BYTE_STREAM_SPLIT'});
+----
+Binder Error: Encoding BYTE_STREAM_SPLIT specified in COLUMN_ENCODING cannot be used for column "c_decimal38" with type "DECIMAL(38,4)". Supported encodings for this column: PLAIN
+
+# ENUM columns are always dictionary-encoded
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_enum: 'PLAIN'});
+----
+Supported encodings for this column: RLE_DICTIONARY
+
+# timestamps written as INT96 are not stored as INT64
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, WRITE_TIMESTAMP_AS_INT96 true, COLUMN_ENCODING {c_timestamp: 'PLAIN'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'c_timestamp'
+----
+PLAIN
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, WRITE_TIMESTAMP_AS_INT96 true, COLUMN_ENCODING {c_timestamp: 'DELTA_BINARY_PACKED'});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING cannot be used for column "c_timestamp" with type "TIMESTAMP". Supported encodings for this column: PLAIN, RLE_DICTIONARY
+
+# DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY and BYTE_STREAM_SPLIT are only written with PARQUET_VERSION V2,
+# which is not implied by requesting them
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: 'DELTA_BINARY_PACKED'});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING for column "c_integer" requires PARQUET_VERSION V2
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_varchar: 'DELTA_LENGTH_BYTE_ARRAY'}, PARQUET_VERSION V1);
+----
+Binder Error: Encoding DELTA_LENGTH_BYTE_ARRAY specified in COLUMN_ENCODING for column "c_varchar" requires PARQUET_VERSION V2
+
+statement error
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_double: 'BYTE_STREAM_SPLIT'});
+----
+Binder Error: Encoding BYTE_STREAM_SPLIT specified in COLUMN_ENCODING for column "c_double" requires PARQUET_VERSION V2
+
+# the order of the options does not matter
+statement ok
+COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_double: 'BYTE_STREAM_SPLIT'}, PARQUET_VERSION V2);
+
+# nested columns: an encoding is requested for the children
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {s: 'PLAIN'});
+----
+Binder Error: Column "s" with type "STRUCT" is nested: its COLUMN_ENCODING specification should be a STRUCT of its child names to encodings, the available child names are: [a, b, c]
+
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {l: 'PLAIN'});
+----
+Binder Error: Column "l" with type "LIST" is nested: its COLUMN_ENCODING specification should be a STRUCT of its child names to encodings, the available child names are: [element]
+
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {m: {entries: 'PLAIN'}});
+----
+Binder Error: Column name "m.entries" specified in COLUMN_ENCODING not found. Consider using WRITE_PARTITION_COLUMNS if this column is a partition column. Available column names: [key, value]
+
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {s: {c: {d: 'DELTA_BINARY_PACKED'}}});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING cannot be used for column "s.c.d" with type "DOUBLE"
+
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {ls: {element: {x: 'DELTA_BINARY_PACKED'}}});
+----
+Binder Error: Encoding DELTA_BINARY_PACKED specified in COLUMN_ENCODING for column "ls.element.x" requires PARQUET_VERSION V2
+
+# columns that are not nested do not have children
+statement error
+COPY nested TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {unlisted: {element: 'PLAIN'}});
+----
+Binder Error: Column "unlisted" with type "BIGINT" cannot have a nested COLUMN_ENCODING specification
+
+# VARIANT columns
+statement error
+COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {v: 'PLAIN'});
+----
+Binder Error: Column "v" with type VARIANT cannot have a COLUMN_ENCODING specification
+
+# the option is only available for writing
+statement error
+COPY tbl FROM '{TEST_DIR}/encoding_auto_V1.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_integer: 'PLAIN'});
+----
+Invalid Input Error: Option "column_encoding" is not supported for reading - only for writing

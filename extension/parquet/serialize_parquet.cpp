@@ -9,8 +9,19 @@
 #include "parquet_crypto.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
+#include "parquet_column_encoding.hpp"
 
 namespace duckdb {
+
+void ChildColumnEncodings::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<identifier_map_t<ParquetColumnEncoding>>(100, "encodings", encodings.operator*());
+}
+
+ChildColumnEncodings ChildColumnEncodings::Deserialize(Deserializer &deserializer) {
+	ChildColumnEncodings result;
+	deserializer.ReadPropertyWithDefault<identifier_map_t<ParquetColumnEncoding>>(100, "encodings", result.encodings.operator*());
+	return result;
+}
 
 void ChildFieldIDs::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", ids.operator*());
@@ -63,6 +74,18 @@ ParquetColumnDefinition ParquetColumnDefinition::Deserialize(Deserializer &deser
 	deserializer.ReadProperty<Value>(104, "default_value", result.default_value);
 	deserializer.ReadPropertyWithExplicitDefault<Value>(105, "identifier", result.identifier, Value());
 	deserializer.ReadPropertyWithExplicitDefault<vector<ParquetColumnDefinition>>(106, "children", result.children, vector<ParquetColumnDefinition>());
+	return result;
+}
+
+void ParquetColumnEncoding::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<ParquetWriteEncoding>(100, "encoding", encoding);
+	serializer.WriteProperty<ChildColumnEncodings>(101, "children", children);
+}
+
+ParquetColumnEncoding ParquetColumnEncoding::Deserialize(Deserializer &deserializer) {
+	ParquetColumnEncoding result;
+	deserializer.ReadProperty<ParquetWriteEncoding>(100, "encoding", result.encoding);
+	deserializer.ReadProperty<ChildColumnEncodings>(101, "children", result.children);
 	return result;
 }
 
