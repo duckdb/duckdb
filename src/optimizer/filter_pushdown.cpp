@@ -306,4 +306,11 @@ void FilterPushdown::Filter::ExtractBarrier() {
 	has_barrier = ExpressionBarrier::Contains(*filter);
 }
 
+void FilterPushdown::Filter::AddBarrier() {
+	if (!has_barrier) {
+		filter = ExpressionBarrier::Wrap(std::move(filter));
+		has_barrier = true;
+	}
+}
+
 } // namespace duckdb

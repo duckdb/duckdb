@@ -106,6 +106,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
 		if (preserve_join_filter_evaluation &&
 		    (expression.IsVolatile() || (can_expose_unmatched_rows && expression.CanThrow()))) {
 			// Inner ASOF joins can discard unmatched left rows as well.
+			if (expression.IsVolatile()) {
+				filters[i]->AddBarrier();
+			}
 			remaining_filters.push_back(std::move(filters[i]));
 			filters.erase_at(i--);
 			continue;

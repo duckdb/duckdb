@@ -44,6 +44,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		for (idx_t i = 0; i < filters.size(); i++) {
 			auto &expression = *filters[i]->filter;
 			if (expression.CanThrow() || (preserve_join_filter_evaluation && expression.IsVolatile())) {
+				if (preserve_join_filter_evaluation && expression.IsVolatile()) {
+					filters[i]->AddBarrier();
+				}
 				deferred_filters.push_back(std::move(filters[i]->filter));
 				filters.erase_at(i--);
 			}

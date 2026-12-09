@@ -63,6 +63,8 @@ public:
 		void ExtractBindings();
 		//! Recompute has_barrier after the filter expression has been created or rewritten
 		void ExtractBarrier();
+		//! Mark the evaluation boundary so it survives plan rewrites and SQL export
+		void AddBarrier();
 	};
 
 private:
