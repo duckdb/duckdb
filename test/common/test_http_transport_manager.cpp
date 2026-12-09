@@ -1364,31 +1364,48 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 	auto &params = session.Parameters();
+	params.retries = GENERATE(0, 1);
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 
+	auto stop_reason = HTTPRetryStopReason::NONE;
+	idx_t attempts = 1;
 	SECTION("non-retryable HTTP failure") {
 		provider->state->response_mode = MockResponseMode::HTTP_ERROR;
 	}
 	SECTION("exhausted HTTP retries") {
-		params.retries = 1;
 		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
+		attempts += params.retries;
 	}
 	SECTION("exhausted consumer retries behind HTTP 200") {
-		params.retries = 1;
 		request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
 			return HTTPRetryAction::RETRY;
 		};
+		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
+		attempts += params.retries;
+	}
+	SECTION("host quota refuses a consumer retry behind HTTP 200") {
+		request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
+			return HTTPRetryAction::RETRY;
+		};
+		auto quota = provider->GetRetryQuota(request.proto_host_port);
+		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+		stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
 	}
 
 	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
-		REQUIRE_NOTHROW(session.Request(request));
+		auto response = session.Request(request);
+		CHECK(response->retry_stop_reason == stop_reason);
+		CHECK_FALSE(response->HasRequestError());
+		CHECK(response->Success() == (provider->state->response_mode == MockResponseMode::SUCCESS));
 	} else {
 		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
 		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("Request returned HTTP")));
 	}
+	CHECK(provider->state->requests_started == attempts);
 	CHECK(provider->state->live == 1);
 	CHECK(HTTPTransportManagerTestHelper::IdleClients(*manager) == 1);
 	auto created = provider->state->created.load();
@@ -1396,9 +1413,44 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 
 	provider->state->response_mode = MockResponseMode::SUCCESS;
 	request.retry_callback = nullptr;
-	REQUIRE(session.Request(request)->Success());
+	auto response = session.Request(request);
+	CHECK(response->Success());
+	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(provider->state->created == created);
 	CHECK(provider->state->request_client_ids.back() == last_client);
+}
+
+TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto &params = session.Parameters();
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://mock.test/retry_refused", HTTPHeaders(), params, nullptr, nullptr);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	const bool empty_quota = GENERATE(false, true);
+	if (empty_quota) {
+		REQUIRE(provider->GetRetryQuota(request.proto_host_port)->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+	}
+	idx_t attempts = 0;
+	request.retry_callback = [&](const BaseRequest &, const HTTPResponse &) {
+		attempts++;
+		return HTTPRetryAction::RETRY;
+	};
+	if (request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
+		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 200")));
+	} else {
+		auto response = session.Request(request);
+		CHECK(response->Success());
+		CHECK(response->retry_stop_reason ==
+		      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+	}
+	CHECK(attempts == (empty_quota ? 1 : 2));
+	CHECK(provider->state->created == 0);
+	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
 }
 
 TEST_CASE("Request execution failures still invalidate a pooled client", "[http_transport_manager]") {
@@ -1431,7 +1483,10 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 
 	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS &&
 	    provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
-		REQUIRE(session.Request(request)->HasRequestError());
+		auto response = session.Request(request);
+		CHECK(response->HasRequestError());
+		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
+		CHECK(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
 	} else {
 		REQUIRE_THROWS(session.Request(request));
 	}
@@ -1446,22 +1501,18 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 	CHECK(provider->state->created == created + 1);
 }
 
-TEST_CASE("Deferred HTTP errors are cleared for non-throwing outcomes", "[http_transport_manager]") {
+TEST_CASE("HTTP final error reporting preserves response metadata", "[http_transport_manager]") {
 	HTTPUtil http;
 	HTTPParams params(http);
 	params.retries = 0;
-	GetRequestInfo request("http://mock.test/deferred_error", HTTPHeaders(), params, nullptr, nullptr);
+	GetRequestInfo request("http://mock.test/final_error", HTTPHeaders(), params, nullptr, nullptr);
 	auto status = HTTPStatusCode::NotFound_404;
 	auto send = [&]() {
 		auto response = make_uniq<HTTPResponse>(status);
 		response->headers.Append("test-header", "retained");
 		return response;
 	};
-	std::exception_ptr deferred_error;
-	auto response = HTTPUtil::RunRequestWithRetry(send, request, {}, deferred_error);
-	REQUIRE(response->status == status);
-	REQUIRE(deferred_error);
-	auto message = CaptureExceptionMessage([&]() { std::rethrow_exception(deferred_error); });
+	auto message = CaptureExceptionMessage([&]() { HTTPUtil::RunRequestWithRetry(send, request, {}); });
 	CHECK(StringUtil::Contains(message, "\"exception_type\":\"HTTP\""));
 	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
 	CHECK(StringUtil::Contains(message, "\"header_test-header\":\"retained\""));
@@ -1470,9 +1521,10 @@ TEST_CASE("Deferred HTTP errors are cleared for non-throwing outcomes", "[http_t
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 	status = request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS ? HTTPStatusCode::OK_200
 	                                                                   : HTTPStatusCode::NotFound_404;
-	response = HTTPUtil::RunRequestWithRetry(send, request, {}, deferred_error);
-	REQUIRE(response->status == status);
-	CHECK_FALSE(deferred_error);
+	auto response = HTTPUtil::RunRequestWithRetry(send, request, {});
+	CHECK(response->status == status);
+	CHECK(response->GetHeaderValue("test-header") == "retained");
+	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 }
 
 TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
@@ -1530,7 +1582,6 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 
 	idx_t attempts = 0;
 	idx_t retries = 0;
-	std::exception_ptr deferred_error;
 	auto quota = http.GetRetryQuota(request.proto_host_port);
 	CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
 	                      [&]() -> unique_ptr<HTTPResponse> {
@@ -1540,9 +1591,8 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 		                      }
 		                      return nullptr;
 	                      },
-	                      request, [&]() { retries++; }, deferred_error),
+	                      request, [&]() { retries++; }),
 	                  message);
-	CHECK_FALSE(deferred_error);
 	CHECK(attempts == 1);
 	CHECK(retries == 0);
 	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);

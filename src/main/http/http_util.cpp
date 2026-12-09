@@ -208,25 +208,18 @@ shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port
 	return quota;
 }
 
-static std::exception_ptr CreateRequestError(const BaseRequest &request, const HTTPResponse &response,
-                                             const string &quota_note) {
-	auto method = EnumUtil::ToString(request.type);
-	if (!response.HasRequestError()) {
-		return std::make_exception_ptr(HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                                             static_cast<int>(response.status), method, request.url,
-		                                             quota_note));
-	}
-	return std::make_exception_ptr(
-	    IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, quota_note));
-}
-
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 	unique_ptr<HTTPClient> client;
 	return Request(request, client);
 }
 
-unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client,
-                                           optional_ptr<std::exception_ptr> deferred_error) {
+unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client) {
+	auto response = ExecuteRequest(request, client);
+	ApplyErrorPolicy(request, *response);
+	return response;
+}
+
+unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) {
 	if (request.params.db && !request.params.skip_external_access_check) {
 		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
@@ -258,7 +251,7 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 			throw InvalidConfigurationException("HTTP provider returned a null client during retry");
 		}
 	};
-	return RunRequestWithRetry(send_attempt, request, prepare_retry, deferred_error);
+	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
 BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
@@ -481,15 +474,19 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
-// The consumer decides replay eligibility, core applies the shared budget and backoff.
-// A coordinator-owned budget waits for the consumer's final outcome report.
 duckdb::unique_ptr<HTTPResponse>
 HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-                              const std::function<void(void)> &retry_cb,
-                              optional_ptr<std::exception_ptr> deferred_error) {
-	if (deferred_error) {
-		*deferred_error = nullptr;
-	}
+                              const std::function<void(void)> &retry_cb) {
+	auto response = ExecuteRequestWithRetry(on_request, request, retry_cb);
+	ApplyErrorPolicy(request, *response);
+	return response;
+}
+
+// The consumer decides replay eligibility, core applies the shared budget and backoff.
+// A coordinator-owned budget waits for the consumer's final outcome report.
+unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
+                                                           BaseRequest &request,
+                                                           const std::function<void()> &retry_cb) {
 	auto &params = request.params;
 	HTTPRetryBudget local_retry_budget(params);
 	auto retry_budget = request.retry_budget;
@@ -500,8 +497,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
-	auto retry_decision = HTTPRetryDecision::Finish();
-	retry_budget->Run(
+	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
 		    ResetAttemptState(request);
@@ -515,31 +511,59 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    retry_decision = GetRetryDecision(request, *response);
-		    return retry_decision;
+		    return GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
-	if (retry_decision.type == HTTPRetryDecision::Type::FINISH && response->Success()) {
-		retry_budget->RecordStatusOutcome(true);
-		return response;
+	response->retry_stop_reason = stop_reason;
+	retry_budget->RecordStatusOutcome(stop_reason == HTTPRetryStopReason::NONE && response->Success());
+	return response;
+}
+
+static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason) {
+	switch (stop_reason) {
+	case HTTPRetryStopReason::NONE:
+		return string();
+	case HTTPRetryStopReason::RETRY_LIMIT:
+		return " (retry limit reached)";
+	case HTTPRetryStopReason::HOST_QUOTA:
+		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
+		                          request.proto_host_port);
+	case HTTPRetryStopReason::CORRECTION_LIMIT:
+		return " (request correction limit reached)";
+	default:
+		throw InternalException("Invalid HTTP retry stop reason");
+	}
+}
+
+static void AppendRetryQuotaNote(const BaseRequest &request, HTTPResponse &response) {
+	if (response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA) {
+		return;
+	}
+	const auto note = GetRetryNote(request, response.retry_stop_reason);
+	// A received error keeps its status, the note goes to the field GetError() reports.
+	if (response.HasRequestError()) {
+		auto &error = response.request_error;
+		error = {error.GetType(), error.GetMessage() + note};
+	} else {
+		response.reason += note;
+	}
+}
+
+void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response) {
+	if (response.Success() && response.retry_stop_reason == HTTPRetryStopReason::NONE) {
+		return;
 	}
 	// Failed responses use the same reporting path, whether or not they were eligible for retry.
-	retry_budget->RecordStatusOutcome(false);
-	string quota_note;
-	if (retry_budget->QuotaExhausted()) {
-		quota_note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                                request.proto_host_port);
-	}
 	bool return_error;
 	switch (request.error_policy) {
 	case HTTPErrorPolicy::RETURN_ERRORS:
 		return_error = true;
 		break;
 	case HTTPErrorPolicy::THROW_REQUEST_ERRORS:
-		return_error = !response->HasRequestError();
+		return_error = !response.HasRequestError();
 		break;
 	case HTTPErrorPolicy::THROW_ALL_ERRORS:
 		return_error = false;
@@ -548,23 +572,16 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		throw InternalException("Invalid HTTP error policy");
 	}
 	if (return_error) {
-		if (!quota_note.empty()) {
-			// A received error keeps its status; the note goes to the field GetError() reports.
-			if (response->HasRequestError()) {
-				auto &error = response->request_error;
-				error = {error.GetType(), error.GetMessage() + quota_note};
-			} else {
-				response->reason += quota_note;
-			}
-		}
-		return response;
+		AppendRetryQuotaNote(request, response);
+		return;
 	}
-	auto error = CreateRequestError(request, *response, quota_note);
-	if (!deferred_error) {
-		std::rethrow_exception(error);
+	const auto retry_note = GetRetryNote(request, response.retry_stop_reason);
+	auto method = EnumUtil::ToString(request.type);
+	if (!response.HasRequestError()) {
+		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
+		                    static_cast<int>(response.status), method, request.url, retry_note);
 	}
-	*deferred_error = std::move(error);
-	return response;
+	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, retry_note);
 }
 
 void HTTPParams::Initialize(Context &context) {

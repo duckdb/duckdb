@@ -17,7 +17,6 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
-#include <exception>
 #include <functional>
 
 namespace duckdb {
@@ -226,6 +225,8 @@ struct HTTPResponse {
 	string url;
 	string body;
 	HTTPRequestError request_error;
+	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
+	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
 	string reason;
 	HTTPHeaders headers;
 
@@ -282,8 +283,8 @@ struct BaseRequest {
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
 	//! Consumers must ensure request inputs and response handlers can be replayed.
-	//! Retry decisions do not change HTTP success. Consumers must validate returned responses when retries are
-	//! exhausted.
+	//! Retry decisions do not change HTTP success. Consumers must check retry_stop_reason and validate returned
+	//! responses.
 	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings
@@ -447,6 +448,8 @@ enum class HTTPTransportReusePolicy : uint8_t {
 };
 
 class HTTPUtil {
+	friend class HTTPTransportManager;
+
 public:
 	HTTPUtil();
 	virtual ~HTTPUtil() = default;
@@ -487,9 +490,7 @@ public:
 	//! Perform a checked request with the consumer's retry policy and core retry admission.
 	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
-	//! If provided, deferred_error receives final failures that would otherwise be thrown.
-	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client,
-	                                 optional_ptr<std::exception_ptr> deferred_error = nullptr);
+	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
 	//! Perform one attempt, retries belong to the checked Request wrappers.
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
@@ -515,6 +516,13 @@ public:
 	static string CreateSignatureV4(EncryptionUtil &encryption_util, const SignatureV4Params &sig_params);
 
 private:
+	//! Execute without final error reporting so the manager can decide whether to retain the client.
+	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
+	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
+	                                                        BaseRequest &request,
+	                                                        const std::function<void()> &retry_cb);
+	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response);
+
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
 	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);
 
@@ -525,10 +533,9 @@ private:
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
 
 public:
-	//! Exceptions and null responses from attempts are terminal, regardless of error policy or deferral.
+	//! Apply the error policy after retries. Exceptions and null responses from attempts are terminal.
 	static duckdb::unique_ptr<HTTPResponse>
 	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-	                    const std::function<void(void)> &retry_cb,
-	                    optional_ptr<std::exception_ptr> deferred_error = nullptr);
+	                    const std::function<void(void)> &retry_cb);
 };
 } // namespace duckdb

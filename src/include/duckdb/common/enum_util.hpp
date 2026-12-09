@@ -324,6 +324,8 @@ enum class HTTPRetryAction : uint8_t;
 
 enum class HTTPRetryOutcomeOwner : uint8_t;
 
+enum class HTTPRetryStopReason : uint8_t;
+
 enum class HTTPStatusCode : uint16_t;
 
 enum class HTTPTransportReusePolicy : uint8_t;
@@ -1182,6 +1184,9 @@ const char* EnumUtil::ToChars<HTTPRetryAction>(HTTPRetryAction value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
+
+template<>
+const char* EnumUtil::ToChars<HTTPRetryStopReason>(HTTPRetryStopReason value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPStatusCode>(HTTPStatusCode value);
@@ -2251,6 +2256,9 @@ HTTPRetryAction EnumUtil::FromString<HTTPRetryAction>(const char *value);
 
 template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
+
+template<>
+HTTPRetryStopReason EnumUtil::FromString<HTTPRetryStopReason>(const char *value);
 
 template<>
 HTTPStatusCode EnumUtil::FromString<HTTPStatusCode>(const char *value);

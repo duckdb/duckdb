@@ -26,6 +26,9 @@ TEST_CASE("HTTP response success is derived from status and request errors", "[h
 	    {HTTPStatusCode::ServiceUnavailable_503, false},
 	}));
 	HTTPResponse response(status);
+	CHECK(response.retry_stop_reason == HTTPRetryStopReason::NONE);
+	response.retry_stop_reason = GENERATE(HTTPRetryStopReason::NONE, HTTPRetryStopReason::RETRY_LIMIT,
+	                                      HTTPRetryStopReason::HOST_QUOTA, HTTPRetryStopReason::CORRECTION_LIMIT);
 	CHECK(response.Success() == success);
 	const auto error_type =
 	    GENERATE(HTTPRequestErrorType::UNKNOWN, HTTPRequestErrorType::TIMEOUT, HTTPRequestErrorType::CONNECT,
@@ -152,13 +155,13 @@ TEST_CASE("HTTP retry budget stops when the host quota is exhausted", "[http]") 
 	HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	budget.BindQuota(quota);
 	idx_t attempts = 0;
-	budget.Run([&]() {
+	auto stop_reason = budget.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Retry();
 	});
 	REQUIRE(attempts == 3);
 	REQUIRE(budget.RetriesUsed() == 2);
-	REQUIRE(budget.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	REQUIRE(quota->Available() == 0);
 
 	// The refused retry means the earlier ones did not get the request through: a later success in the same
@@ -171,10 +174,11 @@ TEST_CASE("HTTP retry budget stops when the host quota is exhausted", "[http]") 
 	HTTPRetryBudget refunded_budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	refunded_budget.BindQuota(quota);
 	attempts = 0;
-	refunded_budget.Run([&]() {
+	stop_reason = refunded_budget.Run([&]() {
 		attempts++;
 		return attempts == 1 ? HTTPRetryDecision::Retry() : HTTPRetryDecision::Finish();
 	});
+	REQUIRE(stop_reason == HTTPRetryStopReason::NONE);
 	REQUIRE(attempts == 2);
 	REQUIRE(quota->Available() == 0);
 	refunded_budget.ReportSuccess();
@@ -183,10 +187,9 @@ TEST_CASE("HTTP retry budget stops when the host quota is exhausted", "[http]") 
 	// A run that starts afresh is not marked by an earlier refusal
 	HTTPRetryBudget reused_budget(params);
 	reused_budget.BindQuota(quota);
-	reused_budget.Run([&]() { return HTTPRetryDecision::Retry(); });
-	REQUIRE(reused_budget.QuotaExhausted());
-	reused_budget.Run([&]() { return HTTPRetryDecision::Finish(); });
-	REQUIRE_FALSE(reused_budget.QuotaExhausted());
+	const auto refused = reused_budget.Run([&]() { return HTTPRetryDecision::Retry(); });
+	REQUIRE(refused == HTTPRetryStopReason::HOST_QUOTA);
+	REQUIRE(reused_budget.Run([&]() { return HTTPRetryDecision::Finish(); }) == HTTPRetryStopReason::NONE);
 	REQUIRE(quota->Available() == 0);
 
 	// Transport failures cost more than server errors
@@ -194,12 +197,12 @@ TEST_CASE("HTTP retry budget stops when the host quota is exhausted", "[http]") 
 	HTTPRetryBudget transient_budget(params);
 	transient_budget.BindQuota(quota);
 	attempts = 0;
-	transient_budget.Run([&]() {
+	stop_reason = transient_budget.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Transient();
 	});
 	REQUIRE(attempts == 1);
-	REQUIRE(transient_budget.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	quota->Release(HTTPRetryQuota::TRANSIENT_RETRY_COST);
 	HTTPRetryBudget transient_budget_with_room(params);
 	transient_budget_with_room.BindQuota(quota);
@@ -245,12 +248,12 @@ TEST_CASE("HTTP retry quota is not drained by requests that get through after be
 		HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 		budget.BindQuota(quota);
 		idx_t attempts = 0;
-		budget.Run([&]() {
+		const auto stop_reason = budget.Run([&]() {
 			attempts++;
 			return attempts <= 2 ? HTTPRetryDecision::Throttled("0") : HTTPRetryDecision::Finish();
 		});
 		REQUIRE(attempts == 3);
-		REQUIRE_FALSE(budget.QuotaExhausted());
+		REQUIRE(stop_reason == HTTPRetryStopReason::NONE);
 		budget.ReportSuccess();
 	}
 	REQUIRE(quota->Available() == available);
@@ -363,10 +366,11 @@ TEST_CASE("HTTP retry budget grants extra throttled retries unless retries are o
 	params.retries = 1;
 	HTTPRetryBudget budget(params);
 	idx_t attempts = 0;
-	budget.Run([&]() {
+	const auto stop_reason = budget.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Throttled();
 	});
+	REQUIRE(stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
 	REQUIRE(attempts == 1 + 1 + HTTPRetryBudget::THROTTLE_EXTRA_RETRIES);
 	REQUIRE(budget.ThrottledRetries() == 1 + HTTPRetryBudget::THROTTLE_EXTRA_RETRIES);
 	// Every attempt stayed within what the budget announces as its maximum
@@ -375,10 +379,11 @@ TEST_CASE("HTTP retry budget grants extra throttled retries unless retries are o
 	params.retries = 0;
 	HTTPRetryBudget no_retries(params);
 	attempts = 0;
-	no_retries.Run([&]() {
+	const auto disabled = no_retries.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Throttled();
 	});
+	REQUIRE(disabled == HTTPRetryStopReason::RETRY_LIMIT);
 	REQUIRE(attempts == 1);
 	REQUIRE(no_retries.MaxAttempts() == 1);
 }
@@ -513,12 +518,15 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 		return use_retry_loop ? HTTPUtil::RunRequestWithRetry(http_util.on_request, request, {})
 		                      : http_util.Request(request);
 	};
+	const bool should_retry = !use_patch && action == HTTPRetryAction::DEFAULT && retryable;
 	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS ||
 	    (request.error_policy == HTTPErrorPolicy::THROW_REQUEST_ERRORS && !request_error)) {
 		auto response = send_request();
 		REQUIRE(response->status == status);
 		REQUIRE(response->HasRequestError() == request_error);
 		REQUIRE_FALSE(response->Success());
+		CHECK(response->retry_stop_reason ==
+		      (should_retry ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
 	} else {
 		REQUIRE_THROWS_MATCHES(
 		    send_request(), std::exception,
@@ -526,7 +534,6 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 		        request_error ? ExceptionType::IO : ExceptionType::HTTP,
 		        Catch::Contains(request_error ? "incomplete response" : to_string(static_cast<int32_t>(status)))));
 	}
-	const bool should_retry = !use_patch && action == HTTPRetryAction::DEFAULT && retryable;
 	auto expected_attempts = should_retry ? 1 + params.retries : 1;
 	if (should_retry && !request_error && status == HTTPStatusCode::ServiceUnavailable_503) {
 		expected_attempts = HTTPRetryBudget(params).MaxAttempts();
@@ -535,6 +542,8 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 }
 
 TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
+	const bool use_retry_loop = GENERATE(false, true);
+	const bool empty_quota = GENERATE(false, true);
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = GENERATE(0, 1);
@@ -551,19 +560,68 @@ TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
 		return MakeResponse(HTTPStatusCode::OK_200, S3_INTERNAL_ERROR_BODY);
 	};
 	auto quota = http_util.GetRetryQuota(request.proto_host_port);
-	REQUIRE(quota->TryAcquire(100));
+	REQUIRE(quota->TryAcquire(empty_quota ? HTTPRetryQuota::INITIAL_CAPACITY : 100));
 	const auto available = quota->Available();
+	auto send_request = [&]() {
+		return use_retry_loop ? HTTPUtil::RunRequestWithRetry(http_util.on_request, request, {})
+		                      : http_util.Request(request);
+	};
+	const auto stop_reason =
+	    empty_quota && params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
 	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
-		auto response = http_util.Request(request);
+		auto response = send_request();
 		CHECK(response->Success());
 		CHECK(response->status == HTTPStatusCode::OK_200);
+		CHECK(response->body == S3_INTERNAL_ERROR_BODY);
+		CHECK(response->retry_stop_reason == stop_reason);
 		CHECK_FALSE(response->HasRequestError());
 	} else {
-		REQUIRE_THROWS_MATCHES(http_util.Request(request), std::exception,
-		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 200")));
+		const auto note = stop_reason == HTTPRetryStopReason::HOST_QUOTA ? "retry quota" : "retry limit reached";
+		REQUIRE_THROWS_MATCHES(
+		    send_request(), std::exception,
+		    ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 200") && Catch::Contains(note)));
 	}
-	CHECK(attempts == 1 + params.retries);
-	CHECK(quota->Available() == available - static_cast<int64_t>(params.retries) * HTTPRetryQuota::RETRY_COST);
+	const auto retries = empty_quota ? 0 : params.retries;
+	CHECK(attempts == 1 + retries);
+	CHECK(quota->Available() == available - static_cast<int64_t>(retries) * HTTPRetryQuota::RETRY_COST);
+}
+
+TEST_CASE("Nested HTTP retry loops retain their own stop reasons", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
+	request.retry_budget = budget;
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	const bool retry_in_request = GENERATE(false, true);
+	request.retry_callback = [=](const BaseRequest &, const HTTPResponse &) {
+		return retry_in_request ? HTTPRetryAction::RETRY : HTTPRetryAction::NO_RETRY;
+	};
+	idx_t attempts = 0;
+	http_util.on_request = [&]() {
+		attempts++;
+		return MakeResponse(HTTPStatusCode::OK_200, S3_INTERNAL_ERROR_BODY);
+	};
+	auto quota = http_util.GetRetryQuota(request.proto_host_port);
+	unique_ptr<HTTPResponse> response;
+	const auto outer_stop = budget.Run([&]() {
+		response = http_util.Request(request);
+		return retry_in_request ? HTTPRetryDecision::Finish() : HTTPRetryDecision::Retry();
+	});
+	CHECK(outer_stop == (retry_in_request ? HTTPRetryStopReason::NONE : HTTPRetryStopReason::RETRY_LIMIT));
+	const auto request_stop = retry_in_request ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE;
+	CHECK(response->retry_stop_reason == request_stop);
+	CHECK(response->Success());
+	CHECK(attempts == 2);
+	CHECK(budget.RetriesUsed() == 1);
+	budget.ReportFailure();
+	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST);
+
+	// A later run of the shared budget must not change the returned response.
+	CHECK(budget.Run([]() { return HTTPRetryDecision::Finish(); }) == HTTPRetryStopReason::NONE);
+	CHECK(response->retry_stop_reason == request_stop);
 }
 
 TEST_CASE("Consumer-authorized POST retries reset attempt output and preserve input", "[http]") {
@@ -610,6 +668,7 @@ TEST_CASE("Consumer-authorized POST retries reset attempt output and preserve in
 	} else {
 		auto response = http_util.Request(request);
 		CHECK(response->Success() == (action == HTTPRetryAction::RETRY));
+		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	}
 	CHECK(attempts == (action == HTTPRetryAction::DEFAULT ? 1 : 2));
 	CHECK(callbacks == attempts);
@@ -648,6 +707,7 @@ TEST_CASE("Consumer-authorized PATCH retries preserve the request body", "[http]
 	auto response = http_util.Request(request);
 	CHECK(response->Success());
 	CHECK(response->body == "complete");
+	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(attempts == 2);
 	CHECK(callbacks == attempts);
 }
@@ -688,10 +748,13 @@ TEST_CASE("Consumer retry actions retain core classification and quota admission
 		}
 		return response;
 	};
-	CHECK_FALSE(http_util.Request(request)->Success());
+	auto response = http_util.Request(request);
+	CHECK_FALSE(response->Success());
+	CHECK(response->HasRequestError() == request_error);
+	CHECK(response->retry_stop_reason ==
+	      (request_error ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
 	CHECK(attempts == (request_error ? 1 : throttled ? budget.MaxAttempts() : 2));
 	CHECK(budget.ThrottledRetries() == (throttled ? attempts - 1 : 0));
-	CHECK(budget.QuotaExhausted() == request_error);
 	CHECK(quota->Available() == (request_error ? HTTPRetryQuota::RETRY_COST : 0));
 }
 
@@ -986,9 +1049,10 @@ TEST_CASE("A coordinator that validates after its loop owns the settlement", "[h
 	const Script server_error_then_invalid_part {{HTTPStatusCode::InternalServerError_500, ""},
 	                                             {HTTPStatusCode::OK_200, S3_INVALID_PART_BODY}};
 	unique_ptr<HTTPResponse> last;
+	auto stop_reason = HTTPRetryStopReason::NONE;
 	auto run_loop = [&](HTTPRetryBudget &budget, const Script &script) {
 		idx_t sends = 0;
-		budget.Run([&]() {
+		stop_reason = budget.Run([&]() {
 			PostRequestInfo request(url, headers, params, nullptr, 0);
 			request.retry_budget = budget;
 			request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
@@ -1028,7 +1092,7 @@ TEST_CASE("A coordinator that validates after its loop owns the settlement", "[h
 	REQUIRE(quota->Available() == 0);
 	HTTPRetryBudget refused(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	REQUIRE(run_loop(refused, server_error_then_invalid_part) == 1);
-	REQUIRE(refused.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	refused.ReportFailure();
 	REQUIRE(quota->Available() == 0);
 
@@ -1072,7 +1136,7 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 		http_util.attempts.clear();
 		HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 		idx_t corrected = 0;
-		budget.Run([&]() {
+		return budget.Run([&]() {
 			HeadRequestInfo request(url, headers, params);
 			request.retry_budget = budget;
 			request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
@@ -1088,11 +1152,10 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 			}
 			return HTTPRetryDecision::Failure();
 		});
-		return budget.CorrectionsExhausted();
 	};
 
 	params.retries = 3;
-	REQUIRE_FALSE(run_operation(1));
+	REQUIRE(run_operation(1) == HTTPRetryStopReason::NONE);
 	const auto base_max = 1 + 3 + HTTPRetryBudget::THROTTLE_EXTRA_RETRIES;
 	// The correction, then the first throttled send and every throttled retry: attempt=10; max=10 at the end
 	REQUIRE(http_util.attempts.size() == base_max + 1);
@@ -1107,14 +1170,14 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 
 	// With retries switched off the corrected re-send is the second and last attempt
 	params.retries = 0;
-	REQUIRE_FALSE(run_operation(1));
+	REQUIRE(run_operation(1) == HTTPRetryStopReason::NONE);
 	REQUIRE(http_util.attempts.size() == 2);
 	REQUIRE(http_util.attempts[0] == std::pair<idx_t, idx_t>(1, 1));
 	REQUIRE(http_util.attempts[1] == std::pair<idx_t, idx_t>(2, 2));
 
 	// A coordinator that keeps correcting is stopped after MAX_CORRECTIONS re-sends, with the last response
 	quota->Release(HTTPRetryQuota::INITIAL_CAPACITY);
-	REQUIRE(run_operation(1000));
+	REQUIRE(run_operation(1000) == HTTPRetryStopReason::CORRECTION_LIMIT);
 	REQUIRE(http_util.attempts.size() == 1 + HTTPRetryBudget::MAX_CORRECTIONS);
 	for (auto &entry : http_util.attempts) {
 		REQUIRE(entry.first <= entry.second);
@@ -1149,6 +1212,7 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	REQUIRE_FALSE(response->Success());
 	REQUIRE(response->HasRequestError());
 	REQUIRE(response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
+	REQUIRE(response->retry_stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	const string quota_note =
 	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
 	REQUIRE(response->GetRequestError().GetMessage() == message + quota_note);
@@ -1183,6 +1247,7 @@ TEST_CASE("A received HTTP error retains its details when the retry quota is exh
 	REQUIRE_FALSE(response->Success());
 	REQUIRE_FALSE(response->HasRequestError());
 	REQUIRE(response->status == HTTPStatusCode::TooManyRequests_429);
+	REQUIRE(response->retry_stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	REQUIRE(response->GetHeaderValue("ETag") == "W/\"bf-0ojpck62M0d8\"");
 	REQUIRE(response->body == throttled.body);
 	REQUIRE(response->reason == "Too Many Requests (retry quota for 'http://throttled.example.com' exhausted: requests "
@@ -1226,13 +1291,13 @@ TEST_CASE("An empty quota does not refuse throttled retries when http_retry_quot
 	HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	budget.BindQuota(quota);
 	idx_t attempts = 0;
-	budget.Run([&]() {
+	auto stop_reason = budget.Run([&]() {
 		attempts++;
 		return attempts <= 2 ? HTTPRetryDecision::Throttled() : HTTPRetryDecision::Finish();
 	});
 	REQUIRE(attempts == 3);
 	REQUIRE(budget.ThrottledRetries() == 2);
-	REQUIRE_FALSE(budget.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::NONE);
 	// The first retry took the three tokens that were left, the second none
 	REQUIRE(quota->Available() == 0);
 	// A success refunds what the retries took, not what they would have cost
@@ -1243,45 +1308,45 @@ TEST_CASE("An empty quota does not refuse throttled retries when http_retry_quot
 	HTTPRetryBudget storm(params);
 	storm.BindQuota(quota);
 	attempts = 0;
-	storm.Run([&]() {
+	stop_reason = storm.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Throttled();
 	});
 	REQUIRE(attempts == 1 + params.retries + HTTPRetryBudget::THROTTLE_EXTRA_RETRIES);
-	REQUIRE_FALSE(storm.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
 	REQUIRE(quota->Available() == 0);
 
 	// Server errors and transport failures are still refused by the empty quota
 	HTTPRetryBudget server_error(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	server_error.BindQuota(quota);
 	attempts = 0;
-	server_error.Run([&]() {
+	stop_reason = server_error.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Retry();
 	});
 	REQUIRE(attempts == 1);
-	REQUIRE(server_error.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	HTTPRetryBudget transport_error(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	transport_error.BindQuota(quota);
 	attempts = 0;
-	transport_error.Run([&]() {
+	stop_reason = transport_error.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Transient();
 	});
 	REQUIRE(attempts == 1);
-	REQUIRE(transport_error.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 
 	// By default the empty quota refuses a throttled retry as well
 	params.retry_quota_throttled = true;
 	HTTPRetryBudget fail_fast(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	fail_fast.BindQuota(quota);
 	attempts = 0;
-	fail_fast.Run([&]() {
+	stop_reason = fail_fast.Run([&]() {
 		attempts++;
 		return HTTPRetryDecision::Throttled();
 	});
 	REQUIRE(attempts == 1);
-	REQUIRE(fail_fast.QuotaExhausted());
+	REQUIRE(stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 }
 
 TEST_CASE("Throttled HTTP retries back off from http_retry_throttled_wait_ms", "[http]") {

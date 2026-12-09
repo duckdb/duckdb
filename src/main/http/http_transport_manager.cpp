@@ -453,9 +453,8 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	HTTPTransportCapacityGuard capacity_guard(*this);
 	auto lease = Acquire(session, request.params, request.proto_host_port);
 	unique_ptr<HTTPResponse> response;
-	std::exception_ptr deferred_error;
 	try {
-		response = state.http_util->Request(request, lease.Client(), deferred_error);
+		response = state.http_util->ExecuteRequest(request, lease.Client());
 	} catch (...) {
 		lease.InvalidateClient();
 		throw;
@@ -463,9 +462,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	if (response->HasRequestError()) {
 		lease.InvalidateClient();
 	}
-	if (deferred_error) {
-		std::rethrow_exception(deferred_error);
-	}
+	HTTPUtil::ApplyErrorPolicy(request, *response);
 	return response;
 }
 
