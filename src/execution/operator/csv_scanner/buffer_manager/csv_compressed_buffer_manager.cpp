@@ -52,6 +52,32 @@ bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_pt
 bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
                                               optional_ptr<const InterruptState> interrupt_state,
                                               optional_ptr<shared_ptr<CSVBufferHandle>> result) {
+	// A buffer that continues the decoder of the one before it is decoded once that one was. The scan that needs
+	// this buffer does not leave that to the scan of the buffer before: a scan whose pipeline has finished, below a
+	// LIMIT, never asks for its buffer, and the scans behind it would wait for it forever. The buffers before this
+	// one that are decoded on their own are not waited for, and are left to their scans
+	while (true) {
+		idx_t before;
+		{
+			lock_guard<mutex> guard(main_mutex);
+			if (IsDecoded(buffer_idx) || done || PastLastBuffer(buffer_idx) ||
+			    reader.DecodesIndependently(buffer_idx)) {
+				break;
+			}
+			for (before = decoded_frontier; before < buffer_idx; before++) {
+				if (!IsDecoded(before) && !reader.DecodesIndependently(before)) {
+					break;
+				}
+			}
+		}
+		if (before >= buffer_idx) {
+			break;
+		}
+		// decoded for the scans of its parts: they may have decoded and returned it meanwhile
+		if (!TryDecodeBuffer(before, interrupt_state, nullptr)) {
+			return false;
+		}
+	}
 	return TryDecodeBuffer(buffer_idx, interrupt_state, result);
 }
 
@@ -232,6 +258,9 @@ void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr
 		decoded.resize(buffer_idx + 1, false);
 	}
 	decoded[buffer_idx] = true;
+	while (IsDecoded(decoded_frontier)) {
+		decoded_frontier++;
+	}
 	buffer->SetDecodedSize(size, size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last);
 	// buffers are decoded out of order: the ones before the end that were not decoded yet still exist
 	const idx_t past_end = size == 0             ? buffer_idx
@@ -308,6 +337,7 @@ void CSVCompressedBufferManager::ResetDecoded() {
 	cached_buffers.clear();
 	reset_when_possible.clear();
 	decoded.clear();
+	decoded_frontier = 0;
 	done = false;
 	end_buffer = optional_idx();
 	counted_progress = 0;

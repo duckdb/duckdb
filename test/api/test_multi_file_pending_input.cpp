@@ -1166,6 +1166,37 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 	con.Rollback();
 }
 
+TEST_CASE("A scan of a compressed CSV file decodes the buffers before the one it needs", "[api][csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("pending_input_decode_before.csv.gz");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
+	                          "' (COMPRESSION gzip)"));
+	con.BeginTransaction();
+	{
+		CSVReaderOptions options;
+		// 6 MB of CSV in buffers of 512 KB. One gzip member: a buffer continues the decoder of the one before it
+		options.buffer_size_option = 512 * 1024;
+		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
+		buffer_manager->StartScan(false);
+		// A scan that can be parked needs the fourth buffer, and no scan has asked for the three before it. It
+		// does not wait for one that may never ask: the scan of a part whose pipeline has finished
+		auto signal = make_shared_ptr<InterruptDoneSignalState>();
+		InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
+		REQUIRE(buffer_manager->TryLoadBuffer(3, interrupt_state));
+		idx_t actual_size;
+		bool is_last;
+		for (idx_t buffer_idx = 0; buffer_idx < 4; buffer_idx++) {
+			REQUIRE(buffer_manager->TryGetBufferInfo(buffer_idx, actual_size, is_last));
+			REQUIRE(actual_size == 512 * 1024);
+		}
+		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(4, actual_size, is_last));
+		// the buffers before it are there for their scans
+		REQUIRE(buffer_manager->GetBuffer(1));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("A compressed CSV file that is decoded in order tells its listener and stays within its window",
           "[api][csv]") {
 	DuckDB db(nullptr);

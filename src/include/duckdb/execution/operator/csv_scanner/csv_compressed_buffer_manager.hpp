@@ -70,6 +70,8 @@ private:
 	unordered_map<idx_t, shared_ptr<CSVBuffer>> pending;
 	//! The buffers that were decoded, a decoded buffer is not decoded again (until the manager is reset)
 	vector<bool> decoded;
+	//! The first buffer that was not decoded yet
+	idx_t decoded_frontier = 0;
 	unordered_set<idx_t> reset_when_possible;
 	//! Whether the last buffer was decoded
 	bool done = false;
