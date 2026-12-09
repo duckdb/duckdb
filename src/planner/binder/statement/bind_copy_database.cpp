@@ -28,6 +28,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
                                                            const Identifier &target_database_name) {
 	catalog_entry_vector_t catalog_entries;
 	catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
+	VerifyExportedTables(context, catalog_entries);
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	auto &target_catalog = Catalog::GetCatalog(context, target_database_name);
@@ -49,7 +50,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			altered_dep.catalog = target_database_name;
 			altered_dependencies.AddDependency(altered_dep);
 		}
-		create_info->dependencies = altered_dependencies;
+		create_info->dependencies = std::move(altered_dependencies);
 		create_info->on_conflict = on_conflict;
 		info->entries.push_back(std::move(create_info));
 	}
