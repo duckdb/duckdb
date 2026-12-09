@@ -437,7 +437,9 @@ public:
 
 public:
 	bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, const bool ucc, int64_t &delta) const {
-		D_ASSERT(HasCanLimitCallback());
+		if (!HasCanLimitCallback()) {
+			return false;
+		}
 		return GetCanLimitCallback()(client, wexpr, ucc, delta);
 	}
 

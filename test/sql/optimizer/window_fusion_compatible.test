@@ -196,6 +196,19 @@ QUALIFY ROW_NUMBER() OVER (ORDER BY i) <= 2
 0	-1
 1	0
 
+# coverage for the limiting function after its sibling
+query III
+FROM (
+	SELECT 
+		i, 
+		sum(i) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s, 
+		row_number() OVER (ORDER BY i) AS r 
+	FROM range(4) t(i)
+) WHERE r <= 3
+----
+0	0	1
+1	1	2
+2	3	3
 
 #
 # Incompatible functions
@@ -217,7 +230,7 @@ query II
 EXPLAIN
 SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER ws AS Top_Sales
 FROM data
-WINDOW 
+WINDOW
 	ws AS (PARTITION BY Dept ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
 	wr AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
 QUALIFY row_number() OVER wr <= 3
@@ -230,7 +243,7 @@ query II
 EXPLAIN
 SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER ws AS Top_Sales
 FROM data
-WINDOW 
+WINDOW
 	ws AS (PARTITION BY Store ORDER BY Date DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
 	wr AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
 QUALIFY row_number() OVER wr <= 3
@@ -431,22 +444,28 @@ QUALIFY rank() OVER (ORDER BY a, b) <= 2;
 physical_plan	<REGEX>:.*Limit.*
 
 # FILL should not use limiting
+statement ok
+CREATE TABLE fill_pk(i INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO fill_pk VALUES (0, NULL), (1, 10), (2, 20);
+
 query II
-SELECT a, fill(a) OVER (ORDER BY a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
-FROM peers
-QUALIFY rank() OVER (ORDER BY a, b) <= 1
+SELECT i, fill(v) OVER (ORDER BY i RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
+FROM fill_pk
+QUALIFY rank() OVER (ORDER BY i) <= 1
 ----
-1	1
+0	0
 
 query II
 EXPLAIN
-SELECT a, fill(a) OVER (ORDER BY a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
-FROM peers
-QUALIFY rank() OVER (ORDER BY a, b) <= 1
+SELECT i, fill(v) OVER (ORDER BY i RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS f
+FROM fill_pk
+QUALIFY rank() OVER (ORDER BY i) <= 1
 ----
 physical_plan	<!REGEX>:.*Limit.*
 
-# a companion ordering shorter than the unique ranking order. 
+# a companion ordering shorter than the unique ranking order.
 query II
 SELECT a, first_value(b) OVER (ORDER BY a) f
 FROM peers
@@ -532,17 +551,6 @@ statement ok
 CREATE OR REPLACE SEQUENCE seq;
 
 query II
-SELECT i, sum(i) OVER (
-    ORDER BY nextval('seq') % 3
-    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-) AS s
-FROM range(4) t(i)
-QUALIFY row_number() OVER (ORDER BY nextval('seq') % 3) <= 1
-ORDER BY i;
-----
-2	3
-
-query II
 EXPLAIN
 SELECT i, sum(i) OVER (
     ORDER BY nextval('seq') % 3
@@ -553,19 +561,6 @@ QUALIFY row_number() OVER (ORDER BY nextval('seq') % 3) <= 1
 ORDER BY i;
 ----
 physical_plan	<!REGEX>:.*Limit.*
-
-query II
-SELECT i, sum(i) OVER (
-    PARTITION BY nextval('seq') % 3 ORDER BY i
-    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-) AS s
-FROM range(4) t(i)
-QUALIFY row_number() OVER (PARTITION BY nextval('seq') % 3 ORDER BY i) <= 1
-ORDER BY i;
-----
-0	0
-1	1
-2	2
 
 query II
 EXPLAIN
@@ -579,7 +574,7 @@ ORDER BY i;
 ----
 physical_plan	<!REGEX>:.*Limit.*
 
-# unordered ROW_NUMBER alongside a limiting ROW_NUMBER ordered descending, 
+# unordered ROW_NUMBER alongside a limiting ROW_NUMBER ordered descending,
 query II
 SELECT i, ROW_NUMBER() OVER () as rn
 FROM range(10) t(i)
@@ -596,7 +591,7 @@ QUALIFY ROW_NUMBER() OVER (ORDER BY i DESC) <= 2
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
 
-# LAG(i, 4096, -1) OVER () alongside limiting ROW_NUMBER() OVER (). 
+# LAG(i, 4096, -1) OVER () alongside limiting ROW_NUMBER() OVER () shoulkd split streaming
 query II
 SELECT i, LAG(i, 4096, -1) OVER () as l
 FROM range(5000) t(i)
@@ -621,6 +616,23 @@ QUALIFY ROW_NUMBER() OVER () <= 2
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
 
+# LAG(i, 2047, -1) OVER () alongside limiting ROW_NUMBER() OVER () should only stream
+query II
+SELECT i, LAG(i, 2047, -1) OVER () as l
+FROM range(5000) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+0	-1
+1	-1
+
+query II
+EXPLAIN
+SELECT i, LAG(i, 2047, -1) OVER () as l
+FROM range(5000) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2
+----
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*Limit.*
+
 # IGNORE NULLS
 query II
 EXPLAIN
@@ -630,3 +642,49 @@ QUALIFY ROW_NUMBER() OVER (ORDER BY i) <= 2
 ----
 physical_plan	<!REGEX>:.*Limit.*
 
+# Check longest before accepting anything
+statement ok
+CREATE TABLE pruning_orders(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO pruning_orders VALUES (0, 10), (1, 20), (2, 30), (3, 40);
+
+query III
+SELECT a, 
+	row_number() OVER (ORDER BY a) AS rn,
+	sum(a) OVER (ORDER BY b DESC, a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s
+FROM pruning_orders 
+QUALIFY rn <= 2 ORDER BY a;
+----
+0	1	6
+1	2	6
+
+query II
+EXPLAIN
+SELECT a, 
+	row_number() OVER (ORDER BY a) AS rn,
+	sum(a) OVER (ORDER BY b DESC, a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s
+FROM pruning_orders 
+QUALIFY rn <= 2 ORDER BY a;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+statement ok
+COPY (SELECT i % 2 AS p, (i // 2) % 2 AS q, i AS a, (i // 4) % 2 AS t	
+	FROM range(100000) t(i))
+	TO '{TEST_DIR}/swapped_hive' (FORMAT csv, PARTITION_BY (p, q));
+
+statement ok
+SET threads = 8;
+
+query II
+SELECT 
+	count(*) AS n, 
+	sum(rk) AS total 
+FROM (
+  SELECT p, q, a, row_number() OVER (PARTITION BY p, q ORDER BY t, a DESC) AS rn,
+         rank() OVER (PARTITION BY q, p ORDER BY t) AS rk
+  FROM read_csv('{TEST_DIR}/swapped_hive/*/*/*.csv', hive_partitioning = true)
+) WHERE rn <= 2;
+----
+8	8

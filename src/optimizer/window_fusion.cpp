@@ -80,6 +80,12 @@ WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_ma
 bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
                                 const BoundWindowExpression &longest) const {
 	const auto &wexpr = expr.Cast<BoundWindowExpression>();
+
+	//	The functions must be mutually compatible: every ordering has to be a prefix of the longest one
+	if (longest.GetSharedOrders(wexpr) != wexpr.OrderBy().size()) {
+		return false;
+	}
+
 	if (&wexpr == &wexpr0) {
 		return true;
 	}
@@ -98,13 +104,8 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 
 	//	We can also handle window functions that only require values up to the partition limit.
 
-	//	Do the have the same partitioning?
+	//	Do they have the same partitioning?
 	if (!wexpr0.PartitionsAreEquivalent(wexpr)) {
-		return false;
-	}
-
-	//	The functions must be mutually compatible: every ordering has to be a prefix of the longest one
-	if (longest.GetSharedOrders(wexpr) != wexpr.OrderBy().size()) {
 		return false;
 	}
 

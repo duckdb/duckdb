@@ -414,7 +414,6 @@ public:
 			}
 		}
 
-		//	We can only support LEAD and LAG values within one standard vector
 		if (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD) {
 			offset = -offset;
 		}
@@ -577,7 +576,8 @@ public:
 
 	//! Streaming APIs
 	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &offset) {
-		// We can stream LEAD/LAG if the arguments are constant and the delta is less than a block behind
+		// We can stream LEAD/LAG if the arguments are constant
+		// and the offset is acceptable to the client (less than a client-determined limit)
 		if (!wexpr.IgnoreNulls()) {
 			Value dflt;
 			if (!WindowLeadLagStreamingState::ComputeDefault(client, wexpr, dflt)) {
