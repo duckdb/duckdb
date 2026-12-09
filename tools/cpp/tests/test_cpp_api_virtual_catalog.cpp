@@ -239,6 +239,14 @@ public:
 		opaque.AddColumn("value", factory.ParseType("BIGINT"));
 		main->tables["opaque"] = std::make_unique<MemTable>(*main, opaque, 0, 0);
 
+		auto check = input.GetOption("check");
+		if (check) {
+			VirtualTableInfo checked("checked");
+			checked.AddColumn("value", factory.ParseType("BIGINT")).SetScanFunction(scan);
+			checked.AddConstraint(check->ToText());
+			main->tables["checked"] = std::make_unique<MemTable>(*main, checked, 10, rows);
+		}
+
 		VirtualViewInfo doubled("doubled", "SELECT value * 2 AS twice FROM numbers");
 		doubled.SetComment("twice the numbers");
 		main->views["doubled"] = std::make_unique<VirtualViewEntry>(*main, doubled);
@@ -1036,6 +1044,70 @@ TEST_CASE("Stable C++API: virtual catalog tables with constraints round-trip thr
 	}
 }
 
+TEST_CASE("Stable C++API: virtual catalog CHECKs bind where they are used, not when the table is found",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterMem(conn);
+	conn.Execute("CREATE TABLE memory.main.native_tbl (i INTEGER)").Drain();
+	conn.Execute("ATTACH ':memory:' AS target").Drain();
+	auto dir = duckdb::TestCreatePath("vcatalog_unbound_check_export");
+
+	struct Unbindable {
+		const char *constraint;
+		const char *error;
+	};
+	const Unbindable unbindable[] = {
+	    {"CHECK (sum(value) > 0)", "aggregate functions are not allowed in check constraints"},
+	    {"CHECK (row_number() OVER () > 0)", "window functions are not allowed in check constraints"}};
+	for (auto &check : unbindable) {
+		INFO(check.constraint);
+		conn.Execute(std::string("ATTACH 'x' AS mem (TYPE vmem, check '") + check.constraint + "')").Drain();
+		// As a table whose CHECK no longer binds, the table is read, listed and looked past
+		REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM mem.main.checked") == 33);
+		conn.Execute("SHOW ALL TABLES").Drain();
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem'") == 4);
+		REQUIRE_THROWS_WITH(conn.Execute("SELECT * FROM memory.main.native_tbx").Drain(),
+		                    Catch::Matchers::Contains("native_tbx does not exist"));
+		conn.Execute("CREATE TABLE IF NOT EXISTS mem.main.checked (other INTEGER)").Drain();
+		// duckdb_constraints() lists it by its text, as the constraints of tables of other catalogs
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE database_name = 'mem' AND "
+		                          "table_name = 'checked' AND constraint_type = 'CHECK'") == 1);
+
+		// Where the CHECK is used, it is bound and refused as CREATE TABLE refuses it
+		const std::string statements[] = {"INSERT INTO mem.main.checked VALUES (1)",
+		                                  "UPDATE mem.main.checked SET value = 1",
+		                                  "DELETE FROM mem.main.checked",
+		                                  "EXPORT DATABASE mem TO '" + dir + "'",
+		                                  "COPY FROM DATABASE mem TO target",
+		                                  "COPY FROM DATABASE mem TO target (SCHEMA)"};
+		for (auto &statement : statements) {
+			INFO(statement);
+			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), BinderException);
+			REQUIRE_THROWS_WITH(conn.Execute(statement).Drain(), Catch::Matchers::Contains(check.error));
+		}
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'target'") == 0);
+
+		// The table is dropped through the drop callback
+		conn.Execute("DROP TABLE mem.main.checked").Drain();
+		REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_tables() WHERE database_name = 'mem'") == 3);
+		conn.Execute("DETACH mem").Drain();
+	}
+
+	// Each use binds the CHECK anew, in the session as it is then
+	conn.Execute("CREATE MACRO positive(x) AS x > 0").Drain();
+	conn.Execute("ATTACH 'x' AS mem (TYPE vmem, check 'CHECK (positive(value))')").Drain();
+	REQUIRE_THROWS_WITH(conn.Execute("INSERT INTO mem.main.checked VALUES (1)").Drain(),
+	                    Catch::Matchers::Contains("INSERT is not supported in vmem databases"));
+	conn.Execute("DROP MACRO positive").Drain();
+	REQUIRE_THROWS_WITH(conn.Execute("INSERT INTO mem.main.checked VALUES (1)").Drain(),
+	                    Catch::Matchers::Contains("positive does not exist"));
+	REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM mem.main.checked") == 33);
+	conn.Execute("CREATE MACRO positive(x) AS x > 0").Drain();
+	REQUIRE_THROWS_WITH(conn.Execute("INSERT INTO mem.main.checked VALUES (1)").Drain(),
+	                    Catch::Matchers::Contains("INSERT is not supported in vmem databases"));
+}
+
 TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABLE refuses them",
           "[cpp_api][cpp_api_vcatalog]") {
 	auto db = Instance(":memory:");
@@ -1057,28 +1129,6 @@ TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABL
 	REQUIRE_THROWS_AS(attach("PRIMARY KEY (value);PRIMARY KEY (value)"), InvalidInputException);
 	REQUIRE_THROWS_WITH(attach("PRIMARY KEY (value);UNIQUE (value);PRIMARY KEY (value)"),
 	                    Catch::Matchers::Contains("The table \"t\" has more than one primary key"));
-	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
-
-	// CHECKs are bound when DuckDB is handed the table, which it refuses as CREATE TABLE does
-	struct Unbindable {
-		const char *constraint;
-		const char *error;
-	};
-	const Unbindable unbindable[] = {
-	    {"CHECK (sum(value) > 0)", "aggregate functions are not allowed in check constraints"},
-	    {"CHECK (row_number() OVER () > 0)", "window functions are not allowed in check constraints"}};
-	for (auto &check : unbindable) {
-		INFO(check.constraint);
-		attach(check.constraint);
-		const char *statements[] = {"SELECT * FROM bad.main.t", "INSERT INTO bad.main.t VALUES (1)",
-		                            "SELECT * FROM duckdb_constraints() WHERE database_name = 'bad'"};
-		for (auto statement : statements) {
-			INFO(statement);
-			REQUIRE_THROWS_AS(conn.Execute(statement).Drain(), BinderException);
-			REQUIRE_THROWS_WITH(conn.Execute(statement).Drain(), Catch::Matchers::Contains(check.error));
-		}
-		conn.Execute("DETACH bad").Drain();
-	}
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = 'bad'") == 0);
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints()") == 0);
 	// What CREATE TABLE accepts is still accepted.

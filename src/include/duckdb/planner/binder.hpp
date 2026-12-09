@@ -305,6 +305,9 @@ public:
 	                                                       const Identifier &table_name, const ColumnList &columns);
 	unique_ptr<BoundConstraint> BindConstraint(const Constraint &constraint, const Identifier &table,
 	                                           const ColumnList &columns);
+	//! Throws unless the CREATE TABLE statements EXPORT DATABASE and COPY FROM DATABASE write for `entries` are
+	//! accepted, for the tables of catalogs whose constraints did not go through CREATE TABLE
+	static void VerifyExportedTables(ClientContext &context, const vector<reference<CatalogEntry>> &entries);
 	unique_ptr<BoundConstraint> BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
 	                                                 const ColumnList &columns);
 	static void VerifyConstraintCheckModeStorageVersion(const Constraint &constraint, Catalog &catalog, bool temporary);

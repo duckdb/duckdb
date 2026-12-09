@@ -125,6 +125,21 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 	tables = ordered;
 }
 
+void Binder::VerifyExportedTables(ClientContext &context, const catalog_entry_vector_t &entries) {
+	for (auto &entry : entries) {
+		if (entry.get().type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
+		auto &table = entry.get().Cast<TableCatalogEntry>();
+		if (table.IsDuckTable()) {
+			// CREATE TABLE has bound and checked the constraints of DuckDB's own tables
+			continue;
+		}
+		// Bound here, not when the table is looked up: a table whose CHECK does not bind can still be read and dropped
+		BindConstraints(context, table.GetConstraints(), table.name, table.GetColumns());
+	}
+}
+
 string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
 	auto name = SanitizeExportIdentifier(table.name);
 	if (table.schema.name == DEFAULT_SCHEMA) {
@@ -203,6 +218,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 	// reorder tables because of foreign key constraint
 	ReorderTableEntries(tables);
+	VerifyExportedTables(context, tables);
 
 	// check for self-referencing foreign keys, which cannot be exported currently, until ALTER TABLE constraints
 	// is supported, and we can export additional ALTER TABLEs for the self-references.
