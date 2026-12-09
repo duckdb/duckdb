@@ -4663,6 +4663,13 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	REQUIRE(common[0].alias == 3);
 	REQUIRE(common[1].representative == 1);
 	REQUIRE(common[1].alias == 2);
+	// A tuple comparison reduces the same shared class in requested column order: (b,c), (b,d).
+	auto comparisons = ColumnAlias::CommonInColumnOrder(4, common, common);
+	REQUIRE(comparisons.size() == 2);
+	REQUIRE(comparisons[0].representative == 1);
+	REQUIRE(comparisons[0].alias == 2);
+	REQUIRE(comparisons[1].representative == 1);
+	REQUIRE(comparisons[1].alias == 3);
 	// A join merges the first two columns before the CTE proves that the third is also equal.
 	// Its smaller domain must reach the live representative, not one already absorbed by the join.
 	auto joined = PlanStatisticsQuery(connection, "WITH r AS MATERIALIZED (SELECT k x,k y FROM alias_domains) "

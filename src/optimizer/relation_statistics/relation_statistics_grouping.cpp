@@ -118,13 +118,7 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	auto source_rows = MaxValue(input.cardinality / input.row_retention, keys.cardinality / keys.row_retention);
 	// Remove a total comparison dimension only when both inputs prove it redundant. A diagonal
 	// on just one side still restricts the other side's Cartesian tuple space.
-	auto representatives = ColumnAlias::CommonRepresentatives(input_columns.size(), input_aliases, key_aliases);
-	vector<ColumnAlias> common;
-	for (idx_t i = 0; i < representatives.size(); i++) {
-		if (representatives[i] != i) {
-			common.push_back({representatives[i], i});
-		}
-	}
+	auto common = ColumnAlias::CommonInColumnOrder(input_columns.size(), input_aliases, key_aliases);
 	DeduplicateGroupingDomains(input_columns, total_domains, common);
 	auto total_groups = EstimateDistinctCardinality(total_domains, source_rows);
 	if (total_groups == 0) {

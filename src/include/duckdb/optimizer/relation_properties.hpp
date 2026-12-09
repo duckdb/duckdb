@@ -34,9 +34,9 @@ struct JoinCondition;
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
-	//! Least requested position in each alias class shared by both streams; empty if either has no merges.
-	static vector<idx_t> CommonRepresentatives(idx_t count, const vector<ColumnAlias> &left,
-	                                           const vector<ColumnAlias> &right);
+	//! Merge aliases shared by both streams into the first column of each class, in requested column order.
+	static vector<ColumnAlias> CommonInColumnOrder(idx_t column_count, const vector<ColumnAlias> &left,
+	                                               const vector<ColumnAlias> &right);
 
 	idx_t representative;
 	idx_t alias;

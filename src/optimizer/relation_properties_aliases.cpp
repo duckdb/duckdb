@@ -26,8 +26,8 @@ static vector<idx_t> AliasRepresentatives(idx_t count, const vector<ColumnAlias>
 	return representatives;
 }
 
-vector<idx_t> ColumnAlias::CommonRepresentatives(idx_t count, const vector<ColumnAlias> &left,
-                                                 const vector<ColumnAlias> &right) {
+static vector<idx_t> CommonAliasRepresentatives(idx_t count, const vector<ColumnAlias> &left,
+                                                const vector<ColumnAlias> &right) {
 	if (left.empty() || right.empty()) {
 		return {};
 	}
@@ -40,6 +40,40 @@ vector<idx_t> ColumnAlias::CommonRepresentatives(idx_t count, const vector<Colum
 		left_representatives[i] = entry.first->second;
 	}
 	return left_representatives;
+}
+
+vector<ColumnAlias> ColumnAlias::CommonInColumnOrder(idx_t column_count, const vector<ColumnAlias> &left,
+                                                     const vector<ColumnAlias> &right) {
+	auto representatives = CommonAliasRepresentatives(column_count, left, right);
+	vector<ColumnAlias> common;
+	for (idx_t i = 0; i < representatives.size(); i++) {
+		if (representatives[i] != i) {
+			common.push_back({representatives[i], i});
+		}
+	}
+	return common;
+}
+
+static void RetainCommonInMergeOrder(idx_t column_count, vector<ColumnAlias> &common,
+                                     const vector<ColumnAlias> &next_arm) {
+	auto representatives = CommonAliasRepresentatives(column_count, common, next_arm);
+	if (representatives.empty()) {
+		common.clear();
+		return;
+	}
+	idx_t kept = 0;
+	for (auto merge : common) {
+		auto representative = representatives[merge.alias];
+		if (representative == merge.alias) {
+			continue;
+		}
+		// Keep the first arm's merge order. Redirect a merge only if its parent left the class.
+		if (representative != representatives[merge.representative]) {
+			merge.representative = representative;
+		}
+		common[kept++] = merge;
+	}
+	common.resize(kept);
 }
 
 class ColumnAliasResolver {
@@ -139,22 +173,10 @@ private:
 	struct UnionAliases {
 		void FinishArm(idx_t column_count) {
 			NormalizeAliasMerges(column_count, arm);
-			if (next_arm == 1 || arm.empty()) {
+			if (next_arm == 1) {
 				common = std::move(arm);
 			} else {
-				auto roots = ColumnAlias::CommonRepresentatives(column_count, common, arm);
-				idx_t kept = 0;
-				// Preserve the first arm's reduction order. Redirect a merge only if its parent left the class.
-				for (auto merge : common) {
-					if (roots[merge.alias] == merge.alias) {
-						continue;
-					}
-					if (roots[merge.alias] != roots[merge.representative]) {
-						merge.representative = roots[merge.alias];
-					}
-					common[kept++] = merge;
-				}
-				common.resize(kept);
+				RetainCommonInMergeOrder(column_count, common, arm);
 			}
 			arm.clear();
 		}
