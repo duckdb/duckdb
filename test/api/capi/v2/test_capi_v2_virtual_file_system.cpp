@@ -63,6 +63,10 @@ struct MemFs {
 	bool open_reports_metadata = true;
 	// Whether the truncate callback reports an error.
 	bool truncate_fails = false;
+	// Whether the close callback reports an error, as an upload that did not complete would.
+	bool close_fails = false;
+	// Whether the file stat reports every file as a pipe.
+	bool report_pipe = false;
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -222,7 +226,11 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 
 void MemClose(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_close_info_handle, void *file,
               duckdb_v2_error_info_handle *err) {
-	VfsOf(file).closes++;
+	auto &fs = VfsOf(file);
+	fs.closes++;
+	if (fs.close_fails) {
+		VfsFail(err, DUCKDB_V2_ERROR_IO_GENERAL, "mem: close failed (upload not completed)");
+	}
 }
 
 void MemAbort(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_abort_info_handle, void *file,
@@ -290,6 +298,9 @@ void MemStat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, voi
 	std::lock_guard<std::mutex> guard(fs.lock);
 	duckdb_v2_file_metadata_create(metadata, err);
 	duckdb_v2_file_metadata_set_size(*metadata, fs.files[handle.path].size(), err);
+	if (fs.report_pipe) {
+		duckdb_v2_file_metadata_set_type(*metadata, DUCKDB_V2_FILE_TYPE_PIPE, err);
+	}
 }
 
 void MemSync(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_sync_info_handle, void *file,
@@ -1005,6 +1016,54 @@ TEST_CASE("V2 virtual file system: file_abort reaches the abort callback", "[cap
 	duckdb_v2_file_destroy(&handle);
 	REQUIRE(mem.aborts == 1);
 	REQUIRE(mem.closes == 0);
+	REQUIRE(mem.opens == mem.file_data_destroyed);
+}
+
+TEST_CASE("V2 virtual file system: a file reported as a pipe is still closed and aborted", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	MemFsOptions options;
+	options.abort_callback = true;
+	mem.report_pipe = true;
+	RegisterMemFs(fx.conn, mem, options);
+	auto fs = VfsEngineFs(fx.conn);
+
+	// An aborted write is never published.
+	auto handle = VfsOpen(fs, "mem://aborted.bin", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write(handle, "partial", 7, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(written == 7);
+	REQUIRE(duckdb_v2_file_abort(handle, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(mem.aborts == 1);
+	duckdb_v2_file_destroy(&handle);
+	REQUIRE(mem.aborts == 1);
+	REQUIRE(mem.closes == 0);
+	REQUIRE(mem.files.count("mem://aborted.bin") == 0);
+
+	// A closed one is closed once, by the close.
+	handle = VfsOpen(fs, "mem://closed.bin", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	REQUIRE(duckdb_v2_file_write(handle, "complete", 8, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_close(handle, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(mem.closes == 1);
+	duckdb_v2_file_destroy(&handle);
+	REQUIRE(mem.closes == 1);
+	REQUIRE(mem.files["mem://closed.bin"] == "complete");
+
+	// A failed close fails the write.
+	mem.close_fails = true;
+	handle = VfsOpen(fs, "mem://unclosed.bin", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(duckdb_v2_file_close(handle, &err) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorTextOf(&err).find("close failed") != std::string::npos);
+	duckdb_v2_file_destroy(&handle);
+
+	auto text = VfsQueryError(fx.conn, "COPY (SELECT i FROM range(10) t(i)) TO 'mem://stream.csv' (FORMAT csv)");
+	REQUIRE(text.find("close failed") != std::string::npos);
+	// A failed COPY aborts what it wrote.
+	text = VfsQueryError(fx.conn, "COPY (SELECT CASE WHEN i = 3 THEN error('boom') ELSE i END FROM range(5) t(i)) "
+	                              "TO 'mem://partial.csv'");
+	REQUIRE(text.find("boom") != std::string::npos);
+	REQUIRE(mem.files.count("mem://partial.csv") == 0);
 	REQUIRE(mem.opens == mem.file_data_destroyed);
 }
 

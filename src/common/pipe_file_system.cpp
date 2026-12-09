@@ -27,6 +27,7 @@ public:
 	int64_t WriteChunk(void *buffer, int64_t nr_bytes);
 
 	void Close() override {
+		child_handle->Close();
 	}
 
 private:
@@ -65,6 +66,10 @@ timestamp_t PipeFileSystem::GetLastModifiedTime(FileHandle &handle) {
 }
 
 void PipeFileSystem::FileSync(FileHandle &handle) {
+}
+
+void PipeFileSystem::AbortFileWrite(FileHandle &handle) {
+	handle.Cast<PipeFile>().child_handle->AbortWrite();
 }
 
 unique_ptr<FileHandle> PipeFileSystem::OpenPipe(Context &context, unique_ptr<FileHandle> handle) {

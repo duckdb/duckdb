@@ -33,6 +33,7 @@ public:
 		return true;
 	}
 	void FileSync(FileHandle &handle) override;
+	void AbortFileWrite(FileHandle &handle) override;
 
 	std::string GetName() const override {
 		return "PipeFileSystem";
