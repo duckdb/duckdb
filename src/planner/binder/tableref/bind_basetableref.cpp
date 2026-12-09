@@ -170,7 +170,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.names = names;
-		result.plan = make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, names, is_recurring);
+		result.plan =
+		    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
 		return result;
 	}
 
@@ -309,8 +310,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
 		}
 		BoundStatement result;
-		result.types = table_types;
-		result.names = table_names;
+		result.types = std::move(table_types);
+		result.names = std::move(table_names);
 		result.plan = std::move(logical_get);
 		return result;
 	}
