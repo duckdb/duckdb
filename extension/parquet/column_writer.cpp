@@ -314,7 +314,6 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
                                                              const Identifier &name, bool allow_geometry,
                                                              optional_ptr<const ChildFieldIDs> field_ids,
                                                              optional_ptr<const ShreddingType> shredding_types,
-                                                             optional_ptr<const ChildColumnEncodings> column_encodings,
                                                              idx_t max_repeat, idx_t max_define, bool can_have_nulls) {
 	path_in_schema.emplace_back(name);
 
@@ -335,15 +334,6 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	}
 	if (shredding_types) {
 		shredding_type = shredding_types->GetChild(name);
-	}
-	optional_ptr<const ParquetColumnEncoding> column_encoding;
-	optional_ptr<const ChildColumnEncodings> child_encodings;
-	if (column_encodings) {
-		auto encoding_it = column_encodings->encodings->find(name);
-		if (encoding_it != column_encodings->encodings->end()) {
-			column_encoding = &encoding_it->second;
-			child_encodings = &column_encoding->children;
-		}
 	}
 
 	if (type.id() == LogicalTypeId::VARIANT) {
@@ -393,8 +383,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			}
 
 			child_writers.push_back(CreateWriterRecursive(context, writer, path_in_schema, child_type, child_name,
-			                                              allow_geometry, child_field_ids, child_shredding, nullptr,
-			                                              max_repeat, max_define + 1, is_optional));
+			                                              allow_geometry, child_field_ids, child_shredding, max_repeat,
+			                                              max_define + 1, is_optional));
 		}
 		return make_uniq<VariantColumnWriter>(writer, std::move(variant_column), path_in_schema,
 		                                      std::move(child_writers), !shredding_type);
@@ -420,8 +410,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			auto &child_name = child_types[child_idx].first;
 			auto &child_type = child_types[child_idx].second;
 			child_writers.push_back(CreateWriterRecursive(context, writer, path_in_schema, child_type, child_name,
-			                                              allow_geometry, child_field_ids, shredding_type,
-			                                              child_encodings, max_repeat, max_define + 1, true));
+			                                              allow_geometry, child_field_ids, shredding_type, max_repeat,
+			                                              max_define + 1, true));
 		}
 		return make_uniq<StructColumnWriter>(writer, std::move(struct_column), path_in_schema,
 		                                     std::move(child_writers));
@@ -432,9 +422,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		auto &child_type = is_list ? ListType::GetChildType(type) : ArrayType::GetChildType(type);
 
 		path_in_schema.push_back("list");
-		auto child_writer = CreateWriterRecursive(context, writer, path_in_schema, child_type, "element",
-		                                          allow_geometry, child_field_ids, shredding_type, child_encodings,
-		                                          max_repeat + 1, max_define + 2, true);
+		auto child_writer =
+		    CreateWriterRecursive(context, writer, path_in_schema, child_type, "element", allow_geometry,
+		                          child_field_ids, shredding_type, max_repeat + 1, max_define + 2, true);
 
 		auto list_column =
 		    ParquetColumnSchema::FromLogicalType(name, type, max_define, max_repeat, 0, null_type, allow_geometry);
@@ -470,9 +460,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			bool is_key = i == 0;
 			auto &child_name = key_value[i].first;
 			auto &child_type = key_value[i].second;
-			auto child_writer = CreateWriterRecursive(context, writer, path_in_schema, child_type, child_name,
-			                                          allow_geometry, child_field_ids, shredding_type, child_encodings,
-			                                          max_repeat + 1, max_define + 2, !is_key);
+			auto child_writer =
+			    CreateWriterRecursive(context, writer, path_in_schema, child_type, child_name, allow_geometry,
+			                          child_field_ids, shredding_type, max_repeat + 1, max_define + 2, !is_key);
 
 			child_writers.push_back(std::move(child_writer));
 		}
@@ -492,8 +482,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	}
 
 	auto result = CreatePrimitiveWriter(writer, std::move(schema), path_in_schema, type);
-	if (column_encoding) {
-		result->requested_encoding = column_encoding->encoding;
+	if (field_id) {
+		result->requested_encoding = field_id->encoding;
 	}
 	return result;
 }

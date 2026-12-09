@@ -16,7 +16,7 @@
 #include "duckdb.hpp"
 #include "parquet_types.h"
 #include "parquet_column_schema.hpp"
-#include "parquet_column_encoding.hpp"
+#include "parquet_field_id.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/exception.hpp"
@@ -40,7 +40,6 @@ class MemoryStream;
 class ParquetWriter;
 class ColumnWriterPageState;
 class PrimitiveColumnWriterState;
-struct ChildFieldIDs;
 struct ShreddingType;
 class ResizeableBuffer;
 class ParquetBloomFilter;
@@ -185,11 +184,13 @@ public:
 	virtual idx_t FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) = 0;
 
 	//! Create the column writer for a specific type recursively
-	static unique_ptr<ColumnWriter> CreateWriterRecursive(
-	    ClientContext &context, ParquetWriter &writer, vector<Identifier> path_in_schema, const LogicalType &type,
-	    const Identifier &name, bool allow_geometry, optional_ptr<const ChildFieldIDs> field_ids,
-	    optional_ptr<const ShreddingType> shredding_types, optional_ptr<const ChildColumnEncodings> column_encodings,
-	    idx_t max_repeat = 0, idx_t max_define = 1, bool can_have_nulls = true);
+	static unique_ptr<ColumnWriter> CreateWriterRecursive(ClientContext &context, ParquetWriter &writer,
+	                                                      vector<Identifier> path_in_schema, const LogicalType &type,
+	                                                      const Identifier &name, bool allow_geometry,
+	                                                      optional_ptr<const ChildFieldIDs> field_ids,
+	                                                      optional_ptr<const ShreddingType> shredding_types,
+	                                                      idx_t max_repeat = 0, idx_t max_define = 1,
+	                                                      bool can_have_nulls = true);
 
 	//! Create the column writer for a type that is not nested
 	static unique_ptr<ColumnWriter> CreatePrimitiveWriter(ParquetWriter &writer, ParquetColumnSchema &&schema,

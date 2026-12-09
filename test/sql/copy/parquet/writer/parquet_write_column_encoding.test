@@ -386,6 +386,152 @@ SELECT count(*) FROM (
 ----
 0
 
+# FIELD_IDS and COLUMN_ENCODING together: both address the nested columns the same way and both are written
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_field_ids.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	FIELD_IDS {
+		s: {__duckdb_field_id: 1, a: 2, c: {__duckdb_field_id: 3, d: 4}},
+		l: {__duckdb_field_id: 5, element: 6},
+		m: {__duckdb_field_id: 7, key: 8, value: 9},
+		ls: {element: {y: 10}},
+		unlisted: 11
+	},
+	COLUMN_ENCODING {
+		s: {a: 'DELTA_BINARY_PACKED', c: {d: 'BYTE_STREAM_SPLIT'}},
+		l: {element: 'PLAIN'},
+		arr: {element: 'BYTE_STREAM_SPLIT'},
+		m: {key: 'DELTA_LENGTH_BYTE_ARRAY', value: 'DELTA_BINARY_PACKED'},
+		ls: {element: {y: 'PLAIN'}}
+	}
+);
+
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/encoding_field_ids.parquet') WHERE field_id IS NOT NULL ORDER BY field_id
+----
+s	1
+a	2
+c	3
+d	4
+l	5
+element	6
+m	7
+key	8
+value	9
+y	10
+unlisted	11
+
+# columns without a field id: b, arr and its element, ls and its element and x, and the repeated groups
+query I
+SELECT count(*) FROM parquet_schema('{TEST_DIR}/encoding_field_ids.parquet') WHERE field_id IS NULL AND name <> 'duckdb_schema'
+----
+10
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding_field_ids.parquet') ORDER BY ALL
+----
+arr, list, element	BYTE_STREAM_SPLIT
+l, list, element	PLAIN
+ls, list, element, x	RLE_DICTIONARY
+ls, list, element, y	PLAIN
+m, key_value, key	DELTA_LENGTH_BYTE_ARRAY
+m, key_value, value	DELTA_BINARY_PACKED
+s, a	DELTA_BINARY_PACKED
+s, b	RLE_DICTIONARY
+s, c, d	BYTE_STREAM_SPLIT
+unlisted	RLE_DICTIONARY
+
+query I
+SELECT count(*) FROM (
+	(SELECT s, l, arr::DOUBLE[], m, ls, unlisted FROM nested EXCEPT ALL SELECT s, l, arr, m, ls, unlisted FROM '{TEST_DIR}/encoding_field_ids.parquet')
+	UNION ALL
+	(SELECT s, l, arr, m, ls, unlisted FROM '{TEST_DIR}/encoding_field_ids.parquet' EXCEPT ALL SELECT s, l, arr::DOUBLE[], m, ls, unlisted FROM nested)
+)
+----
+0
+
+# the order of the two options does not matter
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_field_ids_reversed.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	COLUMN_ENCODING {s: {a: 'DELTA_BINARY_PACKED'}, m: {key: 'DELTA_LENGTH_BYTE_ARRAY'}, l: {element: 'PLAIN'}},
+	FIELD_IDS {s: {a: 2}, m: {key: 8}, l: {element: 6}}
+);
+
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/encoding_field_ids_reversed.parquet') WHERE field_id IS NOT NULL ORDER BY field_id
+----
+a	2
+element	6
+key	8
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding_field_ids_reversed.parquet') WHERE encodings <> 'RLE_DICTIONARY' ORDER BY ALL
+----
+l, list, element	PLAIN
+m, key_value, key	DELTA_LENGTH_BYTE_ARRAY
+s, a	DELTA_BINARY_PACKED
+
+# generated field ids (FIELD_IDS 'auto') leave the requested encodings alone
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_field_ids_auto.parquet' (
+	FORMAT PARQUET,
+	PARQUET_VERSION V2,
+	FIELD_IDS 'auto',
+	COLUMN_ENCODING {
+		s: {a: 'DELTA_BINARY_PACKED', c: {d: 'BYTE_STREAM_SPLIT'}},
+		l: {element: 'PLAIN'},
+		arr: {element: 'BYTE_STREAM_SPLIT'},
+		m: {key: 'DELTA_LENGTH_BYTE_ARRAY', value: 'DELTA_BINARY_PACKED'},
+		ls: {element: {y: 'PLAIN'}}
+	}
+);
+
+query II
+SELECT name, field_id FROM parquet_schema('{TEST_DIR}/encoding_field_ids_auto.parquet') WHERE field_id IS NOT NULL ORDER BY field_id
+----
+s	0
+a	1
+b	2
+c	3
+d	4
+l	5
+element	6
+arr	7
+m	8
+key	9
+value	10
+ls	11
+element	12
+x	13
+y	14
+unlisted	15
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding_field_ids_auto.parquet') ORDER BY ALL
+----
+arr, list, element	BYTE_STREAM_SPLIT
+l, list, element	PLAIN
+ls, list, element, x	RLE_DICTIONARY
+ls, list, element, y	PLAIN
+m, key_value, key	DELTA_LENGTH_BYTE_ARRAY
+m, key_value, value	DELTA_BINARY_PACKED
+s, a	DELTA_BINARY_PACKED
+s, b	RLE_DICTIONARY
+s, c, d	BYTE_STREAM_SPLIT
+unlisted	RLE_DICTIONARY
+
+# an encoding alone does not make up a field id
+statement ok
+COPY nested TO '{TEST_DIR}/encoding_no_field_ids.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {s: {a: 'DELTA_BINARY_PACKED'}, l: {element: 'PLAIN'}});
+
+query I
+SELECT count(*) FROM parquet_schema('{TEST_DIR}/encoding_no_field_ids.parquet') WHERE field_id IS NOT NULL
+----
+0
+
 # an empty specification is allowed
 statement ok
 COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {});
