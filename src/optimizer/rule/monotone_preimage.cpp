@@ -292,22 +292,6 @@ static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 	return l;
 }
 
-//! Emit `col >= bound` (lower) or `col <= bound` (upper). On types with ±infinity a bound on the edge of the
-//! finite domain is written as a strict comparison against the adjacent sentinel instead (`col > -infinity`,
-//! `col < infinity`), as nothing lies between the two.
-static unique_ptr<Expression> MakeColBound(bool lower, const BoundColumnRefExpression &col, const LogicalType &col_type,
-                                           int64_t bound, int64_t dom_edge, bool has_infinity) {
-	if (has_infinity && bound == dom_edge) {
-		auto sentinel = lower ? Value::NegativeInfinity(col_type) : Value::Infinity(col_type);
-		return BoundComparisonExpression::Create(lower ? ExpressionType::COMPARE_GREATERTHAN
-		                                               : ExpressionType::COMPARE_LESSTHAN,
-		                                         col.Copy(), make_uniq<BoundConstantExpression>(std::move(sentinel)));
-	}
-	return BoundComparisonExpression::Create(
-	    lower ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_LESSTHANOREQUALTO, col.Copy(),
-	    make_uniq<BoundConstantExpression>(Value::Numeric(col_type, bound)));
-}
-
 unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                    bool &changes_made, bool is_root) {
 	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
@@ -491,15 +475,15 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool below_sentinel_matches = false;
 	if (has_infinity) {
 		auto neg_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::NegativeInfinity(col_type), cmp, c);
+		if (neg_inf == SentinelMatch::BAIL || (neg_inf == SentinelMatch::MATCHES && a > dom_lo)) {
+			return nullptr;
+		}
 		auto pos_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::Infinity(col_type), cmp, c);
-		if (neg_inf == SentinelMatch::BAIL || pos_inf == SentinelMatch::BAIL) {
+		if (pos_inf == SentinelMatch::BAIL || (pos_inf == SentinelMatch::MATCHES && b < dom_hi)) {
 			return nullptr;
 		}
 		neg_inf_matches = neg_inf == SentinelMatch::MATCHES;
 		pos_inf_matches = pos_inf == SentinelMatch::MATCHES;
-		if ((neg_inf_matches && a > dom_lo) || (pos_inf_matches && b < dom_hi)) {
-			return nullptr;
-		}
 		if (a == dom_lo) {
 			auto below = EvalSentinelMatch(context, probe_func, col_idx, Value::Numeric(col_type, dom_lo - 2), cmp, c);
 			if (below == SentinelMatch::BAIL) {
@@ -511,26 +495,22 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 
 	unique_ptr<Expression> lower;
 	unique_ptr<Expression> upper;
-	if (has_infinity) {
-		if (a > dom_lo) {
-			lower = MakeColBound(true, col, col_type, a, dom_lo, true);
-		} else if (!below_sentinel_matches || !neg_inf_matches) {
-			auto lower_cmp = neg_inf_matches          ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
-			                 : below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
-			                                          : ExpressionType::COMPARE_GREATERTHAN;
-			lower = BoundComparisonExpression::Create(
-			    lower_cmp, col.Copy(), make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
-		}
-		if (!pos_inf_matches) {
-			upper = MakeColBound(false, col, col_type, b, dom_hi, true);
-		}
-	} else {
-		if (a > dom_lo) {
-			lower = MakeColBound(true, col, col_type, a, dom_lo, false);
-		}
-		if (b < dom_hi) {
-			upper = MakeColBound(false, col, col_type, b, dom_hi, false);
-		}
+	if (a > dom_lo) {
+		lower = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, col.Copy(),
+		                                          make_uniq<BoundConstantExpression>(Value::Numeric(col_type, a)));
+	} else if (has_infinity && (!below_sentinel_matches || !neg_inf_matches)) {
+		auto lower_cmp = neg_inf_matches          ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
+		                 : below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
+		                                          : ExpressionType::COMPARE_GREATERTHAN;
+		lower = BoundComparisonExpression::Create(
+		    lower_cmp, col.Copy(), make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
+	}
+	if (b < dom_hi) {
+		upper = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, col.Copy(),
+		                                          make_uniq<BoundConstantExpression>(Value::Numeric(col_type, b)));
+	} else if (has_infinity && !pos_inf_matches) {
+		upper = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, col.Copy(),
+		                                          make_uniq<BoundConstantExpression>(Value::Infinity(col_type)));
 	}
 	if (!lower && !upper) {
 		return nullptr; // no narrowing
