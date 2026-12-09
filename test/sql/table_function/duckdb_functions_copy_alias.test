@@ -1,0 +1,28 @@
+# name: test/sql/table_function/duckdb_functions_copy_alias.test
+# description: duckdb_functions() records the alias an extension was loaded under for its copy functions, like duckdb_extensions()
+# group: [table_function]
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo
+
+query IIII
+SELECT function_name, function_type, internal, extension_name
+FROM duckdb_functions()
+WHERE function_type = 'copy' AND function_name = 'demo_copy'
+----
+demo_copy	copy	true	demo
+
+# the alias joins against duckdb_extensions()
+query II
+SELECT f.function_name, e.loaded
+FROM duckdb_functions() f JOIN duckdb_extensions() e USING (extension_name)
+WHERE f.function_type = 'copy' AND f.function_name = 'demo_copy'
+----
+demo_copy	true

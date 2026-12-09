@@ -1,0 +1,79 @@
+# name: test/sql/table_function/duckdb_functions_copy.test
+# description: duckdb_functions() lists the copy functions (COPY ... (FORMAT x)) as function_type 'copy'
+# group: [table_function]
+
+# the built-in formats are internal, not registered by any extension
+query IIII
+SELECT function_name, function_type, internal, extension_name
+FROM duckdb_functions()
+WHERE function_type = 'copy' AND function_name IN ('blob', 'csv')
+ORDER BY function_name
+----
+blob	copy	true	NULL
+csv	copy	true	NULL
+
+# a copy function has no SQL signature: the signature columns are NULL or empty
+query IIIIIIIIIIII
+SELECT database_name, schema_name, description, return_type, parameters, parameter_types, varargs, macro_definition,
+       has_side_effects, examples, stability, categories
+FROM duckdb_functions()
+WHERE function_type = 'copy' AND function_name = 'csv'
+----
+system	main	NULL	NULL	[]	[]	NULL	NULL	NULL	[]	NULL	[]
+
+# every copy function the catalog knows is listed exactly once, with an oid of its own
+query I
+SELECT count(*) = count(DISTINCT function_oid) AND count(*) = count(DISTINCT function_name)
+FROM duckdb_functions()
+WHERE function_type = 'copy'
+----
+true
+
+# the filter pushdown on the identity columns finds a copy function by name
+query II
+SELECT function_name, function_type FROM duckdb_functions() WHERE function_name = 'csv' AND function_type = 'copy'
+----
+csv	copy
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a copy function registered through the extension's loader carries that extension as extension_name;
+# internal is the catalog flag, true for extension entries too, exactly as for the other function types
+query IIII
+SELECT function_name, function_type, internal, extension_name
+FROM duckdb_functions()
+WHERE function_type = 'copy' AND function_name = 'demo_copy'
+----
+demo_copy	copy	true	loadable_extension_demo
+
+# the listed copy function is the one COPY (FORMAT ...) resolves
+statement ok
+CREATE TABLE tbl(i INTEGER);
+
+statement error
+COPY tbl TO '{TEST_DIR}/demo_copy_out.demo' (FORMAT demo_copy);
+----
+COPY TO is not supported for FORMAT "demo_copy"
+
+# the formats of statically linked extensions are attributed to them as well
+require parquet
+
+query III
+SELECT function_name, internal, extension_name FROM duckdb_functions() WHERE function_type = 'copy' AND function_name = 'parquet'
+----
+parquet	true	parquet
+
+require json
+
+query III
+SELECT function_name, internal, extension_name FROM duckdb_functions() WHERE function_type = 'copy' AND function_name = 'json'
+----
+json	true	json

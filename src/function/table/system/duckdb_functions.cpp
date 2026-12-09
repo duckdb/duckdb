@@ -13,6 +13,7 @@
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
@@ -111,12 +112,12 @@ unique_ptr<GlobalTableFunctionState> DuckDBFunctionsInit(ClientContext &context,
 	auto result = make_uniq<DuckDBFunctionsData>();
 
 	// collect the functions of the schemas that survive the pushed-down filters; the schemas are enumerated once and
-	// each is scanned for the three function entry types
+	// each is scanned for the four function entry types
 	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats);
 	auto filters = SystemCatalogScanner::GetEntryFilters(input);
 	for (auto &schema : schemas) {
 		for (auto type : {CatalogType::SCALAR_FUNCTION_ENTRY, CatalogType::TABLE_FUNCTION_ENTRY,
-		                  CatalogType::PRAGMA_FUNCTION_ENTRY}) {
+		                  CatalogType::PRAGMA_FUNCTION_ENTRY, CatalogType::COPY_FUNCTION_ENTRY}) {
 			auto entries = SystemCatalogScanner::GetSchemaEntries(context, schema.get(), type, filters, result->stats);
 			result->entries.insert(result->entries.end(), entries.begin(), entries.end());
 		}
@@ -618,6 +619,49 @@ struct PragmaFunctionExtractor {
 	}
 };
 
+//! A copy function (COPY ... (FORMAT x)) has no SQL signature: the signature columns are NULL or empty
+struct CopyFunctionExtractor {
+	static idx_t FunctionCount(CopyFunctionCatalogEntry &entry) {
+		return 1;
+	}
+
+	static Value GetFunctionType() {
+		return Value("copy");
+	}
+
+	static Value GetReturnType(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static vector<Value> GetParameters(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return vector<Value>();
+	}
+
+	static Value GetParameterTypes(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value::LIST(LogicalType::VARCHAR, vector<Value>());
+	}
+
+	static vector<LogicalType> GetParameterLogicalTypes(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return vector<LogicalType>();
+	}
+
+	static Value GetVarArgs(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value GetMacroDefinition(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value IsVolatile(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value ResultType(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+};
+
 static vector<Value> ToValueVector(vector<string> &string_vector) {
 	vector<Value> result;
 	for (string &str : string_vector) {
@@ -696,14 +740,30 @@ static optional_idx GetFunctionDescriptionIndex(vector<FunctionDescription> &fun
 	return best_description_idx;
 }
 
+// The descriptions and the alias live on FunctionEntry; a copy function entry is a plain StandardEntry without them
+static FunctionDescription GetDescription(FunctionEntry &entry, vector<LogicalType> &parameter_types) {
+	optional_idx description_idx = GetFunctionDescriptionIndex(entry.descriptions, parameter_types);
+	return description_idx.IsValid() ? entry.descriptions[description_idx.GetIndex()] : FunctionDescription();
+}
+
+static FunctionDescription GetDescription(StandardEntry &entry, vector<LogicalType> &parameter_types) {
+	return FunctionDescription();
+}
+
+static Value GetAliasOf(FunctionEntry &entry) {
+	return entry.alias_of.empty() || entry.alias_of == entry.name ? Value() : Value(entry.alias_of);
+}
+
+static Value GetAliasOf(StandardEntry &entry) {
+	return Value();
+}
+
 template <class T, class OP>
 bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
 	auto &function = entry.Cast<T>();
 	vector<LogicalType> parameter_types_vector = OP::GetParameterLogicalTypes(function, function_idx);
 	Value parameter_types_value = OP::GetParameterTypes(function, function_idx);
-	optional_idx description_idx = GetFunctionDescriptionIndex(function.descriptions, parameter_types_vector);
-	FunctionDescription function_description =
-	    description_idx.IsValid() ? function.descriptions[description_idx.GetIndex()] : FunctionDescription();
+	FunctionDescription function_description = GetDescription(function, parameter_types_vector);
 
 	idx_t col = 0;
 
@@ -720,8 +780,7 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	output.data[col++].Append(Value(function.name));
 
 	// alias_of, LogicalType::VARCHAR
-	output.data[col++].Append(
-	    function.alias_of.empty() || function.alias_of == function.name ? Value() : Value(function.alias_of));
+	output.data[col++].Append(GetAliasOf(function));
 
 	// function_type, LogicalType::VARCHAR
 	output.data[col++].Append(Value(OP::GetFunctionType()));
@@ -793,7 +852,7 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 	// either fill up the chunk or return all the remaining columns
 	idx_t count = 0;
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset].get().Cast<FunctionEntry>();
+		auto &entry = data.entries[data.offset].get();
 		bool finished;
 
 		switch (entry.type) {
@@ -824,6 +883,10 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 		case CatalogType::WINDOW_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(
 			    entry, data.offset_in_entry, output);
+			break;
+		case CatalogType::COPY_FUNCTION_ENTRY:
+			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data.offset_in_entry,
+			                                                                                output);
 			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");
