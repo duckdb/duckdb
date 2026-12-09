@@ -1285,6 +1285,10 @@ OperatorPartitionData TableScanGetPartitionData(ClientContext &context, TableFun
 }
 
 vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, GetPartitionStatsInput &input) {
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can write rows before the query reads them
+		return {};
+	}
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
@@ -1308,6 +1312,10 @@ unique_ptr<NodeStatistics> TableScanCardinality(ClientContext &context, const Fu
 	auto &storage = duck_table.GetStorage();
 	idx_t table_rows = storage.GetTotalRows();
 	idx_t estimated_cardinality = table_rows + local_storage.AddedRows(duck_table.GetStorage());
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can append rows before the query reads them
+		return make_uniq<NodeStatistics>(estimated_cardinality);
+	}
 	return make_uniq<NodeStatistics>(estimated_cardinality, estimated_cardinality);
 }
 
