@@ -107,7 +107,10 @@
         "test/sql/types/geo/geography_coverage.test",
         "test/sql/types/geo/geography_parquet.test",
         "test/sql/types/geo/geography_stats.test",
-        "test/sql/sample/can_sample_from_ingested_files.test"
+        "test/sql/sample/can_sample_from_ingested_files.test",
+        "test/sql/binder/empty_column_alias.test",
+        "test/sql/export/export_empty_names.test",
+        "test/sql/parser/empty_quoted_identifier.test"
       ]
     },
     {

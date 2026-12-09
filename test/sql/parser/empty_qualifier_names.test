@@ -1,0 +1,179 @@
+# name: test/sql/parser/empty_qualifier_names.test
+# description: Empty names of databases, schemas, entries and secrets are rejected rather than treated as absent
+# group: [parser]
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+ATTACH ':memory:' AS d;
+
+statement error
+COMMENT ON TABLE "".t IS 'x';
+----
+Empty schema name not supported
+
+statement error
+COMMENT ON TABLE "" IS 'x';
+----
+Empty entry name not supported
+
+statement error
+COMMENT ON TABLE memory."".t IS 'x';
+----
+Empty schema name not supported
+
+statement error
+COMMENT ON COLUMN "".t.a IS 'y';
+----
+Empty schema name not supported
+
+# a column can have an empty name
+statement ok
+CREATE TABLE ct("" INTEGER);
+
+statement ok
+COMMENT ON COLUMN ct."" IS 'empty';
+
+query T
+SELECT comment FROM duckdb_columns() WHERE table_name = 'ct';
+----
+empty
+
+query T
+SELECT comment FROM duckdb_tables() WHERE table_name = 't';
+----
+NULL
+
+statement error
+USE "".main;
+----
+Empty catalog name not supported
+
+statement error
+USE memory."";
+----
+Empty schema name not supported
+
+statement error
+USE "";
+----
+Empty schema name not supported
+
+statement error
+EXPORT DATABASE "" TO '{TEST_DIR}/empty_qualifier_export';
+----
+Empty database name not supported
+
+statement error
+COPY FROM DATABASE "" TO d;
+----
+Empty database name not supported
+
+statement error
+COPY FROM DATABASE memory TO "";
+----
+Empty database name not supported
+
+statement error
+COPY FROM DATABASE "" TO d (SCHEMA);
+----
+Empty database name not supported
+
+statement error
+DROP SCHEMA "";
+----
+Empty schema name not supported
+
+statement error
+DROP SCHEMA IF EXISTS "";
+----
+Empty schema name not supported
+
+statement error
+DROP SCHEMA "".main;
+----
+Empty schema name not supported
+
+statement error
+CHECKPOINT "";
+----
+Empty database name not supported
+
+statement error
+DETACH "";
+----
+Empty database name not supported
+
+statement error
+CREATE TEMPORARY SECRET "" (TYPE http);
+----
+Empty secret name not supported
+
+statement error
+CREATE OR REPLACE TEMPORARY SECRET "" (TYPE http);
+----
+Empty secret name not supported
+
+query I
+SELECT count(*) FROM duckdb_secrets();
+----
+0
+
+statement error
+ALTER DATABASE d SET ALIAS TO "";
+----
+Empty database name not supported
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'd';
+----
+1
+
+statement error
+SELECT unnest([[1]], recursive := true, "" := false);
+----
+Unsupported parameter "" for unnest
+
+# a qualified star on an empty name expands the STRUCT column with that name
+query I
+SELECT "".* FROM (SELECT {'x': 1} AS "", 2 AS y) t;
+----
+1
+
+query II
+SELECT * FROM (SELECT "".* FROM (SELECT {'x': 1, 'z': 3} AS "", 2 AS y) t);
+----
+1	3
+
+# a relation cannot have an empty name, so an EXCLUDE entry cannot be qualified with one
+statement error
+SELECT * EXCLUDE ("".a) FROM (SELECT 1 AS a, 2 AS b) t;
+----
+Empty table name not supported
+
+statement error
+SELECT * RENAME ("".a AS c) FROM (SELECT 1 AS a, 2 AS b) t;
+----
+Empty table name not supported
+
+query II
+SELECT * EXCLUDE ("") FROM (SELECT 1 AS "", 2 AS b, 3 AS c) t;
+----
+2	3
+
+# dot access on an empty column name is resolved by the binder
+query I
+SELECT "".x FROM (SELECT {'x': 1} AS "");
+----
+1
+
+query I
+SELECT s."".x FROM (SELECT {'': {'x': 1}, 'y': 2} AS s);
+----
+1
+
+query I
+SELECT t."".x FROM (SELECT {'x': 1} AS "") t;
+----
+1

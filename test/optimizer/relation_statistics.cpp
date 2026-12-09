@@ -30,6 +30,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_restriction.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_scan_source.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -3709,6 +3710,22 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 }
 
+TEST_CASE("Grouping cardinality callers share join input bounds", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto input = PlanStatisticsQuery(connection, "SELECT d.k,d.j FROM (VALUES (1,11),(2,12),(3,13),(4,14)) d(k,j) "
+	                                             "CROSS JOIN range(100) f(i)");
+	RelationStatsExtractor extractor(*connection.context);
+	auto stats = extractor.Extract(*input);
+	REQUIRE(stats);
+	REQUIRE(stats->cardinality == 400);
+	// Costing callers have no aggregate operator to apply additional grouping refinements.
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {0, 1}, extractor) == 4);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {1, 0}, extractor) == 4);
+	connection.Rollback();
+}
+
 TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
@@ -3750,16 +3767,17 @@ TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][r
 		});
 		auto estimate = RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor);
 		REQUIRE(estimate == expected);
-		REQUIRE(lookups <= 2 * (depth + 1));
+		// Each request also resolves aliases at the root CTE, stopping at its UNION.
+		REQUIRE(lookups <= 2 * (depth + 1) + 1);
 		// Source extraction stays in the four shared leaf operators.
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		auto first_lookups = lookups;
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {1, 0}, extractor) == expected);
-		REQUIRE(lookups == first_lookups);
+		REQUIRE(lookups == first_lookups + 1);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 		extractor.Invalidate(*input);
 		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor) == expected);
-		REQUIRE(lookups <= first_lookups + 2);
+		REQUIRE(lookups <= first_lookups + 4);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 	}
 }
@@ -4587,6 +4605,15 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, input, *connection.context);
 	REQUIRE(stats);
 	REQUIRE(stats->cardinality > CardinalityValue(1));
+	RelationStatsExtractor extractor(*connection.context);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input, {0, 1, 2}, extractor) ==
+	        stats->cardinality);
+	// A join merges the first two columns before the CTE proves that the third is also equal.
+	// Its smaller domain must reach the live representative, not one already absorbed by the join.
+	auto joined = PlanStatisticsQuery(connection, "WITH r AS MATERIALIZED (SELECT k x,k y FROM alias_domains) "
+	                                              "SELECT a.k,r.x,r.y FROM alias_domains a JOIN r ON a.k=r.x");
+	auto joined_stats = CreateStats(joined->GetColumnBindings(), {4, 4, 2}, 100);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*joined, joined_stats, {0, 1, 2}, extractor) == 2);
 	connection.Rollback();
 }
 
@@ -4878,6 +4905,38 @@ static void SummarizeDomainTestPlan(LogicalOperator &root, DomainAnalysis &analy
 	}
 }
 
+TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE alias_input AS SELECT (i%64)::INTEGER k, i::DOUBLE v FROM range(256) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE half_keys AS SELECT i::INTEGER k FROM range(32) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE quarter_keys AS SELECT i::INTEGER k FROM range(16) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("ANALYZE"));
+	connection.BeginTransaction();
+	for (auto keys : {"half_keys", "quarter_keys"}) {
+		CAPTURE(keys);
+		auto plan = PlanStatisticsQuery(
+		    connection, string("SELECT p.x,p.y,sum(p.v) FROM (SELECT k x,k y,v FROM alias_input) p SEMI JOIN "
+		                       "(SELECT k x,k y FROM ") +
+		                    keys + ") q ON p.x=q.x AND p.y=q.y GROUP BY p.x,p.y");
+		auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		DomainRestriction restriction(analysis, aggregate,
+		                              {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_EQUAL});
+		REQUIRE(restriction.GetJoin());
+		REQUIRE(restriction.CanRemove());
+		DomainCostModel costs(analysis, aggregate);
+		auto choice = costs.ChooseRestriction(restriction);
+		// Removing a half-domain restriction saves its join work; a quarter-domain restriction
+		// saves enough aggregate input work to keep. Both alternatives have one grouping dimension.
+		REQUIRE(choice.restriction ==
+		        (string(keys) == "half_keys" ? RestrictionAction::REMOVE : RestrictionAction::KEEP));
+	}
+	connection.Rollback();
+}
+
 TEST_CASE("Domain costing retains join predicate estimates", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
@@ -5005,25 +5064,105 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 	ColumnBindingLayout default_layout(analysis.Bindings(filter));
 	REQUIRE(default_layout.GetPosition(binding) == 1);
 	ColumnBindingLayoutCache layouts(ColumnBindingLayout::DuplicatePosition::FIRST);
+	REQUIRE(layouts.GetColumnCount(filter) == 2);
 	REQUIRE(layouts.Get(filter)->GetPosition(binding) == 0);
+	REQUIRE(layouts.GetColumnCount(filter) == layouts.Get(filter)->bindings.size());
 	BoundColumnRefExpression direct(LogicalType::INTEGER, binding);
 	BoundColumnRefExpression correlated(LogicalType::INTEGER, binding, 1);
 	BoundReferenceExpression positional(LogicalType::INTEGER, 0);
 	REQUIRE(layouts.Get(filter)->GetDirectColumnPosition(direct).GetIndex() == 0);
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(correlated).IsValid());
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(positional).IsValid());
+	filter.projection_map.resize(1);
+	layouts.Invalidate(filter);
+	REQUIRE(layouts.Get(filter)->bindings.size() == 1);
+	REQUIRE(layouts.GetColumnCount(filter) == 1);
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(direct.Copy());
 	expressions.push_back(direct.Copy());
 	LogicalProjection projection(TableIndex(30), std::move(expressions));
 	REQUIRE(layouts.Get(projection)->bindings.size() == 2);
+	REQUIRE(layouts.GetColumnCount(projection) == 2);
 	projection.expressions.resize(1);
 	layouts.Invalidate(projection);
+	REQUIRE(layouts.GetColumnCount(projection) == 1);
 	REQUIRE(layouts.Get(projection)->bindings.size() == 1);
 	LogicalCrossProduct join(make_uniq<LogicalDummyScan>(TableIndex(20)), make_uniq<LogicalDummyScan>(TableIndex(21)));
+	REQUIRE(layouts.GetColumnCount(join) == 2);
 	auto joined_layout = layouts.Get(join);
+	REQUIRE(layouts.GetColumnCount(join) == joined_layout->bindings.size());
 	// Composed join outputs must not retain every growing prefix of a wide region.
 	REQUIRE(joined_layout.use_count() == 1);
+
+	class CountingScan : public LogicalDummyScan {
+	public:
+		CountingScan(TableIndex table, idx_t &calls) : LogicalDummyScan(table), calls(calls) {
+		}
+
+		vector<ColumnBinding> GetColumnBindings() override {
+			calls++;
+			return GenerateColumnBindings(table_index, types.size());
+		}
+
+	private:
+		idx_t &calls;
+	};
+	struct JoinLayoutCase {
+		JoinType type;
+		idx_t left_reads;
+		idx_t right_reads;
+		idx_t columns;
+	};
+	for (auto test : {JoinLayoutCase {JoinType::INNER, 1, 1, 5}, JoinLayoutCase {JoinType::LEFT, 1, 1, 5},
+	                  JoinLayoutCase {JoinType::RIGHT, 1, 1, 5}, JoinLayoutCase {JoinType::OUTER, 1, 1, 5},
+	                  JoinLayoutCase {JoinType::SINGLE, 1, 1, 5}, JoinLayoutCase {JoinType::SEMI, 1, 0, 2},
+	                  JoinLayoutCase {JoinType::ANTI, 1, 0, 2}, JoinLayoutCase {JoinType::MARK, 1, 0, 3},
+	                  JoinLayoutCase {JoinType::RIGHT_SEMI, 0, 1, 3}, JoinLayoutCase {JoinType::RIGHT_ANTI, 0, 1, 3}}) {
+		idx_t left_reads = 0, right_reads = 0;
+		LogicalComparisonJoin comparison(test.type);
+		comparison.children.push_back(make_uniq<CountingScan>(TableIndex(40), left_reads));
+		comparison.children.push_back(make_uniq<CountingScan>(TableIndex(41), right_reads));
+		comparison.children[0]->types = {LogicalType::INTEGER, LogicalType::VARCHAR};
+		comparison.children[1]->types = {LogicalType::BOOLEAN, LogicalType::BIGINT};
+		comparison.left_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+		comparison.right_projection_map = {ProjectionIndex(1), ProjectionIndex(0), ProjectionIndex(1)};
+		comparison.mark_index = TableIndex(42);
+		vector<ColumnBinding> expected_bindings;
+		vector<LogicalType> expected_types;
+		if (test.left_reads) {
+			expected_bindings = {{TableIndex(40), ProjectionIndex(1)}, {TableIndex(40), ProjectionIndex(0)}};
+			expected_types = {LogicalType::VARCHAR, LogicalType::INTEGER};
+		}
+		if (test.right_reads) {
+			for (auto index : {1, 0, 1}) {
+				expected_bindings.emplace_back(TableIndex(41), ProjectionIndex(index));
+			}
+			expected_types.insert(expected_types.end(),
+			                      {LogicalType::BIGINT, LogicalType::BOOLEAN, LogicalType::BIGINT});
+		}
+		if (test.type == JoinType::MARK) {
+			expected_bindings.emplace_back(TableIndex(42), ProjectionIndex(0));
+			expected_types.push_back(LogicalType::BOOLEAN);
+		}
+		ColumnBindingLayoutCache counts(ColumnBindingLayout::DuplicatePosition::FIRST);
+		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
+		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
+		REQUIRE(left_reads == 0);
+		REQUIRE(right_reads == 0);
+		REQUIRE(comparison.GetColumnBindings() == expected_bindings);
+		REQUIRE(left_reads == test.left_reads);
+		REQUIRE(right_reads == test.right_reads);
+		comparison.ResolveOperatorTypesFromChildren();
+		REQUIRE(comparison.types == expected_types);
+		comparison.left_projection_map.clear();
+		comparison.right_projection_map.clear();
+		counts.Invalidate(comparison);
+		REQUIRE(counts.GetColumnCount(comparison) ==
+		        2 * (test.left_reads + test.right_reads) + (test.type == JoinType::MARK ? 1 : 0));
+		REQUIRE(left_reads == 2 * test.left_reads);
+		REQUIRE(right_reads == 2 * test.right_reads);
+		REQUIRE(counts.GetColumnCount(comparison) == comparison.GetColumnBindings().size());
+	}
 }
 
 TEST_CASE("Domain scan discovery shares source estimates for converging keys", "[optimizer][relation_statistics]") {
@@ -5507,4 +5646,68 @@ TEST_CASE("Composite factors share only applicable eligible relation bounds", "[
 	auto projected = estimator.ProjectStageStats(root, {}, stage, stats, {}, {});
 	REQUIRE(projected);
 	REQUIRE(projected->cardinality.GetIndex() == expected);
+}
+
+TEST_CASE("Tuple restriction costing removes only common alias dimensions", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tuple_domains(k INTEGER, x INTEGER)"));
+	connection.BeginTransaction();
+	string input_query = "SELECT k a,k b FROM tuple_domains";
+	string key_query = input_query;
+	bool common_alias = true;
+	idx_t input_rows = 100;
+	idx_t key_rows = 4;
+	idx_t key_domain = 2;
+	SECTION("Projection aliases in both inputs") {
+	}
+	SECTION("Equality aliases in both inputs") {
+		input_query = "SELECT l.k a,r.k b FROM tuple_domains l JOIN tuple_domains r ON l.k=r.k";
+		key_query = input_query;
+	}
+	SECTION("Only input keys are aliases") {
+		key_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Only demand keys are aliases") {
+		input_query = "SELECT k a,x b FROM tuple_domains";
+		common_alias = false;
+	}
+	SECTION("Current rows do not cap the pre-filter total") {
+		input_rows = key_rows = key_domain = 1;
+	}
+	string conditions = "i.a=d.a AND i.b=d.b";
+	SECTION("Common classes have different representatives") {
+		input_query = "SELECT k a,k b,k c FROM tuple_domains";
+		key_query = "SELECT x a,k b,k c FROM tuple_domains";
+		conditions += " AND i.c=d.c";
+		common_alias = false;
+	}
+	auto plan = PlanStatisticsQuery(connection, "SELECT * FROM (" + input_query + ") i SEMI JOIN (" + key_query +
+	                                                ") d ON " + conditions);
+	auto &restriction = plan->children[0]->Cast<LogicalComparisonJoin>();
+	vector<idx_t> totals(restriction.conditions.size(), 4);
+	auto input = CreateStats(restriction.children[0]->GetColumnBindings(), totals, 100);
+	auto keys = CreateStats(restriction.children[1]->GetColumnBindings(), totals, 100);
+	// Half of each key domain survives; the totals still describe four values.
+	input.cardinality = input_rows;
+	input.row_retention = CardinalityValue(input_rows) / CardinalityValue(100);
+	input.CapCurrentDomainsToCardinality();
+	keys.cardinality = key_rows;
+	keys.row_retention = CardinalityValue(key_rows) / CardinalityValue(8);
+	for (auto &column : keys.columns) {
+		column.current_domain = DistinctCount(key_domain, DistinctCountSource::EXACT);
+	}
+	RelationStatsExtractor extractor(*connection.context);
+	auto estimate = RelationStatisticsHelper::EstimateTupleDomainRestriction(restriction, input, keys, extractor);
+	REQUIRE(estimate);
+	if (common_alias) {
+		REQUIRE(estimate->rows == static_cast<double>(input_rows * key_domain) / 4);
+		REQUIRE(estimate->groups == MinValue(estimate->rows, static_cast<double>(key_domain)));
+	} else {
+		// A one-sided alias still selects tuples from two independent comparison dimensions.
+		REQUIRE(estimate->rows > 10);
+		REQUIRE(estimate->rows < 25);
+	}
+	connection.Rollback();
 }

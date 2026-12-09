@@ -61,6 +61,7 @@ class BlockAllocator {
 	friend class BufferAllocator;
 	friend class DatabaseInstance;
 	friend class TaskScheduler;
+	friend class BlockAllocatorQueryActivity;
 
 public:
 	BlockAllocator(Allocator &allocator, idx_t block_size, idx_t pool_size);
@@ -81,6 +82,8 @@ public:
 
 	//! Free backing retained in global queues, thread-local caches, and ongoing reclamation.
 	idx_t GetCachedMemory() const;
+	//! Free backing retained for reuse by large allocations.
+	idx_t GetLargeCachedMemory() const;
 
 	//! Approximate locality of fixed-pool backing, unknown for other allocations
 	optional_idx GetAllocationShard(const_data_ptr_t pointer) const;
@@ -126,7 +129,8 @@ private:
 	void ReturnThreadLocalBlocks() const;
 	void FlushFallbackAllocator(idx_t deallocated) const noexcept;
 	//! Purge the fallback allocator if frees are waiting for it. Idle threads do this without pressure.
-	void FlushDeallocated() const noexcept;
+	void FlushDeallocated() const noexcept DUCKDB_REQUIRES(query_activity_lock);
+	bool CanPurgeIdleMemory() const noexcept;
 	//! Trim cached backing to the headroom. Bytes released to the fallback allocator join the unflushed estimate.
 	void TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit = optional_idx()) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
@@ -163,6 +167,10 @@ private:
 
 	//! Protect maintenance decisions and background scheduling.
 	mutable annotated_mutex flush_lock;
+	//! An idle worker must not purge memory reused by queries on other workers.
+	mutable annotated_mutex query_activity_lock;
+	atomic<idx_t> active_queries {0};
+	atomic<idx_t> last_query_end_ms {0};
 	//! Scheduler queue destruction invalidates this token before allocator destruction.
 	mutable unique_ptr<ProducerToken> flush_producer DUCKDB_GUARDED_BY(flush_lock);
 	mutable FlushState flush_state DUCKDB_GUARDED_BY(flush_lock) = FlushState::IDLE;

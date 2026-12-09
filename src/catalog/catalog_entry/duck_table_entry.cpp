@@ -1363,6 +1363,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetColumnComment(ClientContext &context
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
+	SetAlterDependencies(context, *bound_create_info, info);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -1372,6 +1373,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddForeignKeyConstraint(AlterForeignKey
 	create_info->temporary = temporary;
 	create_info->comment = comment;
 	create_info->tags = tags;
+	// this path does not re-bind the table (it can run without a context during checkpoint load),
+	// so carry over the stored dependencies instead of re-collecting them
+	create_info->dependencies = dependencies;
 
 	create_info->columns = columns.Copy();
 	for (idx_t i = 0; i < constraints.size(); i++) {
@@ -1526,8 +1530,8 @@ void DuckTableEntry::SetAsRoot() {
 	storage->SetTableName(name);
 }
 
-void DuckTableEntry::CommitAlter(string &column_name, CommitDropState &drop_state) {
-	D_ASSERT(!column_name.empty());
+void DuckTableEntry::CommitAlter(const Identifier &column_name, CommitDropState &drop_state) {
+	D_ASSERT(column_name.IsSet());
 	optional_idx logical_column_idx;
 	idx_t column_position = 0;
 	for (auto &col : columns.Logical()) {

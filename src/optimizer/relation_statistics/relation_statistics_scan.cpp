@@ -647,7 +647,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
-		D_ASSERT(filter.column_indexes.size() <= 1);
+		D_ASSERT(filter.GetColumnIndexes().size() <= 1);
 		auto &statistics = scan_statistics[entry.GetIndex().GetIndex()];
 		IntegerRangeEstimate range(statistics);
 		estimate.Combine(

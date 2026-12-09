@@ -26,6 +26,7 @@
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 
@@ -43,7 +44,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 		throw ErrorManager::InvalidatedDatabase(*this, ValidChecker::InvalidatedMessage(db_inst));
 	}
 	auto query = statements.statements[0]->query;
-	active_query = make_uniq<ActiveQueryContext>(std::move(statements));
+	active_query = make_uniq<ActiveQueryContext>(std::move(statements), BlockAllocator::Get(db_inst));
 	active_query->format = parameters.format;
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
 		active_query->retention = ResultLifetime::RETAINED;

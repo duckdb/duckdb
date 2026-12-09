@@ -595,9 +595,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				storage_manager.CheckQueryTypesAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
 			for (const auto &type : function->types) {
-				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
 			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types", true);
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
@@ -610,8 +610,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 		}
 
-		vector<LogicalType> dummy_types;
-		vector<Identifier> dummy_names;
+		auto dummy_types = vector<LogicalType>::WithCapacity(function->parameters.size());
+		auto dummy_names = vector<Identifier>::WithCapacity(function->parameters.size());
 		// positional parameters
 		for (idx_t param_idx = 0; param_idx < function->parameters.size(); param_idx++) {
 			dummy_types.emplace_back(function->types.empty() ? LogicalType::UNKNOWN : function->types[param_idx]);
@@ -885,8 +885,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		if (create_trigger_info.trigger_action->type == QueryNodeType::UPDATE_QUERY_NODE) {
 			throw NotImplementedException("UPDATE trigger bodies in FOR EACH ROW triggers are not yet supported");
 		}
-		vector<Identifier> col_names;
-		vector<LogicalType> col_types;
+		auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
+		auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			col_names.push_back(col.GetName());
 			col_types.push_back(col.GetType());
@@ -986,7 +986,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryTypesAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
