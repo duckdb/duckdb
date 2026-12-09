@@ -34,6 +34,38 @@ TEST_CASE("Connection append preserves qualified targets and trigger effects", "
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(43)}));
 }
 
+TEST_CASE("Connection append logs the full nested table name", "[api][appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA \"parent.schema\""));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA \"parent.schema\".child"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA child"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE \"parent.schema\".child.\"select\" (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE child.\"select\" (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('QueryLog', storage = 'memory')"));
+
+	TableDescription target(QualifiedName::FromPath({"memory", "parent.schema", "child", "select"}));
+	vector<LogicalType> types {LogicalType::INTEGER};
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), types);
+	chunk.data[0].Append(Value::INTEGER(42));
+	chunk.CheckCardinality(1);
+	ColumnDataCollection collection(Allocator::DefaultAllocator(), types);
+	collection.Append(chunk);
+	con.Append(target, collection);
+	REQUIRE_NO_FAIL(con.Query("CALL disable_logging()"));
+
+	auto result = con.Query("SELECT i FROM \"parent.schema\".child.\"select\"");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	result = con.Query("SELECT count(*) FROM child.\"select\"");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	result =
+	    con.Query("SELECT message FROM duckdb_logs WHERE type = 'QueryLog' AND starts_with(message, 'INSERT INTO ')");
+	REQUIRE(CHECK_COLUMN(result, 0,
+	                     {"INSERT INTO memory.\"parent.schema\".child.\"select\" "
+	                      "FROM __duckdb_internal_appended_data"}));
+}
+
 template <class SRC>
 void TestAppendingSingleDecimalValue(SRC value, Value expected_result, uint8_t width, uint8_t scale) {
 	auto db = make_uniq<DuckDB>(nullptr);

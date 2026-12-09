@@ -601,14 +601,7 @@ vector<Identifier> Appender::GetExpectedNames() {
 
 string Appender::ConstructQuery(TableDescription &description_p, const Identifier &table_name,
                                 const vector<Identifier> &expected_names) {
-	string query = "INSERT INTO ";
-	if (!description_p.qualified_name.Catalog().empty()) {
-		query += StringUtil::Format("%s.", SQLIdentifier(description_p.qualified_name.Catalog()));
-	}
-	if (!description_p.qualified_name.Schema().empty()) {
-		query += StringUtil::Format("%s.", SQLIdentifier(description_p.qualified_name.Schema()));
-	}
-	query += StringUtil::Format("%s", SQLIdentifier(description_p.qualified_name.Name()));
+	string query = "INSERT INTO " + description_p.qualified_name.ToString();
 	if (!expected_names.empty()) {
 		query += "(";
 		for (idx_t i = 0; i < expected_names.size(); i++) {
