@@ -454,6 +454,21 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
 	result_statement.has_unknown_column_count = has_unknown_column_count;
+	if (result.setop_type != SetOperationType::UNION_BY_NAME) {
+		const auto &first = result.bound_children.front();
+		auto &unknown_names = result_statement.unknown_column_name_positions;
+		const auto result_width = result_statement.names.size();
+		for (auto position : first.unknown_column_name_positions) {
+			if (position >= result_width) {
+				break;
+			}
+			unknown_names.push_back(position);
+		}
+		// Names used to pad the first operand's schema are also placeholders.
+		for (idx_t i = first.names.size(); i < result_width; i++) {
+			unknown_names.push_back(i);
+		}
+	}
 	result_statement.extra_info.setop_type = statement.setop_type;
 	result_statement.extra_info.bound_children = std::move(result.bound_children);
 	result_statement.extra_info.child_binders = std::move(result.child_binders);

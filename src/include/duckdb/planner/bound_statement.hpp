@@ -36,6 +36,8 @@ struct BoundStatement {
 	ExtraBoundInfo extra_info;
 	//! A wildcard in table-name extraction used a schema with an unknown column count.
 	bool has_unknown_column_count = false;
+	//! Sorted positions whose names are placeholders during table-name extraction.
+	vector<idx_t> unknown_column_name_positions;
 };
 
 } // namespace duckdb

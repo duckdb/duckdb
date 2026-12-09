@@ -38,7 +38,8 @@ struct UsingColumnSet {
 
 struct StarExpansionInfo {
 	vector<unique_ptr<ParsedExpression>> unmatched_replacements;
-	vector<idx_t> unknown_column_positions;
+	vector<idx_t> uncertain_replacement_positions;
+	vector<idx_t> unknown_column_name_positions;
 };
 
 enum class ColumnBindType { EXPAND_GENERATED_COLUMNS, DO_NOT_EXPAND_GENERATED_COLUMNS };
@@ -121,10 +122,12 @@ public:
 	void AddSubquery(TableIndex index, const Identifier &alias, TableFunctionRef &ref, BoundStatement &subquery);
 	//! Adds a binding to a catalog entry with a given alias to the BindContext.
 	void AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                     const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count = false);
+	                     const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count = false,
+	                     vector<idx_t> unknown_column_name_positions = {});
 	//! Adds a base table with the given alias to the BindContext.
 	void AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                       const vector<LogicalType> &types, bool has_unknown_column_count = false);
+	                       const vector<LogicalType> &types, bool has_unknown_column_count = false,
+	                       vector<idx_t> unknown_column_name_positions = {});
 
 	//! Registers an alternative name for a column of the binding with the given index
 	//! The alias can be bound like a regular column, but is not emitted by *
@@ -158,6 +161,7 @@ public:
 	string GetActualColumnName(const BindingAlias &binding_alias, const Identifier &column_name);
 	string GetActualColumnName(Binding &binding, const Identifier &column_name);
 
+	static vector<idx_t> UnaliasedUnknownColumns(const vector<idx_t> &positions, idx_t alias_count);
 	//! Alias a set of column names for the specified table, using the original names if there are not enough aliases
 	//! specified.
 	static vector<Identifier> AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,

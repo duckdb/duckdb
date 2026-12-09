@@ -160,6 +160,8 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
 		names[i] = aliases[i];
 	}
+	query.unknown_column_name_positions =
+	    BindContext::UnaliasedUnknownColumns(query.unknown_column_name_positions, aliases.size());
 
 	// Rename columns if duplicate names are detected
 	QueryResult::DeduplicateColumns(names);
@@ -215,6 +217,7 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 	result.types = child.types;
 	result.names = child.names;
 	result.has_unknown_column_count = child.has_unknown_column_count;
+	result.unknown_column_name_positions = std::move(child.unknown_column_name_positions);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

@@ -39,6 +39,8 @@
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 unique_ptr<Expression> Binder::BindOrderExpression(OrderBinder &order_binder, unique_ptr<ParsedExpression> expr) {
@@ -604,7 +606,12 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 	// visit the select list and expand any "*" statements
 	vector<unique_ptr<ParsedExpression>> new_select_list;
-	auto has_unknown_column_count = ExpandStarExpressions(statement.select_list, new_select_list);
+	vector<idx_t> unknown_column_name_positions;
+	const auto binding_mode = GetBindingMode();
+	const bool extract_names =
+	    binding_mode == BindingMode::EXTRACT_NAMES || binding_mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	auto has_unknown_column_count = ExpandStarExpressions(statement.select_list, new_select_list,
+	                                                      extract_names ? &unknown_column_name_positions : nullptr);
 
 	if (new_select_list.empty()) {
 		throw BinderException("SELECT list is empty after resolving * expressions!");
@@ -747,6 +754,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	// adjust the column index of the already bound ORDER BY modifiers, and not only set their types
 	vector<idx_t> group_by_all_indexes;
 	vector<Identifier> new_names;
+	vector<idx_t> bound_unknown_column_names;
 	vector<LogicalType> internal_sql_types;
 
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
@@ -815,6 +823,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 		result.select_list.push_back(std::move(expr));
 		if (is_original_column) {
+			if (std::binary_search(unknown_column_name_positions.begin(), unknown_column_name_positions.end(), i)) {
+				bound_unknown_column_names.push_back(new_names.size());
+			}
 			new_names.push_back(std::move(result.names[i]));
 			result.types.push_back(result_type);
 		}
@@ -938,6 +949,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.plan = CreatePlan(result);
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
 	result_statement.has_unknown_column_count = has_unknown_column_count;
+	result_statement.unknown_column_name_positions = std::move(bound_unknown_column_names);
 	return result_statement;
 }
 

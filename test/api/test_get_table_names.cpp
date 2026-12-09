@@ -431,6 +431,54 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	REQUIRE_FAIL(con.Query("SELECT a FROM input_table WHERE sum((SELECT max(v) FROM extra_table)) > 0"));
 }
 
+TEST_CASE("GetTableNames preserves unpacked replacements on UNION placeholder names", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (42)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_argument(x) AS x, (x, y) AS x + y"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO omit_argument(x) AS 7"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_first(x, y) AS x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_second(x, y, z) AS y; CREATE MACRO keep_third(x, y, z) AS z"));
+
+	const string source = "(SELECT * FROM missing_input UNION ALL SELECT 1 AS fallback_name)";
+	const string replacement = "*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS a))";
+	const string coalesce = "SELECT coalesce(" + replacement + ") FROM ";
+	const string direct = coalesce + "(SELECT * FROM missing_input UNION ALL SELECT 1 AS a) q";
+	const string forwarded = "WITH q AS (SELECT * FROM " + source + " nested) " + coalesce + "q";
+	const string aliased_cte = "WITH q(stable) AS (SELECT * FROM " + source + " nested) " + coalesce + "q";
+	const string known_prefix = "SELECT keep_first(" + replacement +
+	                            ") "
+	                            "FROM (SELECT 0 AS stable, * FROM missing_input UNION ALL SELECT 1, 2) q";
+	const string expanded =
+	    "(SELECT unnest(NULL::STRUCT(first_col INTEGER, second_col INTEGER)), q.* FROM " + source + " q) expanded";
+	const string interpolated = "SELECT coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS prefix_a))) "
+	                            "FROM (SELECT COLUMNS('^[^s]') AS 'prefix_\\0' FROM (SELECT 0 AS stable, q.* FROM " +
+	                            source + " q) projected) renamed";
+	const unordered_set<string> input {"missing_input"};
+	const unordered_set<string> with_replacement {"missing_input", "extra_table"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(direct, qualified) == with_replacement);
+		CHECK(con.GetTableNames(forwarded, qualified) == with_replacement);
+		CHECK(con.GetTableNames("SELECT keep_argument(" + replacement + ") FROM " + source + " q", qualified) ==
+		      with_replacement);
+		CHECK(con.GetTableNames("SELECT omit_argument(" + replacement + ") FROM " + source + " q", qualified) == input);
+		CHECK(con.GetTableNames(coalesce + source + " q(stable)", qualified) == input);
+		CHECK(con.GetTableNames(aliased_cte, qualified) == input);
+		CHECK(con.GetTableNames(known_prefix, qualified) == input);
+		CHECK(con.GetTableNames("SELECT keep_second(" + replacement + ") FROM " + expanded, qualified) == input);
+		CHECK(con.GetTableNames("SELECT keep_third(" + replacement + ") FROM " + expanded, qualified) ==
+		      with_replacement);
+		CHECK(con.GetTableNames(interpolated, qualified) == with_replacement);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT #2 FROM " + source + " q", qualified),
+		                  Catch::Contains("Positional reference 2 out of range"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER); INSERT INTO missing_input VALUES (2)"));
+	auto result = con.Query(direct);
+	REQUIRE(CHECK_COLUMN(result, 0, {42, 42}));
+	auto renamed = con.Query(interpolated);
+	REQUIRE(CHECK_COLUMN(renamed, 0, {42, 42}));
+}
+
 TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -147,14 +147,13 @@ void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_pa
 
 BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
 	auto table_index = GenerateTableIndex();
-	vector<LogicalType> types {LogicalType::INTEGER};
-	vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
-	bind_context.AddGenericBinding(table_index, alias, names, types, true);
-
 	BoundStatement result;
+	result.types.emplace_back(LogicalType::INTEGER);
+	result.names.emplace_back("__dummy_col" + to_string(table_index.index));
 	result.has_unknown_column_count = true;
-	result.types = std::move(types);
-	result.names = std::move(names);
+	result.unknown_column_name_positions.push_back(0);
+	bind_context.AddGenericBinding(table_index, alias, result.names, result.types, result.has_unknown_column_count,
+	                               result.unknown_column_name_positions);
 	result.plan = make_uniq<LogicalDummyScan>(table_index);
 	return result;
 }
@@ -183,6 +182,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.has_unknown_column_count = ctebinding->has_unknown_column_count;
+		result.unknown_column_name_positions = BindContext::UnaliasedUnknownColumns(
+		    ctebinding->unknown_column_name_positions, ref.column_name_alias.size());
 		if (result.has_unknown_column_count && ref.column_name_alias.size() > cte_names.size()) {
 			result.names = BindContext::AliasColumnNames(alias, ref.column_name_alias, {});
 			// Place extra discovery columns above the reference so its width still matches the CTE.
@@ -200,7 +201,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			result.plan =
 			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, result.names, is_recurring);
 		}
-		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count);
+		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count,
+		                               result.unknown_column_name_positions);
 		return result;
 	}
 

@@ -719,10 +719,12 @@ private:
 	                                  const Identifier &column_name, const string &join_side);
 
 	bool ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
-	                           vector<unique_ptr<ParsedExpression>> &new_select_list);
+	                           vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                           optional_ptr<vector<idx_t>> unknown_output_names = nullptr);
 	using star_dependency_callback_t = std::function<void(unique_ptr<ParsedExpression>)>;
 	bool ExpandStarExpression(unique_ptr<ParsedExpression> expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
-	                          optional_ptr<const star_dependency_callback_t> collect_dependency = nullptr);
+	                          optional_ptr<const star_dependency_callback_t> collect_dependency = nullptr,
+	                          optional_ptr<vector<idx_t>> unknown_output_names = nullptr);
 	StarExpressionType FindStarExpression(unique_ptr<ParsedExpression> &expr, StarExpression **star, bool is_root,
 	                                      bool in_columns);
 	void ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr,

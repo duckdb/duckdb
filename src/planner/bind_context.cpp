@@ -580,12 +580,22 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 	}
 	StarBindState star_state(new_select_list);
 	bool has_unknown_column_count = false;
-	auto record_unknown_columns = [&](idx_t start) {
+	auto append_column = [&](unique_ptr<ParsedExpression> column, const Binding &binding,
+	                         optional_idx column_idx = optional_idx()) {
 		if (expansion_info) {
-			for (idx_t i = start; i < new_select_list.size(); i++) {
-				expansion_info->unknown_column_positions.push_back(i);
+			const auto &unknown_names = binding.unknown_column_name_positions;
+			const bool unknown_name =
+			    column_idx.IsValid() && !column->HasAlias() &&
+			    std::binary_search(unknown_names.begin(), unknown_names.end(), column_idx.GetIndex());
+			const auto position = new_select_list.size();
+			if (unknown_name) {
+				expansion_info->unknown_column_name_positions.push_back(position);
+			}
+			if (unknown_name || binding.has_unknown_column_count) {
+				expansion_info->uncertain_replacement_positions.push_back(position);
 			}
 		}
+		new_select_list.push_back(std::move(column));
 	};
 	if (!expr.RelationName().IsSet()) {
 		// SELECT * case
@@ -593,11 +603,11 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		reference_set_t<UsingColumnSet> handled_using_columns;
 		for (auto &entry : bindings_list) {
 			auto &binding = *entry;
-			auto start = new_select_list.size();
 			has_unknown_column_count |= binding.has_unknown_column_count;
 			auto &column_names = binding.GetColumnNames();
 			auto &binding_alias = binding.GetBindingAlias();
-			for (auto &column_name : column_names) {
+			for (idx_t column_idx = 0; column_idx < column_names.size(); column_idx++) {
+				auto &column_name = column_names[column_idx];
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_column(binding_alias, column_name);
 				if (CheckExclusionList(expr, qualified_column, star_state)) {
@@ -624,14 +634,14 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 						}
 						coalesce->SetAlias(column_name);
 						if (HandleRename(expr, qualified_column, coalesce, star_state)) {
-							new_select_list.push_back(std::move(coalesce));
+							append_column(std::move(coalesce), binding);
 						}
 					} else {
 						// primary binding: output the qualified column ref
 						auto new_expr = make_uniq_base<ParsedExpression, ColumnRefExpression>(
 						    column_name, using_binding.primary_binding);
 						if (HandleRename(expr, qualified_column, new_expr, star_state)) {
-							new_select_list.push_back(std::move(new_expr));
+							append_column(std::move(new_expr), binding);
 						}
 					}
 					handled_using_columns.insert(using_binding);
@@ -640,11 +650,8 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
 				if (HandleRename(expr, qualified_column, new_expr, star_state)) {
-					new_select_list.push_back(std::move(new_expr));
+					append_column(std::move(new_expr), binding, column_idx);
 				}
-			}
-			if (binding.has_unknown_column_count) {
-				record_unknown_columns(start);
 			}
 		}
 	} else {
@@ -703,8 +710,8 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			}
 		} else {
 			has_unknown_column_count = binding->has_unknown_column_count;
-			auto start = new_select_list.size();
-			for (auto &column_name : column_names) {
+			for (idx_t column_idx = 0; column_idx < column_names.size(); column_idx++) {
+				auto &column_name = column_names[column_idx];
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_name(binding_alias, column_name);
 				if (CheckExclusionList(expr, qualified_name, star_state)) {
@@ -713,11 +720,8 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
 				if (HandleRename(expr, qualified_name, new_expr, star_state)) {
-					new_select_list.push_back(std::move(new_expr));
+					append_column(std::move(new_expr), *binding, column_idx);
 				}
-			}
-			if (has_unknown_column_count) {
-				record_unknown_columns(start);
 			}
 		}
 	}
@@ -837,35 +841,46 @@ vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, c
 	return result;
 }
 
+vector<idx_t> BindContext::UnaliasedUnknownColumns(const vector<idx_t> &positions, idx_t alias_count) {
+	auto first_unaliased = std::lower_bound(positions.begin(), positions.end(), alias_count);
+	return vector<idx_t>(first_unaliased, positions.end());
+}
+
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count);
+	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count,
+	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
 }
 
 void BindContext::AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                                  const vector<LogicalType> &types, StandardEntry &entry,
-                                  bool has_unknown_column_count) {
+                                  const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count,
+                                  vector<idx_t> unknown_column_name_positions) {
 	auto binding = make_uniq<EntryBinding>(alias, types, names, index, entry);
 	binding->has_unknown_column_count = has_unknown_column_count;
+	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }
 
 void BindContext::AddView(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery,
                           ViewCatalogEntry &view) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>(), subquery.has_unknown_column_count);
+	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>(), subquery.has_unknown_column_count,
+	                UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
 }
 
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, TableFunctionRef &ref,
                               BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
-	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count);
+	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count,
+	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
 }
 
 void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                                    const vector<LogicalType> &types, bool has_unknown_column_count) {
+                                    const vector<LogicalType> &types, bool has_unknown_column_count,
+                                    vector<idx_t> unknown_column_name_positions) {
 	auto binding = make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index);
 	binding->has_unknown_column_count = has_unknown_column_count;
+	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }
 

@@ -94,7 +94,8 @@ static void ReplaceInFunction(Binder &binder, unique_ptr<ParsedExpression> &expr
                               const UnpackedStarExpansion &expansion) {
 	auto &function_expr = expr->Cast<FunctionExpression>();
 	auto arguments = expansion;
-	if (arguments.dependency && !CanAssignUnpackedArgument(binder, function_expr, expansion.columns.size())) {
+	if (arguments.dependency && arguments.has_unknown_column_count &&
+	    !CanAssignUnpackedArgument(binder, function_expr, expansion.columns.size())) {
 		arguments.dependency = nullptr;
 	}
 

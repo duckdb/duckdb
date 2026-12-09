@@ -397,6 +397,7 @@ void CTEBinding::Reference() {
 		this->names = bind_state->names;
 		this->types = bind_state->types;
 		has_unknown_column_count = bind_state->query.has_unknown_column_count;
+		unknown_column_name_positions = bind_state->query.unknown_column_name_positions;
 		Initialize();
 
 		// finalize binding

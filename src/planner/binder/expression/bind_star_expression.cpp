@@ -19,6 +19,8 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/common/optional.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 string GetColumnsStringValue(ParsedExpression &expr) {
@@ -176,8 +178,8 @@ void Binder::ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_pt
 	    *expr, [&](unique_ptr<ParsedExpression> &child_expr) { ReplaceStarExpression(child_expr, replacement); });
 }
 
-string Binder::ReplaceColumnsAlias(const string &alias, const string &column_name,
-                                   optional_ptr<duckdb_re2::RE2> regex) {
+static string ExpandColumnsAlias(const string &alias, const string &column_name, optional_ptr<duckdb_re2::RE2> regex,
+                                 optional_ptr<bool> uses_column_name = nullptr) {
 	string result;
 	result.reserve(alias.size());
 	for (idx_t c = 0; c < alias.size(); c++) {
@@ -197,6 +199,9 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 				                      "escaped or followed by a number",
 				                      alias);
 			}
+			if (uses_column_name) {
+				*uses_column_name = true;
+			}
 			if (alias[c] == '0') {
 				result += column_name;
 			} else if (!regex) {
@@ -212,6 +217,11 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 		}
 	}
 	return result;
+}
+
+string Binder::ReplaceColumnsAlias(const string &alias, const string &column_name,
+                                   optional_ptr<duckdb_re2::RE2> regex) {
+	return ExpandColumnsAlias(alias, column_name, regex);
 }
 
 void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
@@ -492,7 +502,8 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list,
-                                  optional_ptr<const star_dependency_callback_t> collect_dependency) {
+                                  optional_ptr<const star_dependency_callback_t> collect_dependency,
+                                  optional_ptr<vector<idx_t>> unknown_output_names) {
 	TryTransformStarLike(expr);
 
 	StarExpression *star = nullptr;
@@ -510,7 +521,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	vector<unique_ptr<ParsedExpression>> star_list;
 	StarExpansionInfo expansion_info;
 	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
-	    *star, star_list, star->ReplaceList().empty() ? nullptr : &expansion_info);
+	    *star, star_list, unknown_output_names || !star->ReplaceList().empty() ? &expansion_info : nullptr);
 	auto bind_dependency = [&](unique_ptr<ParsedExpression> dependency) {
 		if (collect_dependency) {
 			(*collect_dependency)(std::move(dependency));
@@ -527,7 +538,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			continue;
 		}
 		// Try the replacement in each uncertain slot without shifting the other arguments.
-		for (auto position : expansion_info.unknown_column_positions) {
+		for (auto position : expansion_info.uncertain_replacement_positions) {
 			auto dependency =
 			    CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, has_unknown_column_count);
 			if (dependency) {
@@ -536,6 +547,24 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		}
 	}
 
+	auto set_filtered_columns = [&](vector<unique_ptr<ParsedExpression>> filtered) {
+		auto &unknown_names = expansion_info.unknown_column_name_positions;
+		if (unknown_output_names && !unknown_names.empty()) {
+			vector<idx_t> filtered_unknown_names;
+			idx_t output_position = 0;
+			for (idx_t i = 0; i < star_list.size(); i++) {
+				// Filtering moves the retained columns out of the original list in order.
+				if (!star_list[i]) {
+					if (std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+						filtered_unknown_names.push_back(output_position);
+					}
+					output_position++;
+				}
+			}
+			unknown_names = std::move(filtered_unknown_names);
+		}
+		star_list = std::move(filtered);
+	};
 	unique_ptr<duckdb_re2::RE2> regex;
 	if (star->Expression()) {
 		// COLUMNS with an expression
@@ -595,7 +624,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				    StringUtil::Format("No matching columns found that match regex \"%s\"%s", regex_str, candidate_str);
 				throw BinderException(*star, err);
 			}
-			star_list = std::move(new_list);
+			set_filtered_columns(std::move(new_list));
 		} else if (val.type().id() == LogicalTypeId::LIST &&
 		           ListType::GetChildType(val.type()).id() == LogicalTypeId::VARCHAR) {
 			// list of varchar columns
@@ -630,7 +659,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 					                      entry.first);
 				}
 			}
-			star_list = std::move(new_list);
+			set_filtered_columns(std::move(new_list));
 		} else {
 			throw BinderException(
 			    *star, "COLUMNS expects either a VARCHAR argument (regex) or a LIST of VARCHAR (list of columns)");
@@ -654,6 +683,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	for (idx_t i = 0; i < star_list.size(); i++) {
 		auto new_expr = expr->Copy();
 		ReplaceStarExpression(new_expr, star_list[i]);
+		bool uses_column_name = !new_expr->HasAlias();
 		if (StarExpression::IsColumns(copied_star)) {
 			auto expr = GetResolvedColumnExpression(*star_list[i]);
 			if (expr) {
@@ -661,11 +691,16 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				if (!new_expr->HasAlias()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
-					new_expr->SetAlias(
-					    Identifier(ReplaceColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
-					                                   colref.GetColumnName().GetIdentifierName(), regex.get())));
+					new_expr->SetAlias(Identifier(ExpandColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
+					                                                 colref.GetColumnName().GetIdentifierName(),
+					                                                 regex.get(), &uses_column_name)));
 				}
 			}
+		}
+		const auto &unknown_names = expansion_info.unknown_column_name_positions;
+		if (unknown_output_names && uses_column_name &&
+		    std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+			unknown_output_names->push_back(new_select_list.size());
 		}
 		new_select_list.push_back(std::move(new_expr));
 	}
@@ -673,10 +708,12 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 }
 
 bool Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
-                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
+                                   vector<unique_ptr<ParsedExpression>> &new_select_list,
+                                   optional_ptr<vector<idx_t>> unknown_output_names) {
 	bool has_unknown_column_count = false;
 	for (auto &select_element : select_list) {
-		has_unknown_column_count |= ExpandStarExpression(std::move(select_element), new_select_list);
+		has_unknown_column_count |=
+		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names);
 	}
 	return has_unknown_column_count;
 }

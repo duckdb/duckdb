@@ -37,6 +37,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// the result types of the CTE are the types of the LHS
 	result.types = left.types;
 	result.has_unknown_column_count = left.has_unknown_column_count;
+	result.unknown_column_name_positions =
+	    BindContext::UnaliasedUnknownColumns(left.unknown_column_name_positions, statement.aliases.size());
 	vector<LogicalType> internal_types = left.types;
 	vector<unique_ptr<Expression>> key_targets, payload_aggregates;
 
@@ -48,7 +50,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// This allows the right side to reference the CTE recursively
 	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types,
-	                               result.has_unknown_column_count);
+	                               result.has_unknown_column_count, result.unknown_column_name_positions);
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
@@ -230,6 +232,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 		auto binding =
 		    make_uniq<CTEBinding>(std::move(alias), types, result.names, setop_index, CTEType::CAN_BE_REFERENCED);
 		binding->has_unknown_column_count = result.has_unknown_column_count;
+		binding->unknown_column_name_positions = result.unknown_column_name_positions;
 		right_binder->bind_context.AddCTEBinding(std::move(binding));
 	};
 	auto &recursive_types = is_using_key && !union_all ? result.types : internal_types;
