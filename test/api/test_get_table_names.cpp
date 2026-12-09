@@ -312,11 +312,16 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 	     {"input_table", "extra_table"}},
 	    {"SELECT * REPLACE (window_replace((SELECT max(v) FROM shadowed_table)) OVER () AS a) FROM input_table",
 	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (window_replace((SELECT max(v) FROM shadowed_table)) OVER () AS a) FROM missing_input",
+	     {"missing_input", "extra_table"}},
 	    {"SELECT * REPLACE (main.count(*) OVER (PARTITION BY (SELECT max(v) FROM extra_table)) AS a) FROM input_table",
 	     {"input_table", "extra_table"}},
 	    {"SELECT * REPLACE (count(input_table.*) OVER (PARTITION BY (SELECT max(v) FROM extra_table)) AS a) "
 	     "FROM input_table",
 	     {"input_table", "extra_table"}},
+	    {"SELECT * REPLACE (count(missing_input.*) OVER (PARTITION BY (SELECT max(v) FROM extra_table)) AS a) "
+	     "FROM missing_input",
+	     {"missing_input", "extra_table"}},
 	    {"SELECT * REPLACE (unnest([(SELECT max(v) FROM extra_table)]) AS a) FROM input_table",
 	     {"input_table", "extra_table"}},
 	    {"SELECT (SELECT * REPLACE ((SELECT max(v) FROM extra_table) AS a) FROM input_table)",
@@ -411,6 +416,11 @@ TEST_CASE("GetTableNames extracts STAR REPLACE dependencies", "[api]") {
 		                      "FROM input_table",
 		                      qualified),
 		    Catch::Contains("no_such_window does not exist"));
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT * REPLACE (no_such_window((SELECT max(v) FROM extra_table)) OVER () AS a) "
+		                      "FROM missing_input",
+		                      qualified),
+		    Catch::Contains("Aggregate Function with name no_such_window does not exist"));
 	}
 
 	auto destination_result = con.Query("SELECT count(*) FROM destination");
