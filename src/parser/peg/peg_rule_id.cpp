@@ -705,6 +705,7 @@ static const char *const PEG_RULE_NAMES[] = {
     "InfixOtherOperatorExpression",
     "OtherOperatorTail",
     "AnyAllSubqueryTail",
+    "AnyAllScalarSubqueryTail",
     "OtherOperatorExpressionTail",
     "SingleArrowTail",
     "SingleArrowBody",

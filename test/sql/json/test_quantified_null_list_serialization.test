@@ -40,6 +40,25 @@ statement ok
 DROP MACRO list_value
 
 query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(ARRAY(SELECT 5)) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 5)))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(COALESCE((SELECT [5]))) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest(COALESCE((SELECT list_value(5))))))
+
+# COALESCE with a real fallback is part of the expression's inferred name.
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(COALESCE((SELECT NULL::INT[]), [5])) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest(COALESCE((SELECT CAST(NULL AS INTEGER[])), list_value(5)))))
+
+query T
 SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
     'SELECT 2 = ANY(ARRAY(SELECT i FROM range(3) t(i) ORDER BY i + 1 DESC LIMIT 1))')))
 ----

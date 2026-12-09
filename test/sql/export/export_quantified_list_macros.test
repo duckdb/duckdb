@@ -15,6 +15,9 @@ statement ok
 CREATE MACRO quantified_rows(xs) AS TABLE SELECT 5 = ANY(xs)
 
 statement ok
+CREATE MACRO quantified_array_rows(x) AS TABLE SELECT x = ANY(ARRAY(SELECT 5))
+
+statement ok
 CREATE MACRO quantified_by_name(xs) AS TABLE (
 	SELECT 5 = ANY(xs)
 	UNION ALL BY NAME
@@ -60,6 +63,9 @@ statement ok
 DROP MACRO TABLE quantified_rows
 
 statement ok
+DROP MACRO TABLE quantified_array_rows
+
+statement ok
 DROP MACRO TABLE quantified_by_name
 
 statement ok
@@ -84,5 +90,11 @@ SELECT column_name FROM (DESCRIBE SELECT * FROM quantified_by_name([6]))
 
 query T
 SELECT answer FROM quantified_macro_dependent
+----
+true
+
+query T
+SELECT "(5 = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 5)))))"
+FROM quantified_array_rows(5)
 ----
 true

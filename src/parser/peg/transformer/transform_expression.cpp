@@ -1465,17 +1465,28 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCustomPrefixExpress
 	return TransformOperatorFunction(custom_prefix_operator, std::move(children));
 }
 
-OtherOperatorTail PEGTransformerFactory::TransformAnyAllSubqueryTail(PEGTransformer &transformer,
-                                                                     ParsedOperator any_all_parsed_operator,
-                                                                     unique_ptr<TableRef> subquery_reference) {
+static OtherOperatorTail MakeAnyAllSubqueryTail(ParsedOperator op, unique_ptr<TableRef> subquery_reference,
+                                                bool compare_rows) {
 	auto subquery = make_uniq<SubqueryExpression>();
 	subquery->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
 	subquery->SubqueryMutable() = std::move(subquery_reference->Cast<SubqueryRef>().subquery);
 	OtherOperatorTail result;
-	result.op = std::move(any_all_parsed_operator);
+	result.op = std::move(op);
 	result.expression = std::move(subquery);
-	result.is_subquery = true;
+	result.is_subquery = compare_rows;
 	return result;
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformAnyAllSubqueryTail(PEGTransformer &transformer,
+                                                                     ParsedOperator any_all_parsed_operator,
+                                                                     unique_ptr<TableRef> subquery_reference) {
+	return MakeAnyAllSubqueryTail(std::move(any_all_parsed_operator), std::move(subquery_reference), true);
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformAnyAllScalarSubqueryTail(PEGTransformer &transformer,
+                                                                           ParsedOperator any_all_parsed_operator,
+                                                                           unique_ptr<TableRef> subquery_reference) {
+	return MakeAnyAllSubqueryTail(std::move(any_all_parsed_operator), std::move(subquery_reference), false);
 }
 
 OtherOperatorTail

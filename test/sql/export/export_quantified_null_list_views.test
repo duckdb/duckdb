@@ -36,6 +36,21 @@ statement ok
 CREATE VIEW expanded_quantifiers_dependent AS SELECT i, j FROM expanded_quantifiers
 
 statement ok
+CREATE VIEW quantified_array AS SELECT x = ANY(ARRAY(SELECT 1)) FROM (VALUES (1)) t(x)
+
+statement ok
+CREATE VIEW quantified_array_dependent AS
+SELECT "(x = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 1)))))" AS answer
+FROM quantified_array
+
+statement ok
+CREATE VIEW quantified_coalesce AS SELECT x = ANY(COALESCE((SELECT [1]))) FROM (VALUES (1)) t(x)
+
+statement ok
+CREATE VIEW quantified_coalesce_dependent AS
+SELECT "(x = ANY(SELECT unnest(COALESCE((SELECT list_value(1))))))" AS answer FROM quantified_coalesce
+
+statement ok
 EXPORT DATABASE '{TEST_DIR}/quantified_list_export'
 
 statement ok
@@ -49,6 +64,18 @@ DROP VIEW expanded_quantifiers_dependent
 
 statement ok
 DROP VIEW expanded_quantifiers
+
+statement ok
+DROP VIEW quantified_array_dependent
+
+statement ok
+DROP VIEW quantified_array
+
+statement ok
+DROP VIEW quantified_coalesce_dependent
+
+statement ok
+DROP VIEW quantified_coalesce
 
 statement ok
 IMPORT DATABASE '{TEST_DIR}/quantified_list_export'
@@ -67,3 +94,13 @@ query TT
 SELECT * FROM expanded_quantifiers_dependent
 ----
 false	true
+
+query T
+SELECT answer FROM quantified_array_dependent
+----
+true
+
+query T
+SELECT answer FROM quantified_coalesce_dependent
+----
+true

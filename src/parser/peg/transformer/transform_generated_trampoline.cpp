@@ -4116,6 +4116,22 @@ static const TransformChildPlan FRAME_CHILDREN_AnyAllSubqueryTail[] = {{PEGRuleI
                                                                         {0, TRANSFORM_PATH_END, 0},
                                                                         {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_AnyAllSubqueryTail = {FRAME_CHILDREN_AnyAllSubqueryTail, 2, 2, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_AnyAllScalarSubqueryTail[] = {{PEGRuleId::SubqueryReference,
+                                                                              TransformChildKind::REQUIRED,
+                                                                              2,
+                                                                              1,
+                                                                              false,
+                                                                              {0, TRANSFORM_PATH_END, 0},
+                                                                              {0, TRANSFORM_PATH_END, 0}},
+                                                                             {PEGRuleId::AnyAllParsedOperator,
+                                                                              TransformChildKind::REQUIRED,
+                                                                              0,
+                                                                              0,
+                                                                              false,
+                                                                              {0, TRANSFORM_PATH_END, 0},
+                                                                              {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_AnyAllScalarSubqueryTail = {
+    FRAME_CHILDREN_AnyAllScalarSubqueryTail, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_OtherOperatorExpressionTail[] = {{PEGRuleId::BitwiseExpression,
                                                                                  TransformChildKind::REQUIRED,
                                                                                  1,
@@ -8633,6 +8649,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"AnyAllSubqueryTail", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeAnyAllSubqueryTailTrampoline, &FRAME_PLAN_AnyAllSubqueryTail},
+    {"AnyAllScalarSubqueryTail", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeAnyAllScalarSubqueryTailTrampoline, &FRAME_PLAN_AnyAllScalarSubqueryTail},
     {"OtherOperatorExpressionTail", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeOtherOperatorExpressionTailTrampoline, &FRAME_PLAN_OtherOperatorExpressionTail},
     {"SingleArrowTail", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -15743,6 +15761,16 @@ PEGTransformerFactory::FinalizeAnyAllSubqueryTailTrampoline(PEGTransformer &tran
 	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(1);
 	auto result =
 	    TransformAnyAllSubqueryTail(transformer, std::move(any_all_parsed_operator), std::move(subquery_reference));
+	return transformer.MakeResult<OtherOperatorTail>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeAnyAllScalarSubqueryTailTrampoline(PEGTransformer &transformer,
+                                                                  GeneratedTransformProcess &process) {
+	auto any_all_parsed_operator = process.TakeResult<ParsedOperator>(0);
+	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(1);
+	auto result = TransformAnyAllScalarSubqueryTail(transformer, std::move(any_all_parsed_operator),
+	                                                std::move(subquery_reference));
 	return transformer.MakeResult<OtherOperatorTail>(std::move(result));
 }
 

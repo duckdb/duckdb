@@ -53,8 +53,8 @@ string OperatorExpression::ToString() const {
 		auto sql = rhs.ToString();
 		if (rhs.GetExpressionClass() == ExpressionClass::SUBQUERY &&
 		    rhs.Cast<SubqueryExpression>().GetSubqueryType() == SubqueryType::SCALAR) {
-			// A bare SELECT here would reparse as a quantified subquery.
-			sql = "COALESCE(" + sql + ")";
+			// An unmarked subquery supplies rows instead of a single list value.
+			sql += " AS SCALAR";
 		}
 		return StringUtil::Format("(%s %s ANY(%s))", comparison.Left().ToString(),
 		                          ExpressionTypeToOperator(comparison.GetExpressionType()), sql);
