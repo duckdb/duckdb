@@ -173,7 +173,7 @@ private:
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const PhysicalOperator &op,
 	                        const JoinFilterPushdownFilter &info, const JoinFilterPushdownColumn &column,
 	                        ProjectionIndex filter_col_idx, idx_t key_idx, JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context, JoinHashTable &ht,
+	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
 	                                  const PhysicalOperator &op, const JoinFilterPushdownColumn &column,
 	                                  ProjectionIndex filter_col_idx, idx_t key_idx, const Value &min_val,
 	                                  const Value &max_val, idx_t max_bits, JoinFilterGlobalState &gstate) const;

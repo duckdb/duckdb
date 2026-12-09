@@ -270,18 +270,14 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
 	    {type, &op, info.dynamic_filters, column.Copy(), filter_col_idx, key_idx});
 }
 
-bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context,
-                                                          JoinHashTable &ht, const PhysicalOperator &op,
+bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
+                                                          const PhysicalOperator &op,
                                                           const JoinFilterPushdownColumn &column,
                                                           ProjectionIndex filter_col_idx, idx_t key_idx,
                                                           const Value &min_val, const Value &max_val, idx_t max_bits,
                                                           JoinFilterGlobalState &gstate) const {
 	if (!ht.GetPrefixRangeFilter(key_idx)) {
-		const auto key_type = ht.conditions[key_idx].GetLHS().GetReturnType();
-		auto prefix_filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
-		prefix_filter->Initialize(context, ht.Count(), min_val, max_val, max_bits);
-		ht.SetPrefixRangeFilter(key_idx, std::move(prefix_filter));
-		ht.SetBuildPrefixRangeFilter();
+		ht.InitializePrefixRangeFilter(key_idx, min_val, max_val, max_bits);
 	}
 
 	DeferRuntimeFilter(DeferredRuntimeFilterType::PREFIX_RANGE, op, info, column, filter_col_idx, key_idx, gstate);
@@ -768,7 +764,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	    MinValue<idx_t>(JoinFilterPushdownConfig::SMALL_EXACT_PRF_BITS, prefix_range_bit_budget);
 	bool registered_prf =
 	    can_emit_prf && span < exact_prf_bits &&
-	    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+	    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 	                                          min_val_before_cast, max_val_before_cast, exact_prf_bits, *gstate);
 
 	if (can_emit_prf && !registered_prf) {
@@ -779,7 +775,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		const auto bloom_filter_bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
 		registered_prf =
 		    span <= bloom_filter_bits &&
-		    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+		    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 		                                          min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
 	}
 	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&

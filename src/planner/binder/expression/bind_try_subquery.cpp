@@ -372,7 +372,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 	// pack the masked value and the error flag into a single struct column for the use site
 	expr->SetAlias("value");
 	error_flag->SetAlias("error");
-	vector<pair<Identifier, unique_ptr<Expression>>> pack_children;
+	auto pack_children = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(2);
 	pack_children.emplace_back(Identifier(), std::move(expr));
 	pack_children.emplace_back(Identifier(), std::move(error_flag));
 	auto &system_catalog = Catalog::GetSystemCatalog(context);
@@ -414,8 +414,8 @@ static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
 	auto try_item = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_TRY);
 	try_item->SetQueryLocation(select_item->GetQueryLocation());
 	try_item->GetChildrenMutable().push_back(std::move(select_item));
-	if (!alias.empty()) {
-		try_item->SetAlias(alias);
+	if (alias.IsSet()) {
+		try_item->SetAlias(std::move(alias));
 	}
 	select_item = std::move(try_item);
 }

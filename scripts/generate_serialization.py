@@ -343,6 +343,7 @@ supported_member_entries = [
     "id",
     "name",
     "type",
+    "serialize_type",
     "property",
     "serialize_property",
     "deserialize_property",
@@ -404,6 +405,8 @@ class MemberVariable:
         self.id = entry.get("id", -1)
         self.name = entry["name"]
         self.type = normalize_json_type(entry["type"])
+        # The writer can borrow pointers that the reader needs to own.
+        self.serialize_type = normalize_json_type(entry.get("serialize_type", entry["type"]))
         self.base = None
         self.has_default = False
         self.default = None
@@ -627,7 +630,7 @@ class SerializableClass:
         property_name = entry.serialize_property
         property_id = entry.id
         property_key = entry.name
-        property_type = replace_pointer(entry.type)
+        property_type = replace_pointer(entry.serialize_type)
         default_value = entry.default
 
         assignment = "." if self.pointer_type == "none" else "->"

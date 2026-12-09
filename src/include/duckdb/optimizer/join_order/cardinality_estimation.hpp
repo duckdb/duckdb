@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 
 namespace duckdb {
@@ -24,13 +25,6 @@ public:
 	CardinalityValue row_retention;
 };
 
-enum class JoinSelectivityModel {
-	//! Estimate relation subgraphs, retaining composite-key heuristics and unknown-domain fallbacks.
-	RELATION_GRAPH,
-	//! Count distinct equality connections using reliable column domains.
-	INDEPENDENT_EQUALITIES
-};
-
 //! Numerical evidence and memoized results for one fixed predicate evaluation.
 //! The predicate model and relation-set identities remain owned by the join region.
 class CardinalityEstimation {
@@ -42,12 +36,12 @@ public:
 public:
 	//! Prepare once, then answer requests from this evaluation's evidence and caches.
 	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
-	                const join_column_sources_t &sources, optional<JoinSelectivityModel> inherited_model = {});
+	                const join_column_sources_t &sources);
 	CardinalityValue EstimateCardinality(JoinRelationSet &set);
 	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
 
-	//! Temporary stage evaluation inherits the canonical numerical model.
+	//! Temporary stage evaluation uses only its available predicates and conditioned evidence.
 	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
 	                                          const CardinalityStage &stage, const vector<RelationStats> &relations,
 	                                          const vector<unique_ptr<JoinOrderOperator>> &operators,
@@ -57,8 +51,7 @@ public:
 
 private:
 	class ColumnProjection;
-	class CompositeJoinPairCaps;
-	struct SelectivityState;
+	class EqualityEstimates;
 
 	//! Prepare numerical evidence for the fixed predicate stage.
 	void PrepareStageEqualities(const vector<unique_ptr<JoinOrderOperator>> &operators);
@@ -72,7 +65,6 @@ private:
 	bool EmptyFilter(const FilterInfo &filter_info);
 	void InitializeEdgeIndex();
 	bool TryGetCandidateEdges(const JoinRelationSet &set, vector<idx_t> &candidates) const;
-	JoinSelectivityModel ChooseSelectivityModel();
 
 	//! Estimate the rows and columns of a requested relation set.
 	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
@@ -87,7 +79,7 @@ private:
 	bool HasScopedSingletonResidual(JoinRelationSet &set) const;
 	CardinalityValue GetNumerator(JoinRelationSet &set);
 
-	//! Apply ordered predicate selectivities and composite-key caps.
+	//! Apply equality factors and other comparisons using this stage's evidence.
 	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
 	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
 	CardinalityValue GetSelectivity(JoinRelationSet &set);
@@ -95,18 +87,6 @@ private:
 	                                               FilterInfoWithTotalDomains &filter);
 	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
 	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
-	//! Key combinations when equalities cover an input unique key, or zero without such coverage.
-	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair);
-	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
-	                            SelectivityState &state);
-	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
-	                               JoinRelationSet &edge_right_set, SelectivityState &state);
-	void ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
-	                               JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
-	                               bool can_increment_existing_join, SelectivityState &state);
-	void MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections, FilterInfoWithTotalDomains &edge,
-	                               SelectivityState &state);
-	void MergeDisconnectedSelectivitySubgraphs(SelectivityState &state);
 
 private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.
@@ -116,7 +96,6 @@ private:
 
 	//! Conditioned input statistics and ordered evidence used by enumeration and projection.
 	unique_ptr<JoinEqualityClosure> active_equalities;
-	//! Edges borrow their domain estimates; keep this storage before edges.
 	vector<RelationsSetToStats> relation_set_stats;
 	vector<FilterInfoWithTotalDomains> edges;
 	//! Each edge is indexed by one of the relations required by its filter.
@@ -127,8 +106,6 @@ private:
 	vector<LogicalJoinStats> boundaries;
 	vector<ResidualFilterStats> residual_filters;
 	unordered_set<idx_t> leaf_filters;
-	//! Select once so every memoized subset uses the same model.
-	JoinSelectivityModel selectivity_model = JoinSelectivityModel::RELATION_GRAPH;
 
 	//! Memoized results for this stage only.
 	reference_map_t<JoinRelationSet, CardinalityValue> inner_selectivities;

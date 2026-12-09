@@ -221,8 +221,7 @@ static bool IsThrowingProjectionFilter(const Expression &expr,
 void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression>> &projection_map,
                                       const LogicalProjection &proj, bool &can_pull_through) {
 	const auto has_join_below = HasJoinBelow(proj);
-	// Without a join below, the projection is already a single join-order relation, so pulling its computations
-	// through an inner join only moves them away from their inputs.
+	// Keep computations close to their inputs when pulling them up would only cross an inner join.
 	const auto keep_below_inner_joins = !has_join_below && HasComputedExpression(projection_map);
 	// if expressions in the projections are colrefs, we can always pull it up
 	// if it's not a colref, we can pull it up only if it does not appear in the operator enumerate expressions

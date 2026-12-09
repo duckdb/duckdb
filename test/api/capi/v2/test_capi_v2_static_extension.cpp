@@ -35,6 +35,11 @@ TEST_CASE("Test loading a statically linked V2 C API extension", "[capi_v2]") {
 	auto vectorized = con.Query("SELECT sum(cpp_demo_madd(r::INTEGER, 1)) FROM range(100) t(r)");
 	REQUIRE(CHECK_COLUMN(vectorized, 0, {3 * 4950 + 100 * 11}));
 
+	// The log sink the entrypoint registered through duckdb_v2_extension_register_log_sink is attributed to it
+	auto sinks = con.Query("SELECT internal, extension_name FROM duckdb_log_sink_types() WHERE name = 'cpp_demo_sink'");
+	REQUIRE(CHECK_COLUMN(sinks, 0, {false}));
+	REQUIRE(CHECK_COLUMN(sinks, 1, {"cpp_api_static_demo"}));
+
 	// Loading it a second time is a no-op rather than an error
 	db.LoadStaticCAPIExtensionV2("cpp_api_static_demo", cpp_api_static_demo_init_c_api_v2);
 }

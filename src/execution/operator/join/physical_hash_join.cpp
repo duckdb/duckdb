@@ -1195,6 +1195,9 @@ private:
 			}
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
+		if (!sink.external) {
+			sink.hash_table->TryEnableExactMembershipLookup();
+		}
 
 		// Both finalize paths finish writing the chains before reaching here,
 		// so dictionary emission is safe on either path

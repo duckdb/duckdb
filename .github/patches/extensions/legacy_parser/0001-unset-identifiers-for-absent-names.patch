@@ -1,0 +1,107 @@
+diff --git a/src/transform/expression/transform_columnref.cpp b/src/transform/expression/transform_columnref.cpp
+index cb193b9..ea18661 100644
+--- a/src/transform/expression/transform_columnref.cpp
++++ b/src/transform/expression/transform_columnref.cpp
+@@ -34,7 +34,7 @@ QualifiedColumnName TransformQualifiedColumnName(duckdb_libpgquery::PGList &list
+ }
+ 
+ unique_ptr<ParsedExpression> Transformer::TransformStarExpression(duckdb_libpgquery::PGAStar &star) {
+-	auto result = make_uniq<StarExpression>(Identifier(star.relation ? star.relation : string()));
++	auto result = make_uniq<StarExpression>(star.relation ? Identifier(star.relation) : Identifier());
+ 	if (star.except_list) {
+ 		for (auto head = star.except_list->head; head; head = head->next) {
+ 			auto exclude_column_list = PGPointerCast<duckdb_libpgquery::PGList>(head->data.ptr_value);
+diff --git a/src/transform/expression/transform_function.cpp b/src/transform/expression/transform_function.cpp
+index 307e9bb..d3184f3 100644
+--- a/src/transform/expression/transform_function.cpp
++++ b/src/transform/expression/transform_function.cpp
+@@ -195,7 +195,7 @@ unique_ptr<ParsedExpression> Transformer::TransformFuncCall(duckdb_libpgquery::P
+ 		}
+ 
+ 		for (auto &child : children) {
+-			if (!child->GetAlias().empty()) {
++			if (child->HasAlias()) {
+ 				auto name = child->GetAlias();
+ 				expr->GetArgumentsMutable().emplace_back(std::move(name), std::move(child));
+ 			} else {
+@@ -337,7 +337,7 @@ unique_ptr<ParsedExpression> Transformer::TransformFuncCall(duckdb_libpgquery::P
+ 	// an aliased child is a named argument (name := value)
+ 	vector<FunctionArgument> arguments;
+ 	for (auto &child : children) {
+-		if (!child->GetAlias().empty()) {
++		if (child->HasAlias()) {
+ 			auto name = child->GetAlias();
+ 			arguments.emplace_back(std::move(name), std::move(child));
+ 		} else {
+diff --git a/src/transform/helpers/transform_typename.cpp b/src/transform/helpers/transform_typename.cpp
+index 0c12b77..460dc75 100644
+--- a/src/transform/helpers/transform_typename.cpp
++++ b/src/transform/helpers/transform_typename.cpp
+@@ -64,7 +64,7 @@ unique_ptr<ParsedExpression> Transformer::TransformTypeExpressionInternal(duckdb
+ 	for (auto typemod = typmods ? typmods->head : nullptr; typemod; typemod = typemod->next) {
+ 		// Type mods are always a list of (name, node) pairs
+ 
+-		string name_str;
++		Identifier name;
+ 		auto typemod_node = PGPointerCast<duckdb_libpgquery::PGNode>(typemod->data.ptr_value);
+ 
+ 		if (typemod_node->type == duckdb_libpgquery::T_PGList) {
+@@ -82,7 +82,7 @@ unique_ptr<ParsedExpression> Transformer::TransformTypeExpressionInternal(duckdb
+ 				if (name_node->type != duckdb_libpgquery::T_PGString) {
+ 					throw ParserException("Expected a constant as type modifier name");
+ 				}
+-				name_str = PGPointerCast<duckdb_libpgquery::PGValue>(name_node.get())->val.str;
++				name = Identifier(PGPointerCast<duckdb_libpgquery::PGValue>(name_node.get())->val.str);
+ 			}
+ 		}
+ 
+@@ -95,7 +95,7 @@ unique_ptr<ParsedExpression> Transformer::TransformTypeExpressionInternal(duckdb
+ 		if (typemod_node->type == duckdb_libpgquery::T_PGTypeName) {
+ 			auto type_node = *PGPointerCast<duckdb_libpgquery::PGTypeName>(typemod_node.get());
+ 			auto type_expr = TransformTypeExpression(type_node);
+-			type_expr->SetAlias(Identifier(std::move(name_str)));
++			type_expr->SetAlias(std::move(name));
+ 			type_params.push_back(std::move(type_expr));
+ 		} else {
+ 			// Expression
+@@ -106,7 +106,7 @@ unique_ptr<ParsedExpression> Transformer::TransformTypeExpressionInternal(duckdb
+ 				throw ParserException("Expected a constant as type modifier");
+ 			}
+ 
+-			expr->SetAlias(Identifier(std::move(name_str)));
++			expr->SetAlias(std::move(name));
+ 			type_params.push_back(std::move(expr));
+ 		}
+ 	}
+diff --git a/src/transform/statement/transform_attach.cpp b/src/transform/statement/transform_attach.cpp
+index 1b3d24b..cf6b0dd 100644
+--- a/src/transform/statement/transform_attach.cpp
++++ b/src/transform/statement/transform_attach.cpp
+@@ -8,7 +8,7 @@ namespace duckdb {
+ unique_ptr<AttachStatement> Transformer::TransformAttach(duckdb_libpgquery::PGAttachStmt &stmt) {
+ 	auto result = make_uniq<AttachStatement>();
+ 	auto info = make_uniq<AttachInfo>();
+-	info->name = Identifier(stmt.name ? stmt.name : string());
++	info->name = stmt.name ? Identifier(stmt.name) : Identifier();
+ 	info->path = stmt.path;
+ 	info->on_conflict = TransformOnConflict(stmt.onconflict);
+ 
+diff --git a/src/transform/statement/transform_prepare.cpp b/src/transform/statement/transform_prepare.cpp
+index 0518395..19a9b4a 100644
+--- a/src/transform/statement/transform_prepare.cpp
++++ b/src/transform/statement/transform_prepare.cpp
+@@ -39,12 +39,12 @@ unique_ptr<ExecuteStatement> Transformer::TransformExecute(duckdb_libpgquery::PG
+ 		if (!expr->IsScalar()) {
+ 			throw InvalidInputException(NotAcceptedExpressionException());
+ 		}
+-		if (!expr->GetAlias().empty() && param_idx != 0) {
++		if (expr->HasAlias() && param_idx != 0) {
+ 			// Found unnamed parameters mixed with named parameters
+ 			throw NotImplementedException("Mixing named parameters and positional parameters is not supported yet");
+ 		}
+ 		auto param_name = expr->GetAlias();
+-		if (expr->GetAlias().empty()) {
++		if (!expr->HasAlias()) {
+ 			param_name = Identifier(std::to_string(param_idx + 1));
+ 			if (param_idx != i) {
+ 				throw NotImplementedException("Mixing named parameters and positional parameters is not supported yet");

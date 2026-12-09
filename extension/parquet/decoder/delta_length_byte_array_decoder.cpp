@@ -81,15 +81,31 @@ void DeltaLengthByteArrayDecoder::Read(shared_ptr<ResizeableBuffer> &block_ref, 
 		return;
 	}
 	if (defines) {
-		ReadInternal<true>(block_ref, defines, read_count, result, result_offset);
+		ReadInternal<true, false>(block_ref, defines, read_count, result, result_offset, nullptr, 0);
 	} else {
-		ReadInternal<false>(block_ref, defines, read_count, result, result_offset);
+		ReadInternal<false, false>(block_ref, defines, read_count, result, result_offset, nullptr, 0);
 	}
 }
 
-template <bool HAS_DEFINES>
+void DeltaLengthByteArrayDecoder::Select(shared_ptr<ResizeableBuffer> &block, uint8_t *defines, idx_t read_count,
+                                         Vector &result, const SelectionVector &sel, idx_t approved_tuple_count) {
+	if (decode_to_plain) {
+		reader.PlainSelect(plain_data, defines, read_count, result, sel, approved_tuple_count);
+		return;
+	}
+	if (defines) {
+		ReadInternal<true, true>(block, defines, read_count, result, 0, &sel, approved_tuple_count);
+	} else {
+		ReadInternal<false, true>(block, defines, read_count, result, 0, &sel, approved_tuple_count);
+	}
+}
+
+template <bool HAS_DEFINES, bool SELECTED>
 void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &block_ref, uint8_t *const defines,
-                                               const idx_t read_count, Vector &result, const idx_t result_offset) {
+                                               const idx_t read_count, Vector &result, const idx_t result_offset,
+                                               optional_ptr<const SelectionVector> sel, idx_t approved_tuple_count) {
+	D_ASSERT(SELECTED == bool(sel));
+	D_ASSERT(!SELECTED || (result_offset == 0 && approved_tuple_count <= read_count));
 	auto &block = *block_ref;
 	ResizeableBuffer::PinGuard pin_guard(length_buffer, reader.reader.buffer_manager);
 	const auto length_data = reinterpret_cast<uint32_t *>(length_buffer.GetCurrentLoc());
@@ -104,20 +120,27 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 		}
 	}
 
-	const auto &string_column_reader = reader.Cast<StringColumnReader>();
-	string_column_reader.SetCurrentResult(result);
+	auto &string_column_reader = reader.Cast<StringColumnReader>();
+	StringColumnReader::ResultGuard result_guard(string_column_reader, result);
 
 	// JSON and non-strict modes require individual validation: bytes are rewritten and the fast path discards its
 	// return value so it can't sanitize
-	const bool needs_full_individual_validation =
-	    reader.Type().IsJSONType() || reader.Cast<StringColumnReader>().reader.parquet_options.utf8_validation_option !=
-	                                      StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+	const bool needs_full_individual_validation = SELECTED || reader.Type().IsJSONType() ||
+	                                              string_column_reader.reader.parquet_options.utf8_validation_option !=
+	                                                  StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
 
 	const auto start_ptr = block.GetCurrentLoc();
 	auto current_ptr = start_ptr;
 	auto result_data = FlatVector::Writer<string_t>(result, read_count, result_offset);
+	idx_t selection_idx = 0;
 
 	for (idx_t row_idx = 0; row_idx < read_count; row_idx++) {
+		bool selected = true;
+		if (SELECTED) {
+			// The scan supplies sorted, unique row indices. All rows still advance the length and byte cursors.
+			selected = selection_idx < approved_tuple_count && sel->get_index(selection_idx) == row_idx;
+			selection_idx += selected;
+		}
 		const auto result_idx = result_offset + row_idx;
 		if (HAS_DEFINES) {
 			if (defines[result_idx] != reader.MaxDefine()) {
@@ -133,9 +156,13 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 		}
 		const auto str_len = length_data[length_idx++];
 
-		if (needs_full_individual_validation) {
+		if (SELECTED && !selected) {
+			// Keep the full vector initialized: its selection is applied by the caller.
+			result_data.WriteStringRef(string_t("", 0));
+		} else if (needs_full_individual_validation) {
 			auto verified = string_column_reader.VerifyString(char_ptr_cast(current_ptr), str_len);
-			result_data.WriteValue(verified);
+			// The page is retained below; any sanitized value already belongs to this result's string heap.
+			result_data.WriteStringRef(verified);
 		} else {
 			// Batch validation below catches incomplete trailing characters. Within a valid batch, a character
 			// can only cross a string boundary if the next nonempty string starts with a continuation byte.
@@ -147,6 +174,7 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 		current_ptr += str_len;
 	}
 
+	D_ASSERT(!SELECTED || selection_idx == approved_tuple_count);
 	block.UnsafeInc(NumericCast<idx_t>(current_ptr - start_ptr));
 	if (!needs_full_individual_validation) {
 		string_column_reader.VerifyString(char_ptr_cast(start_ptr),
