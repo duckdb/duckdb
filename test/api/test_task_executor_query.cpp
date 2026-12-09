@@ -1,0 +1,181 @@
+#include "catch.hpp"
+#include "test_helpers.hpp"
+#include "result_wait_helpers.hpp"
+
+#include "duckdb/execution/executor.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <thread>
+
+using namespace duckdb;
+
+#ifndef DUCKDB_NO_THREADS
+
+namespace {
+
+class CallbackTask : public BaseExecutorTask {
+public:
+	CallbackTask(TaskExecutor &executor, std::function<void()> callback_p)
+	    : BaseExecutorTask(executor), callback(std::move(callback_p)) {
+	}
+
+	void ExecuteTask() override {
+		callback();
+	}
+
+private:
+	std::function<void()> callback;
+};
+
+//! The executor a task of a fresh task executor sees itself running for, after running `inner` in that task
+optional_ptr<Executor> SeenByTask(Context &context, const std::function<void()> &inner = nullptr) {
+	optional_ptr<Executor> seen;
+	TaskExecutor executor(context);
+	executor.ScheduleTask(make_uniq<CallbackTask>(executor, [&]() {
+		seen = Executor::GetCurrent();
+		if (inner) {
+			inner();
+		}
+	}));
+	executor.WorkOnTasks();
+	return seen;
+}
+
+void RegisterProbe(Connection &con, const string &name, std::function<void(ExpressionState &)> probe) {
+	ScalarFunction function(Identifier(name), vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                        [probe](DataChunk &args, ExpressionState &state, Vector &result) {
+		                        probe(state);
+		                        result.Reference(args.data[0]);
+	                        });
+	function.SetStability(FunctionStability::VOLATILE);
+	CreateScalarFunctionInfo info(std::move(function));
+	con.context->RegisterFunction(info);
+}
+
+} // namespace
+
+TEST_CASE("A task executor joins only the query whose task schedules on it", "[api][task_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	auto &context = con.context->GetContext();
+
+	SECTION("outside of a query") {
+		optional_ptr<Executor> nested;
+		REQUIRE(!SeenByTask(context, [&]() { nested = SeenByTask(context); }));
+		REQUIRE(!nested);
+	}
+	SECTION("on the client thread while a query of the context runs") {
+		auto handle = con.Submit("SELECT count(*) FROM range(10000000) t(i) WHERE i % 7 = 0");
+		REQUIRE(!handle->HasError());
+		REQUIRE(!SeenByTask(context));
+		handle->Complete();
+		REQUIRE(CHECK_COLUMN(handle, 0, {Value::BIGINT(1428572)}));
+	}
+	SECTION("in a task of a query") {
+		optional_ptr<Executor> outer;
+		optional_ptr<Executor> task;
+		optional_ptr<Executor> nested;
+		optional_ptr<Executor> other_context;
+		RegisterProbe(con, "te_probe", [&](ExpressionState &state) {
+			auto &probe_context = state.GetContext();
+			outer = Executor::GetCurrent();
+			task = SeenByTask(probe_context, [&]() { nested = SeenByTask(probe_context); });
+			other_context = SeenByTask(other.context->GetContext());
+		});
+		auto result = con.Query("SELECT te_probe(i) FROM range(3) t(i)");
+		REQUIRE(CHECK_COLUMN(result, 0, {0, 1, 2}));
+		REQUIRE(outer);
+		REQUIRE(task.get() == outer.get());
+		REQUIRE(nested.get() == outer.get());
+		REQUIRE(!other_context);
+	}
+	REQUIRE(!Executor::GetCurrent());
+}
+
+TEST_CASE("The client thread runs the tasks of a task executor of its query", "[api][task_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// One worker: when it schedules and then waits in a task, only the client thread can run the other task
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	const auto client_thread = std::this_thread::get_id();
+	std::atomic<bool> client_ran {false};
+	std::atomic<bool> timed_out {false};
+	RegisterProbe(con, "te_needs_client", [&](ExpressionState &state) {
+		client_ran = false;
+		TaskExecutor executor(state.GetContext());
+		for (idx_t i = 0; i < 2; i++) {
+			executor.ScheduleTask(make_uniq<CallbackTask>(executor, [&]() {
+				if (std::this_thread::get_id() == client_thread) {
+					client_ran = true;
+					return;
+				}
+				Deadline deadline;
+				while (!client_ran && !deadline.Passed()) {
+					std::this_thread::sleep_for(std::chrono::microseconds(100));
+				}
+				if (!client_ran) {
+					timed_out = true;
+				}
+			}));
+		}
+		executor.WorkOnTasks();
+	});
+	// Whether the worker or the client thread runs the query's task is a race, so repeat
+	for (idx_t i = 0; i < 20 && !timed_out; i++) {
+		auto result = con.Query("SELECT te_needs_client(i) FROM range(1) t(i)");
+		REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	}
+	REQUIRE(!timed_out);
+}
+
+TEST_CASE("A stream with a blocked result collector drains while task executors run", "[api][task_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='16KB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(500000)"));
+	std::atomic<bool> lost_work {false};
+	RegisterProbe(con, "te_work", [&](ExpressionState &state) {
+		std::atomic<idx_t> work {0};
+		TaskExecutor executor(state.GetContext());
+		for (idx_t i = 0; i < 4; i++) {
+			executor.ScheduleTask(make_uniq<CallbackTask>(executor, [&]() {
+				std::this_thread::sleep_for(std::chrono::microseconds(200));
+				work++;
+			}));
+		}
+		executor.WorkOnTasks();
+		if (work != 4) {
+			lost_work = true;
+		}
+	});
+
+	for (auto query : {"SELECT te_work(i) FROM t", "SELECT te_work(i) FROM range(500000) t(i)"}) {
+		auto stream = OpenStream(con, query);
+		DrainWatchdog watchdog(con);
+		int64_t expected = 0;
+		idx_t chunks = 0;
+		while (auto chunk = stream->Fetch()) {
+			for (idx_t i = 0; i < chunk->size(); i++) {
+				REQUIRE(chunk->GetValue(0, i).GetValue<int64_t>() == expected);
+				expected++;
+			}
+			// A slow consumer leaves the producers parked on the full buffer
+			if (++chunks % 16 == 0) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+		}
+		REQUIRE(!stream->HasError());
+		REQUIRE(expected == 500000);
+	}
+	REQUIRE(!lost_work);
+}
+
+#endif
