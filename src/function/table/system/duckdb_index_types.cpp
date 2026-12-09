@@ -10,11 +10,11 @@ namespace duckdb {
 void DuckDBIndexTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	auto function = SimpleTableFunction::Create(
 	    "duckdb_index_types",
-	    {{"name", LogicalType::VARCHAR}, {"internal", LogicalType::BOOLEAN}, {"registered_by", LogicalType::VARCHAR}},
+	    {{"name", LogicalType::VARCHAR}, {"internal", LogicalType::BOOLEAN}, {"extension_name", LogicalType::VARCHAR}},
 	    [](ClientContext &context, RowAppender &rows) {
 		    for (auto &type : DBConfig::GetConfig(context).GetIndexTypes().GetIndexTypes()) {
 			    rows.Append(type.name, Value::BOOLEAN(type.internal),
-			                type.registered_by.empty() ? Value() : Value(type.registered_by));
+			                type.extension_name.empty() ? Value() : Value(type.extension_name));
 		    }
 	    });
 	// another connection can register an index type between two scans

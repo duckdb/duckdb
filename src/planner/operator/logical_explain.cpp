@@ -39,7 +39,8 @@ unique_ptr<LogicalOperator> LogicalExplain::CreateSQLResult(ClientContext &conte
 			if (construct.function) {
 				auto &function = *construct.function;
 				if (function.name != "logical_source") {
-					message = StringUtil::Format("EXPLAIN (SQL) cannot render table function \"%s\".", function.name);
+					message = StringUtil::Format("EXPLAIN (SQL) cannot render table function \"%s\".",
+					                             function.name.GetIdentifierName());
 				}
 			}
 		}

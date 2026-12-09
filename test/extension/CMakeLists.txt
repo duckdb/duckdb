@@ -112,6 +112,25 @@ target_include_directories(cpp_api_demo_fail_loadable_extension
 target_link_libraries(cpp_api_demo_fail_loadable_extension
                       duckdb_cpp_api_loadable)
 
+# Same, but its entrypoint runs out of memory: covers the error type of an
+# allocation failure.
+build_loadable_extension_directory(
+  cpp_api_demo_oom
+  "C_STRUCT_UNSTABLE"
+  test/extension
+  "default-version"
+  ""
+  ${PARAMETERS}
+  cpp_api_demo_oom.cpp)
+target_compile_definitions(
+  cpp_api_demo_oom_loadable_extension
+  PRIVATE DUCKDB_EXTENSION_NAME=cpp_api_demo_oom DUCKDB_CPP_API_LOADABLE
+          DUCKDB_EXTENSION_API_VERSION_UNSTABLE=${DUCKDB_NORMALIZED_VERSION})
+target_include_directories(cpp_api_demo_oom_loadable_extension
+                           PRIVATE ${CMAKE_SOURCE_DIR}/tools/cpp)
+target_link_libraries(cpp_api_demo_oom_loadable_extension
+                      duckdb_cpp_api_loadable)
+
 if(NOT WIN32 AND NOT SUN)
   build_loadable_extension_directory(
     loadable_extension_optimizer_demo

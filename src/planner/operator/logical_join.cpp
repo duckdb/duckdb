@@ -11,36 +11,45 @@ LogicalJoin::LogicalJoin(JoinType join_type, LogicalOperatorType logical_type)
     : LogicalOperator(logical_type), join_type(join_type) {
 }
 
+bool LogicalJoin::ProjectsInput(idx_t child_index) const {
+	D_ASSERT(child_index < 2);
+	if (child_index == 0) {
+		return join_type != JoinType::RIGHT_SEMI && join_type != JoinType::RIGHT_ANTI;
+	}
+	return join_type != JoinType::SEMI && join_type != JoinType::ANTI && join_type != JoinType::MARK;
+}
+
+idx_t LogicalJoin::GetOutputColumnCount(idx_t left_count, idx_t right_count) const {
+	idx_t result = join_type == JoinType::MARK ? 1 : 0;
+	if (ProjectsInput(0)) {
+		result += left_projection_map.empty() ? left_count : left_projection_map.size();
+	}
+	if (ProjectsInput(1)) {
+		result += right_projection_map.empty() ? right_count : right_projection_map.size();
+	}
+	return result;
+}
+
 vector<ColumnBinding> LogicalJoin::GetColumnBindings() {
-	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK) {
-		return GetColumnBindings(children[0]->GetColumnBindings(), {});
-	}
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		return GetColumnBindings({}, children[1]->GetColumnBindings());
-	}
-	return GetColumnBindings(children[0]->GetColumnBindings(), children[1]->GetColumnBindings());
+	auto left = ProjectsInput(0) ? children[0]->GetColumnBindings() : vector<ColumnBinding>();
+	auto right = ProjectsInput(1) ? children[1]->GetColumnBindings() : vector<ColumnBinding>();
+	return GetColumnBindings(left, right);
 }
 
 vector<ColumnBinding> LogicalJoin::GetColumnBindings(const vector<ColumnBinding> &left,
                                                      const vector<ColumnBinding> &right) {
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
+	if (!ProjectsInput(0)) {
 		return MapBindings(right, right_projection_map);
 	}
-	auto left_bindings = MapBindings(left, left_projection_map);
-	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI) {
-		// for SEMI and ANTI join we only project the left hand side
-		return left_bindings;
+	auto result = MapBindings(left, left_projection_map);
+	if (ProjectsInput(1)) {
+		auto right_bindings = MapBindings(right, right_projection_map);
+		result.insert(result.end(), right_bindings.begin(), right_bindings.end());
 	}
-
 	if (join_type == JoinType::MARK) {
-		// for MARK join we project the left hand side plus the MARK column
-		left_bindings.emplace_back(mark_index, ProjectionIndex(0));
-		return left_bindings;
+		result.emplace_back(mark_index, ProjectionIndex(0));
 	}
-	// for other join types we project both the LHS and the RHS
-	auto right_bindings = MapBindings(right, right_projection_map);
-	left_bindings.insert(left_bindings.end(), right_bindings.begin(), right_bindings.end());
-	return left_bindings;
+	return result;
 }
 
 vector<TableIndex> LogicalJoin::GetTableIndex() const {
@@ -61,23 +70,18 @@ string LogicalJoin::GetName() const {
 }
 
 void LogicalJoin::ResolveTypes() {
-	types = MapTypes(children[0]->types, left_projection_map);
-	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI) {
-		// for SEMI and ANTI join we only project the left hand side
+	if (!ProjectsInput(0)) {
+		types = MapTypes(children[1]->types, right_projection_map);
 		return;
+	}
+	types = MapTypes(children[0]->types, left_projection_map);
+	if (ProjectsInput(1)) {
+		auto right_types = MapTypes(children[1]->types, right_projection_map);
+		types.insert(types.end(), right_types.begin(), right_types.end());
 	}
 	if (join_type == JoinType::MARK) {
-		// for MARK join we project the left hand side, plus a BOOLEAN column indicating the MARK
 		types.emplace_back(LogicalType::BOOLEAN);
-		return;
 	}
-	// for any other join we project both sides
-	auto right_types = MapTypes(children[1]->types, right_projection_map);
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		types = right_types;
-		return;
-	}
-	types.insert(types.end(), right_types.begin(), right_types.end());
 }
 
 void LogicalJoin::GetTableReferences(LogicalOperator &op, unordered_set<TableIndex> &bindings) {

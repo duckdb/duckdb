@@ -87,8 +87,8 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 
 		// use new reorder index
 		for (auto &child : bound_children) {
-			vector<idx_t> new_reorder_idx;
 			auto &child_names = child.names;
+			auto new_reorder_idx = vector<idx_t>::WithCapacity(child_names.size());
 			for (idx_t col_idx = 0; col_idx < child_names.size(); col_idx++) {
 				auto &col_name = child_names[col_idx];
 				auto entry = reorder_map.find(col_name);
@@ -109,7 +109,7 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 static void GatherAliases(BoundSetOperationNode &root, vector<BoundStatement> &child_statements,
                           SelectBindState &bind_state) {
 	SetOpAliasGatherer gatherer(bind_state);
-	vector<idx_t> reorder_idx;
+	auto reorder_idx = vector<idx_t>::WithCapacity(root.names.size());
 	for (idx_t i = 0; i < root.names.size(); i++) {
 		reorder_idx.push_back(i);
 	}
@@ -118,7 +118,7 @@ static void GatherAliases(BoundSetOperationNode &root, vector<BoundStatement> &c
 
 void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	D_ASSERT(result.setop_type == SetOperationType::UNION_BY_NAME);
-	vector<identifier_map_t<ProjectionIndex>> node_name_maps;
+	auto node_name_maps = vector<identifier_map_t<ProjectionIndex>>::WithCapacity(result.bound_children.size());
 	identifier_set_t global_name_set;
 
 	// Build a name_map to use to check if a name exists
@@ -149,6 +149,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	bool need_reorder = false;
 
 	// construct the return type of each of the columns
+	result.types.reserve(new_size);
 	for (idx_t i = 0; i < new_size; ++i) {
 		auto &col_name = result.names[i];
 		LogicalType result_type(LogicalTypeId::INVALID);
@@ -191,6 +192,9 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	// If reorder is required, generate the expressions for each node
 	vector<vector<unique_ptr<Expression>>> reorder_expressions;
 	reorder_expressions.resize(result.bound_children.size());
+	for (auto &expressions : reorder_expressions) {
+		expressions.reserve(new_size);
+	}
 	for (idx_t i = 0; i < new_size; ++i) {
 		auto &col_name = result.names[i];
 		for (idx_t child_idx = 0; child_idx < result.bound_children.size(); ++child_idx) {
@@ -217,7 +221,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 		auto &child = result.bound_children[child_idx];
 		auto &child_reorder_expressions = reorder_expressions[child_idx];
 		// if we have re-order expressions push a projection
-		vector<LogicalType> child_types;
+		auto child_types = vector<LogicalType>::WithCapacity(child_reorder_expressions.size());
 		for (auto &expr : child_reorder_expressions) {
 			child_types.push_back(expr->GetReturnType());
 		}
@@ -331,6 +335,8 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	    statement.setop_type != SetOperationType::UNION_BY_NAME) {
 		throw InternalException("Set Operation type must have exactly 2 children - except for UNION/UNION_BY_NAME");
 	}
+	result.bound_children.reserve(statement.children.size());
+	result.child_binders.reserve(statement.children.size());
 	for (auto &child : statement.children) {
 		auto child_binder = Binder::CreateBinder(context, this);
 		child_binder->SetCanContainNulls(true);
@@ -355,6 +361,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		}
 
 		// figure out the types of the setop result by picking the max of both
+		result.types.reserve(result_columns);
 		for (idx_t i = 0; i < result_columns; i++) {
 			auto result_type = result.bound_children[0].types[i];
 			for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {

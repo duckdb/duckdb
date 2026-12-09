@@ -28,6 +28,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
                                                            const Identifier &target_database_name) {
 	catalog_entry_vector_t catalog_entries;
 	catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
+	VerifyExportedTables(context, catalog_entries);
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	auto &target_catalog = Catalog::GetCatalog(context, target_database_name);
@@ -79,6 +80,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
+		select_list.reserve(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
 		}

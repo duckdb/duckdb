@@ -115,7 +115,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     -Wl,--wrap=_ZdlPvm
     -Wl,--wrap=mmap
     -Wl,--wrap=mprotect
-    -Wl,--wrap=munmap)
+    -Wl,--wrap=munmap
+    -Wl,--wrap=madvise)
   set_target_properties(block_allocator_fault_injection
                         PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
   target_sources(duckdb_tests_loadable_extension

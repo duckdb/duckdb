@@ -937,7 +937,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 		return replacements;
 	}
 
-	vector<unique_ptr<LogicalOperator>> operators;
+	auto operators = vector<unique_ptr<LogicalOperator>>::WithCapacity(operator_count);
 	auto right = std::move(join.children[1]);
 	for (idx_t i = 0; i < operator_count; i++) {
 		auto child = std::move(right->children[0]);

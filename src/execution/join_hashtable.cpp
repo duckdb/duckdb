@@ -1336,6 +1336,23 @@ void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_st
 	}
 }
 
+void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits) {
+	D_ASSERT(key_idx < equality_predicate_columns.size());
+	const auto &key_type = conditions[key_idx].GetLHS().GetReturnType();
+	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
+	filter->Initialize(context, Count(), min, max, max_bits);
+	prefix_range_filters.resize(equality_predicate_columns.size());
+	prefix_range_filters[key_idx] = std::move(filter);
+	should_build_prefix_range_filter = true;
+	if (key_idx == 0) {
+		uhugeint_t span;
+		// Numeric ranges that fit the bit budget retain one bit per key. String prefixes remain lossy.
+		const auto exact = TypeIsIntegral(key_type.InternalType()) &&
+		                   PrefixRangeFilter::TryComputeSpan(min, max, span) && span < max_bits;
+		membership_lookup = exact ? MembershipLookup::CANDIDATE : MembershipLookup::DISABLED;
+	}
+}
+
 JoinHashTable::PrefixRangeBuildStates JoinHashTable::InitializePrefixRangeBuildState() {
 	D_ASSERT(ShouldBuildPrefixRangeFilter());
 	PrefixRangeBuildStates states(prefix_range_filters.size());
@@ -1378,10 +1395,7 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
 	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
-		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(condition.GetRHS().GetReturnType());
-		filter->Initialize(context, Count(), min, max, MAX_PROBE_PRF_BITS);
-		SetPrefixRangeFilter(0, std::move(filter));
-		should_build_prefix_range_filter = true;
+		InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
 		probe_filter_type = ProbeFilterType::PRF;
 	} else {
 		probe_bloom_filter = make_uniq<BloomFilter>();
@@ -1725,8 +1739,39 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 	return false;
 }
 
+void JoinHashTable::TryEnableExactMembershipLookup() {
+	if (membership_lookup != MembershipLookup::CANDIDATE) {
+		return;
+	}
+	membership_lookup = MembershipLookup::DISABLED;
+	if (perfect_hash_table || join_type != JoinType::INNER || conditions.size() != 1 ||
+	    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL || residual_predicate ||
+	    chains_longer_than_one.load(std::memory_order_relaxed)) {
+		return;
+	}
+	for (auto column : output_columns) {
+		if (column != 0) {
+			return;
+		}
+	}
+	auto filter = GetPrefixRangeFilter(0);
+	if (filter && filter->IsInitialized()) {
+		// Unique build keys contribute at most one result, so exact membership suffices without reading a row.
+		membership_lookup = MembershipLookup::ENABLED;
+		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Lookup", {{"backend", "membership"}});
+	}
+}
+
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
                           ProbeState &probe_state, optional_ptr<Vector> precomputed_hashes) {
+	if (membership_lookup == MembershipLookup::ENABLED) {
+		scan_structure.is_null = false;
+		scan_structure.finished = false;
+		scan_structure.count =
+		    GetPrefixRangeFilter(0)->LookupKeys(keys.data[0], scan_structure.sel_vector, keys.size());
+		scan_structure.local_probe_matches += scan_structure.count;
+		return;
+	}
 	// Compressed probes resolve distinct keys instead of using hashes for the full chunk.
 	if (probe_state.dict_state && !precomputed_hashes) {
 		auto &lhs_key = keys.data[0];
@@ -2047,7 +2092,9 @@ void ScanStructure::Next(DataChunk &keys, DataChunk &probe_data, DataChunk &resu
 	}
 	switch (ht.join_type) {
 	case JoinType::INNER:
-		if (ht.UsesDictionaryLookup()) {
+		if (ht.membership_lookup == JoinHashTable::MembershipLookup::ENABLED) {
+			NextMembershipJoin(keys, probe_data, result);
+		} else if (ht.UsesDictionaryLookup()) {
 			NextDictionaryJoin(probe_data, result);
 		} else {
 			NextInnerJoin(keys, probe_data, result);
@@ -2414,6 +2461,23 @@ void ScanStructure::NextDictionaryJoin(DataChunk &probe_data, DataChunk &result)
 		ProjectProbeColumns(probe_data, sel_vector, count, result, count == probe_data.size());
 		ht.EmitDictVectors(*dictionary_selection, count, result, ht.lhs_output_in_probe.size(),
 		                   dictionary_gather_state);
+	}
+	count = 0;
+	finished = true;
+}
+
+void ScanStructure::NextMembershipJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
+	D_ASSERT(ht.membership_lookup == JoinHashTable::MembershipLookup::ENABLED);
+	if (count > 0) {
+		ProjectProbeColumns(probe_data, sel_vector, count, result, count == probe_data.size());
+		// Any RHS output is the equality key, which is identical to the matched probe key.
+		for (idx_t i = 0; i < ht.output_columns.size(); i++) {
+			auto &key = result.data[ht.lhs_output_in_probe.size() + i];
+			key.Reference(keys.data[0]);
+			if (count != keys.size()) {
+				key.Slice(sel_vector, count);
+			}
+		}
 	}
 	count = 0;
 	finished = true;
@@ -3184,6 +3248,7 @@ void JoinHashTable::Repartition(JoinHashTable &global_ht) {
 }
 
 void JoinHashTable::Reset() {
+	membership_lookup = MembershipLookup::DISABLED;
 	probe_filter_type = ProbeFilterType::NONE;
 	probe_bloom_filter.reset();
 	materialized_dictionary.reset();
@@ -3222,6 +3287,7 @@ static void ResetMarkJoinInfo(JoinHashTable &ht) {
 }
 
 void JoinHashTable::ResetForNewIterationSinglePartition() {
+	membership_lookup = MembershipLookup::DISABLED;
 	probe_filter_type = ProbeFilterType::NONE;
 	probe_bloom_filter.reset();
 	// Always use a single partition (radix_bits=0) to avoid per-iteration overhead of resetting
@@ -3484,6 +3550,9 @@ bool JoinHashTable::UsesDictionaryLookup() const {
 
 idx_t JoinHashTable::GetDictionaryReservationSize(const PhysicalHashJoin &op, bool external,
                                                   idx_t probe_cardinality) const {
+	if (membership_lookup == MembershipLookup::ENABLED) {
+		return 0;
+	}
 	// External rounds invalidate pointers; surviving dictionaries already own the payload representation.
 	if (external || HasDictSurvivingColumns() || op.rhs_output_columns.col_types.empty()) {
 		return 0;
