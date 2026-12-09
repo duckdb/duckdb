@@ -32,7 +32,8 @@ enums:
         description: Create the file if it does not exist, and open it as it is if it does.
       FILE_FLAG_CREATE_NEW:
         value: 4
-        description: Create the file if it does not exist, and truncate it to empty if it does. To fail instead of truncating, combine `FILE_FLAG_CREATE` with `FILE_FLAG_EXCLUSIVE_CREATE`.
+        description: Create the file if it does not exist, and truncate it to empty if it does. To fail instead of
+          truncating, combine `FILE_FLAG_CREATE` with `FILE_FLAG_EXCLUSIVE_CREATE`.
       FILE_FLAG_APPEND:
         value: 5
         description: Open the file in "append" mode.
@@ -43,8 +44,8 @@ enums:
         value: 7
         description: |
           The file will be read and written at explicit offsets from several threads at once. Pass it whenever
-          `[[file_read_at]]` or `[[file_write_at]]` are used concurrently -- a file system that would otherwise
-          assume sequential access, by caching, buffering, or keeping a single cursor, needs to know not to.
+          `[[file_read_at]]` or `[[file_write_at]]` are used concurrently -- a file system that would otherwise assume
+          sequential access, by caching, buffering, or keeping a single cursor, needs to know not to.
       FILE_FLAG_EXTERNAL_FILE_CACHE:
         value: 8
         description: |
@@ -100,14 +101,14 @@ handles:
     description: |
       A borrowed opaque handle to a file system. Obtained from `[[instance_get_file_system]]`,
       `[[connection_get_file_system]]` or `[[context_get_file_system]]`, and used to open files with
-      `[[file_system_open]]`. Borrowed: the handle belongs to the instance, connection or context it came from, is
-      valid only for as long as that is, and must not be destroyed.
+      `[[file_system_open]]`. Borrowed: the handle belongs to the instance, connection or context it came from, is valid
+      only for as long as that is, and must not be destroyed.
 
   file:
     description: |
-      An owned opaque handle to an open file, produced by `[[file_system_open]]` and destroyed with
-      `[[file_destroy]]`. Read, write, seek and sync through the `file_*` functions. Only usable while the file
-      system it was opened through is still valid.
+      An owned opaque handle to an open file, produced by `[[file_system_open]]` and destroyed with `[[file_destroy]]`.
+      Read, write, seek and sync through the `file_*` functions. Only usable while the file system it was opened through
+      is still valid.
 
   file_metadata:
     description: |
@@ -182,7 +183,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   context_get_file_system:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Borrows the file system of a context.
 
@@ -199,12 +200,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   instance_get_file_system:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Borrows the file system of an instance.
 
@@ -225,16 +227,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   connection_get_file_system:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Borrows the file system of a connection.
 
-      Paths are resolved with the connection's settings and secrets, and file I/O is attributed to its running query, as through `[[context_get_file_system]]` in a callback.
+      Paths are resolved with the connection's settings and secrets, and file I/O is attributed to its running query, as
+      through `[[context_get_file_system]]` in a callback.
 
       The returned handle is borrowed: it is valid only for as long as the connection is, and must not be destroyed.
     role: getter
@@ -251,18 +255,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_open:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Opens a file.
 
       Opens the file at the given path through the file system, which routes it the way the engine would -- a path
-      handled by a registered virtual or remote file system goes there rather than to local disk. The returned
-      handle is owned by the caller and must be destroyed with `[[file_destroy]]`.
+      handled by a registered virtual or remote file system goes there rather than to local disk. The returned handle is
+      owned by the caller and must be destroyed with `[[file_destroy]]`.
 
       The flags say how the file is opened, one array element per behaviour; see `[[FILE_FLAG]]`. At least one is
       required, since the flags are what say whether the file is being read or written, and passing the same flag
@@ -316,7 +321,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -324,7 +330,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_system_path_exists:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Reports whether a file exists at the given path.
 
@@ -342,7 +348,8 @@ functions:
         description: The path to check. Borrowed for the call only.
       path_length:
         type: idx
-        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is
+          0.
       out_exists:
         type: bool
         indirection: 1
@@ -351,12 +358,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_path_is_remote:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Reports whether a path names a remote file, e.g. one under `s3://`, `https://`, `gcs://` or `azure://`.
 
@@ -374,7 +382,8 @@ functions:
         description: The path to check. Borrowed for the call only.
       path_length:
         type: idx
-        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is
+          0.
       out_is_remote:
         type: bool
         indirection: 1
@@ -383,18 +392,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_path_expand:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Expands a path as the file system does when opening it: a leading `~` becomes the home directory, as the
       `home_directory` setting configures it.
 
-      A path without anything to expand is handed back as it is. The expanded path is handed to `sink` in a single
-      call.
+      A path without anything to expand is handed back as it is. The expanded path is handed to `sink` in a single call.
     parameters:
       file_system:
         type: file_system
@@ -407,31 +416,34 @@ functions:
         description: The path to expand. Borrowed for the call only.
       path_length:
         type: idx
-        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is
+          0.
       sink:
         type: text_sink
-        description: Receives the expanded path in a single call. Borrowed for the duration of that call; see text_sink for the full contract.
+        description: Receives the expanded path in a single call. Borrowed for the duration of that call; see
+          `text_sink` for the full contract.
       user_data:
         type: void
         indirection: 1
-        description: Opaque pointer passed through to sink untouched. May be NULL.
+        description: Opaque pointer passed through to `sink` untouched. May be NULL.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_path_glob:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-12" ]
+      - ["unstable", "v2.0.0", "2026-10-12"]
     description: |
-      Finds the files matching a glob pattern, e.g. `*.csv` or `data_?.json` in a directory, handing each matched path to
-      `callback`.
+      Finds the files matching a glob pattern, e.g. `*.csv` or `data_?.json` in a directory, handing each matched path
+      to `callback`.
 
-      The pattern is routed the way `[[file_system_open]]` routes a path, so globbing a remote path may reach out to
-      the file system handling it, and is only supported where that file system supports it. A pattern without glob
-      characters matches the file it names, if there is one. Matching nothing is not an error. In which order the
-      paths are handed over is up to the file system.
+      The pattern is routed the way `[[file_system_open]]` routes a path, so globbing a remote path may reach out to the
+      file system handling it, and is only supported where that file system supports it. A pattern without glob
+      characters matches the file it names, if there is one. Matching nothing is not an error. In which order the paths
+      are handed over is up to the file system.
     parameters:
       file_system:
         type: file_system
@@ -444,7 +456,8 @@ functions:
         description: The glob pattern. Borrowed for the call only.
       pattern_length:
         type: idx
-        description: The length of `pattern` in bytes. `pattern` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `pattern` in bytes. `pattern` need not be null-terminated and may be NULL only when
+          this is 0.
       callback:
         type: file_system_path_glob_callback
         description: Invoked once per matched path.
@@ -455,18 +468,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_path_move:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-12" ]
+      - ["unstable", "v2.0.0", "2026-10-12"]
     description: |
       Moves, or renames, a file from one path to another.
 
-      The move is handled by the file system `source` routes to, the way `[[file_system_open]]` routes a path; moving
-      a file between two file systems is not supported. Whether an existing file at `target` is replaced, and whether
-      the move is atomic, is up to that file system.
+      The move is handled by the file system `source` routes to, the way `[[file_system_open]]` routes a path; moving a
+      file between two file systems is not supported. Whether an existing file at `target` is replaced, and whether the
+      move is atomic, is up to that file system.
     parameters:
       file_system:
         type: file_system
@@ -479,7 +493,8 @@ functions:
         description: The path of the file to move. Borrowed for the call only.
       source_length:
         type: idx
-        description: The length of `source` in bytes. `source` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `source` in bytes. `source` need not be null-terminated and may be NULL only when
+          this is 0.
       target:
         type: char
         indirection: 1
@@ -488,16 +503,18 @@ functions:
         description: The path to move the file to. Borrowed for the call only.
       target_length:
         type: idx
-        description: The length of `target` in bytes. `target` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `target` in bytes. `target` need not be null-terminated and may be NULL only when
+          this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_system_path_remove:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-12" ]
+      - ["unstable", "v2.0.0", "2026-10-12"]
     description: |
       Removes the file at a path, if there is one.
 
@@ -515,7 +532,8 @@ functions:
         description: The path of the file to remove. Borrowed for the call only.
       path_length:
         type: idx
-        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is
+          0.
       out_removed:
         type: bool
         indirection: 1
@@ -524,7 +542,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -532,16 +551,16 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_read:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Reads from the file into a caller-supplied buffer.
 
-      Reads up to `buffer_size` bytes from the file's current position, advancing it by however many were read.
-      Fewer bytes than asked for is normal at the end of the file, and zero means there is nothing left; neither is
-      an error. The file must have been opened with `FILE_FLAG_READ`.
+      Reads up to `buffer_size` bytes from the file's current position, advancing it by however many were read. Fewer
+      bytes than asked for is normal at the end of the file, and zero means there is nothing left; neither is an error.
+      The file must have been opened with `FILE_FLAG_READ`.
 
-      Use `[[file_read_at]]` to read at an explicit offset instead, which leaves the position alone and so can run
-      on several threads at once.
+      Use `[[file_read_at]]` to read at an explicit offset instead, which leaves the position alone and so can run on
+      several threads at once.
     parameters:
       file:
         type: file
@@ -557,25 +576,27 @@ functions:
         type: idx
         indirection: 1
         kind: OUT
-        description: Receives how many bytes were actually read, which may be fewer than `buffer_size` at the end of the file.
+        description: Receives how many bytes were actually read, which may be fewer than `buffer_size` at the end of the
+          file.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_write:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Writes a caller-supplied buffer to the file.
 
-      Writes up to `buffer_size` bytes at the file's current position, advancing it by however many were written.
-      The file must have been opened with `FILE_FLAG_WRITE` or `FILE_FLAG_APPEND`. Writes may be buffered; use
+      Writes up to `buffer_size` bytes at the file's current position, advancing it by however many were written. The
+      file must have been opened with `FILE_FLAG_WRITE` or `FILE_FLAG_APPEND`. Writes may be buffered; use
       `[[file_sync]]` to force them out.
 
-      Use `[[file_write_at]]` to write at an explicit offset instead, which leaves the position alone and so can run
-      on several threads at once.
+      Use `[[file_write_at]]` to write at an explicit offset instead, which leaves the position alone and so can run on
+      several threads at once.
     parameters:
       file:
         type: file
@@ -596,12 +617,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_read_at:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Reads from a fixed offset, without moving the file's position.
 
@@ -636,12 +658,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_write_at:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Writes at a fixed offset, without moving the file's position.
 
@@ -649,8 +672,8 @@ functions:
       and reports how many were written, like `[[file_write]]`. The file's read/write position is untouched, which is what makes this safe to call from several threads at once --
       provided the file was opened with `FILE_FLAG_PARALLEL_ACCESS`, and that the threads write disjoint ranges.
 
-      The file must have been opened with `FILE_FLAG_WRITE`. Writes may be buffered; use `[[file_sync]]` to force
-      them out.
+      The file must have been opened with `FILE_FLAG_WRITE`. Writes may be buffered; use `[[file_sync]]` to force them
+      out.
     parameters:
       file:
         type: file
@@ -674,12 +697,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_tell:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: Returns the file's current read/write position, as a byte offset from the start of the file.
     parameters:
       file:
@@ -693,12 +717,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_size:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: Returns the total size of the file in bytes.
     parameters:
       file:
@@ -712,17 +737,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_seek:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Moves the file's read/write position.
 
-      Sets the position to an absolute byte offset from the start of the file; subsequent reads and writes start
-      there. Seeking past the end is allowed, and reading from there yields nothing.
+      Sets the position to an absolute byte offset from the start of the file; subsequent reads and writes start there.
+      Seeking past the end is allowed, and reading from there yields nothing.
     parameters:
       file:
         type: file
@@ -733,12 +759,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_sync:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Flushes buffered writes to persistent storage.
 
@@ -752,7 +779,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   file_truncate:
@@ -801,12 +829,12 @@ functions:
 
   file_close:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Closes the file without destroying the handle.
 
-      Releases the operating-system resources behind the file, such as its descriptor. The handle itself stays
-      valid and must still be destroyed with `[[file_destroy]]`, but it can no longer read, write or seek.
+      Releases the operating-system resources behind the file, such as its descriptor. The handle itself stays valid and
+      must still be destroyed with `[[file_destroy]]`, but it can no longer read, write or seek.
     parameters:
       file:
         type: file
@@ -814,7 +842,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1526,7 +1555,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Destroys the file, closing it if it is still open.
 
