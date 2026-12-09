@@ -16,10 +16,22 @@ EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i) LIMIT 4;
 ----
 physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
 
-# Each column has a different long row, so the largest column total cannot bound the output.
+# The longest lists occur on different stored rows. Each column has three elements in total.
+statement ok
+CREATE TABLE lists AS SELECT * FROM (VALUES ([1, 2, 3], []::INTEGER[]), ([]::INTEGER[], [4, 5, 6])) v(a, b);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(a), unnest(b) FROM lists LIMIT 7;
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(a), unnest(b) FROM lists LIMIT 4;
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
 query I
-WITH t(a, b) AS (VALUES ([1, 2, 3], []::INTEGER[]), ([]::INTEGER[], [4, 5, 6]))
-SELECT count(*) FROM (SELECT unnest(a), unnest(b) FROM t LIMIT 4) u;
+SELECT count(*) FROM (SELECT unnest(a), unnest(b) FROM lists LIMIT 4) u;
 ----
 4
 
