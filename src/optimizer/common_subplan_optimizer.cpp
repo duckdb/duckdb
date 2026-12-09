@@ -2027,22 +2027,17 @@ private:
 //===--------------------------------------------------------------------===//
 // Joins between the readers of one shared aggregate
 //===--------------------------------------------------------------------===//
-//! Aggregates over the same input that are grouped by the same keys are shared as one aggregate that computes all of
-//! their outputs. When two readers of that aggregate are joined to each other on its groups (an INNER join whose
-//! conditions each compare a column of the aggregate with itself, all groups among them), a row of the aggregate only
-//! ever meets itself, because its groups are unique: the join returns the rows of the aggregate, without the rows that
-//! are NULL in a column compared with =. The join is replaced by one reader that carries the filters and the columns
-//! of both sides, and a shared aggregate left with a single reader is put back in that reader's place instead of
-//! being materialized.
+//! Replaces the INNER join of two readers of one shared aggregate on all of its groups by a single reader
 class SharedAggregateJoins {
-	//! [projection | filter]* over a reference to a shared subplan, in terms of the columns of that reference
+	//! [projection | filter]* over a reference to a shared subplan
 	struct Reader {
-		optional_ptr<unique_ptr<LogicalOperator>> ref_slot;
-		vector<unique_ptr<Expression>> outputs;
-		vector<unique_ptr<Expression>> filters;
+		//! The operators between the join and the reference, from the top down
+		vector<reference<LogicalOperator>> operators;
+		optional_ptr<LogicalCTERef> ref;
 
-		LogicalCTERef &Ref() {
-			return ref_slot->get()->Cast<LogicalCTERef>();
+		//! The slot that holds the reference, given the slot of the topmost operator
+		unique_ptr<LogicalOperator> &RefSlot(unique_ptr<LogicalOperator> &top) const {
+			return operators.empty() ? top : operators.back().get().children[0];
 		}
 	};
 
@@ -2077,103 +2072,110 @@ private:
 		}
 	}
 
-	//! An expression that both readers' rows can share: evaluated once per row, wherever it sits
+	//! An expression that both readers' rows can share wherever it sits
 	static bool IsDeterministic(const Expression &expression) {
 		return !expression.IsVolatile() && !expression.CanThrow();
 	}
 
-	//! Rewrites `expression` over the outputs of an operator into an expression over the reader's reference
-	static bool Substitute(unique_ptr<Expression> &expression, const vector<ColumnBinding> &bindings,
-	                       const vector<unique_ptr<Expression>> &outputs) {
-		bool resolved = true;
-		expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-		    std::move(expression), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
-			    auto entry = std::find(bindings.begin(), bindings.end(), ref.Binding());
-			    if (ref.Depth() != 0 || entry == bindings.end()) {
-				    resolved = false;
-				    return nullptr;
-			    }
-			    return outputs[NumericCast<idx_t>(entry - bindings.begin())]->Copy();
-		    });
-		return resolved;
-	}
-
-	bool ReadShared(unique_ptr<LogicalOperator> &op, Reader &reader) {
-		switch (op->type) {
+	//! Collects the operators between a side of the join and a reference to a shared subplan
+	bool ReadShared(LogicalOperator &op, Reader &reader) {
+		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_CTE_REF: {
-			auto &ref = op->Cast<LogicalCTERef>();
+			auto &ref = op.Cast<LogicalCTERef>();
 			if (ref.is_recurring || shared_subplans.find(ref.cte_index) == shared_subplans.end()) {
 				return false;
 			}
-			reader.ref_slot = op;
-			auto bindings = ref.GetColumnBindings();
-			for (idx_t i = 0; i < bindings.size(); i++) {
-				reader.outputs.push_back(make_uniq<BoundColumnRefExpression>(ref.chunk_types[i], bindings[i]));
-			}
+			reader.ref = &ref;
 			return true;
 		}
-		case LogicalOperatorType::LOGICAL_PROJECTION: {
-			if (!ReadShared(op->children[0], reader)) {
-				return false;
-			}
-			const auto bindings = op->children[0]->GetColumnBindings();
-			vector<unique_ptr<Expression>> outputs;
-			for (auto &expression : op->expressions) {
-				auto output = expression->Copy();
-				if (!IsDeterministic(*output) || !Substitute(output, bindings, reader.outputs)) {
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+			for (auto &expression : op.expressions) {
+				if (!IsDeterministic(*expression)) {
 					return false;
 				}
-				outputs.push_back(std::move(output));
 			}
-			reader.outputs = std::move(outputs);
-			return true;
-		}
-		case LogicalOperatorType::LOGICAL_FILTER: {
-			if (!ReadShared(op->children[0], reader)) {
-				return false;
-			}
-			auto &filter = op->Cast<LogicalFilter>();
-			const auto bindings = op->children[0]->GetColumnBindings();
-			for (auto &expression : filter.expressions) {
-				auto predicate = expression->Copy();
-				if (!IsDeterministic(*predicate) || !Substitute(predicate, bindings, reader.outputs)) {
-					return false;
-				}
-				reader.filters.push_back(std::move(predicate));
-			}
-			reader.outputs = Select(std::move(reader.outputs), filter.projection_map);
-			return true;
-		}
+			reader.operators.push_back(op);
+			return ReadShared(*op.children[0], reader);
 		default:
 			return false;
 		}
 	}
 
-	static vector<unique_ptr<Expression>> Select(vector<unique_ptr<Expression>> outputs,
-	                                             const vector<ProjectionIndex> &projection_map) {
-		if (projection_map.empty()) {
-			return outputs;
+	static optional_ptr<const BoundColumnRefExpression> AsColumnRef(const Expression &expression) {
+		if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
 		}
-		vector<unique_ptr<Expression>> result;
-		for (auto &index : projection_map) {
-			result.push_back(outputs[index.GetIndex()]->Copy());
-		}
-		return result;
+		auto &column_ref = expression.Cast<BoundColumnRefExpression>();
+		return column_ref.Depth() == 0 ? &column_ref : nullptr;
 	}
 
 	//! The column of the reader's reference that `expression` (over the outputs of the reader) passes through
-	static optional_idx ReferenceColumn(const Expression &expression, const vector<ColumnBinding> &bindings,
-	                                    Reader &reader) {
-		auto column = expression.Copy();
-		if (!Substitute(column, bindings, reader.outputs) ||
-		    column->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+	static optional_idx ReferenceColumn(const Expression &expression, const Reader &reader) {
+		auto column_ref = AsColumnRef(expression);
+		if (!column_ref) {
 			return optional_idx();
 		}
-		auto &binding = column->Cast<BoundColumnRefExpression>().Binding();
-		if (binding.table_index != reader.Ref().table_index) {
+		auto binding = column_ref->Binding();
+		// a filter returns the columns of its child
+		for (auto &op : reader.operators) {
+			if (op.get().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				continue;
+			}
+			auto &projection = op.get().Cast<LogicalProjection>();
+			if (binding.table_index != projection.table_index ||
+			    binding.column_index.GetIndex() >= projection.expressions.size()) {
+				return optional_idx();
+			}
+			auto output = AsColumnRef(*projection.expressions[binding.column_index.GetIndex()]);
+			if (!output) {
+				return optional_idx();
+			}
+			binding = output->Binding();
+		}
+		if (binding.table_index != reader.ref->table_index) {
 			return optional_idx();
 		}
 		return binding.column_index.GetIndex();
+	}
+
+	//! Makes `columns` of the operator below the reader reach its top, and returns their bindings there
+	static vector<ColumnBinding> Forward(Reader &reader, vector<ColumnBinding> columns,
+	                                     const vector<LogicalType> &types) {
+		for (auto it = reader.operators.rbegin(); it != reader.operators.rend(); ++it) {
+			auto &op = it->get();
+			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				auto &projection_map = op.Cast<LogicalFilter>().projection_map;
+				if (projection_map.empty()) {
+					continue;
+				}
+				const auto child_bindings = op.children[0]->GetColumnBindings();
+				for (auto &column : columns) {
+					auto entry = std::find(child_bindings.begin(), child_bindings.end(), column);
+					D_ASSERT(entry != child_bindings.end());
+					ProjectionIndex index(NumericCast<idx_t>(entry - child_bindings.begin()));
+					if (std::find(projection_map.begin(), projection_map.end(), index) == projection_map.end()) {
+						projection_map.push_back(index);
+					}
+				}
+				continue;
+			}
+			auto &projection = op.Cast<LogicalProjection>();
+			for (idx_t i = 0; i < columns.size(); i++) {
+				idx_t index = 0;
+				for (; index < projection.expressions.size(); index++) {
+					auto output = AsColumnRef(*projection.expressions[index]);
+					if (output && output->Binding() == columns[i]) {
+						break;
+					}
+				}
+				if (index == projection.expressions.size()) {
+					projection.expressions.push_back(make_uniq<BoundColumnRefExpression>(types[i], columns[i]));
+				}
+				columns[i] = ColumnBinding(projection.table_index, ProjectionIndex(index));
+			}
+		}
+		return columns;
 	}
 
 	void MergeReaders(unique_ptr<LogicalOperator> &plan, unique_ptr<LogicalOperator> &op) {
@@ -2189,19 +2191,17 @@ private:
 		}
 		Reader left;
 		Reader right;
-		if (!ReadShared(op->children[0], left) || !ReadShared(op->children[1], right) ||
-		    left.Ref().cte_index != right.Ref().cte_index) {
+		if (!ReadShared(*op->children[0], left) || !ReadShared(*op->children[1], right) ||
+		    left.ref->cte_index != right.ref->cte_index) {
 			return;
 		}
-		const auto cte_index = left.Ref().cte_index;
+		const auto cte_index = left.ref->cte_index;
 		auto &definition = *shared_subplans.at(cte_index).get().children[0];
 		// Every condition compares a column of the shared subplan with itself
 		const auto definition_bindings = definition.GetColumnBindings();
 		vector<ColumnBinding> compared;
-		//! The columns of the reference that a condition written with = requires to be non-NULL
+		// The columns of the reference that a condition written with = requires to be non-NULL
 		vector<idx_t> not_null_columns;
-		const auto left_bindings = op->children[0]->GetColumnBindings();
-		const auto right_bindings = op->children[1]->GetColumnBindings();
 		for (auto &condition : join.conditions) {
 			if (!condition.IsComparison()) {
 				return;
@@ -2211,14 +2211,14 @@ private:
 			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 				return;
 			}
-			auto left_column = ReferenceColumn(condition.GetLHS(), left_bindings, left);
-			auto right_column = ReferenceColumn(condition.GetRHS(), right_bindings, right);
+			auto left_column = ReferenceColumn(condition.GetLHS(), left);
+			auto right_column = ReferenceColumn(condition.GetRHS(), right);
 			if (!left_column.IsValid() || !right_column.IsValid() ||
 			    left_column.GetIndex() != right_column.GetIndex()) {
 				return;
 			}
 			const auto column = left_column.GetIndex();
-			if (column >= definition_bindings.size() || !EqualityIsIdentity(left.Ref().chunk_types[column])) {
+			if (column >= definition_bindings.size() || !EqualityIsIdentity(left.ref->chunk_types[column])) {
 				return;
 			}
 			compared.push_back(definition_bindings[column]);
@@ -2231,54 +2231,88 @@ private:
 		if (!LogicalAggregate::KeysAreUnique(definition, std::move(compared))) {
 			return;
 		}
-
-		// The right reader's rows are the left reader's rows: point its expressions at the left reference
-		auto &left_ref = left.Ref();
-		const auto right_index = right.Ref().table_index;
-		auto to_left = [&](unique_ptr<Expression> &expression) {
-			expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-			    std::move(expression), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
-				    if (ref.Binding().table_index != right_index) {
-					    return nullptr;
-				    }
-				    return ref.WithBinding(ColumnBinding(left_ref.table_index, ref.Binding().column_index));
-			    });
-		};
-		auto filters = std::move(left.filters);
-		for (auto &predicate : right.filters) {
-			to_left(predicate);
-			filters.push_back(std::move(predicate));
-		}
-		for (auto &column : not_null_columns) {
-			filters.push_back(make_uniq<BoundOperatorExpression>(
-			    ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
-			    make_uniq<BoundColumnRefExpression>(left_ref.chunk_types[column],
-			                                        ColumnBinding(left_ref.table_index, ProjectionIndex(column)))));
-		}
-		// The columns of the join, in the order the join returned them
-		auto columns = Select(std::move(left.outputs), join.left_projection_map);
-		for (auto &output : Select(std::move(right.outputs), join.right_projection_map)) {
-			to_left(output);
-			columns.push_back(std::move(output));
-		}
 		const auto old_bindings = op->GetColumnBindings();
-		D_ASSERT(old_bindings.size() == columns.size());
-		if (columns.empty()) {
+		if (old_bindings.empty()) {
 			return;
 		}
 
-		unique_ptr<LogicalOperator> reader = std::move(*left.ref_slot);
-		if (!filters.empty()) {
+		// A row of the aggregate only meets itself, so the right reader reads the left reader in place of the reference
+		auto &left_ref = *left.ref;
+		const auto right_index = right.ref->table_index;
+		const auto left_bindings = op->children[0]->GetColumnBindings();
+		auto right_bindings = op->children[1]->GetColumnBindings();
+		auto left_top = std::move(op->children[0]);
+		auto right_top = std::move(op->children[1]);
+		if (!not_null_columns.empty()) {
 			auto filter = make_uniq<LogicalFilter>();
-			filter->expressions = std::move(filters);
-			filter->children.push_back(std::move(reader));
-			if (op->has_estimated_cardinality) {
-				filter->SetEstimatedCardinality(op->estimated_cardinality);
+			for (auto &column : not_null_columns) {
+				filter->expressions.push_back(make_uniq<BoundOperatorExpression>(
+				    ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+				    make_uniq<BoundColumnRefExpression>(left_ref.chunk_types[column],
+				                                        ColumnBinding(left_ref.table_index, ProjectionIndex(column)))));
 			}
-			reader = std::move(filter);
+			auto &slot = left.RefSlot(left_top);
+			filter->children.push_back(std::move(slot));
+			slot = std::move(filter);
 		}
+		// The left reader forwards the columns of the reference, which a projection lays out as the reference did
+		const auto forwarded = Forward(left, left_ref.GetColumnBindings(), left_ref.chunk_types);
+		left_top->ResolveOperatorTypes();
+		vector<LogicalType> left_types(left_top->types.begin(),
+		                               left_top->types.begin() + NumericCast<int64_t>(left_bindings.size()));
+		vector<unique_ptr<Expression>> bridge_columns;
+		for (idx_t i = 0; i < forwarded.size(); i++) {
+			bridge_columns.push_back(make_uniq<BoundColumnRefExpression>(left_ref.chunk_types[i], forwarded[i]));
+		}
+		for (idx_t i = 0; i < left_bindings.size(); i++) {
+			bridge_columns.push_back(make_uniq<BoundColumnRefExpression>(left_types[i], left_bindings[i]));
+		}
+		auto bridge = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(bridge_columns));
+		const auto bridge_index = bridge->table_index;
+		bridge->children.push_back(std::move(left_top));
+		right.RefSlot(right_top) = std::move(bridge);
+		auto to_bridge = [&](const ColumnBinding &binding) {
+			return binding.table_index == right_index ? ColumnBinding(bridge_index, binding.column_index) : binding;
+		};
+		for (auto &reader_op : right.operators) {
+			for (auto &expression : reader_op.get().expressions) {
+				expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+				    std::move(expression), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+					    if (ref.Binding().table_index != right_index) {
+						    return nullptr;
+					    }
+					    return ref.WithBinding(to_bridge(ref.Binding()));
+				    });
+			}
+		}
+		for (auto &binding : right_bindings) {
+			binding = to_bridge(binding);
+		}
+		// The right reader forwards the columns of the left side
+		vector<ColumnBinding> left_at_bridge;
+		for (idx_t i = 0; i < left_bindings.size(); i++) {
+			left_at_bridge.emplace_back(bridge_index, ProjectionIndex(forwarded.size() + i));
+		}
+		const auto left_at_top = Forward(right, std::move(left_at_bridge), left_types);
+		right_top->ResolveOperatorTypes();
+
+		// The columns of the join, in the order the join returned them
+		vector<unique_ptr<Expression>> columns;
+		const auto left_count =
+		    join.left_projection_map.empty() ? left_bindings.size() : join.left_projection_map.size();
+		for (idx_t i = 0; i < left_count; i++) {
+			const auto index = join.left_projection_map.empty() ? i : join.left_projection_map[i].GetIndex();
+			columns.push_back(make_uniq<BoundColumnRefExpression>(left_types[index], left_at_top[index]));
+		}
+		const auto right_count =
+		    join.right_projection_map.empty() ? right_bindings.size() : join.right_projection_map.size();
+		for (idx_t i = 0; i < right_count; i++) {
+			const auto index = join.right_projection_map.empty() ? i : join.right_projection_map[i].GetIndex();
+			columns.push_back(make_uniq<BoundColumnRefExpression>(right_top->types[index], right_bindings[index]));
+		}
+		D_ASSERT(old_bindings.size() == columns.size());
 		auto projection = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(columns));
-		projection->children.push_back(std::move(reader));
+		projection->children.push_back(std::move(right_top));
 		if (op->has_estimated_cardinality) {
 			projection->SetEstimatedCardinality(op->estimated_cardinality);
 		}

@@ -457,3 +457,14 @@ SELECT signbit(x.label), x.s, signbit(y.label), y.s FROM
    FROM (SELECT k, max(v) AS m, count(*) AS c FROM grouped_labels GROUP BY k) WHERE m > 0) y;
 ----
 false	30	true	2
+
+# Stacked projections between the join and the readers.
+query III
+SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)
+FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, sum(a) AS h FROM grouped_input GROUP BY k HAVING sum(a) > 110)))) l
+JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, max(a) AS h FROM grouped_input GROUP BY k HAVING max(a) > 35)))) r
+ON l.k = r.k;
+----
+4	41910874957954689714	45496527321509012843

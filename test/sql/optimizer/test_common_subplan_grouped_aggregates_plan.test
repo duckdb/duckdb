@@ -234,3 +234,26 @@ endloop
 
 statement ok
 SET disabled_optimizers='';
+
+# Projections between the join and the readers stay projections over the one aggregate.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(l.h::HUGEINT)
+FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k HAVING sum(a) > 0)))) l
+JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k HAVING max(b) > 0)))) r
+ON l.k = r.k;
+----
+logical_opt	<REGEX>:.*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"Groups": "k".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(l.h::HUGEINT)
+FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k HAVING sum(a) > 0)))) l
+JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k HAVING max(b) > 0)))) r
+ON l.k = r.k;
+----
+logical_opt	<!REGEX>:.*(JOIN|CTE|hash\(hash|"Groups": "k".*"Groups": "k").*
