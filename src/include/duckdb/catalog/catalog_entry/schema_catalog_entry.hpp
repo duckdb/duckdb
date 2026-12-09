@@ -38,11 +38,37 @@ struct CreateTypeInfo;
 struct DropInfo;
 class EntryScanFilters;
 
-//! Parameters of a schema scan: the entry type, the per-entry callback and any filters pushed down on the entries.
-struct SchemaScanInfo {
+//! Lightweight entry summary emitted by name-aware SchemaCatalogEntry::Scan overrides.
+//! Overrides handling `name_callback` must emit the same `info.type` entries (with matching `name` and `internal`
+//! flag) as their full-entry `callback` scan. Passing all scanned entries (including other types stored in the same
+//! catalog set) lets SystemCatalogScanner preserve `entries_total` / `entries_scanned` counters across scan modes.
+struct SchemaScanEntry {
+	string name;
 	CatalogType type;
-	const std::function<void(CatalogEntry &)> &callback;
+	bool internal;
+};
+
+//! Parameters of a schema scan: the entry type, the per-entry callback, optional filters, and an optional
+//! names-only callback. When `name_callback` is set, `callback` also remains populated so existing overrides that only
+//! invoke `info.callback(entry)` continue to work without throwing `std::bad_function_call`.
+struct SchemaScanInfo {
+	SchemaScanInfo(CatalogType type_p, std::function<void(CatalogEntry &)> callback_p,
+	               optional_ptr<const EntryScanFilters> filter_p = nullptr)
+	    : type(type_p), callback(std::move(callback_p)), filter(filter_p) {
+		D_ASSERT(callback);
+	}
+	SchemaScanInfo(CatalogType type_p, std::function<void(CatalogEntry &)> callback_p,
+	               std::function<void(const SchemaScanEntry &)> name_callback_p,
+	               optional_ptr<const EntryScanFilters> filter_p)
+	    : type(type_p), callback(std::move(callback_p)), filter(filter_p), name_callback(std::move(name_callback_p)) {
+		D_ASSERT(callback);
+		D_ASSERT(name_callback);
+	}
+
+	CatalogType type;
+	std::function<void(CatalogEntry &)> callback;
 	optional_ptr<const EntryScanFilters> filter;
+	std::function<void(const SchemaScanEntry &)> name_callback;
 };
 
 //! A schema in the catalog

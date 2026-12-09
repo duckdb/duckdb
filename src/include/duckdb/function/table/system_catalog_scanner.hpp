@@ -36,6 +36,14 @@ struct SystemCatalogScannerData : public FunctionData {
 	bool Equals(const FunctionData &other) const override;
 };
 
+//! Lightweight result of a names-only catalog scan, avoiding entry materialization when only names are needed.
+struct SystemCatalogEntryName {
+	reference<SchemaCatalogEntry> schema;
+	string name;
+	CatalogType type;
+	bool internal;
+};
+
 //! Counters reported through get_metrics for EXPLAIN ANALYZE.
 struct SystemCatalogScannerStats {
 	idx_t catalogs_total = 0;
@@ -82,6 +90,13 @@ public:
 	//! catalog and schema counters are incremented by the schema enumeration.
 	static vector<reference<CatalogEntry>> GetEntries(ClientContext &context, TableFunctionInitInput &input,
 	                                                  CatalogType type, SystemCatalogScannerStats &stats);
+	//! Init helper: like GetEntries, but emits only entry names with their owning schemas (for callers that do not
+	//! project entry OIDs or entry-specific metadata and have no OID filter).
+	static vector<SystemCatalogEntryName> GetSchemaEntryNames(ClientContext &context, SchemaCatalogEntry &schema,
+	                                                          CatalogType type, const EntryScanFilters &filters,
+	                                                          SystemCatalogScannerStats &stats);
+	static vector<SystemCatalogEntryName> GetEntryNames(ClientContext &context, TableFunctionInitInput &input,
+	                                                    CatalogType type, SystemCatalogScannerStats &stats);
 	//! get_metrics helper: writes the counters into input.operator_metrics via AddExtraInfo.
 	static void ReportMetrics(TableFunctionGetMetricsInput &input, const SystemCatalogScannerStats &stats);
 	//! Enables filter pushdown on the identity columns only, for filters that cannot throw. get_metrics is per

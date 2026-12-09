@@ -1572,6 +1572,10 @@ bool EntryScanFilters::Accepts(ClientContext &context, const CatalogEntry &entry
 	       SchemaScanFilters::Satisfies(context, oid, Value::BIGINT(NumericCast<int64_t>(entry.oid)));
 }
 
+bool EntryScanFilters::AcceptsName(ClientContext &context, const string &entry_name) const {
+	return SchemaScanFilters::Satisfies(context, name, Value(entry_name));
+}
+
 vector<reference<SchemaCatalogEntry>> Catalog::GetSchemasForScan(ClientContext &context,
                                                                  const SchemaScanFilters &filters) {
 	vector<reference<SchemaCatalogEntry>> schemas;

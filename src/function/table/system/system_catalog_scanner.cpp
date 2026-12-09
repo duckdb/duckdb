@@ -235,7 +235,7 @@ vector<reference<CatalogEntry>> SystemCatalogScanner::GetSchemaEntries(ClientCon
 		stats.entries_scanned++;
 		result.push_back(entry);
 	};
-	SchemaScanInfo info {type, collect, &filters};
+	SchemaScanInfo info {type, std::move(collect), &filters};
 	schema.Scan(context, info);
 	return result;
 }
@@ -254,6 +254,42 @@ vector<reference<CatalogEntry>> SystemCatalogScanner::GetEntries(ClientContext &
 	for (auto &schema : GetSchemasWithFilters(context, filters, stats)) {
 		auto entries = GetSchemaEntries(context, schema.get(), type, filters.entry, stats);
 		result.insert(result.end(), entries.begin(), entries.end());
+	}
+	return result;
+}
+
+vector<SystemCatalogEntryName> SystemCatalogScanner::GetSchemaEntryNames(ClientContext &context,
+                                                                         SchemaCatalogEntry &schema, CatalogType type,
+                                                                         const EntryScanFilters &filters,
+                                                                         SystemCatalogScannerStats &stats) {
+	D_ASSERT(!filters.GetOid());
+	vector<SystemCatalogEntryName> result;
+	auto collect_name = [&](const SchemaScanEntry &entry) {
+		stats.entries_total++;
+		if (!filters.AcceptsName(context, entry.name)) {
+			return;
+		}
+		stats.entries_scanned++;
+		result.push_back({schema, entry.name, entry.type, entry.internal});
+	};
+	auto fallback_callback = [&](CatalogEntry &entry) {
+		collect_name({entry.name.GetIdentifierName(), entry.type, entry.internal});
+	};
+	SchemaScanInfo info {type, std::move(fallback_callback), collect_name, &filters};
+	schema.Scan(context, info);
+	return result;
+}
+
+vector<SystemCatalogEntryName> SystemCatalogScanner::GetEntryNames(ClientContext &context,
+                                                                   TableFunctionInitInput &input, CatalogType type,
+                                                                   SystemCatalogScannerStats &stats) {
+	D_ASSERT(input.bind_data);
+	vector<SystemCatalogEntryName> result;
+	auto &data = input.bind_data->Cast<SystemCatalogScannerData>();
+	auto filters = CollectFilters(input, data);
+	for (auto &schema : GetSchemasWithFilters(context, filters, stats)) {
+		auto names = GetSchemaEntryNames(context, schema.get(), type, filters.entry, stats);
+		result.insert(result.end(), std::make_move_iterator(names.begin()), std::make_move_iterator(names.end()));
 	}
 	return result;
 }
