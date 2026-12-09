@@ -1089,7 +1089,7 @@ optional<RelationColumnStats> CardinalityEstimation::ColumnProjection::ProjectIn
 		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right).cardinality;
 		result->semi_anti_join_domain_evidence.Invalidate();
 		if (!on_left) {
-			result->base_stats = nullptr;
+			result->MarkNullExtended();
 		}
 	} else if (op.type == JoinOrderOperatorType::MARK) {
 		join_rows = left_rows;
@@ -1238,14 +1238,13 @@ optional<RelationStats> CardinalityEstimation::ColumnProjection::ProjectStats(co
 		}
 		result.columns.push_back(*column);
 		// list totals scale with the duplication of their leaf rows, the MARK slot carries none
-		auto &leaf = estimator.leaves[binding.table_index.index];
-		auto column_index = binding.column_index.GetIndex();
-		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats) {
+		if (!column->list_stats) {
 			continue;
 		}
 		// NULL-extended rows hold no lists: scale by the rows that hold the leaf's values
+		auto &leaf = estimator.leaves[binding.table_index.index];
 		result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
-		    leaf.columns[column_index].list_stats, leaf.cardinality, estimator.EstimateValueRows(set, binding));
+		    column->list_stats, leaf.cardinality, estimator.EstimateValueRows(set, binding));
 	}
 	result.stats_initialized = true;
 	result.Verify(bindings);

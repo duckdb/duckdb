@@ -40,16 +40,15 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 				break;
 			}
 		}
-		// base stats do not account for NULLs added by an outer join
-		if (!null_extended) {
-			result.columns.back().base_stats = source->base_stats;
-		}
-		if (source->list_stats) {
-			if (null_extended) {
-				// null-extended join sides grow through rows that hold no lists: keep the source total
-				result.columns.back().list_stats = source->list_stats;
-			} else {
-				result.columns.back().list_stats =
+		auto &column = result.columns.back();
+		if (null_extended) {
+			// NULL-extended rows add no list elements.
+			column.list_stats = source->list_stats;
+			column.MarkNullExtended();
+		} else {
+			column.base_stats = source->base_stats;
+			if (source->list_stats) {
+				column.list_stats =
 				    RelationStatisticsHelper::ScaleListStats(source->list_stats, source_cardinality, cardinality);
 			}
 		}

@@ -37,6 +37,24 @@ EXPLAIN (FORMAT JSON) SELECT unnest(NULL::INTEGER[2]);
 ----
 logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
 
+# The unmatched row contributes no elements, even though the input lists have a fixed width.
+statement ok
+CREATE TABLE unnest_left AS SELECT i FROM range(2) t(i);
+
+statement ok
+CREATE TABLE unnest_right AS SELECT i FROM range(1) t(i);
+
+foreach join_type LEFT FULL
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(xs) AS x FROM unnest_left
+{join_type} JOIN (SELECT i, [i, i] AS xs FROM unnest_right) r USING (i);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"2".*
+
+endloop
+
 query I
 SELECT count(*) FROM (SELECT unnest([NULL]::INTEGER[])) u;
 ----
