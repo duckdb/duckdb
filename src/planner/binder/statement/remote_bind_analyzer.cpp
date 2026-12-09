@@ -394,7 +394,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SelectNode &node) {
 
 CatalogPushdownResult RemoteBindAnalyzer::RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result) {
 	// Merge from_table result with all expressions to determine if the whole node can be pushed
-	CatalogPushdownResult result = from_result;
+	CatalogPushdownResult result = std::move(from_result);
 	for (auto &expr : node.select_list) {
 		result = Merge(std::move(result), Rewrite(expr));
 	}
