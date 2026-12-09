@@ -719,7 +719,8 @@ unique_ptr<QueryResult> ClientContext::SubmitStatementInternal(ClientContextLock
 unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientContextLock &lock,
                                                                       unique_ptr<SQLStatement> statement,
                                                                       const char *refusal) {
-	auto expanded = PreprocessStatementInternal(lock, std::move(statement));
+	StatementPreprocessor preprocessor(*this);
+	auto expanded = preprocessor.PreprocessStatement(lock, std::move(statement));
 	if (expanded.statements.size() != 1) {
 		throw InvalidInputException(refusal);
 	}
@@ -729,7 +730,7 @@ unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientCont
 PreprocessedStatement ClientContext::PreprocessStatementInternal(ClientContextLock &lock,
                                                                  unique_ptr<SQLStatement> statement) {
 	StatementPreprocessor preprocessor(*this);
-	return preprocessor.PreprocessStatement(lock, std::move(statement));
+	return preprocessor.PreprocessStatement(lock, std::move(statement), true);
 }
 
 unique_ptr<QueryResult> ClientContext::RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
@@ -1141,13 +1142,21 @@ unique_ptr<QueryResult> ClientContext::SubmitInternal(ClientContextLock &lock, u
 }
 
 void ClientContext::Interrupt() {
-	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
-	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	auto state = interrupt_state.load();
+	while (state == ClientInterruptState::NOT_INTERRUPTED || state == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+		auto interrupted = state == ClientInterruptState::INTERRUPTS_SUPPRESSED
+		                       ? ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED
+		                       : ClientInterruptState::INTERRUPTED;
+		if (interrupt_state.compare_exchange_weak(state, interrupted)) {
+			return;
+		}
+	}
 }
 
 bool ClientContext::IsInterrupted() const {
 	auto state = interrupt_state.load(std::memory_order_relaxed);
-	if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+	if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	    state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
 		return false;
 	}
 	// an internal connection is also interrupted when its base client is
@@ -1159,7 +1168,24 @@ void ClientContext::ClearInterrupt() {
 }
 
 void ClientContext::SuppressInterrupts() {
-	interrupt_state = ClientInterruptState::INTERRUPTS_SUPPRESSED;
+	auto previous = interrupt_state.exchange(ClientInterruptState::INTERRUPTS_SUPPRESSED);
+	if (previous == ClientInterruptState::INTERRUPTED ||
+	    previous == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+		Interrupt();
+	}
+}
+
+void ClientContext::RestoreInterrupts() {
+	auto state = interrupt_state.load();
+	while (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	       state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+		auto restored = state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED
+		                    ? ClientInterruptState::INTERRUPTED
+		                    : ClientInterruptState::NOT_INTERRUPTED;
+		if (interrupt_state.compare_exchange_weak(state, restored)) {
+			break;
+		}
+	}
 }
 
 void ClientContext::FastInterruptCheck() const {
@@ -1189,7 +1215,18 @@ bool ClientContext::HasQueryDeadline() const {
 	return query_deadline.IsValid() || (base_context && base_context->HasQueryDeadline());
 }
 
+static bool InterruptsSuppressed(const ClientContext &context) {
+	// Internal queries can have their own deadline while their caller is finalizing.
+	auto state = context.interrupt_state.load(std::memory_order_relaxed);
+	return state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	       state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED ||
+	       (context.base_context && InterruptsSuppressed(*context.base_context));
+}
+
 bool ClientContext::QueryDeadlinePassed() const {
+	if (InterruptsSuppressed(*this)) {
+		return false;
+	}
 	if (query_deadline.IsValid()) {
 		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 		if (now >= query_deadline.GetIndex()) {
@@ -1277,9 +1314,9 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");
 		}
-		transaction.Commit();
-		// The commit is irreversible, so ignore interrupts until the next query.
+		// Keep deferred cancellation suppressed until the committed statement has finished.
 		SuppressInterrupts();
+		transaction.Commit();
 		break;
 	case TransactionType::ROLLBACK: {
 		if (transaction.IsAutoCommit()) {
@@ -1327,6 +1364,11 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 
 void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
                                                      bool requires_valid_transaction) {
+	RunFunctionInTransactionInternal(lock, fun, requires_valid_transaction, false);
+}
+
+void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
+                                                     bool requires_valid_transaction, bool preserve_interrupts) {
 	if (requires_valid_transaction && transaction.HasActiveTransaction() &&
 	    ValidChecker::IsInvalidated(ActiveTransaction())) {
 		throw TransactionException(ErrorManager::FormatException(*this, ErrorType::INVALIDATED_TRANSACTION));
@@ -1337,7 +1379,11 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 	if (require_new_transaction) {
 		D_ASSERT(!active_query);
 		transaction.BeginTransaction();
-		interrupt_state = ClientInterruptState::NOT_INTERRUPTED;
+		if (preserve_interrupts) {
+			RestoreInterrupts();
+		} else {
+			ClearInterrupt();
+		}
 	}
 	try {
 		fun();

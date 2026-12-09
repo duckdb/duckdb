@@ -67,13 +67,15 @@ PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLState
 }
 
 PreprocessedStatement StatementPreprocessor::PreprocessStatement(ClientContextLock &lock,
-                                                                 unique_ptr<SQLStatement> statement) {
+                                                                 unique_ptr<SQLStatement> statement,
+                                                                 bool preserve_interrupts) {
 	if (statement->type != StatementType::PRAGMA_STATEMENT && statement->type != StatementType::MULTI_STATEMENT) {
 		return ExpandStatement(std::move(statement));
 	}
 	// Only PRAGMA and multi-statements touch the catalog and need a transaction
 	PreprocessedStatement result;
-	context.RunFunctionInTransactionInternal(lock, [&] { result = ExpandStatement(std::move(statement)); });
+	context.RunFunctionInTransactionInternal(
+	    lock, [&] { result = ExpandStatement(std::move(statement)); }, true, preserve_interrupts);
 	return result;
 }
 

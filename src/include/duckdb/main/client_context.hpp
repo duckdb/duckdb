@@ -85,7 +85,12 @@ struct StatementSignature {
 };
 
 //! Interrupt state for the client context
-enum class ClientInterruptState : uint8_t { NOT_INTERRUPTED, INTERRUPTED, INTERRUPTS_SUPPRESSED };
+enum class ClientInterruptState : uint8_t {
+	NOT_INTERRUPTED,
+	INTERRUPTED,
+	INTERRUPTS_SUPPRESSED,
+	INTERRUPTED_WHILE_SUPPRESSED
+};
 
 //! The ClientContext holds information relevant to the current client session
 //! during execution
@@ -161,7 +166,7 @@ public:
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
-	//! Suppress all further interrupts for the current query (called after irreversible operations like COMMIT)
+	//! Defer cancellation for the current statement, retaining it for later statements in the same query.
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
@@ -261,6 +266,9 @@ public:
 	//! Same as RunFunctionInTransaction, but does not obtain a lock on the client context or check for validation
 	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
 	                                                 bool requires_valid_transaction = true);
+	//! Statement expansion within an existing query must preserve cancellation from its earlier statements.
+	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
+	                                                 bool requires_valid_transaction, bool preserve_interrupts);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
@@ -329,6 +337,9 @@ public:
 	DUCKDB_API LogicalType ParseLogicalType(const string &type);
 
 private:
+	//! End statement-scoped suppression while preserving deferred cancellation.
+	void RestoreInterrupts();
+
 	//! Rolls back the active transaction (if any) without throwing, while the context is still fully alive
 	void RollbackActiveTransaction();
 
