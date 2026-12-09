@@ -36,7 +36,8 @@ public:
 	//! Extract reads caller-owned facts and leaves missing entries unknown.
 	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
 	                       CTEDefinitionScope::lookup_t cte_lookup,
-	                       optional_ptr<RelationProperties> properties = nullptr);
+	                       optional_ptr<RelationProperties> properties = nullptr,
+	                       CTEDefinitionScope::reference_lookup_t reference_lookup = {});
 
 public:
 	ClientContext &GetContext() const {
@@ -56,6 +57,8 @@ public:
 	}
 	//! Refine a grouping estimate using the domains of individual UNION arms.
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
+	//! Statistical tuple cap from one join input, including a possible all-NULL tuple; not a proven maximum.
+	optional<CardinalityValue> EstimateGroupingSourceRows(LogicalOperator &input, vector<idx_t> groups);
 	//! Discard a changed node and call for its affected ancestors before reusing this view.
 	void Invalidate(LogicalOperator &op);
 
@@ -81,6 +84,8 @@ private:
 private:
 	bool CanRefineUnionGroups(LogicalOperator &op);
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
+	optional_idx MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups);
+	optional_ptr<LogicalOperator> GetGroupingCTEDefinition(const LogicalCTERef &ref);
 	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
 	optional<RelationStats> ExtractCTERef(LogicalCTERef &cte_ref);

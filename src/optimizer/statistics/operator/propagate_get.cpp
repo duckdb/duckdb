@@ -1,6 +1,9 @@
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -12,71 +15,9 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
-
-static void GetColumnIndex(const unique_ptr<Expression> &expr, idx_t &index, Identifier &alias) {
-	if (expr->GetExpressionType() == ExpressionType::BOUND_REF) {
-		auto &bound_ref = expr->Cast<BoundReferenceExpression>();
-		index = bound_ref.Index();
-		alias = bound_ref.GetAlias();
-		return;
-	}
-	ExpressionIterator::EnumerateChildren(*expr,
-	                                      [&](unique_ptr<Expression> &child) { GetColumnIndex(child, index, alias); });
-}
-
-static FilterPropagateResult CheckOptionalFilterStatistics(ClientContext &context, const ExpressionFilter &filter,
-                                                           const BaseStatistics &stats) {
-	// Pruning evidence may remove a redundant hint, but cannot prove row truth.
-	if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr) &&
-	    filter.CheckStatistics(context, stats) == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
-	}
-	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-}
-
-FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding stats_binding, BaseStatistics &stats,
-                                                                 TableFilter &filter) {
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::PropagateTableFilter");
-
-	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
-		return CheckOptionalFilterStatistics(context, expr_filter, stats);
-	}
-	// get physical storage index of the filter
-	// since it is a table filter, every storage index is the same
-	idx_t physical_index = DConstants::INVALID_INDEX;
-	Identifier column_alias;
-	GetColumnIndex(expr_filter.expr, physical_index, column_alias);
-	D_ASSERT(physical_index != DConstants::INVALID_INDEX);
-
-	// Check row truth before HandleFilter narrows the input statistics.
-	auto check_result = ExpressionFilter::CheckRowStatistics(context, *expr_filter.expr, stats);
-
-	// Save original expression for stats update (HandleFilter may modify filter_expr)
-	auto original_expr = expr_filter.expr->Copy();
-
-	auto column_ref = make_uniq<BoundColumnRefExpression>(column_alias, stats.GetType(), stats_binding);
-	auto filter_expr = expr_filter.ToExpression(*column_ref);
-	auto propagate_result = HandleFilter(filter_expr);
-	auto colref = make_uniq<BoundReferenceExpression>(column_alias, stats.GetType(), physical_index);
-
-	// replace BoundColumnRefs with BoundRefs
-	ExpressionFilter::ReplaceExpressionRecursive(filter_expr, *colref, ExpressionType::BOUND_COLUMN_REF);
-	expr_filter.expr = std::move(filter_expr);
-
-	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
-		// Simplifying required conjuncts may leave a useful hint behind.
-		return CheckOptionalFilterStatistics(context, expr_filter, stats);
-	}
-	if (propagate_result != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
-		// Update stats here because the caller won't call UpdateFilterStatistics for non-default cases
-		UpdateExpressionFilterStatistics(stats, *original_expr);
-		return propagate_result;
-	}
-	// For NO_PRUNING_POSSIBLE, the caller calls UpdateFilterStatistics which handles stats update
-	return check_result;
-}
 
 void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::UpdateFilterStatistics");
@@ -193,75 +134,443 @@ unique_ptr<BaseStatistics> StatisticsPropagator::GetColumnStatistics(ClientConte
 	return nullptr;
 }
 
+static FilterPropagateResult
+CheckOptionalFilterStatistics(ClientContext &context, const Expression &expression,
+                              optional_ptr<const BaseStatistics> unary_stats,
+                              const vector<optional_ptr<const BaseStatistics>> &input_stats) {
+	// A redundant pruning hint may be removed; pruning evidence alone never proves row truth.
+	if (ExpressionFilter::IsPruningOnlyExpression(expression)) {
+		auto truth = unary_stats ? ExpressionFilter::CheckExpressionStatistics(context, expression, *unary_stats)
+		                         : ExpressionFilter::CheckExpressionStatistics(context, expression, input_stats);
+		if (truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			return truth;
+		}
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+}
+
+static unique_ptr<Expression> TryRewriteScanFilter(ClientContext &context, LogicalGet &get,
+                                                   array_ptr<const ProjectionIndex> columns,
+                                                   unique_ptr<Expression> logical) {
+	if (!get.CanPushdownExpression(context, *logical, columns)) {
+		return nullptr;
+	}
+	return ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
+}
+
+void StatisticsPropagator::UpdateScanFilterStatistics(const Expression &condition) {
+	if (condition.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (const auto &child : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+			UpdateScanFilterStatistics(*child);
+		}
+		return;
+	}
+	UpdateFilterStatistics(condition);
+}
+
+FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
+                                                                 array_ptr<const ProjectionIndex> columns,
+                                                                 unique_ptr<Expression> &replacement) {
+	vector<optional_ptr<const BaseStatistics>> input_stats;
+	optional_ptr<BaseStatistics> unary_stats;
+	if (columns.size() == 1) {
+		auto entry = statistics_map.find(ColumnBinding(get.table_index, columns[0]));
+		if (entry != statistics_map.end()) {
+			unary_stats = entry->second.get();
+		}
+		if (!unary_stats) {
+			input_stats.push_back(nullptr);
+		}
+	} else {
+		input_stats.reserve(columns.size());
+		for (auto column : columns) {
+			auto entry = statistics_map.find(ColumnBinding(get.table_index, column));
+			input_stats.push_back(entry == statistics_map.end() ? nullptr : entry->second.get());
+		}
+	}
+	if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
+		return CheckOptionalFilterStatistics(context, *filter.expr, unary_stats.get(), input_stats);
+	}
+	auto logical = filter.ToExpression(get, columns);
+	if (logical->CanThrow()) {
+		// Providers may evaluate this predicate before its siblings. Keep its internal exception guards intact.
+		UpdateScanFilterStatistics(*logical);
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	// Group-pruning evidence from optional hints does not establish the truth of a row condition.
+	auto prune_result = unary_stats ? ExpressionFilter::CheckRowStatistics(context, *filter.expr, *unary_stats)
+	                                : ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
+	auto propagated = HandleFilter(logical);
+	if (propagated != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
+		prune_result = propagated;
+	} else if (logical->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		// HandleFilter updates individual predicates; installed scan conjunctions also narrow their inputs.
+		UpdateScanFilterStatistics(*logical);
+	}
+	if (unary_stats) {
+		UpdateExpressionFilterStatistics(*unary_stats, *filter.expr);
+	}
+	if (ExpressionFilter::IsOptionalExpression(*logical)) {
+		// Simplifying required conjuncts can leave a useful hint. Retain its declared input layout.
+		auto rewritten = ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
+		auto truth = CheckOptionalFilterStatistics(context, *rewritten, unary_stats.get(), input_stats);
+		if (truth != FilterPropagateResult::FILTER_ALWAYS_TRUE && !rewritten->Equals(*filter.expr)) {
+			replacement = std::move(rewritten);
+		}
+		return truth;
+	}
+	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+	    prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return prune_result;
+	}
+	auto rewritten = ExpressionFilter::ToScanExpression(logical->Copy(), get, columns);
+	if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL && columns.size() == 1 &&
+	    IsNullOnlyForNullColumn(*rewritten)) {
+		replacement = ExpressionFilter::CreateNullCheckExpression(
+		    make_uniq<BoundReferenceExpression>(get.GetColumnType(get.GetColumnIndex(columns[0])), 0ULL),
+		    ExpressionType::OPERATOR_IS_NOT_NULL);
+	} else if (!rewritten->Equals(*filter.expr) && !logical->Equals(*filter.ToExpression(get, columns))) {
+		replacement = TryRewriteScanFilter(context, get, columns, std::move(logical));
+	}
+	return prune_result;
+}
+
+// Verification statistics belong to ordered occurrences, but are deliberately excluded from this comparison.
+static bool HasSameExpressionOccurrences(const Expression &left, const Expression &right) {
+	if (!left.Equals(right) || !left.GetReturnType().EqualsIncludingCollation(right.GetReturnType())) {
+		return false;
+	}
+	if (left.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    left.Cast<BoundFunctionExpression>().Function().GetDefinition() !=
+	        right.Cast<BoundFunctionExpression>().Function().GetDefinition()) {
+		return false;
+	}
+	// Conjunction equality is unordered, while verification annotations belong to individual occurrences.
+	vector<reference<const Expression>> children;
+	ExpressionIterator::EnumerateChildren(left, [&](const Expression &child) { children.emplace_back(child); });
+	idx_t index = 0;
+	bool equal = true;
+	ExpressionIterator::EnumerateChildren(right, [&](const Expression &child) {
+		equal = equal && index < children.size() && HasSameExpressionOccurrences(children[index], child);
+		index++;
+	});
+	return equal && index == children.size();
+}
+
+unique_ptr<BaseStatistics> StatisticsPropagator::TryGetSafeValueStatistics(const Expression &expression,
+                                                                           unique_ptr<Expression> &specialized) {
+	specialized.reset();
+	if (!expression.IsConsistent() || ExpressionBarrier::Contains(expression)) {
+		return nullptr;
+	}
+	if (!expression.CanThrow()) {
+		auto scratch = expression.Copy();
+		return PropagateExpression(scratch);
+	}
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || BoundCastExpression::IsCast(expression) ||
+	    BoundComparisonExpression::IsComparison(expression)) {
+		return nullptr;
+	}
+	const auto &function = expression.Cast<BoundFunctionExpression>();
+	if (!function.Function().HasStatisticsCallback() || function.Function().HasBindLambdaCallback()) {
+		return nullptr;
+	}
+	vector<BaseStatistics> inputs;
+	vector<unique_ptr<Expression>> specialized_children(function.GetChildren().size());
+	idx_t child_index = 0;
+	for (const auto &child : function.GetChildren()) {
+		auto stats = TryGetSafeValueStatistics(*child, specialized_children[child_index++]);
+		if (!stats) {
+			return nullptr;
+		}
+		inputs.push_back(std::move(*stats));
+	}
+	auto scratch = expression.Copy();
+	optional_ptr<Expression> original = scratch.get();
+	auto &copy = scratch->Cast<BoundFunctionExpression>();
+	FunctionStatisticsInput input(copy, copy.BindInfoMutable(), inputs, &scratch);
+	auto result = function.Function().GetStatisticsCallback()(context, input);
+	// A replacement's error mode says nothing about evaluating the original operation.
+	if (scratch.get() != original.get() || scratch->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    scratch->GetReturnType() != expression.GetReturnType()) {
+		return nullptr;
+	}
+	auto &safe_function = scratch->Cast<BoundFunctionExpression>();
+	if (!result || safe_function.Function().GetDefinition() != function.Function().GetDefinition() ||
+	    safe_function.Function().GetErrorMode() != FunctionErrors::CANNOT_ERROR ||
+	    safe_function.GetChildren().size() != function.GetChildren().size()) {
+		return nullptr;
+	}
+	for (idx_t i = 0; i < function.GetChildren().size(); i++) {
+		if (!HasSameExpressionOccurrences(*function.GetChildren()[i], *safe_function.GetChildren()[i])) {
+			return nullptr;
+		}
+	}
+	for (idx_t i = 0; i < specialized_children.size(); i++) {
+		safe_function.GetChildrenMutable()[i] =
+		    specialized_children[i] ? std::move(specialized_children[i]) : function.GetChildren()[i]->Copy();
+	}
+	if (scratch->CanThrow() || !scratch->IsConsistent() || ExpressionBarrier::Contains(*scratch) ||
+	    !scratch->GetReturnType().EqualsIncludingCollation(expression.GetReturnType())) {
+		return nullptr;
+	}
+	specialized = std::move(scratch);
+	return result;
+}
+
+StatisticsPropagator::ScanFilterAnalysis
+StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const ExpressionFilter &filter,
+                                                  array_ptr<const ProjectionIndex> columns,
+                                                  unique_ptr<Expression> logical) {
+	// Reuse ordinary expression propagation on whole-table inputs. In particular, a NULL check may
+	// fold even when its child can throw. Narrower statistics cannot justify this rewrite.
+	ScanFilterAnalysis propagated;
+	propagated.can_skip_evaluation = false;
+	PropagateExpression(logical);
+	propagated.truth = ClassifyFilter(*logical);
+	if (propagated.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+	    propagated.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    propagated.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		propagated.can_skip_evaluation = true;
+		return propagated;
+	}
+	// Rebind only when inverse binding can recover the original dense slots.
+	auto original = filter.ToExpression(get, columns);
+	unordered_set<ProjectionIndex> unique_columns;
+	for (auto column : columns) {
+		unique_columns.insert(column);
+	}
+	if (unique_columns.size() != columns.size() || logical->Equals(*original)) {
+		return propagated;
+	}
+	// Preserve the execution callbacks of surviving nodes. Derive each literal fold against the
+	// original statistics, independently of any surrounding callback's mutations.
+	bool changed = false;
+	auto folded = ExpressionIterator::PreorderReplace(
+	    std::move(original), [&](const Expression &expression) -> unique_ptr<Expression> {
+		    if (!expression.CanThrow()) {
+			    return nullptr;
+		    }
+		    auto scalar = expression.Copy();
+		    PropagateExpression(scalar);
+		    if (scalar->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		        scalar->GetReturnType().EqualsIncludingCollation(expression.GetReturnType())) {
+			    changed = true;
+			    return scalar;
+		    }
+		    return nullptr;
+	    });
+	if (changed) {
+		propagated.specialization = TryRewriteScanFilter(context, get, columns, std::move(folded));
+		propagated.can_skip_evaluation = propagated.specialization && IsRemovable(*propagated.specialization);
+	}
+	return propagated;
+}
+
+StatisticsPropagator::ScanFilterAnalysis
+StatisticsPropagator::AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter &filter,
+                                        array_ptr<const ProjectionIndex> columns) {
+	ScanFilterAnalysis result;
+	if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr) || !filter.expr->CanThrow()) {
+		return result;
+	}
+	// Scratch folds are not installed removals. The caller records actual filter removal after analysis.
+	struct RestoreRemovedExpressions {
+		explicit RestoreRemovedExpressions(bool &removed_p) : removed(removed_p), previous(removed_p) {
+		}
+		~RestoreRemovedExpressions() {
+			removed = previous;
+		}
+		bool &removed;
+		const bool previous;
+	} restore_removed(removed_expressions);
+	result.can_skip_evaluation = false;
+	if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
+		return result;
+	}
+	auto logical = filter.ToExpression(get, columns);
+	if (!logical->IsConsistent() || ExpressionBarrier::Contains(*logical)) {
+		return result;
+	}
+	// An explicit pruning callback proves whether this predicate can match on these whole-table inputs.
+	// Its proof can discharge the root operation, but never a throwing argument or another scan filter.
+	if (logical->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION && !logical->HasParameter() &&
+	    !BoundComparisonExpression::IsComparison(*logical) &&
+	    logical->GetExpressionType() != ExpressionType::COMPARE_BETWEEN &&
+	    !ExpressionFilter::ContainsInternalTableFilterFunction(*logical)) {
+		const auto &function = logical->Cast<BoundFunctionExpression>();
+		bool safe_arguments = true;
+		for (const auto &child : function.GetChildren()) {
+			safe_arguments &= !child->CanThrow();
+		}
+		if (safe_arguments && function.Function().HasFilterPruneCallback()) {
+			vector<optional_ptr<const BaseStatistics>> input_stats;
+			for (auto column : columns) {
+				auto entry = statistics_map.find(ColumnBinding(get.table_index, column));
+				input_stats.push_back(entry == statistics_map.end() ? nullptr : entry->second.get());
+			}
+			auto truth = ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
+			if (truth == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+			    truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				result.truth = truth;
+				result.can_skip_evaluation = true;
+				return result;
+			}
+		}
+	}
+	if (!BoundComparisonExpression::IsComparison(*logical)) {
+		return PropagateWholeScanPredicate(get, filter, columns, std::move(logical));
+	}
+	auto &comparison = logical->Cast<BoundFunctionExpression>();
+	if (comparison.Function().GetErrorMode() != FunctionErrors::CANNOT_ERROR) {
+		return PropagateWholeScanPredicate(get, filter, columns, std::move(logical));
+	}
+	unique_ptr<Expression> specialized_left, specialized_right;
+	auto left = TryGetSafeValueStatistics(BoundComparisonExpression::Left(comparison), specialized_left);
+	auto right = TryGetSafeValueStatistics(BoundComparisonExpression::Right(comparison), specialized_right);
+	if (!left || !right) {
+		return PropagateWholeScanPredicate(get, filter, columns, std::move(logical));
+	}
+	result.can_skip_evaluation = true;
+	result.truth = PropagateComparison(*left, *right, comparison.GetExpressionType());
+	if (result.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+	    result.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    result.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return result;
+	}
+	// Inverse binding must preserve the original dense slots, including supplied duplicate declarations.
+	unordered_set<ProjectionIndex> unique_columns;
+	for (auto column : columns) {
+		if (!unique_columns.insert(column).second) {
+			return result;
+		}
+	}
+	if (specialized_left) {
+		comparison.GetChildrenMutable()[0] = std::move(specialized_left);
+	}
+	if (specialized_right) {
+		comparison.GetChildrenMutable()[1] = std::move(specialized_right);
+	}
+	result.specialization = TryRewriteScanFilter(context, get, columns, std::move(logical));
+	return result;
+}
+
+bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_evaluation) {
+	bool impossible = false;
+	can_skip_evaluation = true;
+	reference_map_t<const ExpressionFilter, unique_ptr<Expression>> specializations;
+	// Discharge checked arithmetic before sibling filters narrow the input domain.
+	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
+	                                       unique_ptr<Expression> &replacement) {
+		auto analysis = AnalyzeScanFilter(get, filter, columns);
+		can_skip_evaluation &= analysis.can_skip_evaluation;
+		if (analysis.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			removed_expressions = true;
+			return false;
+		}
+		impossible |= analysis.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		              analysis.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		if (analysis.specialization) {
+			if (!analysis.can_skip_evaluation) {
+				// Whole-table folds preserve the remaining effects of this filter.
+				replacement = std::move(analysis.specialization);
+			} else if (!impossible) {
+				specializations.emplace(filter, std::move(analysis.specialization));
+			}
+		}
+		return true;
+	});
+	// Specialization also enables group pruning, which must not hide a required sibling's error.
+	if (can_skip_evaluation && !impossible && !specializations.empty()) {
+		get.table_filters.TransformFilters(
+		    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex>, unique_ptr<Expression> &replacement) {
+			    auto entry = specializations.find(filter);
+			    if (entry != specializations.end()) {
+				    replacement = std::move(entry->second);
+				    specializations.erase(entry);
+			    }
+			    return true;
+		    });
+	}
+	return impossible && can_skip_evaluation;
+}
+
+bool StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
+	bool installed_rewrite = false;
+	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
+	                                       unique_ptr<Expression> &replacement) {
+		if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
+			return true;
+		}
+		auto logical = filter.ToExpression(get, columns);
+		PropagateExpression(logical);
+		if (HasSameExpressionOccurrences(*logical, *filter.ToExpression(get, columns))) {
+			auto annotated = ExpressionFilter::ToScanExpression(std::move(logical), get, columns);
+			replacement = filter.expr->Copy();
+			ExpressionFilter::CopyVerificationStats(*annotated, *replacement);
+			return true;
+		}
+		if (!filter.expr->CanThrow()) {
+			replacement = TryRewriteScanFilter(context, get, columns, std::move(logical));
+			installed_rewrite |= replacement && !HasSameExpressionOccurrences(*replacement, *filter.expr);
+		}
+		return true;
+	});
+	return installed_rewrite;
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet &get,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
-	if (get.function.cardinality) {
-		node_stats = get.function.cardinality(context, get.bind_data.get());
-	} else {
-		node_stats.reset();
+	node_stats = get.function.cardinality ? get.function.cardinality(context, get.bind_data.get()) : nullptr;
+	const bool verify_stats = get.table_filters.HasFilters() && Settings::Get<DebugVerifyStatsSetting>(context);
+	column_binding_map_t<unique_ptr<BaseStatistics>> input_statistics;
+	for (idx_t i = 0; i < get.GetColumnIds().size(); i++) {
+		auto &column = get.GetColumnIndex(ProjectionIndex(i));
+		const ColumnBinding binding(get.table_index, ProjectionIndex(i));
+		auto stats = GetColumnStatistics(context, get, column);
+		if (stats && stats->GetType() == get.GetColumnType(column)) {
+			statistics_map.emplace(binding, std::move(stats));
+		}
+		if (verify_stats) {
+			auto entry = statistics_map.find(binding);
+			if (entry != statistics_map.end() && entry->second) {
+				input_statistics.emplace(binding, entry->second->ToUnique());
+			}
+		}
 	}
-	if (!get.function.statistics && !get.function.statistics_extended) {
-		// no column statistics to get
+	if (!get.table_filters.HasFilters()) {
 		return std::move(node_stats);
 	}
-	auto &column_ids = get.GetColumnIds();
-	for (idx_t i = 0; i < column_ids.size(); i++) {
-		auto stats = GetColumnStatistics(context, get, column_ids[i]);
-		if (stats) {
-			ColumnBinding binding(get.table_index, ProjectionIndex(i));
-			statistics_map.insert(make_pair(binding, std::move(stats)));
+	get.table_filters.Verify(get);
+	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	bool can_skip_evaluation;
+	bool impossible = PruneSafeScanFilters(get, can_skip_evaluation);
+	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
+	                                       unique_ptr<Expression> &replacement) {
+		if (impossible) {
+			return true;
 		}
-	}
-	// push table filters into the statistics
-	vector<ProjectionIndex> filter_columns;
-	filter_columns.reserve(get.table_filters.ColumnFilterCount());
-	for (auto &kv : get.table_filters.ColumnFilters()) {
-		filter_columns.push_back(kv.GetIndex());
-	}
-
-	for (auto &table_filter_column : filter_columns) {
-		// find the stats
-		ColumnBinding stats_binding(get.table_index, table_filter_column);
-		auto entry = statistics_map.find(stats_binding);
-		if (entry == statistics_map.end()) {
-			// no stats for this entry
-			continue;
-		}
-		auto &stats = *entry->second;
-
-		// fetch the table filter
-		auto &filter = get.table_filters.GetFilterByColumnIndexMutable(table_filter_column);
-		auto propagate_result = PropagateTableFilter(stats_binding, stats, filter);
-		switch (propagate_result) {
-		case FilterPropagateResult::FILTER_ALWAYS_TRUE:
-			// filter is always true; it is useless to execute it
-			// erase this condition
-			get.table_filters.RemoveFilterByColumnIndex(table_filter_column);
+		auto result = PropagateTableFilter(get, filter, columns, replacement);
+		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 			removed_expressions = true;
-			break;
-		case FilterPropagateResult::FILTER_TRUE_OR_NULL: {
-			auto &expr_filter =
-			    ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::PropagateStatistics");
-			if (!IsNullOnlyForNullColumn(*expr_filter.expr)) {
-				break;
-			}
-			// filter is true or null; we can replace this with a not null filter
-			auto not_null = ExpressionFilter::CreateNullCheckExpression(
-			    make_uniq<BoundReferenceExpression>(stats.GetType(), 0ULL), ExpressionType::OPERATOR_IS_NOT_NULL);
-			get.table_filters.SetFilterByColumnIndex(table_filter_column,
-			                                         make_uniq<ExpressionFilter>(std::move(not_null)));
-			break;
+			return false;
 		}
-		case FilterPropagateResult::FILTER_FALSE_OR_NULL:
-		case FilterPropagateResult::FILTER_ALWAYS_FALSE:
-			// filter is always false; this entire filter should be replaced by an empty result block
-			ReplaceWithEmptyResult(node_ptr);
-			return make_uniq<NodeStatistics>(0U, 0U);
-		default:
-			// general case: filter can be true or false, update this columns' statistics
-			UpdateFilterStatistics(stats, filter);
-			break;
-		}
+		impossible = can_skip_evaluation && (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		                                     result == FilterPropagateResult::FILTER_FALSE_OR_NULL);
+		return true;
+	});
+	if (impossible) {
+		ReplaceWithEmptyResult(node_ptr);
+		return make_uniq<NodeStatistics>(0U, 0U);
+	}
+	if (verify_stats) {
+		// Only installed verification rewrites can require another unused-column pass; scratch folds cannot.
+		StatisticsPropagator verifier(optimizer, node_ptr, mode);
+		verifier.statistics_map = std::move(input_statistics);
+		verifier.attach_verification_stats = narrowing_guard.previous;
+		removed_expressions |= verifier.AttachScanFilterVerification(get);
 	}
 	return std::move(node_stats);
 }

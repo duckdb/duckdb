@@ -1141,6 +1141,10 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 	// e.g. INTEGER and UINTEGER
 	// in this case we need to upcast to make sure the types fit
 
+	// no integer type holds both UHUGEINT and negative values, so casting to double is required
+	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::UHUGEINT) {
+		return LogicalType::DOUBLE;
+	}
 	if (left.id() == LogicalTypeId::BIGINT || right.id() == LogicalTypeId::UBIGINT) {
 		return LogicalType::HUGEINT;
 	}
@@ -1154,9 +1158,8 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 		return LogicalType::SMALLINT;
 	}
 
-	// No type is larger than (u)hugeint, so casting to double is required
-	// UHUGEINT is on the left because the enum is lower
-	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::HUGEINT) {
+	// No integer type is larger than hugeint, so casting to double is required
+	if (right.id() == LogicalTypeId::HUGEINT) {
 		return LogicalType::DOUBLE;
 	}
 	throw InternalException("Cannot combine these numeric types (%s & %s)", left.ToString(), right.ToString());

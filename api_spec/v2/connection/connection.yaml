@@ -73,6 +73,26 @@ functions:
         kind: OUT
         description: "Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`."
     return_type: ERROR
+  context_interrupt_check:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-11-27" ]
+    description: |
+      Checks whether the query of a context was interrupted, e.g. by `[[connection_interrupt]]` or because it ran past
+      the `max_execution_time` setting.
+
+      A callback that runs for a long time without returning, such as one that generates many rows for a single
+      input, calls this now and then so that the query can be canceled. Returns `ERROR_RUNTIME_INTERRUPT` when the
+      query was interrupted: the callback then reports that error and returns. The check is cheap and does not block.
+    parameters:
+      context:
+        type: context
+        description: The context of the query to check.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
   connection_destroy:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-08-04" ]

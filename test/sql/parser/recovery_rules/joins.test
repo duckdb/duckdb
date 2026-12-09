@@ -1,0 +1,255 @@
+# name: test/sql/parser/recovery_rules/joins.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/joins.gram
+# group: [recovery_rules]
+
+# NearestJoinWithoutBy
+
+statement error
+SELECT * FROM t1 JOIN t2 NEAREST
+----
+NEAREST is followed by BY DISTANCE or BY SIMILARITY and an expression: JOIN table NEAREST BY DISTANCE expression
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST 1 WHERE t1.a = 1
+----
+NEAREST is followed by BY DISTANCE or BY SIMILARITY and an expression: JOIN table NEAREST BY DISTANCE expression
+
+statement error
+SELECT * FROM (SELECT * FROM t1 LEFT JOIN t2 NEAREST 3) AS q
+----
+NEAREST is followed by BY DISTANCE or BY SIMILARITY and an expression: JOIN table NEAREST BY DISTANCE expression
+
+statement error
+SELECT * FROM t1 JOIN t2 NEAREST 1 BY DISTANCE abs(t1.a - t2.a)
+----
+Table with name t1 does not exist
+
+# JoinWithoutCondition
+
+statement error
+SELECT * FROM t1 INNER JOIN t2 WHERE t1.a = t2.a
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN t2
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT t1.a FROM t1 LEFT JOIN t2 GROUP BY t1.a
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+# a join in parentheses is a table: the join around it needs its condition
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) WHERE t1.a = 1
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM (SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)) AS q
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST 1 BY DISTANCE abs(t1.a - t2.a) JOIN t4
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT - @ a FROM t1 JOIN t2 WHERE - - - a > 1
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+# the join inside the parentheses is the one without a condition
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3) ON t1.a = t2.a
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+# the joins have their conditions: the statement parses
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) ON t1.a = t2.a
+----
+Table with name t1 does not exist
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST 1 BY DISTANCE abs(t1.a - t2.a)
+----
+Table with name t1 does not exist
+
+# a closing parenthesis that closes nothing is the mistake: the condition follows it
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)) ON t1.a = t2.a
+----
+<REGEX>:(?s).*syntax error at or near "\)"\nThis closing parenthesis "\)" has no opening "\(" before it\n\nLINE \d+:.*
+
+# joins that take no condition
+
+statement error
+SELECT * FROM t1 CROSS JOIN t2
+----
+Table with name t1 does not exist
+
+statement error
+SELECT * FROM t1 NATURAL JOIN t2
+----
+Table with name t1 does not exist
+
+# CommaJoinWithOn
+
+statement error
+SELECT * FROM t1, t2 ON t1.a = t2.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM (t1 JOIN t2 ON t1.a = t2.a), t3 ON t1.a = t3.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM t1, (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) ON t1.a = t2.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM (WITH c AS (WITH d AS (SELECT 1 AS a) SELECT a FROM d) SELECT a FROM c) AS q, (t2 JOIN t3 USING (a)) ON q.a = t2.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+# ON belongs to the join in the parentheses
+
+statement error
+SELECT * FROM t1, (t2 JOIN t3 ON t2.a = t3.a)
+----
+Table with name t1 does not exist
+
+statement error
+SELECT * FROM t1, t2 JOIN t3 ON t2.a = t3.a
+----
+Table with name t1 does not exist
+
+# OuterJoinWithoutSide
+
+statement error
+SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
+----
+OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM t1 JOIN t2 USING (a) OUTER JOIN t3 USING (a))
+----
+OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN
+
+statement error
+SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
+----
+Table with name t1 does not exist
+
+statement error
+SELECT * FROM t1 FULL OUTER JOIN t2 ON t1.a = t2.a
+----
+Table with name t1 does not exist
+
+# OuterAndInnerJoin
+
+statement error
+SELECT * FROM t1 LEFT INNER JOIN t2 ON t1.a = t2.a
+----
+LEFT and INNER contradict each other: use LEFT JOIN or INNER JOIN
+
+statement error
+SELECT * FROM (SELECT * FROM t1 FULL OUTER INNER JOIN t2 USING (a)) AS q
+----
+FULL and INNER contradict each other: use FULL JOIN or INNER JOIN
+
+statement error
+SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
+----
+Table with name t1 does not exist
+
+# UsingWithoutParentheses
+
+statement error
+SELECT * FROM t1 JOIN t2 USING a
+----
+USING takes its columns in parentheses, write (a)
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN s USING a) USING (a)
+----
+USING takes its columns in parentheses, write (a)
+
+statement error
+SELECT * FROM t1 LEFT JOIN t2 USING a JOIN s USING (a) WHERE a > 1
+----
+USING takes its columns in parentheses, write (a)
+
+# a list of columns: the rule has no replacement for it and leaves it alone
+
+statement error
+SELECT * FROM t1 JOIN t2 USING a, b
+----
+<REGEX>:(?s).*syntax error at or near "a"\nExpected "\("\n\nLINE \d+:.*
+
+statement error
+SELECT * FROM t1 JOIN t2 USING (a)
+----
+Table with name t1 does not exist
+
+# CrossJoinWithCondition
+
+statement error
+SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
+----
+CROSS JOIN takes no condition; a join with a condition is written JOIN ... ON condition or JOIN ... USING (columns)
+
+statement error
+SELECT * FROM t1 CROSS JOIN (t2 JOIN t3 ON t2.a = t3.a) ON t1.a = t2.a
+----
+CROSS JOIN takes no condition; a join with a condition is written JOIN ... ON condition or JOIN ... USING (columns)
+
+statement error
+SELECT * FROM (SELECT * FROM t1 AS x CROSS JOIN t2 AS y USING (a)) AS q
+----
+CROSS JOIN takes no condition; a join with a condition is written JOIN ... ON condition or JOIN ... USING (columns)
+
+# the ON of the join around belongs to that join, and ON CONFLICT to the INSERT
+
+statement error
+SELECT * FROM t0 JOIN (t1 CROSS JOIN t2) ON t0.a = t1.a
+----
+Table with name t0 does not exist
+
+statement error
+INSERT INTO t SELECT * FROM t1 CROSS JOIN t2 ON CONFLICT DO NOTHING
+----
+Table with name t does not exist
+
+# PositionalJoinWithCondition
+
+statement error
+SELECT * FROM t POSITIONAL JOIN t2 ON t.a = t2.a
+----
+POSITIONAL JOIN pairs rows by their position and takes no condition
+
+statement error
+SELECT a FROM u WHERE EXISTS (SELECT * FROM t POSITIONAL JOIN t2 USING (a))
+----
+POSITIONAL JOIN pairs rows by their position and takes no condition
+
+statement error
+SELECT * FROM t0 JOIN (t POSITIONAL JOIN t2) ON t0.a = t.a
+----
+Table with name t0 does not exist

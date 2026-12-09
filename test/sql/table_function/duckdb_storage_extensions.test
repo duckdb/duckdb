@@ -1,0 +1,35 @@
+# name: test/sql/table_function/duckdb_storage_extensions.test
+# description: duckdb_storage_extensions() lists the storage extensions and the extension that registered each one
+# group: [table_function]
+
+# the storage extension core uses to probe file magic bytes is internal, not registered by any extension
+query IIIII
+SELECT name, has_attach, has_transaction_manager, internal, extension_name
+FROM duckdb_storage_extensions()
+WHERE name = '__open_file__'
+----
+__open_file__	true	true	true	NULL
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a storage extension registered through the extension's loader carries that extension as extension_name
+query IIIII
+SELECT name, has_attach, has_transaction_manager, internal, extension_name
+FROM duckdb_storage_extensions()
+WHERE name = 'demo_storage'
+----
+demo_storage	true	true	false	loadable_extension_demo
+
+# the listed storage extension is the one ATTACH (TYPE ...) resolves
+statement error
+ATTACH ':memory:' AS demo_db (TYPE demo_storage);
+----
+The demo storage extension cannot attach databases

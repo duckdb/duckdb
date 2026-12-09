@@ -234,6 +234,7 @@ public:
 		//! Next operator for the inner join
 		void NextInnerJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result);
 		void NextDictionaryJoin(DataChunk &probe_data, DataChunk &result);
+		void NextMembershipJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result);
 		void NextSemiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result);
 		void NextAntiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result);
 		void NextRightSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data);
@@ -386,6 +387,8 @@ public:
 	void Finalize(idx_t chunk_idx_from, idx_t chunk_idx_to, bool parallel,
 	              optional_ptr<PrefixRangeBuildStates> prefix_range_states = nullptr,
 	              bool prefix_range_parallel = false);
+	//! Select exact membership after all in-memory finalize tasks and filter merges have completed.
+	void TryEnableExactMembershipLookup();
 	//! Probe the HT with the given input chunk, resulting in the given result
 	void Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state, ProbeState &probe_state,
 	           optional_ptr<Vector> precomputed_hashes = nullptr);
@@ -661,6 +664,9 @@ private:
 
 	//! Prefix-range filters, indexed by key column
 	vector<unique_ptr<PrefixRangeFilter>> prefix_range_filters;
+	//! An exact first-key filter is only usable for membership after finalize proves the join eligible.
+	enum class MembershipLookup { DISABLED, CANDIDATE, ENABLED };
+	MembershipLookup membership_lookup = MembershipLookup::DISABLED;
 	bool should_build_prefix_range_filter = false;
 	enum class ProbeFilterType { NONE, BF, PRF };
 	ProbeFilterType probe_filter_type = ProbeFilterType::NONE;
@@ -793,15 +799,7 @@ public:
 	//! Whether the filter is complete and rejects enough for pushing it into a scan to pay off
 	bool HasPublishableBloomFilter(idx_t key_idx) const;
 
-	void SetPrefixRangeFilter(idx_t key_idx, unique_ptr<PrefixRangeFilter> filter) {
-		D_ASSERT(key_idx < equality_predicate_columns.size());
-		prefix_range_filters.resize(equality_predicate_columns.size());
-		prefix_range_filters[key_idx] = std::move(filter);
-	}
-
-	void SetBuildPrefixRangeFilter() {
-		should_build_prefix_range_filter = true;
-	}
+	void InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits);
 
 	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) {
 		if (key_idx >= prefix_range_filters.size()) {

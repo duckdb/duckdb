@@ -80,7 +80,9 @@ class TestPlanCostComparison(unittest.TestCase):
                 'new': itertools.cycle(cost(20, 10, probe) for probe in new_probes),
             }
             with patch.object(
-                plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: next(samples[cli])
+                plan_cost_runner,
+                'query_plan_cost',
+                side_effect=lambda cli, db, query, extensions=(): next(samples[cli]),
             ):
                 return plan_cost_runner.query_plan_costs('old', 'new', 'db', 'SELECT 1;')
 
@@ -145,34 +147,38 @@ class TestPlanCostComparison(unittest.TestCase):
             (root / 'queries').mkdir()
             (root / 'queries/q.sql').write_text('SELECT 1;')
             database = str(root / 'plan_cost.duckdb')
+            benchmark = plan_cost_runner.BENCHMARKS['tpch']
+            stack.enter_context(patch.object(type(benchmark), 'query_files', return_value=[root / 'queries/q.sql']))
             stack.enter_context(patch.object(plan_cost_runner, 'DB_NAME', database))
             initialize = stack.enter_context(patch.object(plan_cost_runner, 'init_db'))
             profiles = stack.enter_context(
                 patch.object(
-                    plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: old if cli == 'old' else new
+                    plan_cost_runner,
+                    'query_plan_cost',
+                    side_effect=lambda cli, db, query, extensions=(): old if cli == 'old' else new,
                 )
             )
             timings = stack.enter_context(
                 patch.object(
                     plan_cost_runner,
                     'query_timings',
-                    side_effect=lambda cli, db, query, runs: [1.0 if cli == 'old' else 1.1] * runs,
+                    side_effect=lambda cli, db, query, runs, extensions=(): [1.0 if cli == 'old' else 1.1] * runs,
                 )
             )
             stack.enter_context(patch.object(plan_cost_runner.os, 'remove'))
-            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--dir', directory]))
+            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--benchmark', 'tpch']))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             with self.assertRaises(SystemExit) as result:
                 plan_cost_runner.main()
             self.assertEqual(result.exception.code, 1)
-            initialize.assert_called_once_with('old', database, directory, [])
+            initialize.assert_called_once_with('old', database, benchmark)
             self.assertEqual(
                 profiles.call_args_list,
-                [call(cli, database, 'SELECT 1;') for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
+                [call(cli, database, 'SELECT 1;', ()) for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
             )
             self.assertEqual(
                 timings.call_args_list,
-                [call(cli, database, 'SELECT 1;', 5) for cli in ('old', 'new', 'new', 'old') * 4],
+                [call(cli, database, 'SELECT 1;', 5, ()) for cli in ('old', 'new', 'new', 'old') * 4],
             )
 
 
@@ -771,6 +777,16 @@ for run in range(1, runs + 1):
         self.assertNotIn("10+30", plain_output)
         self.assertIn("result: failed; geomean regression; no query regressions", plain_output)
 
+    def test_confirmed_noise_does_not_fail_geomean(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
+        process, order, _ = self.run_regression_test(runner_source)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(40))
+        plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+        self.assertIn("initial: fake.benchmark: 10 pairs | median change +20.0%", plain_output)
+        self.assertIn("geomean: 1.0 s -> 1.0 s", plain_output)
+        self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
+
     def test_adaptive_early_stop_after_ten_confirmation_samples(self):
         process, order, _ = self.run_regression_test(
             self.adaptive_early_stop_runner_source, extra_args=["--early-stop"]
@@ -792,6 +808,50 @@ for run in range(1, runs + 1):
             "confirm: fake.benchmark: 20 pairs | median change +0.0% | within ±3% (stopped early)",
             process.stdout,
         )
+
+    def test_adaptive_geomean_uses_clean_confirmation_samples(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace("timing = 1.04", "timing = 1.20")
+        for early_stop in (False, True):
+            with self.subTest(early_stop=early_stop):
+                process, order, summary = self.run_regression_test(
+                    runner_source,
+                    extra_args=["--early-stop"] if early_stop else [],
+                    ci=True,
+                    step_summary=True,
+                )
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(order, self.expected_order(20 if early_stop else 40))
+                plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+                self.assertIn("initial: fake.benchmark: 10 pairs | median change +20.0%", plain_output)
+                self.assertIn("geomean: 1.0 s -> 1.0 s", plain_output)
+                self.assertIn("(final samples per benchmark)", plain_output)
+                self.assertNotIn("::error title=Geomean benchmark regression::", plain_output)
+                self.assertNotIn("## Geomean Regression", summary)
+                self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
+
+    def test_adaptive_geomean_uses_regressed_confirmation_samples(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace(
+            'timing = 1.04 if label == "new" and invocation < 2 else 1.0',
+            'timing = (0.8 if invocation < 2 else 1.2) if label == "new" else 1.0',
+        )
+        for early_stop in (False, True):
+            with self.subTest(early_stop=early_stop):
+                process, order, summary = self.run_regression_test(
+                    runner_source,
+                    extra_args=["--early-stop"] if early_stop else [],
+                    ci=True,
+                    step_summary=True,
+                )
+                self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+                self.assertEqual(order, self.expected_order(40))
+                plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+                self.assertIn("initial: fake.benchmark: 10 pairs | median change -20.0%", plain_output)
+                self.assertIn("geomean: 1.0 s -> 1.2 s", plain_output)
+                self.assertIn("::error title=Geomean benchmark regression::", plain_output)
+                self.assertIn("## Geomean Regression", summary)
+                self.assertTrue(
+                    plain_output.rstrip().endswith("result: failed; geomean regression; 1 query regression")
+                )
 
     def test_fixed_samples_round_up_and_run_every_sample(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, extra_args=["--samples", "12"])

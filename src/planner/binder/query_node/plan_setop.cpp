@@ -55,7 +55,7 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 		D_ASSERT(setop_columns.size() == source_types.size());
 
 		// now generate the expression list
-		vector<unique_ptr<Expression>> select_list;
+		auto select_list = vector<unique_ptr<Expression>>::WithCapacity(target_types.size());
 		for (idx_t i = 0; i < target_types.size(); i++) {
 			unique_ptr<Expression> result = make_uniq<BoundColumnRefExpression>(source_types[i], setop_columns[i]);
 			if (source_types[i] != target_types[i]) {
@@ -73,7 +73,7 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSetOperationNode &node) {
 	// Generate the logical plan for the children of the set operation
 	D_ASSERT(node.bound_children.size() >= 2);
-	vector<unique_ptr<LogicalOperator>> children;
+	auto children = vector<unique_ptr<LogicalOperator>>::WithCapacity(node.bound_children.size());
 	for (auto &child : node.bound_children) {
 		// construct the logical plan for the child node
 		auto child_node = std::move(child.plan);
