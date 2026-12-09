@@ -24,3 +24,9 @@ FROM duckdb_replacement_scans() r JOIN duckdb_extensions() e USING (extension_na
 WHERE r.name = 'demo_replacement_scan'
 ----
 demo_replacement_scan	true
+
+# loaded under an alias, the scan still claims its name
+query I
+SELECT * FROM demo_replacement_scan_target
+----
+0

@@ -44,6 +44,8 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -1423,8 +1425,15 @@ public:
 //===--------------------------------------------------------------------===//
 static unique_ptr<TableRef> DemoReplacementScan(ClientContext &context, ReplacementScanInput &input,
                                                 optional_ptr<ReplacementScanData> data) {
-	// never replaces anything; registered so that introspection can list a named replacement scan
-	return nullptr;
+	// claims the single name demo_replacement_scan_target with range(1) and declines every other name
+	if (StringUtil::Lower(input.table_name) != "demo_replacement_scan_target") {
+		return nullptr;
+	}
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(ConstantExpression::Integer(1));
+	auto table_function = make_uniq<TableFunctionRef>();
+	table_function->function = make_uniq<FunctionExpression>("range", std::move(children));
+	return std::move(table_function);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1614,7 +1623,8 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	loader.RegisterFileSystem(make_uniq<DemoFileSystem>());
 	// Register a storage extension, so system table functions can attribute it to this extension
 	loader.RegisterStorageExtension("demo_storage", make_shared_ptr<DemoStorageExtension>());
-	// Register a named replacement scan, so system table functions can attribute it to this extension
+	// Register a named replacement scan, so system table functions can attribute it to this extension and a
+	// query against the name it claims shows the listed scan is the one the binder uses
 	loader.RegisterReplacementScan(ReplacementScan("demo_replacement_scan", DemoReplacementScan));
 }
 }
