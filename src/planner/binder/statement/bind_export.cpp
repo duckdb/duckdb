@@ -12,7 +12,6 @@
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -193,14 +192,6 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	// is supported, and we can export additional ALTER TABLEs for the self-references.
 	for (auto &t : tables) {
 		auto &table = t.get().Cast<TableCatalogEntry>();
-		for (auto &column : table.GetColumns().Logical()) {
-			// the exported CREATE TABLE has to spell the type, and an empty member name has no spelling ("")
-			if (TypeExpression::HasEmptyStructMemberName(column.Type())) {
-				throw BinderException("Failed to export database: column %s of table %s has the type %s, which "
-				                      "cannot be written in SQL because of its empty STRUCT member name",
-				                      column.Name(), table.name, column.Type().ToString());
-			}
-		}
 		for (auto &constraint : table.GetConstraints()) {
 			if (constraint->type != ConstraintType::FOREIGN_KEY) {
 				continue;

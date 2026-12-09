@@ -41,9 +41,6 @@ bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
 }
 
 bool TypeExpression::CanRepresent(const LogicalType &type) {
-	if (HasEmptyStructMemberName(type)) {
-		return false;
-	}
 	return type.IsComplete() && !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		       const bool empty_tuple = child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0;
 		       const bool empty_enum = child.id() == LogicalTypeId::ENUM && EnumType::GetSize(child) == 0;
