@@ -1849,7 +1849,8 @@ string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &hom
 	}
 	// resolve as the OS does when opening the file, e.g. "D:dir" against the current directory of drive D
 	auto absolute_path = ConvertPathToNormalizedAbsolute(ConvertPathToUnicode(path));
-	return WindowsUtil::UnicodeToUTF8(absolute_path.c_str());
+	// the OS keeps the drive letter as typed; upper-case it as Path does
+	return Path::FromString(WindowsUtil::UnicodeToUTF8(absolute_path.c_str())).ToString();
 }
 
 //===----------------------------------------------------------------------===//
@@ -2059,12 +2060,13 @@ string LocalFileSystem::CanonicalizePath(Context &context, const string &input) 
 }
 
 string LocalFileSystem::CanonicalizePathWithHome(const string &input, const string &home_directory) {
-	auto path_sep = PathSeparator(input);
+	// make the path absolute
+	string path = MakePathAbsolute(input, home_directory);
+	// the separator of the absolute path, which no longer carries a file: prefix
+	auto path_sep = PathSeparator(path);
 	if (path_sep.size() != 1) {
 		throw InternalException("path separator can only be a single byte for local file systems");
 	}
-	// make the path absolute
-	string path = MakePathAbsolute(input, home_directory);
 
 	string current = path;
 	string remainder;

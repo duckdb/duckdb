@@ -922,6 +922,30 @@ TEST_CASE("Test path canonicalization", "[file_system]") {
 	CanonicalizationTest::Test(test_cases);
 }
 
+#ifdef _WIN32
+TEST_CASE("Canonicalizing a path that does not exist keeps its drive and resolves file URIs", "[file_system]") {
+	LocalFileSystem fs;
+	auto dir = FileSystem::GetWorkingDirectory();
+	// a drive root would make the drive's current directory and its root the same
+	if (dir.size() <= 3) {
+		return;
+	}
+	const string file_name = "canonicalize_missing.duckdb";
+	auto drive = StringUtil::Upper(dir.substr(0, 2));
+	// a lower-case drive letter names the root of that drive, not its current directory
+	auto at_root = fs.CanonicalizePathWithHome(drive + "\\" + file_name, "");
+	REQUIRE(StringUtil::EndsWith(at_root, drive + "\\" + file_name));
+	REQUIRE(fs.CanonicalizePathWithHome(StringUtil::Lower(drive) + "\\" + file_name, "") == at_root);
+	// a file URI canonicalizes like the plain path, including the upper-cased drive
+	auto uri = "file:///" + StringUtil::Replace(StringUtil::Upper(dir), "\\", "/") + "/" + file_name;
+	auto expected = fs.CanonicalizePathWithHome(dir + "\\" + file_name, "");
+	REQUIRE(StringUtil::Replace(fs.CanonicalizePathWithHome(uri, ""), "/", "\\") == expected);
+	// a file URI joins the missing part with the separator of the plain path
+	auto uri_with_parent = "file:///" + StringUtil::Replace(dir, "\\", "/") + "/sub/../" + file_name;
+	REQUIRE(fs.CanonicalizePathWithHome(uri_with_parent, "") == expected);
+}
+#endif
+
 void TestCreateSymlink(const string &source, const string &target, bool directory_link) {
 #ifdef TEST_HAVE_SYMLINK
 	if (symlink(target.c_str(), source.c_str()) != 0) {
