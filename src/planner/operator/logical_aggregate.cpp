@@ -1,6 +1,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -12,6 +13,16 @@ LogicalAggregate::LogicalAggregate(TableIndex group_index, TableIndex aggregate_
     : LogicalOperator(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, std::move(select_list)),
       group_index(group_index), aggregate_index(aggregate_index),
       distinct_validity(TupleDataValidityType::CAN_HAVE_NULL_VALUES) {
+}
+
+bool LogicalAggregate::IsPlainCountStar() const {
+	if (!groups.empty() || grouping_sets.size() > 1 || !grouping_functions.empty() || expressions.size() != 1) {
+		return false;
+	}
+	auto &aggr = expressions.front()->Cast<BoundAggregateExpression>();
+	return aggr.GetChildren().empty() && !aggr.GetFilter() && !aggr.GetOrderBys() && !aggr.IsDistinct() &&
+	       aggr.StateExportMode() == AggregateStateExportMode::NONE &&
+	       aggr.Function().GetCallbacks() == CountStarFun::GetFunction().GetCallbacks();
 }
 
 bool LogicalAggregate::KeysAreUnique(LogicalOperator &op, vector<ColumnBinding> keys) {

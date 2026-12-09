@@ -1,0 +1,63 @@
+# name: test/sql/join/inner/counted_cast_join_residual.test
+# description: Use a nonthrowing cast key to find candidates for a counted join with a fallible residual
+# group: [inner]
+
+statement ok
+CREATE TABLE orders AS SELECT i AS cust_id FROM range(3000) t(i);
+CREATE TABLE customers AS SELECT i::VARCHAR AS id, (i % 100)::VARCHAR AS age FROM range(3000) t(i);
+
+query I
+SELECT count(*) FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30;
+----
+2070
+
+# Candidate pruning can hide errors on pairs outside the join. Check it with join optimization enabled.
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30;
+----
+physical_plan	<REGEX>:(?s).*FILTER.*HASH_JOIN.*TRY_CAST.*CAST\(id AS BIGINT\).*
+
+statement ok
+SET disabled_optimizers='build_side_probe_side';
+INSERT INTO orders VALUES (1), (NULL);
+INSERT INTO customers VALUES ('1', '31'), (NULL, 'bad'), ('invalid id', 'bad'), ('9000', 'bad');
+
+query I
+SELECT count(*) FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30;
+----
+2072
+
+query I
+SELECT count(*) FROM customers c, orders o WHERE c.age::INTEGER > 30 AND c.id::BIGINT = o.cust_id;
+----
+2072
+
+statement ok
+INSERT INTO customers VALUES ('42', 'bad');
+
+statement error
+SELECT count(*) FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30;
+----
+Could not convert string 'bad'
+
+# A limit below the count can stop before a later cast.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM (SELECT 1 FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30 LIMIT 1) t;
+----
+physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*
+
+# A volatile residual must see the original population of pairs.
+statement ok
+CREATE SEQUENCE calls;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM orders o, customers c
+WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER + o.cust_id + nextval('calls') > 30;
+----
+physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*
