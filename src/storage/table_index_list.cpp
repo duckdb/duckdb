@@ -181,7 +181,7 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 
 ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
                                  IndexAppendMode append_mode, optional_idx active_checkpoint) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
 	annotated_lock_guard lock(index_entries_lock);
@@ -216,7 +216,7 @@ void TableIndexList::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void TableIndexList::RevertAppend(DataChunk &chunk, row_t row_start) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 	RevertAppend(chunk, row_ids);
 }

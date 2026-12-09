@@ -11,7 +11,7 @@
 #include "duckdb/common/row_operations/row_matcher.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
-#include "duckdb/execution/aggregate_ht_adaptivity_state.hpp"
+#include "duckdb/execution/aggregate/aggregate_ht_adaptivity_state.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"
@@ -104,6 +104,10 @@ public:
 	//! Threshold at which to resize the HT
 	idx_t ResizeThreshold() const;
 	static idx_t ResizeThreshold(idx_t capacity);
+	//! Whether adding "count" new groups doubles the pointer table
+	bool ResizeRequired(idx_t count) const;
+	//! Capacity of the pointer table after the next resize
+	idx_t GetResizeCapacity() const;
 
 	//! Add the given data to the HT, computing the aggregates grouped by the
 	//! data in the group chunk. When resize = true, aggregates will not be
