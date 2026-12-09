@@ -20,13 +20,12 @@
 namespace duckdb {
 
 MonotonePreimageRule::MonotonePreimageRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
-	// match a comparison between a foldable constant and a unary function of some expression
+	// match a comparison between a foldable constant and a function expression
 	auto op = make_uniq<ComparisonExpressionMatcher>();
 	op->policy = SetMatcher::Policy::UNORDERED;
 	op->matchers.push_back(make_uniq<FoldableConstantMatcher>());
 	auto func = make_uniq<FunctionExpressionMatcher>();
-	func->matchers.push_back(make_uniq<ExpressionMatcher>());
-	func->policy = SetMatcher::Policy::ORDERED;
+	func->policy = SetMatcher::Policy::SOME_ORDERED;
 	op->matchers.push_back(std::move(func));
 	root = std::move(op);
 }
@@ -82,8 +81,11 @@ static bool GetFiniteDomain(const LogicalType &type, int64_t &lo, int64_t &hi, b
 
 //! The functions rounding a FLOAT or DOUBLE to an integer. They are exact, unlike the libm functions that are
 //! declared monotone, so their preimage is computed in closed form instead of by bisection.
-static bool GetFloatRounding(const BoundFunctionExpression &func, const LogicalType &col_type,
+static bool GetFloatRounding(const BoundFunctionExpression &func, idx_t col_idx, const LogicalType &col_type,
                              IntegerRounding &rounding) {
+	if (func.GetChildren().size() != 1 || col_idx != 0) {
+		return false;
+	}
 	if (col_type.id() != LogicalTypeId::FLOAT && col_type.id() != LogicalTypeId::DOUBLE) {
 		return false;
 	}
@@ -134,14 +136,91 @@ static unique_ptr<Expression> FloatRoundingPreimage(ClientContext &context, Inte
 	return RoundingAtLeast(rounding, k, !at_least, col, col_type);
 }
 
+//! Locate the sole BOUND_COLUMN_REF argument when every other argument is foldable.
+static optional_idx FindColumnArg(const BoundFunctionExpression &func) {
+	optional_idx col_idx;
+	const auto &children = func.GetChildren();
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (children[i]->IsFoldable()) {
+			continue;
+		}
+		if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || col_idx.IsValid()) {
+			return optional_idx();
+		}
+		col_idx = i;
+	}
+	return col_idx;
+}
+
+//! Clone `func` with every non-column foldable argument evaluated once into a constant.
+//! Returns nullptr if any constant argument fails to evaluate or is NULL.
+static unique_ptr<Expression> BuildProbeFunc(ClientContext &context, const BoundFunctionExpression &func,
+                                             idx_t col_idx) {
+	auto probe = func.Copy();
+	auto &probe_func = probe->Cast<BoundFunctionExpression>();
+	auto &children = probe_func.GetChildrenMutable();
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (i == col_idx) {
+			continue;
+		}
+		Value val;
+		if (children[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			val = children[i]->Cast<BoundConstantExpression>().GetValue();
+		} else {
+			if (!ExpressionExecutor::TryEvaluateScalar(context, *children[i], val)) {
+				return nullptr;
+			}
+			children[i] = make_uniq<BoundConstantExpression>(val);
+		}
+		if (val.IsNull()) {
+			return nullptr;
+		}
+	}
+	return probe;
+}
+
 //! Evaluate f at the probe value with internal representation `i`, returning false if the result is
 //! NULL or the evaluation fails (e.g. a domain error) - in which case the rewrite must bail.
-static bool EvalFunc(ClientContext &context, const BoundFunctionExpression &func, const LogicalType &col_type,
-                     int64_t i, Value &out) {
-	auto clone = func.Copy();
-	auto &clone_func = clone->Cast<BoundFunctionExpression>();
-	clone_func.GetChildrenMutable()[0] = make_uniq<BoundConstantExpression>(Value::Numeric(col_type, i));
-	return ExpressionExecutor::TryEvaluateScalar(context, clone_func, out) && !out.IsNull();
+static bool EvalFunc(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
+                     const LogicalType &col_type, int64_t i, Value &out) {
+	probe_func.GetChildrenMutable()[col_idx] = make_uniq<BoundConstantExpression>(Value::Numeric(col_type, i));
+	return ExpressionExecutor::TryEvaluateScalar(context, probe_func, out) && !out.IsNull();
+}
+
+enum class SentinelMatch : uint8_t { MATCHES, NO_MATCH, BAIL };
+
+//! Evaluate `f(sentinel) cmp c` in a root LOGICAL_FILTER (NULL counts as NO_MATCH, error as BAIL).
+static SentinelMatch EvalSentinelMatch(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
+                                       const Value &sentinel, ExpressionType cmp, const Value &c) {
+	probe_func.GetChildrenMutable()[col_idx] = make_uniq<BoundConstantExpression>(sentinel);
+	Value fv;
+	if (!ExpressionExecutor::TryEvaluateScalar(context, probe_func, fv)) {
+		return SentinelMatch::BAIL;
+	}
+	if (fv.IsNull()) {
+		return SentinelMatch::NO_MATCH;
+	}
+	bool matches = false;
+	switch (cmp) {
+	case ExpressionType::COMPARE_EQUAL:
+		matches = ValueOperations::Equals(fv, c);
+		break;
+	case ExpressionType::COMPARE_LESSTHAN:
+		matches = ValueOperations::LessThan(fv, c);
+		break;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		matches = ValueOperations::LessThanEquals(fv, c);
+		break;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		matches = ValueOperations::GreaterThan(fv, c);
+		break;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		matches = ValueOperations::GreaterThanEquals(fv, c);
+		break;
+	default:
+		return SentinelMatch::BAIL;
+	}
+	return matches ? SentinelMatch::MATCHES : SentinelMatch::NO_MATCH;
 }
 
 //! Midpoint of [l, h] (l <= h) that never overflows, even on the full int64 domain where l + h or
@@ -236,25 +315,28 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	auto &constant_expr = bindings[1].get();
 	auto &func = bindings[2].get().Cast<BoundFunctionExpression>();
 
-	// the matched function must be a monotone, deterministic unary function of a bare column
-	if (func.GetChildren().size() != 1 || !func.Function().HasArgProperties() ||
-	    func.Function().GetStability() == FunctionStability::VOLATILE) {
+	// the matched function must be deterministic, default-NULL-handling, and monotone in a sole bare column argument
+	if (func.GetChildren().empty() || !func.Function().HasArgProperties() ||
+	    func.Function().GetStability() == FunctionStability::VOLATILE ||
+	    func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
 		return nullptr;
 	}
-	auto m = func.Function().GetArgProperties(0).monotonicity;
+	auto col_arg = FindColumnArg(func);
+	if (!col_arg.IsValid()) {
+		return nullptr;
+	}
+	const idx_t col_idx = col_arg.GetIndex();
+	auto m = func.Function().GetArgProperties(col_idx).monotonicity;
 	if (!IsKnownMonotonic(m) || m == Monotonicity::CONSTANT) {
 		return nullptr;
 	}
-	if (func.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		return nullptr;
-	}
-	auto &col = func.GetChildren()[0]->Cast<BoundColumnRefExpression>();
+	auto &col = func.GetChildren()[col_idx]->Cast<BoundColumnRefExpression>();
 	auto &col_type = col.GetReturnType();
 
 	int64_t dom_lo = 0, dom_hi = 0;
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
-	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
+	const bool is_float_rounding = GetFloatRounding(func, col_idx, col_type, rounding);
 	if (!is_float_rounding && !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity)) {
 		return nullptr;
 	}
@@ -276,7 +358,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		c = std::move(*cast);
 	}
 
-	// normalize the comparison so the function is on the left: f(col) OP c
+	// normalize the comparison so the function is on the left: f(..., col, ...) OP c
 	const bool func_is_left = RefersToSameObject(*comparison.GetChildren()[0], func);
 	auto cmp = comparison.GetExpressionType();
 	if (!func_is_left) {
@@ -297,10 +379,16 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	if (is_float_rounding) {
 		return FloatRoundingPreimage(context, rounding, cmp, c, col, col_type);
 	}
+	auto probe_expr = BuildProbeFunc(context, func, col_idx);
+	if (!probe_expr) {
+		return nullptr;
+	}
+	auto &probe_func = probe_expr->Cast<BoundFunctionExpression>();
+
 	bool ok = true;
 	auto ge = [&](int64_t i, bool &v, bool &okref) {
 		Value fv;
-		if (!EvalFunc(context, func, col_type, i, fv)) {
+		if (!EvalFunc(context, probe_func, col_idx, col_type, i, fv)) {
 			okref = false;
 			return false;
 		}
@@ -309,7 +397,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	};
 	auto gt = [&](int64_t i, bool &v, bool &okref) {
 		Value fv;
-		if (!EvalFunc(context, func, col_type, i, fv)) {
+		if (!EvalFunc(context, probe_func, col_idx, col_type, i, fv)) {
 			okref = false;
 			return false;
 		}
@@ -328,7 +416,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	int64_t a, b;
 	if (IsMonotonicIncreasing(m)) {
 		int64_t x_ge = need_ge ? FirstTrueSuffix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t x_gt = need_gt ? FirstTrueSuffix(gt, dom_lo, dom_hi, ok) : 0;
+		int64_t x_gt = (ok && need_gt) ? FirstTrueSuffix(gt, dom_lo, dom_hi, ok) : 0;
 		if (!ok) {
 			return nullptr;
 		}
@@ -356,7 +444,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		}
 	} else {
 		int64_t y_ge = need_ge ? LastTruePrefix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t y_gt = need_gt ? LastTruePrefix(gt, dom_lo, dom_hi, ok) : 0;
+		int64_t y_gt = (ok && need_gt) ? LastTruePrefix(gt, dom_lo, dom_hi, ok) : 0;
 		if (!ok) {
 			return nullptr;
 		}
@@ -397,39 +485,57 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		return ExpressionRewriter::ConstantOrNull(GetContext(), col.Copy(), Value::BOOLEAN(false));
 	}
 
-	// emit finite-domain bounds. On infinity types both bounds are always kept so ±infinity (whose f is
-	// NULL) is excluded by construction; on infinity-free types a trivial bound is dropped.
-	const bool need_lower = a > dom_lo || has_infinity;
-	const bool need_upper = b < dom_hi || has_infinity;
-	if (!need_lower && !need_upper) {
-		return nullptr; // no narrowing
-	}
-	// include the finite value below -infinity when it satisfies the comparison
+	// Check ±infinity sentinels (and the finite value below -infinity when the preimage touches dom_lo).
+	// Some date/time functions map ±infinity to NULL, while others (e.g. time_bucket, date_trunc) preserve them.
+	bool neg_inf_matches = false;
+	bool pos_inf_matches = false;
 	bool below_sentinel_matches = false;
-	if (has_infinity && a == dom_lo) {
-		Value below_sentinel;
-		if (!EvalFunc(context, func, col_type, dom_lo - 2, below_sentinel)) {
+	if (has_infinity) {
+		auto neg_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::NegativeInfinity(col_type), cmp, c);
+		auto pos_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::Infinity(col_type), cmp, c);
+		if (neg_inf == SentinelMatch::BAIL || pos_inf == SentinelMatch::BAIL) {
 			return nullptr;
 		}
-		auto check = BoundComparisonExpression::Create(cmp, make_uniq<BoundConstantExpression>(below_sentinel),
-		                                               make_uniq<BoundConstantExpression>(c));
-		Value matches;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *check, matches) || matches.IsNull()) {
+		neg_inf_matches = neg_inf == SentinelMatch::MATCHES;
+		pos_inf_matches = pos_inf == SentinelMatch::MATCHES;
+		if ((neg_inf_matches && a > dom_lo) || (pos_inf_matches && b < dom_hi)) {
 			return nullptr;
 		}
-		below_sentinel_matches = BooleanValue::Get(matches);
+		if (a == dom_lo) {
+			auto below = EvalSentinelMatch(context, probe_func, col_idx, Value::Numeric(col_type, dom_lo - 2), cmp, c);
+			if (below == SentinelMatch::BAIL) {
+				return nullptr;
+			}
+			below_sentinel_matches = below == SentinelMatch::MATCHES;
+		}
 	}
+
 	unique_ptr<Expression> lower;
 	unique_ptr<Expression> upper;
-	if (need_lower && below_sentinel_matches) {
-		lower =
-		    BoundComparisonExpression::Create(ExpressionType::COMPARE_NOTEQUAL, col.Copy(),
-		                                      make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
-	} else if (need_lower) {
-		lower = MakeColBound(true, col, col_type, a, dom_lo, has_infinity);
+	if (has_infinity) {
+		if (a > dom_lo) {
+			lower = MakeColBound(true, col, col_type, a, dom_lo, true);
+		} else if (below_sentinel_matches != neg_inf_matches) {
+			auto lower_cmp = below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
+			                                        : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+			lower = BoundComparisonExpression::Create(
+			    lower_cmp, col.Copy(), make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
+		} else if (!below_sentinel_matches && !neg_inf_matches) {
+			lower = MakeColBound(true, col, col_type, a, dom_lo, true);
+		}
+		if (!pos_inf_matches) {
+			upper = MakeColBound(false, col, col_type, b, dom_hi, true);
+		}
+	} else {
+		if (a > dom_lo) {
+			lower = MakeColBound(true, col, col_type, a, dom_lo, false);
+		}
+		if (b < dom_hi) {
+			upper = MakeColBound(false, col, col_type, b, dom_hi, false);
+		}
 	}
-	if (need_upper) {
-		upper = MakeColBound(false, col, col_type, b, dom_hi, has_infinity);
+	if (!lower && !upper) {
+		return nullptr; // no narrowing
 	}
 	if (lower && upper) {
 		return make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lower),
