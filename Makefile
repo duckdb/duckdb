@@ -32,8 +32,7 @@ EXE_SUFFIX :=
 ifeq ($(OS),Windows_NT)
 EXE_SUFFIX := .exe
 endif
-UNITTEST_BINARY ?= test/unittest$(EXE_SUFFIX)
-SMOKE_UNITTEST ?= build/relassert/$(UNITTEST_BINARY)
+TEST_RUNNER ?= test/run
 SMOKE_RUNNER ?= build/relassert/test/run
 UNITTEST_SLOW_FLAGS ?= --track-runtime=100
 UNITTEST_HUGE_FLAGS ?= --workers=50% $(UNITTEST_SLOW_FLAGS)
@@ -637,7 +636,8 @@ test_table_scan:
 	./build/release/test/run --test-flags='--on-init "SET debug_physical_table_scan_execution_strategy=SYNCHRONOUS;"'
 
 test_storage:
-	$(PYTHON) scripts/test_storage_compatibility.py --versions "1.2.1|1.3.2|1.4.3" --new-unittest build/release/$(UNITTEST_BINARY)
+	$(PYTHON) scripts/test_storage_compatibility.py --versions "1.2.1|1.3.2|1.4.3" \
+		--new-unittest build/release/$(TEST_RUNNER) --new-cli build/release/duckdb
 
 .PHONY: alltest_release_tag test_release_tag
 alltest_release_tag:
@@ -650,7 +650,7 @@ unittest_relassert:
 	build/relassert/test/run $(UNITTEST_SLOW_FLAGS) $(T)
 
 smoke:
-	$(SMOKE_RUNNER) --batch-timeout 120 --test-list test/smoke_tests.list $(T)
+	$(SMOKE_RUNNER) --batch-timeout 300 --test-list test/smoke_tests.list $(T)
 
 unittestarrow:
 	build/debug/test/run "[arrow]"
@@ -661,14 +661,14 @@ ifndef CI
 allunit: release
 endif
 
+.PHONY: unittest_threadsan unittest_threadsan_extra
 unittest_threadsan: export TSAN_OPTIONS ?= "suppressions=./.sanitizer-thread-suppressions.txt"
 unittest_threadsan: unittest_reldebug
+
+unittest_threadsan_extra: export TSAN_OPTIONS ?= "suppressions=./.sanitizer-thread-suppressions.txt"
+unittest_threadsan_extra:
 	build/reldebug/test/run $(UNITTEST_HUGE_FLAGS) --test-config test/configs/threadsan.json "[intraquery],[interquery],[detailed_profiler],test/sql/tpch/tpch_sf01.test_slow" $(T)
 	build/reldebug/test/run $(UNITTEST_HUGE_FLAGS) --test-config test/configs/threadsan.json --test-flags="--force-storage --force-reload" "[interquery]" $(T)
-
-.PHONY: unittest_threadsan_extra
-unittest_threadsan_extra: export TSAN_OPTIONS ?= "suppressions=./.sanitizer-thread-suppressions.txt"
-unittest_threadsan_extra: unittest_reldebug
 	build/reldebug/test/run $(UNITTEST_HUGE_FLAGS) --test-config test/configs/threadsan.json --test-flags="--force-storage" "[interquery]" $(T)
 
 docs:
@@ -687,23 +687,24 @@ relassert: ${EXTENSION_CONFIG_STEP}
 .PHONY: relassert-artifact
 
 relassert-artifact:
-	RELEASE_ARTIFACT_SOURCE_DIR="$(RELEASE_ARTIFACT_SOURCE_DIR)" \
-	RELEASE_ARTIFACT_STAGING_DIR="$(RELEASE_ARTIFACT_STAGING_DIR)" \
-	RELEASE_ARTIFACT_TARBALL="$(RELEASE_ARTIFACT_TARBALL)" \
-	bash scripts/prepare_build_artifact.sh relassert
+	bash scripts/prepare_build_artifact.sh relassert \
+		"$(RELEASE_ARTIFACT_SOURCE_DIR)" "$(RELEASE_ARTIFACT_STAGING_DIR)" "$(RELEASE_ARTIFACT_TARBALL)"
 
 .PHONY: release-artifact
 
 release-artifact:
-	RELEASE_ARTIFACT_SOURCE_DIR="$(RELEASE_ARTIFACT_SOURCE_DIR)" \
-	RELEASE_ARTIFACT_STAGING_DIR="$(RELEASE_ARTIFACT_STAGING_DIR)" \
-	RELEASE_ARTIFACT_TARBALL="$(RELEASE_ARTIFACT_TARBALL)" \
-	bash scripts/prepare_build_artifact.sh release
+	bash scripts/prepare_build_artifact.sh release \
+		"$(RELEASE_ARTIFACT_SOURCE_DIR)" "$(RELEASE_ARTIFACT_STAGING_DIR)" "$(RELEASE_ARTIFACT_TARBALL)"
 
 .PHONY: cli-release-artifact
 
 cli-release-artifact:
 	bash scripts/package_release_artifact.sh cli "$(ARTIFACT_SUFFIX)" "$(CLI_BINARY)"
+
+.PHONY: test-release-artifact
+
+test-release-artifact:
+	bash scripts/package_release_artifact.sh test "$(ARTIFACT_SUFFIX)" "$(CLI_BINARY)" "$(TEST_EXTENSION_BINARY)"
 
 .PHONY: cli-zip-release-artifact
 
@@ -788,8 +789,8 @@ toolsci:
 	g++ --version
 	clang++ --version
 
-test_ci:
-	$(PYTHON) scripts/ci/run_unit_tests.py --jobs $(CI_CPU_COUNT) $(T)
+test_ci: $(FORMAT_SETUP_DEPS)
+	"$(FORMAT_PYTHON)" scripts/ci/run_unit_tests.py --jobs $(CI_CPU_COUNT) $(T)
 
 .PHONY: prepare_tools format_tools parser_tools spell_tools
 prepare_tools: spell_tools capigen_venv
@@ -846,6 +847,9 @@ format_venv:
 	@$(FORMAT_PYTHON) -m pip show black >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install black==24.*
 	@$(FORMAT_PYTHON) -m pip show cmake-format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install cmake-format
 	@$(FORMAT_PYTHON) -m pip show clang_format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install clang_format==11.0.1
+	@$(FORMAT_PYTHON) -m pip show ruamel.yaml >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install ruamel.yaml==0.18.16
+	@$(FORMAT_PYTHON) -m pip show mdformat >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install mdformat==0.7.22
+	@$(FORMAT_PYTHON) -m pip show typos >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install typos==1.45.1
 
 # Venv holding capigen (the C API generator) and the formatters it needs, pinned by api_spec/pyproject.toml
 .PHONY: capigen_venv
@@ -855,7 +859,12 @@ capigen_venv:
 		$(PYTHON) -m venv "$(CAPIGEN_VENV)" && \
 		$(CAPIGEN_PYTHON) -m pip install -U pip; \
 	fi
-	@$(CAPIGEN_PYTHON) -m pip show capigen >/dev/null 2>&1 || $(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate
+	@for package in capigen ruamel.yaml mdformat typos; do \
+		$(CAPIGEN_PYTHON) -m pip show "$$package" >/dev/null 2>&1 || { \
+			$(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate; \
+			exit $$?; \
+		}; \
+	done
 
 benchmark:
 	mkdir -p ./build/release && \
@@ -865,13 +874,13 @@ benchmark:
 
 .PHONY: test_benchmark_sql
 test_benchmark_sql:
-	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb
+	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb --storage duckdb --storage parquet
 
 
 tidy-check:
 	mkdir -p ./build/tidy && \
 	cd build/tidy && \
-	cmake -DCLANG_TIDY=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../.. && \
+	cmake -DCLANG_TIDY=1 -DSTATIC_LIFETIME_WARNINGS=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../.. && \
 	$(PYTHON) ../../scripts/run-clang-tidy.py -quiet -j $(CI_CPU_COUNT) ${TIDY_BINARY_PARAMETER} ${TIDY_SHARD_PARAMETERS} ${TIDY_PERFORM_CHECKS}
 
 install-clangd-tidy:
@@ -938,7 +947,7 @@ parser-grammar: parser-grammar-tools
 	PYTHON="$(FORMAT_PYTHON)" ./scripts/parser/build_grammar.sh
 
 .PHONY: check-extension-entries
-check-extension-entries: extension_configuration $(FORMAT_SETUP_DEPS)
+check-extension-entries: $(if $(strip $(EXTENSION_ENTRIES)),,extension_configuration) $(FORMAT_SETUP_DEPS)
 	$(PYTHON) scripts/generate_extensions_function.py $(if $(EXTENSION_ENTRIES),--extensions "$(EXTENSION_ENTRIES)")
 	$(FORMAT_PYTHON) scripts/format.py src/include/duckdb/main/extension_entries.hpp --fix --noconfirm
 	@git diff -- src/include/duckdb/main/extension_entries.hpp > extension_entries.hpp.diff

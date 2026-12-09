@@ -54,11 +54,11 @@ SELECT count(*) FROM t WHERE __internal_barrier(i > 5000 AND i < 5010);
 ----
 9
 
-# a filter that no row group can satisfy is resolved before the scan is even reached
+# An impossible barrier filter prunes all groups without evaluating the wrapped predicate.
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM t WHERE __internal_barrier(i = 1000000);
 ----
-analyzed_plan	<REGEX>:.*Empty Result.*
+analyzed_plan	<REGEX>:.*__internal_barrier.*Row Groups Scanned: 0 / 3.*
 
 query I
 SELECT count(*) FROM t WHERE __internal_barrier(i = 1000000);

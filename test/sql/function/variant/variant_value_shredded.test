@@ -54,6 +54,18 @@ SELECT variant_typeof(variant_value(v, 'a')) FROM objects WHERE id = 1;
 ----
 INT32
 
+# from 8 keys on the paths are looked up by key, in shredded and unshredded fields
+
+query I
+SELECT variant_value(v, ['z', 'b', 'missing', 'a', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'a', 'z']) FROM objects ORDER BY id;
+----
+[9, this is a long string, NULL, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, 9]
+[NULL, NULL, NULL, 10, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 10, NULL]
+[NULL, NULL, NULL, 20, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 20, NULL]
+[40, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 40]
+[NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL]
+NULL
+
 query I
 SELECT variant_value(v, 'c') FROM objects ORDER BY id;
 ----
@@ -147,3 +159,58 @@ query I
 SELECT variant_typeof(variant_value(v, 0)) FROM arrays WHERE id = 1;
 ----
 INT32
+
+# --- The same keys at different typed field positions in one query ---
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'STRUCT(a INTEGER, b VARCHAR)';
+
+statement ok
+CREATE TABLE first_order(id INTEGER, v VARIANT);
+
+statement ok
+INSERT INTO first_order VALUES
+	(0, {'a': 1, 'b': 'b0', 'z': 10}::VARIANT),
+	-- a value that does not fit the typed field
+	(1, {'a': 'str1', 'z': 11}::VARIANT),
+	(2, {'b': 'b2'}::VARIANT);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET force_variant_shredding = 'STRUCT(z BIGINT, b VARCHAR, a INTEGER)';
+
+statement ok
+CREATE TABLE second_order(id INTEGER, v VARIANT);
+
+statement ok
+INSERT INTO second_order VALUES
+	(3, {'a': 3, 'b': 'b3', 'z': 13, 'y': 'y3'}::VARIANT),
+	(4, {'a': 'str4', 'z': 14}::VARIANT),
+	(5, {'b': 'b5', 'y': 'y5'}::VARIANT);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT DISTINCT vector_type(v) FROM (FROM first_order UNION ALL FROM second_order);
+----
+SHREDDED_VECTOR
+
+query IIIII
+SELECT id, variant_value(v, 'a'), variant_value(v, 'z'), variant_value(v, ['y', 'z', 'b', 'a']),
+       variant_value(v, ['y', 'z', 'b', 'a', 'x1', 'x2', 'x3', 'x4'])
+FROM (FROM first_order UNION ALL FROM second_order) ORDER BY id;
+----
+0	1	10	[NULL, 10, b0, 1]	[NULL, 10, b0, 1, NULL, NULL, NULL, NULL]
+1	str1	11	[NULL, 11, NULL, str1]	[NULL, 11, NULL, str1, NULL, NULL, NULL, NULL]
+2	NULL	NULL	[NULL, NULL, b2, NULL]	[NULL, NULL, b2, NULL, NULL, NULL, NULL, NULL]
+3	3	13	[y3, 13, b3, 3]	[y3, 13, b3, 3, NULL, NULL, NULL, NULL]
+4	str4	14	[NULL, 14, NULL, str4]	[NULL, 14, NULL, str4, NULL, NULL, NULL, NULL]
+5	NULL	NULL	[y5, NULL, b5, NULL]	[y5, NULL, b5, NULL, NULL, NULL, NULL, NULL]

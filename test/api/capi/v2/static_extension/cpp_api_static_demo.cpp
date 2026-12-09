@@ -44,6 +44,9 @@ void MaddExec(duckdb::cxx::ScalarFunction::ExecInput &input) {
 	}
 }
 
+void DropEntry(duckdb::cxx::LogSink::Entry &) {
+}
+
 } // namespace
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) {
@@ -61,4 +64,9 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::
 	function.SetInitCallback(MaddInit);
 	function.SetExecCallback(MaddExec);
 	extension.Register(function);
+
+	// Register a log sink through the extension, so the listing attributes it to this extension.
+	auto sink = duckdb::cxx::LogSink::Create(context.GetFactory());
+	sink.SetName("cpp_demo_sink").SetWriteCallback(DropEntry);
+	extension.Register(sink);
 }

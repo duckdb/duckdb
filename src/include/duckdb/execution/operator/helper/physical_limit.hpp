@@ -19,8 +19,6 @@ class PhysicalLimit : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::LIMIT;
 
-	static constexpr const idx_t MAX_LIMIT_VALUE = 1ULL << 62ULL;
-
 public:
 	PhysicalLimit(PhysicalPlan &physical_plan, vector<LogicalType> types, BoundLimitNode limit_val,
 	              BoundLimitNode offset_val, idx_t estimated_cardinality);
@@ -69,13 +67,15 @@ public:
 public:
 	static void SetInitialLimits(const BoundLimitNode &limit_val, const BoundLimitNode &offset_val, optional_idx &limit,
 	                             optional_idx &offset);
+	//! Evaluates the LIMIT and OFFSET expressions that are not resolved yet
+	static void ResolveLimits(ExecutionContext &context, DataChunk &input, optional_idx &limit, optional_idx &offset,
+	                          const BoundLimitNode &limit_val, const BoundLimitNode &offset_val);
 	static bool ComputeOffset(ExecutionContext &context, DataChunk &input, optional_idx &limit, optional_idx &offset,
 	                          idx_t current_offset, idx_t &max_element, const BoundLimitNode &limit_val,
 	                          const BoundLimitNode &offset_val);
 	static bool HandleOffset(DataChunk &input, idx_t &current_offset, idx_t offset, idx_t limit);
 	static Value GetDelimiter(ExecutionContext &context, DataChunk &input, const Expression &expr);
-	//! Reads the value of a non-constant LIMIT or OFFSET (null_value if it is NULL), which must be at most
-	//! MAX_LIMIT_VALUE
+	//! Reads the value of a non-constant LIMIT or OFFSET (null_value if it is NULL), which must fit in a BIGINT
 	static idx_t GetLimitValue(const Value &val, idx_t null_value);
 
 	InsertionOrderPreservingMap<string> ParamsToString() const override;

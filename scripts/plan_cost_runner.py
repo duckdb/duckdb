@@ -1,25 +1,27 @@
 import argparse
-import glob
 import json
 import os
 import re
 import statistics
 import subprocess
-import sys
+import tempfile
+import traceback
+from pathlib import Path
 
 if __package__:
     from .regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
     from .regression.local_extensions import extension_loading_args
+    from .regression.sql_benchmarks import BENCHMARKS, convert_to_parquet, sql_string
 else:
     from regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
     from regression.local_extensions import extension_loading_args
+    from regression.sql_benchmarks import BENCHMARKS, convert_to_parquet, sql_string
 
 
 DB_NAME = "plan_cost.duckdb"
 PROFILE_FILENAME = "duckdb_profile.json"
 
 ENABLE_PROFILING = "PRAGMA enable_profiling=json"
-PROFILE_OUTPUT = f"PRAGMA profile_output='{PROFILE_FILENAME}'"
 
 BANNER_SIZE = 52
 RETRIES = 2
@@ -36,36 +38,22 @@ def run_command(command, **kwargs):
     )
 
 
-def run_sql_file(cli, dbname, sql_file, extensions=None, **kwargs):
-    command = [cli, *extension_loading_args(cli, extensions or []), dbname]
-    with open(sql_file, 'rb') as sql_input:
-        return run_command(command, stdin=sql_input, **kwargs)
-
-
-def init_db(cli, dbname, benchmark_dir, extensions=None):
+def init_db(cli, dbname, benchmark):
     print(f"INITIALIZING {dbname} ...")
     attempts = RETRIES + 1
     if os.path.exists(dbname):
         os.remove(dbname)
 
     for attempt in range(1, attempts + 1):
-        completed = run_sql_file(
+        completed = benchmark.initialize(
             cli,
             dbname,
-            f"{benchmark_dir}/init/schema.sql",
+            check=False,
             stdout=subprocess.DEVNULL,
         )
         if completed.returncode == 0:
-            completed = run_sql_file(
-                cli,
-                dbname,
-                f"{benchmark_dir}/init/load.sql",
-                extensions,
-                stdout=subprocess.DEVNULL,
-            )
-            if completed.returncode == 0:
-                print("INITIALIZATION DONE")
-                return
+            print("INITIALIZATION DONE")
+            return
 
         if attempt < attempts:
             if os.path.exists(dbname):
@@ -199,9 +187,21 @@ def op_inspect(op) -> PlanCost:
     return cost
 
 
-def query_plan_cost(cli, dbname, query):
+def query_plan_cost(cli, dbname, query, extensions=()):
+    profile_filename = Path(dbname).parent / PROFILE_FILENAME
+    profile_output = f"PRAGMA profile_output={sql_string(str(profile_filename))}"
     try:
-        command = [cli, '--readonly', dbname, '-c', f"{ENABLE_PROFILING};{PROFILE_OUTPUT};{query}"]
+        command = [
+            cli,
+            '-init',
+            os.devnull,
+            '-csv',
+            *extension_loading_args(cli, extensions),
+            '--readonly',
+            dbname,
+            '-c',
+            f"{ENABLE_PROFILING};{profile_output};{query}",
+        ]
         attempts = RETRIES + 1
         for attempt in range(1, attempts + 1):
             completed = run_command(
@@ -233,7 +233,7 @@ def query_plan_cost(cli, dbname, query):
         print(e.output.decode('utf8'))
         print("-------------------------")
         raise e
-    with open(PROFILE_FILENAME, 'r') as file:
+    with open(profile_filename, 'r') as file:
         data = json.load(file)
         cost = op_inspect(get_root_operator(data))
         cost.time = get_query_time(data)
@@ -264,15 +264,15 @@ def within_run_variation(old_costs, new_costs):
     return True
 
 
-def query_plan_costs(old, new, dbname, query, query_name="query"):
-    old_costs = [query_plan_cost(old, dbname, query)]
-    new_costs = [query_plan_cost(new, dbname, query)]
+def query_plan_costs(old, new, dbname, query, query_name="query", extensions=()):
+    old_costs = [query_plan_cost(old, dbname, query, extensions)]
+    new_costs = [query_plan_cost(new, dbname, query, extensions)]
     if old_costs[0] == new_costs[0]:
         return old_costs[0], new_costs[0]
     # Selectivity-paused optional join filters make scan cardinalities vary between runs of one binary.
     for _ in range(PROFILE_RUNS - 1):
-        old_costs.append(query_plan_cost(old, dbname, query))
-        new_costs.append(query_plan_cost(new, dbname, query))
+        old_costs.append(query_plan_cost(old, dbname, query, extensions))
+        new_costs.append(query_plan_cost(new, dbname, query, extensions))
     if within_run_variation(old_costs, new_costs):
         # The difference is within the run-to-run variation of both binaries.
         return old_costs[0], old_costs[0]
@@ -290,9 +290,21 @@ def query_plan_costs(old, new, dbname, query, query_name="query"):
     return median_cost(old_costs), median_cost(new_costs)
 
 
-def query_timings(cli, dbname, query, runs):
+def query_timings(cli, dbname, query, runs, extensions=()):
     # Warm up in the same process before enabling the timer.
-    command = [cli, '--readonly', dbname, '-c', query, '-c', '.timer on 6']
+    command = [
+        cli,
+        '-init',
+        os.devnull,
+        '-csv',
+        *extension_loading_args(cli, extensions),
+        '--readonly',
+        dbname,
+        '-c',
+        query,
+        '-c',
+        '.timer on 6',
+    ]
     for _ in range(runs):
         command.extend(['-c', query])
     completed = run_command(command, capture_output=True, text=True, timeout=600)
@@ -304,7 +316,7 @@ def query_timings(cli, dbname, query, runs):
     return [float(timing) for timing in timings]
 
 
-def measure_query_timings(old, new, query):
+def measure_query_timings(old, new, dbname, query, extensions=()):
     def measure(runs):
         old_timings = []
         new_timings = []
@@ -313,7 +325,7 @@ def measure_query_timings(old, new, query):
             if index % 2:
                 variants.reverse()
             for cli, timings in variants:
-                timings.extend(query_timings(cli, DB_NAME, query, batch_size))
+                timings.extend(query_timings(cli, dbname, query, batch_size, extensions))
             print(
                 f"  batch {index + 1} ({'new/old' if index % 2 else 'old/new'}): "
                 f"median old={statistics.median(old_timings[-batch_size:]):.6f}s, "
@@ -352,42 +364,21 @@ def print_diffs(diffs):
         print("New probe cost:", new_cost.probe_side)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Plan cost regression test script with old and new versions.")
-
-    parser.add_argument("--old", type=str, help="Path to the old runner.", required=True)
-    parser.add_argument("--new", type=str, help="Path to the new runner.", required=True)
-    parser.add_argument("--dir", type=str, help="Path to the benchmark directory.", required=True)
-    parser.add_argument("--extension", action="append", default=[], help="Extension required to initialize the data.")
-
-    args = parser.parse_args()
-
-    old = args.old
-    new = args.new
-    benchmark_dir = args.dir
-
-    # Compare both readers on the same persisted data and statistics.
-    init_db(old, DB_NAME, benchmark_dir, args.extension)
-
+def run_queries(old, new, dbname, files, extensions):
     improvements = []
     regressions = []
-
-    files = glob.glob(f"{benchmark_dir}/queries/*.sql")
-    files.sort()
 
     print("")
     print("RUNNING BENCHMARK QUERIES")
     for f in files:
-        query_name = f.split("/")[-1].replace(".sql", "")
+        query_name = f.stem
+        query = f.read_text(encoding="utf-8")
 
-        with open(f, "r") as file:
-            query = file.read()
-
-        old_cost, new_cost = query_plan_costs(old, new, DB_NAME, query, query_name)
+        old_cost, new_cost = query_plan_costs(old, new, dbname, query, query_name, extensions)
 
         if old_cost.needs_timing(new_cost):
             print(f"{query_name}: comparing hot query timings")
-            measurement = measure_query_timings(old, new, query)
+            measurement = measure_query_timings(old, new, dbname, query, extensions)
             old_cost.time = measurement.old_timing
             new_cost.time = measurement.new_timing
             print(
@@ -411,10 +402,54 @@ def main():
     if not improvements and not regressions:
         print_banner("NO DIFFERENCES DETECTED")
 
-    os.remove(DB_NAME)
-    os.remove(PROFILE_FILENAME)
+    return exit_code
 
-    exit(exit_code)
+
+def run_benchmark(old, new, benchmark, files, storages, directory):
+    dbname = str(directory / DB_NAME)
+    # Compare both readers and storage formats using one old-generated fixture.
+    init_db(old, dbname, benchmark)
+    exit_code = 0
+    for storage in ("duckdb", "parquet"):
+        if storage not in storages:
+            continue
+        print_banner(f"{storage.upper()} PLAN COST")
+        try:
+            extensions = ()
+            if storage == "parquet":
+                convert_to_parquet(old, dbname, directory / "parquet")
+                extensions = ("parquet",)
+            if run_queries(old, new, dbname, files, extensions):
+                exit_code = 1
+        except Exception:
+            traceback.print_exc()
+            exit_code = 1
+    return exit_code
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Plan cost regression test script with old and new versions.")
+    parser.add_argument("--old", type=str, help="Path to the old runner.", required=True)
+    parser.add_argument("--new", type=str, help="Path to the new runner.", required=True)
+    parser.add_argument("--benchmark", choices=BENCHMARKS, help="Benchmark workload to compare.", required=True)
+    parser.add_argument(
+        "--storage",
+        action="append",
+        choices=("duckdb", "parquet"),
+        default=[],
+        help="Storage format to compare (can be passed multiple times; defaults to duckdb).",
+    )
+    args = parser.parse_args()
+
+    benchmark = BENCHMARKS[args.benchmark]
+    try:
+        files = benchmark.query_files()
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    with tempfile.TemporaryDirectory(prefix=f"duckdb-plan-cost-{args.benchmark}-") as directory:
+        exit_code = run_benchmark(args.old, args.new, benchmark, files, args.storage or ["duckdb"], Path(directory))
+    raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":

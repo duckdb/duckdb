@@ -21,6 +21,7 @@ struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
 class QueryNode;
+struct CreateViewInfo;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -66,7 +67,7 @@ public:
 	//! Initialize a database or load an existing database from the database file path. The block_alloc_size is
 	//! either set, or invalid. If invalid, then DuckDB defaults to the default_block_alloc_size (DBConfig),
 	//! or the file's block allocation size, if it is an existing database.
-	void Initialize(QueryContext context);
+	void Initialize(Context &context);
 
 	static bool TargetAtLeastVersion(StorageVersion version, idx_t target_version);
 	static bool TargetAtLeastVersion(StorageVersion version, StorageVersion target_version);
@@ -117,7 +118,7 @@ public:
 	virtual unique_ptr<StorageCommitState> GenStorageCommitState(WriteAheadLog &wal) = 0;
 	virtual bool IsCheckpointClean(MetaBlockPointer checkpoint_id) = 0;
 	//! The client context is only passed for explicit checkpoints
-	virtual void CreateCheckpoint(QueryContext context, CheckpointOptions options = CheckpointOptions(),
+	virtual void CreateCheckpoint(Context &context, CheckpointOptions options = CheckpointOptions(),
 	                              optional_ptr<ClientContext> client_context = nullptr) = 0;
 	virtual DatabaseSize GetDatabaseSize() = 0;
 	virtual vector<MetadataBlockInfo> GetMetadataInfo() = 0;
@@ -160,6 +161,23 @@ public:
 	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
 	//! The same check over every expression of a stored query (a view or a table macro)
 	void CheckQueryDecimalsAreSupported(QueryNode &node) const;
+	//! The storage version from which a STRUCT with only empty member names is stored as such (older engines read it
+	//! as a TUPLE) and from which empty argument names (e.g. of {'': x}) can be stored
+	static constexpr StorageVersion EMPTY_MEMBER_NAMES_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Whether a type holds a STRUCT with only empty member names
+	static bool ContainsAllEmptyNamesStruct(const LogicalType &type);
+	//! Throws when a type written to the catalog holds a STRUCT this version cannot store: one with only empty member
+	//! names, an unbound type with an empty member name, or any empty member name in a type read back as a cast
+	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
+	                                       bool read_as_cast = false) const;
+	//! Throws when a stored expression holds an empty alias, column, member or argument name this version cannot store
+	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
+	//! The same check over every expression and column alias list of a stored query (a view or a table macro)
+	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! The same check over a view's column aliases and query
+	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info) const;
+	//! Throws the error for an empty name in a stored expression this version cannot store
+	void ThrowEmptyMemberNamesNotSupported() const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}
@@ -187,7 +205,7 @@ public:
 	}
 
 protected:
-	virtual void LoadDatabase(QueryContext context) = 0;
+	virtual void LoadDatabase(Context &context) = 0;
 
 protected:
 	//! The attached database managed by this storage manager.
@@ -246,7 +264,7 @@ public:
 	bool AutomaticCheckpoint(idx_t estimated_wal_bytes) override;
 	unique_ptr<StorageCommitState> GenStorageCommitState(WriteAheadLog &wal) override;
 	bool IsCheckpointClean(MetaBlockPointer checkpoint_id) override;
-	void CreateCheckpoint(QueryContext context, CheckpointOptions options,
+	void CreateCheckpoint(Context &context, CheckpointOptions options,
 	                      optional_ptr<ClientContext> client_context) override;
 	DatabaseSize GetDatabaseSize() override;
 	vector<MetadataBlockInfo> GetMetadataInfo() override;
@@ -255,9 +273,9 @@ public:
 	void Destroy() override;
 
 protected:
-	void LoadDatabase(QueryContext context) override;
+	void LoadDatabase(Context &context) override;
 
-	unique_ptr<CheckpointWriter> CreateCheckpointWriter(QueryContext context, CheckpointOptions options,
+	unique_ptr<CheckpointWriter> CreateCheckpointWriter(Context &context, CheckpointOptions options,
 	                                                    optional_ptr<ClientContext> checkpoint_context);
 
 private:

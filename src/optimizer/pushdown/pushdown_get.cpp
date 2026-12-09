@@ -32,18 +32,7 @@ static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const Logica
 			return;
 		}
 		const ColumnIndex &col_idx = column_ids[binding.column_index];
-		if (!col_idx.HasPrimaryIndex()) {
-			slot = RenameColumnRef(ref, Identifier(col_idx.GetFieldName()));
-			return;
-		}
-		const idx_t primary = col_idx.GetPrimaryIndex();
-		if (col_idx.IsVirtualColumn()) {
-			if (const auto it = get.virtual_columns.find(primary); it != get.virtual_columns.end()) {
-				slot = RenameColumnRef(ref, Identifier(it->second.name.GetIdentifierName()));
-			}
-		} else if (primary < get.names.size()) {
-			slot = RenameColumnRef(ref, Identifier(col_idx.GetName(get.names[primary].GetIdentifierName())));
-		}
+		slot = RenameColumnRef(ref, get.GetColumnAlias(col_idx));
 	});
 }
 
@@ -53,6 +42,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		// have to stay on top as well, so that they are evaluated after it
 		return;
 	}
+
 	// only push into a table scan we control the filter order of - external scans may evaluate a pushed-down
 	// expression against values (e.g. partition constants) that no surviving row ever has
 	auto table = get.GetTable();
@@ -64,8 +54,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// restrict this to single-column expressions - a multi-column expression is only pushed down partially, and
-		// is then also used for zone map pruning
+		// Multi-column predicates remain residual and may also provide a pruning hint.
 		vector<ColumnBinding> bindings;
 		ExtractFilterBindings(expr, bindings);
 		if (bindings.empty()) {
@@ -150,24 +139,21 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			filters.push_back(std::move(f));
 		}
 	}
-	// Partial type-based filter pushdown is not implemented for table in-out functions.
-	const bool requires_partial_pushdown = !get.children.empty() && get.function.supports_pushdown_type;
-	// WITH ORDINALITY numbers the rows the function emits, so pushing a filter into the function would renumber the
-	// surviving rows rather than report their original positions
-	if (get.table_filters.HasFilters() || !get.function.filter_pushdown || requires_partial_pushdown ||
-	    assigns_ordinality) {
+	if (!get.SupportsFilterPushdown()) {
 		// these filters cannot be pushed into the scan: push a LogicalFilter on top
 		restore_barrier_filters();
 		return FinishPushdown(std::move(op));
 	}
+	const bool has_incoming_filters = !filters.empty();
 	if (PushFilters() == FilterResult::UNSATISFIABLE) {
 		return make_uniq<LogicalEmptyResult>(std::move(op));
 	}
 
 	auto &column_ids = get.GetColumnIds();
+	const bool has_existing_filters = get.table_filters.HasFilters();
 	//! We generate the table filters that will be executed during the table scan
 	vector<FilterPushdownResult> pushdown_results;
-	get.table_filters = combiner.GenerateTableScanFilters(column_ids, pushdown_results);
+	combiner.GenerateTableScanFilters(get.table_filters, column_ids, pushdown_results);
 
 	GenerateFilters();
 
@@ -194,8 +180,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
 			continue;
 		}
-		// Allow pushing down filters that can throw only if there is a single expression
-		if (expr.CanThrow() && filters.size() > 1) {
+		// An existing scan filter may guard a throwing expression that arrived in this later pass.
+		if (expr.CanThrow() && (filters.size() > 1 || has_existing_filters)) {
 			continue;
 		}
 		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);
@@ -208,6 +194,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();
+
+	if (has_existing_filters && has_incoming_filters && get.table_filters.Finalize() == FilterResult::UNSATISFIABLE) {
+		return make_uniq<LogicalEmptyResult>(std::move(op));
+	}
 
 	//! Now we try to pushdown the remaining filters to perform zonemap checking
 	return FinishPushdown(std::move(op));

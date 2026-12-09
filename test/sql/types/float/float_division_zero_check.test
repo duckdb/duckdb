@@ -1,0 +1,53 @@
+# name: test/sql/types/float/float_division_zero_check.test
+# description: Floating point division and modulo with and without the division by zero check
+# group: [float]
+
+foreach type FLOAT DOUBLE
+
+# NULLs in the dividend, zeros and negative zeros in the divisor, spanning multiple vectors
+statement ok
+CREATE OR REPLACE TABLE tbl AS
+SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i::{type} END a,
+       CASE WHEN i % 5 = 0 THEN 0 WHEN i % 11 = 0 THEN -0.0 ELSE (i % 13)::{type} END b,
+       (i % 13 + 1)::{type} nz
+FROM range(10000) r(i)
+
+statement ok
+SET ieee_floating_point_ops=false
+
+# the statistics of nz exclude zero
+query IIII
+SELECT count(a / nz), count(a % nz), sum(a / nz)::DECIMAL(18,1), sum(a % nz) FROM tbl
+----
+8571	8571	10491209.6	29995.0
+
+statement error
+SELECT sum(a / b) FROM tbl
+----
+<REGEX>:.*Division by zero.*
+
+statement error
+SELECT sum(a % b) FROM tbl
+----
+<REGEX>:.*Division by zero.*
+
+statement error
+SELECT 1::{type} / -0.0::{type}
+----
+<REGEX>:.*Division by zero.*
+
+endloop
+
+# a divisor range that excludes zero, including NaN
+statement ok
+SET ieee_floating_point_ops=false
+
+statement ok
+CREATE TABLE nan_stats AS SELECT * FROM (VALUES (1::DOUBLE), (2), ('nan')) t(v)
+
+query II
+SELECT 1 / v, 1 % v FROM nan_stats ORDER BY ALL
+----
+0.5	1.0
+1.0	0.0
+nan	nan

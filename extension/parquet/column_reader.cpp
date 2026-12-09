@@ -16,7 +16,7 @@
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
 #include "lz4.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
@@ -165,15 +165,15 @@ static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS = 4;
 static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_MAX_MEMORY_SHARE = 4;
 
 //! Whether a chunk the cache already holds several small pieces of should be fetched whole instead of the given
-//! (offset, size) page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
+//! page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
 static bool ShouldReadChunkWhole(CachingFileHandle &handle, idx_t chunk_start, idx_t chunk_size,
-                                 const vector<pair<idx_t, idx_t>> &ranges) {
+                                 const vector<FileRange> &ranges) {
 	if (handle.CountCachedBlocks(chunk_start, chunk_size) < PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS) {
 		return false;
 	}
 	bool all_cached = true;
 	for (auto &range : ranges) {
-		if (!handle.IsCached(range.first, range.second)) {
+		if (!handle.IsCached(range.offset, range.length)) {
 			all_cached = false;
 			break;
 		}
@@ -209,7 +209,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	const auto chunk_start = FileOffset();
 	const auto chunk_size = NumericCast<idx_t>(chunk->meta_data.total_compressed_size);
 	const auto first_data_page = NumericCast<idx_t>(locations[0].offset);
-	vector<pair<idx_t, idx_t>> ranges;
+	vector<FileRange> ranges;
 	if (chunk_start < first_data_page) {
 		ranges.emplace_back(chunk_start, first_data_page - chunk_start);
 	}
@@ -238,7 +238,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	}
 	prefetch_offset = first_page_offset;
 	for (auto &range : ranges) {
-		transport.RegisterPrefetch(range.first, range.second, allow_merge);
+		transport.RegisterPrefetch(range.offset, range.length, allow_merge);
 	}
 }
 
@@ -417,6 +417,21 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 	throw NotImplementedException("PlainSelect not implemented");
 }
 
+void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
+                                            idx_t row_group_ordinal_p) {
+	std::string unique_file_identifier;
+	if (encryption_algorithm.__isset.AES_GCM_V1) {
+		unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
+	} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
+		throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, but this is not supported by DuckDB");
+	} else {
+		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
+	}
+
+	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
+	                               NumericCast<int16_t>(ColumnIndex()));
+}
+
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
                                   const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
 	D_ASSERT(ColumnIndex() < columns.size());
@@ -426,6 +441,12 @@ void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_row
 	D_ASSERT(chunk);
 	if (chunk->__isset.crypto_metadata && !reader.metadata->crypto_metadata) {
 		throw InvalidInputException("File is encrypted but no file crypto metadata is set");
+	}
+	auto &crypto_metadata = reader.metadata->crypto_metadata;
+	if (crypto_metadata && crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
+		// track the column and row group ordinal of this leaf reader for the AAD of encrypted files
+		auto &row_group = reader.GetFileMetadata()->row_groups[row_group_idx_p];
+		InitializeCryptoMetadata(crypto_metadata->encryption_algorithm, row_group.ordinal);
 	}
 	if (!chunk->__isset.meta_data) {
 		throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
@@ -515,7 +536,7 @@ void ColumnReader::ReadEncrypted(duckdb_apache::thrift::TBase &object) {
 }
 
 void ColumnReader::ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type) {
-	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type, aad_crypto_metadata.page_ordinal);
+	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type);
 	aad_crypto_metadata.page_ordinal =
 	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, aad_crypto_metadata.page_ordinal);
 	reader.ReadDataEncrypted(*protocol, buffer, buffer_size, aad_crypto_metadata);
@@ -811,7 +832,7 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 	case CompressionCodec::UNCOMPRESSED:
 		throw InternalException("Parquet data unexpectedly uncompressed");
 	case CompressionCodec::GZIP: {
-		MiniZStream s;
+		GZipStream s;
 		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
 		if (remaining_size != 0) {
 			throw DataCorruptionException(
@@ -1188,11 +1209,17 @@ void ColumnReader::DirectSelect(ColumnReaderInput &input, Vector &result, const 
 	auto read_now = ReadPageHeaders(to_read);
 
 	// we can only push the filter into the decoder if we are reading the ENTIRE vector in one go
-	if (!page_is_filtered_out && read_now == to_read && encoding == ColumnEncoding::PLAIN) {
+	const bool select_delta_lengths = encoding == ColumnEncoding::DELTA_LENGTH_BYTE_ARRAY &&
+	                                  DeltaLengthByteArrayDecoder::PrefersSelect(approved_tuple_count, read_now);
+	if (!page_is_filtered_out && read_now == to_read && (encoding == ColumnEncoding::PLAIN || select_delta_lengths)) {
 		BlockPinGuard pin_guard(*this);
 		const auto all_valid = PrepareRead(read_now, define_out, repeat_out, 0);
 		const auto define_ptr = all_valid ? nullptr : static_cast<uint8_t *>(define_out);
-		PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		if (select_delta_lengths) {
+			delta_length_byte_array_decoder.Select(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		} else {
+			PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		}
 
 		page_rows_available -= read_now;
 		FinishRead(to_read);

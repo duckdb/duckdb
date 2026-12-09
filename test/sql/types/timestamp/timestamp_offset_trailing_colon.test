@@ -1,0 +1,38 @@
+# name: test/sql/types/timestamp/timestamp_offset_trailing_colon.test
+# description: A UTC offset that ends in a colon is not a valid offset
+# group: [timestamp]
+
+statement error
+SELECT '2020-01-01 12:30:45+05:'::TIMESTAMP;
+----
+<REGEX>:Conversion Error.*has a timestamp that is not UTC.*
+
+# the string is followed by a space in the underlying buffer
+statement ok
+CREATE TABLE strings AS SELECT '2020-01-01 12:30:45+05:      ' AS s;
+
+query II
+SELECT TRY_CAST(rtrim(s) AS TIMESTAMP), TRY_CAST(substr(s, 1, 23) AS TIMESTAMP) FROM strings;
+----
+NULL	NULL
+
+query II
+SELECT TRY_CAST(rtrim(s) AS TIMESTAMPTZ), TRY_CAST(rtrim(replace(s, '+05:', '+05:30:')) AS TIMESTAMP) FROM strings;
+----
+NULL	NULL
+
+statement error
+SELECT rtrim(s)::TIMESTAMP FROM strings;
+----
+<REGEX>:Conversion Error.*has a timestamp that is not UTC.*
+
+# valid offsets still work
+query III
+SELECT '2020-01-01 12:30:45+05'::TIMESTAMP, '2020-01-01 12:30:45+05:30'::TIMESTAMP, '2020-01-01 12:30:45+05:30:15'::TIMESTAMP;
+----
+2020-01-01 12:30:45	2020-01-01 12:30:45	2020-01-01 12:30:45
+
+query III
+SELECT '2020-01-01 12:30:45+05'::TIMESTAMPTZ, '2020-01-01 12:30:45+05:30'::TIMESTAMPTZ, '2020-01-01 12:30:45+0530'::TIMESTAMPTZ;
+----
+2020-01-01 07:30:45+00	2020-01-01 07:00:45+00	2020-01-01 07:00:45+00

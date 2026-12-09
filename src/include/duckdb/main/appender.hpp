@@ -38,7 +38,7 @@ public:
 	                                                  const vector<Identifier> &expected_names);
 	//! Parses the statement to append data.
 	static unique_ptr<SQLStatement> ParseStatement(ClientContext &context, unique_ptr<TableRef> table_ref,
-	                                               const string &query, const string &table_name);
+	                                               const string &query, const Identifier &table_name);
 
 protected:
 	//! The allocator for the column data collection.
