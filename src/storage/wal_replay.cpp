@@ -8,6 +8,7 @@
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -44,6 +46,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/main/profiler/metrics.hpp"
 #include "duckdb/main/query_profiler.hpp"
 
@@ -89,6 +92,8 @@ public:
 		ConstraintCheckMode check_mode;
 	};
 	vector<ReplayIndexInfo> replay_index_infos;
+	//! Whether the transaction being replayed deleted rows
+	bool has_replayed_deletes = false;
 };
 
 class WriteAheadLogDeserializer {
@@ -369,6 +374,10 @@ protected:
 
 private:
 	void ReplayIndexData(IndexStorageInfo &info);
+	//! Removes the rows the transaction deleted before it created the index from the index
+	void RemoveReplayedDeletesFromIndex(DataTable &storage, Index &index);
+	//! Removes the rows the transaction deletes now from the indexes it created before
+	void RemoveDeletesFromReplayIndexes(DataTable &storage, Vector &row_ids, idx_t count);
 
 private:
 	ReplayState &state;
@@ -720,6 +729,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 					info.index_list.get().AddIndex(std::move(info.index), info.index_oid, info.check_mode);
 				}
 				state.replay_index_infos.clear();
+				state.has_replayed_deletes = false;
 
 				successful_offset = wal_reader.CurrentOffset();
 				// check if the file is exhausted or all committed entries were replayed
@@ -977,6 +987,77 @@ void ReplayWithoutIndex(ClientContext &context, Catalog &catalog, AlterInfo &inf
 	catalog.Alter(context, info);
 }
 
+//! The indexed columns of the index, deduplicated and in table order
+static vector<StorageIndex> IndexedColumnIds(const Index &index) {
+	set<column_t> column_set(index.GetColumnIds().begin(), index.GetColumnIds().end());
+	vector<StorageIndex> column_ids;
+	for (auto column_id : column_set) {
+		column_ids.emplace_back(column_id);
+	}
+	return column_ids;
+}
+
+//! Removes rows the replayed transaction deleted from an index it created. The image of the index in the WAL still
+//! holds them: it was written before the commit removed them from the index. The columns in fetched are the indexed
+//! columns, in table order.
+static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table_types,
+                                  const vector<StorageIndex> &column_ids, DataChunk &fetched, Vector &row_ids) {
+	// the index expressions refer to all table columns
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(table_types);
+	idx_t fetched_idx = 0;
+	for (idx_t j = 0; j < table_types.size(); j++) {
+		if (fetched_idx < column_ids.size() && column_ids[fetched_idx].GetPrimaryIndex() == j) {
+			table_chunk.data[j].Reference(fetched.data[fetched_idx++]);
+			continue;
+		}
+		table_chunk.data[j].Reference(Value(table_types[j]), count_t(fetched.size()));
+	}
+	table_chunk.CheckCardinality(fetched.size());
+	if (!index.IsBound()) {
+		index.Cast<UnboundIndex>().BufferChunk(table_chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		return;
+	}
+	// a row with a NULL key is not in the index
+	index.Cast<BoundIndex>().TryDelete(table_chunk, row_ids);
+}
+
+void WriteAheadLogDeserializer::RemoveReplayedDeletesFromIndex(DataTable &storage, Index &index) {
+	if (!state.has_replayed_deletes) {
+		return;
+	}
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto column_ids = IndexedColumnIds(index);
+	auto table_types = storage.GetTypes();
+	storage.ScanTransactionDeletes(transaction, column_ids, [&](DataChunk &chunk, Vector &row_ids) {
+		RemoveFromReplayIndex(index, table_types, column_ids, chunk, row_ids);
+	});
+}
+
+void WriteAheadLogDeserializer::RemoveDeletesFromReplayIndexes(DataTable &storage, Vector &row_ids, idx_t count) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto table_types = storage.GetTypes();
+	for (auto &info : state.replay_index_infos) {
+		if (info.table_oid != state.current_table->oid) {
+			continue;
+		}
+		auto column_ids = IndexedColumnIds(*info.index);
+		vector<LogicalType> types;
+		for (auto &column_id : column_ids) {
+			types.push_back(table_types[column_id.GetPrimaryIndex()]);
+		}
+		DataChunk fetched;
+		fetched.Initialize(Allocator::Get(db), types);
+		ColumnFetchState fetch_state(context.GetContext());
+		storage.Fetch(transaction, fetched, column_ids, row_ids, count, fetch_state);
+		if (fetched.size() != count) {
+			// a row the transaction cannot see: the delete reports the conflict
+			continue;
+		}
+		RemoveFromReplayIndex(*info.index, table_types, column_ids, fetched, row_ids);
+	}
+}
+
 void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 	D_ASSERT(info.IsValid() && !info.name.empty());
 
@@ -1071,6 +1152,8 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto index_instance =
 	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
 	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
+
+	RemoveReplayedDeletesFromIndex(storage, *index_instance);
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	auto index_oid = DatabaseManager::Get(context).NextOid();
@@ -1326,6 +1409,7 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 
 	// add the index to the storage
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_info), io_manager, db);
+	RemoveReplayedDeletesFromIndex(storage, *unbound_index);
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	state.replay_index_infos.emplace_back(table_index_list, std::move(unbound_index), table.oid, index_entry->oid,
@@ -1454,6 +1538,8 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 			throw DataCorruptionException("Corrupt WAL: row ID for delete out of bounds");
 		}
 	}
+	// the rows must still be visible to fetch their keys
+	RemoveDeletesFromReplayIndexes(storage, row_identifiers, chunk.size());
 	TableDeleteState delete_state;
 	try {
 		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
@@ -1461,6 +1547,7 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
 		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
 	}
+	state.has_replayed_deletes = true;
 }
 
 void WriteAheadLogDeserializer::ReplayUpdate() {
