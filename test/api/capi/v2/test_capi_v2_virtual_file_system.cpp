@@ -2535,4 +2535,42 @@ TEST_CASE("V2 virtual file system: an open pipe is stat'ed as a pipe", "[capi_v2
 	REQUIRE(type == DUCKDB_V2_FILE_TYPE_PIPE);
 }
 
+TEST_CASE("V2 virtual file system: no file callback runs after close", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://closed"] = "abc";
+	MemFsOptions options;
+	options.abort_callback = true;
+	RegisterMemFs(fx.conn, mem, options);
+	auto fs = VfsEngineFs(fx.conn);
+	auto file = VfsOpen(fs, "mem://closed", {DUCKDB_V2_FILE_FLAG_READ});
+	REQUIRE(duckdb_v2_file_close(file, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto calls = mem.read_at_calls.load();
+	char buffer[3];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read(file, buffer, 3, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(file, buffer, 3, 0, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_stat(file, &metadata, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(metadata == nullptr);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(mem.read_at_calls.load() == calls);
+
+	// Nor after an abort.
+	file = VfsOpen(fs, "mem://aborted", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE});
+	REQUIRE(duckdb_v2_file_abort(file, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto writes = mem.write_at_calls.load();
+	auto syncs = mem.sync_calls.load();
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write(file, "abc", 3, &written, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_write_at(file, "abc", 3, 0, &written, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_sync(file, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_truncate(file, 0, nullptr) != DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(mem.write_at_calls.load() == writes);
+	REQUIRE(mem.sync_calls.load() == syncs);
+	REQUIRE(mem.aborts == 1);
+	REQUIRE(mem.files.count("mem://aborted") == 0);
+}
+
 } // namespace test_capi_v2

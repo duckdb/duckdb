@@ -486,6 +486,7 @@ public:
 			return;
 		}
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
+		RequireOpen(handle, "sync");
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			config.callbacks.sync(Convert(&handle.op_info), EmptyOperationInfo<duckdb_v2_vfs_file_sync_info_handle>(),
 			                      handle.Data(), &err);
@@ -495,6 +496,7 @@ public:
 	void Truncate(FileHandle &handle_p, int64_t new_size) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "truncate");
 		RequireCallback(cb.truncate, "truncate");
 		handle.written = true;
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
@@ -720,6 +722,14 @@ private:
 		return info;
 	}
 
+	//! A file that was closed or aborted reaches no callback any more.
+	void RequireOpen(const CV2VirtualFile &handle, const char *what) const {
+		if (handle.closed) {
+			throw IOException("Cannot %s file \"%s\" of file system \"%s\": it was closed", what, handle.path,
+			                  config.name);
+		}
+	}
+
 	//! A file that is not seekable is only ever read or written from where the previous call ended.
 	void RequireSequential(CV2VirtualFile &handle, const char *what, idx_t location) const {
 		if (!handle.is_seekable && location != handle.position) {
@@ -731,6 +741,7 @@ private:
 
 	idx_t ReadAt(CV2VirtualFile &handle, void *buffer, idx_t count, idx_t location) {
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "read");
 		RequireCallback(cb.read_at, "read at");
 		RequireSequential(handle, "read", location);
 		idx_t bytes_read = 0;
@@ -751,6 +762,7 @@ private:
 
 	idx_t WriteAt(CV2VirtualFile &handle, const_data_ptr_t buffer, idx_t count, idx_t location) {
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "write");
 		RequireCallback(cb.write_at, "write at");
 		RequireSequential(handle, "write", location);
 		handle.written = true;
@@ -779,6 +791,7 @@ private:
 		auto &cb = config.callbacks;
 		CV2FileMetadata info;
 		if (cb.stat) {
+			RequireOpen(handle, "stat");
 			unique_ptr<CV2FileMetadata> reported;
 			VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 				duckdb_v2_file_metadata_handle out_metadata = nullptr;
