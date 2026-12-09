@@ -85,9 +85,13 @@ struct SQLExportHelpers {
 		return expression;
 	}
 
+	//! Empty names are valid: they are written quoted
 	static bool IsValidIdentifier(const Identifier &identifier) {
+		if (!identifier.IsSet()) {
+			return false;
+		}
 		auto &name = identifier.GetIdentifierName();
-		return !name.empty() && name.find('\0') == string::npos && Value::StringIsValid(name);
+		return name.find('\0') == string::npos && Value::StringIsValid(name);
 	}
 
 	static bool IsSQLExportType(LogicalTypeId id) {
