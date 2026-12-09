@@ -221,6 +221,41 @@ TEST_CASE("Read-ahead completion wakes every waiter when the final I/O finishes"
 	completion->WaitForIO();
 }
 
+TEST_CASE("Read-ahead completion re-polls a queue that was empty when it started waiting",
+          "[scan_read_ahead][intraquery]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	DisableCompletionTestWorkers(con);
+	auto executor = make_shared_ptr<TaskExecutor>(*con.context, TaskSchedulerType::ASYNC);
+	auto completion = make_shared_ptr<ReadAheadJobCompletion>(executor);
+	std::atomic<idx_t> executed {0};
+	// arm the completion before queuing its task, so the waiter finds an empty queue and sleeps
+	auto task = make_uniq<CompletionTestTask>(*executor, completion, executed);
+	CompletionTestSignal waiter_started;
+	CompletionTestSignal waiter_finished;
+	std::thread waiter([&] {
+		waiter_started.Set();
+		completion->WaitForIO();
+		waiter_finished.Set();
+	});
+	const bool started = waiter_started.WaitFor(std::chrono::seconds(5));
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	// queuing sends no notification, only the waiter re-polling the queue runs the task
+	executor->ScheduleTask(std::move(task));
+	const bool finished = waiter_finished.WaitFor(std::chrono::seconds(5));
+	if (!finished) {
+		// run the task here so the waiter returns and the test fails instead of hanging
+		shared_ptr<Task> queued;
+		if (executor->GetTask(queued)) {
+			queued->Execute(TaskExecutionMode::PROCESS_ALL);
+		}
+	}
+	waiter.join();
+	REQUIRE(started);
+	REQUIRE(finished);
+	REQUIRE(executed == 1);
+}
+
 #ifndef _WIN32
 TEST_CASE("Read-ahead job teardown does not spin while I/O is running", "[scan_read_ahead][intraquery][.]") {
 	DuckDB db(nullptr);
@@ -264,6 +299,7 @@ TEST_CASE("Read-ahead job teardown does not spin while I/O is running", "[scan_r
 	const bool start_valid = CompletionTestThreadCPUSeconds(start_cpu);
 	job.reset();
 	const bool end_valid = CompletionTestThreadCPUSeconds(end_cpu);
+	const bool destroyed_on_return = read_destroyed->WaitFor(std::chrono::milliseconds(0));
 	release.join();
 	read_ahead.CancelAndDrain();
 	// Task accounting finishes before destruction; keep callback state alive until the I/O task releases it.
@@ -272,6 +308,7 @@ TEST_CASE("Read-ahead job teardown does not spin while I/O is running", "[scan_r
 	REQUIRE(acquired == ScanReadAheadAcquire::PARKED);
 	REQUIRE(started);
 	REQUIRE(destroyed);
+	REQUIRE(destroyed_on_return);
 	REQUIRE(start_valid);
 	REQUIRE(end_valid);
 	const auto cpu_seconds = end_cpu - start_cpu;
