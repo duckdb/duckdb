@@ -23,7 +23,7 @@ logical_opt	<REGEX>:.*ts >= '2025-10-01 00:00:00'.*ts < '2025-11-01 00:00:00'.*
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') = '2025-10';
 ----
-logical_opt	<!REGEX>:.*strftime.*
+logical_opt	<!REGEX>:.*strftime\(.*
 
 # Reversed strftime(format, data) argument order and reversed RHS = LHS comparison
 query II
@@ -37,7 +37,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') = '2025-
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 5.*
 
-# %Y, %Y-%m-%d, %Y/%m, %Y%m%d, %m/%Y, %x, %c, hour/minute/second, custom literals
+# %Y, %Y-%m-%d, %Y/%m, %Y%m%d, %m/%Y, %x, %c, %Y-%m-%d %H, %Y-%m-%d %H:%M, %Y-%m-%d %H:%M:%S, custom literals
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y') = '2025';
 ----
@@ -47,6 +47,11 @@ query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m-%d') = '2025-10-15';
 ----
 logical_opt	<REGEX>:.*ts >= '2025-10-15 00:00:00'.*ts < '2025-10-16 00:00:00'.*
+
+query II
+EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y/%m') = '2025/10';
+----
+logical_opt	<REGEX>:.*ts >= '2025-10-01 00:00:00'.*ts < '2025-11-01 00:00:00'.*
 
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%m/%Y') = '10/2025';
@@ -64,6 +69,26 @@ EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y%m%d') = '20251015';
 logical_opt	<REGEX>:.*ts >= '2025-10-15 00:00:00'.*ts < '2025-10-16 00:00:00'.*
 
 query II
+EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%x') = '2025-10-15';
+----
+logical_opt	<REGEX>:.*ts >= '2025-10-15 00:00:00'.*ts < '2025-10-16 00:00:00'.*
+
+query II
+EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%c') = '2025-10-15 12:30:00';
+----
+logical_opt	<REGEX>:.*ts >= '2025-10-15 12:30:00'.*ts < '2025-10-15 12:30:01'.*
+
+query II
+EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m-%d %H') = '2025-10-15 12';
+----
+logical_opt	<REGEX>:.*ts >= '2025-10-15 12:00:00'.*ts < '2025-10-15 13:00:00'.*
+
+query II
+EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m-%d %H:%M') = '2025-10-15 12:30';
+----
+logical_opt	<REGEX>:.*ts >= '2025-10-15 12:30:00'.*ts < '2025-10-15 12:31:00'.*
+
+query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m-%d %H:%M:%S') = '2025-10-15 12:30:00';
 ----
 logical_opt	<REGEX>:.*ts >= '2025-10-15 12:30:00'.*ts < '2025-10-15 12:30:01'.*
@@ -78,9 +103,9 @@ logical_opt	<REGEX>:.*ts >= '2025-09-01 00:00:00'.*ts < '2025-11-01 00:00:00'.*
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') != '2025-10';
 ----
-logical_opt	<!REGEX>:.*strftime.*
+logical_opt	<!REGEX>:.*strftime\(.*
 
-# DATE columns: day granularity rewrites to exact point equality; month granularity to date range
+# DATE columns: day granularity rewrites to exact point equality; year/month equality & inequality to date ranges
 statement ok
 CREATE TABLE dt_tbl AS
 SELECT (DATE '1970-01-01' + INTERVAL (range) DAY)::DATE AS d
@@ -92,9 +117,24 @@ EXPLAIN SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y-%m-%d') = '2025-10-15'
 logical_opt	<REGEX>:.*d = '2025-10-15'.*
 
 query II
+EXPLAIN SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y') = '2025';
+----
+logical_opt	<REGEX>:.*d >= '2025-01-01'.*d < '2026-01-01'.*
+
+query II
 EXPLAIN SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y-%m') = '2025-10';
 ----
 logical_opt	<REGEX>:.*d >= '2025-10-01'.*d < '2025-11-01'.*
+
+query II
+EXPLAIN SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y-%m') != '2025-10';
+----
+logical_opt	<!REGEX>:.*strftime\(.*
+
+query II
+EXPLAIN SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y-%m') != '2025-10';
+----
+logical_opt	<REGEX>:.*d < '2025-10-01'.*d >= '2025-11-01'.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM dt_tbl WHERE strftime(d, '%Y-%m') = '2025-10';
@@ -108,45 +148,45 @@ analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 5.*
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') >= '2025-10';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') < '2025-10';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 # Non-contiguous or unpadded specifiers must NOT be rewritten
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%m-%d') = '10-15';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%d') = '2025-15';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%-m') = '2025-10';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 # Non-binary collation must NOT be rewritten
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') = '2025-10' COLLATE NOCASE;
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 # Invalid calendar strings / special strings bail safely
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m-%d') = '2025-02-29';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query II
 EXPLAIN SELECT count(*) FROM ts_tbl WHERE strftime(ts, '%Y-%m') = 'infinity';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 # TIMESTAMPTZ depends on session timezone and must NOT be rewritten
 statement ok
@@ -155,7 +195,7 @@ CREATE TABLE tstz_tbl(tz TIMESTAMPTZ);
 query II
 EXPLAIN SELECT count(*) FROM tstz_tbl WHERE strftime(tz, '%Y-%m') = '2025-10';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 # ---------------------------------------------------------------------------
 # 3. Edge-case & differential correctness (BC, year 0000, leap, 9999, 10000, +-inf, NULL)
@@ -207,7 +247,7 @@ SELECT id FROM edge_ts WHERE strftime(ts, '%Y-%m') != '2025-10' ORDER BY id;
 query II
 EXPLAIN SELECT id, strftime(ts + INTERVAL 0 SECOND, '%Y-%m') = '2025-10' FROM edge_ts;
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query I
 SELECT count(*) FROM (
@@ -259,6 +299,47 @@ SELECT id FROM edge_ts WHERE strftime(ts, '%Y-%m-%d %H:%M:%S') = '2025-10-15 12:
 ----
 7
 
+query I
+SELECT id FROM edge_ts WHERE strftime(ts, '%x') = '2025-10-15' ORDER BY id;
+----
+7
+
+query I
+SELECT id FROM edge_ts WHERE strftime(ts, '%c') = '2025-10-15 12:30:00' ORDER BY id;
+----
+7
+
+# Boundary exactness for hour (%H) and minute (%H:%M) paths around both lower and upper bounds
+statement ok
+CREATE TABLE hour_min_ts(id INTEGER, ts TIMESTAMP);
+
+statement ok
+INSERT INTO hour_min_ts VALUES
+  (1, TIMESTAMP '2025-10-15 11:59:59.999999'),
+  (2, TIMESTAMP '2025-10-15 12:00:00.000000'),
+  (3, TIMESTAMP '2025-10-15 12:29:59.999999'),
+  (4, TIMESTAMP '2025-10-15 12:30:00.000000'),
+  (5, TIMESTAMP '2025-10-15 12:30:59.999999'),
+  (6, TIMESTAMP '2025-10-15 12:31:00.000000'),
+  (7, TIMESTAMP '2025-10-15 12:59:59.999999'),
+  (8, TIMESTAMP '2025-10-15 13:00:00.000000');
+
+query I
+SELECT id FROM hour_min_ts WHERE strftime(ts, '%Y-%m-%d %H') = '2025-10-15 12' ORDER BY id;
+----
+2
+3
+4
+5
+6
+7
+
+query I
+SELECT id FROM hour_min_ts WHERE strftime(ts, '%Y-%m-%d %H:%M') = '2025-10-15 12:30' ORDER BY id;
+----
+4
+5
+
 # Verify ordering comparison on year 10000 stays untouched & correct ('10000-01' < '2025-10')
 query I
 SELECT id FROM edge_ts WHERE strftime(ts, '%Y-%m') < '2025-10' ORDER BY id;
@@ -298,6 +379,19 @@ SELECT id FROM edge_dt WHERE strftime(d, '%Y-%m-%d') != '2025-10-15' ORDER BY id
 5
 
 query I
+SELECT id FROM edge_dt WHERE strftime(d, '%Y') = '2025' ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM edge_dt WHERE strftime(d, '%Y-%m') != '2025-10' ORDER BY id;
+----
+1
+3
+4
+5
+
+query I
 SELECT id FROM edge_dt WHERE strftime(d, '%Y-%m-%d %H') = '2025-10-15 00' ORDER BY id;
 ----
 2
@@ -310,7 +404,7 @@ SELECT id FROM edge_dt WHERE strftime(d, '%Y-%m-%d %H') = '2025-10-15 05' ORDER 
 query II
 EXPLAIN SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '294247';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query I
 SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '294247';
@@ -320,7 +414,7 @@ SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '294247';
 query II
 EXPLAIN SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '-290308';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query I
 SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '-290308';
@@ -330,7 +424,7 @@ SELECT count(*) FROM edge_ts WHERE strftime(ts, '%Y') = '-290308';
 query II
 EXPLAIN SELECT count(*) FROM edge_dt WHERE strftime(d, '%Y') = '5881580';
 ----
-logical_opt	<REGEX>:.*strftime.*
+logical_opt	<REGEX>:.*strftime\(.*
 
 query I
 SELECT count(*) FROM edge_dt WHERE strftime(d, '%Y') = '5881580';
