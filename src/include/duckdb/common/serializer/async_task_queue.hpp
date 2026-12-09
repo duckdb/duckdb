@@ -45,6 +45,7 @@ public:
 class AsyncTaskQueue {
 	friend class AsyncTaskQueueTask;
 	friend class AsyncTaskQueueTaskGuard;
+	friend class AsyncTaskQueueTest;
 
 public:
 	DUCKDB_API explicit AsyncTaskQueue(Context &context, idx_t max_active_tasks = 0);

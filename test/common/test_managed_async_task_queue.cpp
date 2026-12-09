@@ -3,6 +3,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/async_task_queue.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "test_helpers.hpp"
 
 #include <atomic>
@@ -260,12 +261,28 @@ TEST_CASE("ManagedAsyncTaskQueue closes after failure with pending tasks", "[asy
 	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected async task failure")));
 }
 
-TEST_CASE("AsyncTaskQueue close fails requests whose drain tasks were cancelled", "[async_task_queue]") {
+namespace duckdb {
+
+class AsyncTaskQueueTest {
+public:
+	static TaskExecutor &Executor(AsyncTaskQueue &queue) {
+		return *queue.executor;
+	}
+
+	static idx_t PendingTasks(AsyncTaskQueue &queue) {
+		lock_guard<mutex> guard(queue.lock);
+		return queue.pending_tasks;
+	}
+};
+
+} // namespace duckdb
+
+TEST_CASE("AsyncTaskQueue releases the slot of a cancelled drain task that is still referenced", "[async_task_queue]") {
 	DuckDB db(nullptr);
 	auto con = TaskQueueConnectionWithAsyncThreads(db, 1);
 	REQUIRE_NO_FAIL(con->Query("SET threads=1"));
-	AsyncTaskQueue queue(con->context->GetContext(), 8);
 	ConcurrencyLatch latch;
+	auto queue = make_uniq<AsyncTaskQueue>(con->context->GetContext(), 4);
 	std::atomic<idx_t> executed(0);
 	std::atomic<idx_t> failed(0);
 	auto completion = [&](idx_t, optional_ptr<const ErrorData> error) {
@@ -273,28 +290,28 @@ TEST_CASE("AsyncTaskQueue close fails requests whose drain tasks were cancelled"
 			failed++;
 		}
 	};
-	queue.Submit(AsyncTaskRequest(make_uniq<LatchThrowingTask>(latch), 16, completion));
-	const auto started = latch.WaitForEntered(1);
-	// The only worker is blocked, so the remaining drain tasks cannot run before the failure.
-	for (idx_t task = 0; task < 7; task++) {
-		queue.Submit(AsyncTaskRequest(make_uniq<CountingTask>(executed), 16, completion));
+	// Block the only async worker, so the drain task of the second request stays queued
+	queue->Submit(AsyncTaskRequest(make_uniq<LatchTask>(latch), 16, completion));
+	REQUIRE(latch.WaitForEntered(1));
+	queue->Submit(AsyncTaskRequest(make_uniq<CountingTask>(executed), 16, completion));
+	// Retire that drain task through an executor error and keep its wrapper alive, as a worker thread can
+	auto &executor = AsyncTaskQueueTest::Executor(*queue);
+	shared_ptr<Task> retained;
+	REQUIRE(executor.GetTask(retained));
+	executor.PushError(ErrorData(IOException("Injected async task failure")));
+	REQUIRE(retained->Execute(TaskExecutionMode::PROCESS_ALL) == TaskExecutionResult::TASK_FINISHED);
+	const auto pending_after_cancel = AsyncTaskQueueTest::PendingTasks(*queue);
+	if (pending_after_cancel != 0) {
+		// release the leaked slot so the test fails instead of aborting in Close()
+		retained.reset();
 	}
 	latch.Release();
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (!queue.HasError() && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	const auto has_error = queue.HasError();
-	string error;
-	try {
-		queue.Close();
-	} catch (const Exception &ex) {
-		error = ex.what();
-	}
-	REQUIRE(started);
-	REQUIRE(has_error);
-	REQUIRE(StringUtil::Contains(error, "Injected async task failure"));
+	REQUIRE_THROWS_MATCHES(queue->Close(), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected async task failure")));
+	REQUIRE(pending_after_cancel == 0);
 	REQUIRE(executed.load() == 0);
-	REQUIRE(failed.load() == 8);
-	REQUIRE(queue.PendingBytes() == 0);
+	REQUIRE(failed.load() == 1);
+	REQUIRE(queue->PendingBytes() == 0);
+	queue.reset();
+	retained.reset();
 }
