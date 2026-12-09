@@ -7,6 +7,9 @@ static void ValidFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	auto alc = lstate.json_allocator->GetYYAlc();
 	const auto &inputs = args.data[0];
 	UnaryExecutor::Execute<string_t, bool>(inputs, result, [&](string_t input) {
+		// The result does not point into the parsed document: free it after each row, not after the
+		// vector, so that a vector of large documents does not hold all of them at once
+		lstate.json_allocator->Reset();
 		return JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc);
 	});
 }
