@@ -1673,21 +1673,6 @@ const AdbcError *ErrorFromArrayStream(struct ArrowArrayStream *stream, AdbcStatu
 	return &result_wrapper->adbc_error;
 }
 
-// this is an evil hack, normally we would need a stream factory here, but its probably much easier if the adbc clients
-// just hand over a stream
-
-duckdb::unique_ptr<duckdb::ArrowArrayStreamWrapper> stream_produce(uintptr_t factory_ptr,
-                                                                   duckdb::ArrowStreamParameters &parameters) {
-	// TODO this will ignore any projections or filters but since we don't expose the scan it should be sort of fine
-	auto res = duckdb::make_uniq<duckdb::ArrowArrayStreamWrapper>();
-	res->arrow_array_stream = *reinterpret_cast<ArrowArrayStream *>(factory_ptr);
-	return res;
-}
-
-void stream_schema(ArrowArrayStream *stream, ArrowSchema &schema) {
-	stream->get_schema(stream, &schema);
-}
-
 // Helper function to build CREATE TABLE SQL statement
 static std::string BuildCreateTableSQL(const char *catalog, const char *schema, const char *table_name,
                                        const duckdb::vector<duckdb::LogicalType> &types,
