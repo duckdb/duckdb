@@ -39,6 +39,8 @@ namespace {
 constexpr data_t STRING_DELIMITER = 0;
 constexpr data_t LIST_DELIMITER = 0;
 constexpr data_t BLOB_ESCAPE_CHARACTER = 1;
+//! precedes each OBJECT entry: an empty key is then not read as the LIST_DELIMITER, and shorter objects sort first
+constexpr data_t OBJECT_ENTRY_MARKER = 1;
 
 //! BIT/BITSTRING sort-key bytes (mirrors CreateBitStringSortKey in the core_functions bitstring code):
 //! each bit is expanded to one byte, kept above the STRING_DELIMITER (0) so a shorter bitstring (a
@@ -243,6 +245,7 @@ bool EncodeVariantChildren(VariantEncodeFrame &frame, SINK &sink, vector<Variant
 	auto &entries = frame.entries->GetOrderedEntries();
 	while (frame.next_child < entries.size()) {
 		auto entry = entries[frame.next_child++];
+		sink.Write(OBJECT_ENTRY_MARKER);
 		VariantEncodeString(sink, entry.key, true);
 		if (EncodeVariantNode(entry.value, sink, frames)) {
 			return false;
