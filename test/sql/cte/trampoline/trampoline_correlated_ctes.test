@@ -144,6 +144,127 @@ SELECT currval('branch_seq');
 ----
 3
 
+# a subquery nested in a branch is decorrelated by its own flattener, which restricts its reads
+# of the outer CTE to the enclosing branch's wave as well
+query II
+SELECT o.k, q.n
+FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE
+	c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, (SELECT CASE WHEN v = 2 THEN error('inactive domain') ELSE v END
+		                      FROM c WHERE o.k > 0) FROM t)
+	)
+	SELECT n FROM t
+) q;
+----
+1	1
+
+# doubly nested
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, (SELECT (SELECT CASE WHEN v = 2 THEN error('inactive domain') ELSE v * 10 END
+		                              FROM c WHERE o.k > 0) WHERE n > 0) FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	10
+3	30
+3	30
+
+# EXISTS and IN subqueries
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, n FROM t WHERE EXISTS (
+			SELECT 1 FROM (SELECT CASE WHEN v = 2 THEN error('inactive domain') ELSE v END AS w FROM c WHERE o.k > 0) s
+			WHERE w > 0))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, n FROM t WHERE n IN (
+			SELECT CASE WHEN v = 2 THEN error('inactive domain') ELSE v END FROM c WHERE o.k > 0))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+# a table function argument and a CTE defined inside the nested subquery
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, (SELECT count(*) FROM c, range(CASE WHEN v = 2 THEN error('inactive domain') ELSE v END::BIGINT)
+		                      WHERE o.k > 0)::INTEGER FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, (WITH d(w) AS MATERIALIZED (
+			SELECT CASE WHEN v = 2 THEN error('inactive domain') ELSE v END FROM c WHERE o.k > 0) SELECT max(w) FROM d) FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+3	3
+
+# a trampoline nested in the subquery reads the outer CTE inside its own branch
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, (SELECT max(m) FROM (WITH RECURSIVE u(e, m) USING TRAMPOLINE (e) AS (
+			(SELECT 1, n)
+			BRANCH 1: (SELECT 0, CASE WHEN v = 2 THEN error('inactive domain') ELSE v + m END FROM u, c WHERE o.k > 0)
+		) SELECT m FROM u) x)::INTEGER FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	2
+3	6
+3	6
+
+# the outer CTE is correlated with a subset of the trampoline's domain columns
+query III
+SELECT k, j, n FROM (VALUES (1), (2), (3)) o(k), LATERAL (
+	WITH c(v) AS MATERIALIZED (SELECT o.k)
+	SELECT p.j, q2.n FROM (VALUES (10), (20)) p(j), LATERAL (
+		WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+			(SELECT 1, o.k + p.j WHERE o.k + p.j <> 22)
+			BRANCH 1: (SELECT 0, (SELECT CASE WHEN v + p.j = 22 THEN error('inactive domain') ELSE v + p.j END
+			                      FROM c WHERE o.k > 0) FROM t)
+		) SELECT n FROM t
+	) q2
+) q ORDER BY ALL;
+----
+1	10	11
+1	20	21
+2	10	12
+3	10	13
+3	20	23
+
 # rows of an inactive domain would route back into the branch forever
 statement ok
 SET max_execution_time=10000;
@@ -159,6 +280,20 @@ SELECT o.k, q.n FROM o, LATERAL (
 1	1
 3	3
 3	3
+
+# a recursive CTE in the nested subquery whose rows for an inactive domain never terminate
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, (SELECT max(i) FROM (WITH RECURSIVE r(i, w) AS (
+			SELECT v, v FROM c UNION ALL SELECT i + 1, w FROM r WHERE w = 2 OR i < 4
+		) SELECT i FROM r) x WHERE o.k > 0)::INT FROM t))
+	SELECT n FROM t
+) q;
+----
+1	4
 
 statement ok
 RESET max_execution_time;

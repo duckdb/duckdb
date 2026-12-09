@@ -1582,9 +1582,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 		return result;
 	}
 
-	if (trampoline_domain_scope) {
+	auto active_scope = GetActiveDomainScope();
+	if (active_scope) {
 		// the definition's inputs are restricted to the wave's domains while it is pushed down
-		trampoline_domain_scope->restricted_ctes.insert(plan->Cast<LogicalCTE>().table_index.index);
+		active_scope->restricted_ctes.insert(plan->Cast<LogicalCTE>().table_index.index);
 	}
 	auto old_left_bindings = plan->children[0]->GetColumnBindings();
 	// the CTE definition is scanned in contexts this chain does not see
@@ -1634,9 +1635,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
                                                                                 bool propagate_null_values,
                                                                                 vector<ColumnBinding> state) {
 	auto &trampoline = plan->Cast<LogicalTrampoline>();
-	if (trampoline_domain_scope) {
+	auto active_scope = GetActiveDomainScope();
+	if (active_scope) {
 		// a nested trampoline's rows derive from its seed, which is restricted like any other input
-		trampoline_domain_scope->restricted_ctes.insert(trampoline.table_index.index);
+		active_scope->restricted_ctes.insert(trampoline.table_index.index);
 	}
 	bool wants_admission = trampoline.emit_distinct;
 	for (auto &options : trampoline.branch_options) {
@@ -1684,12 +1686,17 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 	trampoline_domain_scope->cte_index = cte.table_index;
 	trampoline_domain_scope->wave_types = wave_types;
 	trampoline_domain_scope->wave_names = wave_names;
+	for (auto &corr : correlated_columns) {
+		auto corr_base = GetCorrelatedBase(corr.binding);
+		trampoline_domain_scope->domain_types.push_back(corr.type);
+		trampoline_domain_scope->domain_bases.push_back(corr_base ? *corr_base : corr.binding);
+	}
 	for (idx_t branch_idx = 1; branch_idx < plan->children.size(); branch_idx++) {
 		auto old_bindings = plan->children[branch_idx]->GetColumnBindings();
 		auto branch_state = PushDownCorrelatedNode(plan->children[branch_idx], false, cte_state);
 		ColumnBindingRewrite::ApplyToChild(plan, branch_idx, std::move(old_bindings), branch_state.replacement_graph);
 		result.replacement_graph.Merge(branch_state.replacement_graph);
-		RestrictBranchFrontierScans(plan->children[branch_idx], cte.table_index, wave_types, wave_names);
+		RestrictBranchFrontierScans(plan->children[branch_idx], *trampoline_domain_scope);
 	}
 	trampoline_domain_scope = std::move(saved_domain_scope);
 	RewriteCorrelatedBindings(*plan, cte_state);
@@ -1714,26 +1721,45 @@ unique_ptr<LogicalOperator> FlattenDependentJoins::CreateDomainSource(TableIndex
 	if (!trampoline_domain_scope) {
 		return make_uniq<LogicalDelimGet>(delim_index, delim_types);
 	}
-	auto &scope = *trampoline_domain_scope;
-	return CreateWaveDomainDistinct(scope.cte_index, scope.wave_types, scope.wave_names, delim_index);
+	return CreateWaveDomainDistinct(*trampoline_domain_scope, delim_index);
 }
 
-unique_ptr<LogicalOperator> FlattenDependentJoins::CreateWaveDomainDistinct(TableIndex cte_index,
-                                                                            const vector<LogicalType> &wave_types,
-                                                                            const vector<Identifier> &wave_names,
-                                                                            TableIndex output_index) {
+optional_ptr<FlattenDependentJoins::TrampolineDomainScope> FlattenDependentJoins::GetActiveDomainScope() const {
+	if (trampoline_domain_scope) {
+		return trampoline_domain_scope.get();
+	}
+	return parent ? parent->GetActiveDomainScope() : nullptr;
+}
+
+static vector<idx_t> SelectDomainColumns(const vector<idx_t> &domain_columns, idx_t domain_count) {
+	if (!domain_columns.empty()) {
+		return domain_columns;
+	}
+	vector<idx_t> all_columns;
+	for (idx_t i = 0; i < domain_count; i++) {
+		all_columns.push_back(i);
+	}
+	return all_columns;
+}
+
+unique_ptr<LogicalOperator> FlattenDependentJoins::CreateWaveDomainDistinct(const TrampolineDomainScope &scope,
+                                                                            TableIndex output_index,
+                                                                            const vector<idx_t> &domain_columns) {
+	auto &domain_types = scope.domain_types;
+	auto columns = SelectDomainColumns(domain_columns, domain_types.size());
 	auto ref_index = binder.GenerateTableIndex();
-	auto wave_ref = make_uniq<LogicalCTERef>(ref_index, cte_index, wave_types, wave_names);
-	wave_ref->correlated_columns = correlated_columns.size();
-	const idx_t base_count = wave_types.size() - correlated_columns.size();
+	auto wave_ref = make_uniq<LogicalCTERef>(ref_index, scope.cte_index, scope.wave_types, scope.wave_names);
+	wave_ref->correlated_columns = domain_types.size();
+	const idx_t base_count = scope.wave_types.size() - domain_types.size();
 	auto projection_index = binder.GenerateTableIndex();
 	vector<unique_ptr<Expression>> domain_exprs;
 	vector<unique_ptr<Expression>> groups;
-	for (idx_t i = 0; i < correlated_columns.size(); i++) {
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &type = domain_types[columns[i]];
 		domain_exprs.push_back(make_uniq<BoundColumnRefExpression>(
-		    correlated_columns[i].type, ColumnBinding(ref_index, ProjectionIndex(base_count + i))));
-		groups.push_back(make_uniq<BoundColumnRefExpression>(correlated_columns[i].type,
-		                                                     ColumnBinding(projection_index, ProjectionIndex(i))));
+		    type, ColumnBinding(ref_index, ProjectionIndex(base_count + columns[i]))));
+		groups.push_back(
+		    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(projection_index, ProjectionIndex(i))));
 	}
 	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(domain_exprs));
 	projection->children.push_back(std::move(wave_ref));
@@ -1751,17 +1777,18 @@ unique_ptr<LogicalOperator> FlattenDependentJoins::CreateWaveDomainDistinct(Tabl
 }
 
 void FlattenDependentJoins::RestrictToWaveDomains(unique_ptr<LogicalOperator> &plan,
-                                                  const vector<ColumnBinding> &domain_bindings, TableIndex cte_index,
-                                                  const vector<LogicalType> &wave_types,
-                                                  const vector<Identifier> &wave_names) {
-	D_ASSERT(domain_bindings.size() == correlated_columns.size());
+                                                  const vector<ColumnBinding> &domain_bindings,
+                                                  const TrampolineDomainScope &scope,
+                                                  const vector<idx_t> &domain_columns) {
+	auto columns = SelectDomainColumns(domain_columns, scope.domain_types.size());
+	D_ASSERT(domain_bindings.size() == columns.size());
 	auto domain_index = binder.GenerateTableIndex();
-	auto distinct = CreateWaveDomainDistinct(cte_index, wave_types, wave_names, domain_index);
+	auto distinct = CreateWaveDomainDistinct(scope, domain_index, columns);
 	auto semi = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
-	for (idx_t i = 0; i < correlated_columns.size(); i++) {
-		JoinCondition cond(make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, domain_bindings[i]),
-		                   make_uniq<BoundColumnRefExpression>(correlated_columns[i].type,
-		                                                       ColumnBinding(domain_index, ProjectionIndex(i))),
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &type = scope.domain_types[columns[i]];
+		JoinCondition cond(make_uniq<BoundColumnRefExpression>(type, domain_bindings[i]),
+		                   make_uniq<BoundColumnRefExpression>(type, ColumnBinding(domain_index, ProjectionIndex(i))),
 		                   ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 		semi->conditions.push_back(std::move(cond));
 	}
@@ -1770,12 +1797,11 @@ void FlattenDependentJoins::RestrictToWaveDomains(unique_ptr<LogicalOperator> &p
 	plan = std::move(semi);
 }
 
-void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan, TableIndex cte_index,
-                                                        const vector<LogicalType> &wave_types,
-                                                        const vector<Identifier> &wave_names) {
+void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan,
+                                                        const TrampolineDomainScope &scope) {
 	if (plan->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = plan->Cast<LogicalCTERef>();
-		if (ref.is_frontier && ref.cte_index == cte_index && ref.correlated_columns > 0) {
+		if (ref.is_frontier && ref.cte_index == scope.cte_index && ref.correlated_columns > 0) {
 			// Per-domain semantics invoke a branch only for domains whose wave is nonempty,
 			// so a frontier read keeps every branch's rows of the active domains and nothing
 			// of the others.
@@ -1784,13 +1810,44 @@ void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperat
 			for (idx_t i = 0; i < correlated_columns.size(); i++) {
 				domain_bindings.emplace_back(ref.table_index, ProjectionIndex(ref_base + i));
 			}
-			RestrictToWaveDomains(plan, domain_bindings, cte_index, wave_types, wave_names);
+			RestrictToWaveDomains(plan, domain_bindings, scope);
 			return;
 		}
 	}
 	for (auto &child : plan->children) {
-		RestrictBranchFrontierScans(child, cte_index, wave_types, wave_names);
+		RestrictBranchFrontierScans(child, scope);
 	}
+}
+
+void FlattenDependentJoins::RestrictCorrelatedCTERef(unique_ptr<LogicalOperator> &plan,
+                                                     const vector<optional_idx> &positions) {
+	auto scope = GetActiveDomainScope();
+	if (!scope) {
+		return;
+	}
+	auto &cteref = plan->Cast<LogicalCTERef>();
+	if (cteref.cte_index == scope->cte_index || scope->restricted_ctes.count(cteref.cte_index.index) != 0) {
+		return;
+	}
+	// A CTE defined outside the branch carries rows for every outer domain. The scope's domain
+	// columns are the trampoline's correlated columns, which the flattener of a subquery nested
+	// in the branch lists among its own, possibly in another order or only in part. The CTE's
+	// rows depend only on the domain columns it carries, so restricting those to the wave's
+	// domains projected on them keeps exactly the rows some active domain evaluates.
+	vector<ColumnBinding> domain_bindings;
+	vector<idx_t> domain_columns;
+	for (idx_t domain_idx = 0; domain_idx < scope->domain_bases.size(); domain_idx++) {
+		auto index = GetCorrelatedIndex(scope->domain_bases[domain_idx]);
+		if (!index.IsValid() || !positions[index.GetIndex()].IsValid()) {
+			continue;
+		}
+		domain_bindings.emplace_back(cteref.table_index, ProjectionIndex(positions[index.GetIndex()].GetIndex()));
+		domain_columns.push_back(domain_idx);
+	}
+	if (domain_columns.empty()) {
+		return;
+	}
+	RestrictToWaveDomains(plan, domain_bindings, *scope, domain_columns);
 }
 
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTERef(unique_ptr<LogicalOperator> &plan) {
@@ -1805,12 +1862,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTERef(uniq
 		cte_state.emplace_back(cteref.table_index, ProjectionIndex(position.GetIndex()));
 	}
 	if (cte_state.size() == correlated_columns.size()) {
-		if (trampoline_domain_scope && cteref.cte_index != trampoline_domain_scope->cte_index &&
-		    trampoline_domain_scope->restricted_ctes.count(cteref.cte_index.index) == 0) {
-			// a CTE defined outside the branch carries rows for every outer domain
-			auto &scope = *trampoline_domain_scope;
-			RestrictToWaveDomains(plan, cte_state, scope.cte_index, scope.wave_types, scope.wave_names);
-		}
+		RestrictCorrelatedCTERef(plan, positions);
 		return UnnestingState(std::move(cte_state));
 	}
 
