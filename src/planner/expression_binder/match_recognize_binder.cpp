@@ -30,7 +30,7 @@ namespace duckdb {
 static constexpr const char *MATCH_RECOGNIZE_VALUE_FIELD = "v";
 
 static unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> value, const string &child_name) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(std::move(value));
 	children.push_back(ConstantExpression::String(child_name));
 	return make_uniq<FunctionExpression>("struct_extract", std::move(children));
@@ -78,7 +78,7 @@ static unique_ptr<ParsedExpression> PackValue(const string &state, unique_ptr<Pa
 //! A plain pattern variable stands for itself; a SUBSET name stands for all of its members.
 static unique_ptr<ParsedExpression> ClassifierMatches(const string &state, const vector<string> &symbols) {
 	D_ASSERT(!symbols.empty());
-	vector<unique_ptr<ParsedExpression>> in_children;
+	auto in_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(symbols.size() + 1);
 	in_children.push_back(CreateStructExtract(state, "classifier"));
 	for (auto &symbol : symbols) {
 		in_children.push_back(ConstantExpression::String(symbol));
@@ -118,11 +118,13 @@ static void ScopeToMatch(ClientContext &context, const string &state, WindowExpr
 	    running && !reversed ? WindowBoundary::CURRENT_ROW_ROWS : WindowBoundary::UNBOUNDED_FOLLOWING;
 
 	// matches are numbered within a partition, so both are needed to identify one
+	window.PartitionsMutable().reserve(window.Partitions().size() + config.partition_expressions.size() + 1);
 	for (auto &expr : config.partition_expressions) {
 		window.PartitionsMutable().push_back(expr->Copy());
 	}
 	window.PartitionsMutable().push_back(CreateStructExtract(state, "match_number"));
 	// windows that leave the order unsaid can be grouped with one that says the opposite
+	window.OrderByMutable().reserve(window.OrderBy().size() + config.order_by_expressions.size() + 1);
 	for (auto &order : config.order_by_expressions) {
 		auto type = order.type;
 		auto null_order = order.null_order;
@@ -151,6 +153,7 @@ static unique_ptr<ParsedExpression> MatchScopedValue(ClientContext &context, con
 	const auto reversed = !first && offset > 0;
 	auto window =
 	    make_uniq<WindowExpression>("", "", offset > 0 ? "nth_value" : (first ? "first_value" : "last_value"));
+	window->GetArgumentsMutable().reserve(offset > 0 ? 2 : 1);
 	window->GetArgumentsMutable().emplace_back(std::move(packed));
 	if (offset > 0) {
 		window->GetArgumentsMutable().emplace_back(ConstantExpression::Integer(NumericCast<int64_t>(offset + 1)));
@@ -380,7 +383,7 @@ static void RejectUniversalReference(const ParsedExpression &expr, const case_in
 }
 
 unique_ptr<ParsedExpression> MatchRecognizeSteppedNavigation::Rebuild(const string &variable, const string &column) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(offset ? 2 : 1);
 	children.push_back(variable.empty() ? make_uniq<ColumnRefExpression>(Identifier(column))
 	                                    : make_uniq<ColumnRefExpression>(Identifier(column), Identifier(variable)));
 	if (offset) {
@@ -991,7 +994,7 @@ BindResult MatchRecognizeMeasureBinder::BindOverMatch(FunctionExpression &expr, 
 //! a + b or a - b over parsed expressions
 static unique_ptr<ParsedExpression> Arithmetic(const char *op, unique_ptr<ParsedExpression> left,
                                                unique_ptr<ParsedExpression> right) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(std::move(left));
 	children.push_back(std::move(right));
 	return make_uniq<FunctionExpression>(Identifier(op), std::move(children));
@@ -1051,7 +1054,7 @@ BindResult MatchRecognizeMeasureBinder::BindClassifierStep(FunctionExpression &f
 	ScopeToMatch(context, state, *classifiers, config, false);
 	auto place = Arithmetic("+", Arithmetic("-", target->Copy(), as_signed(StateField("match_start"))),
 	                        ConstantExpression::Integer(1));
-	vector<unique_ptr<ParsedExpression>> extract_children;
+	auto extract_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	extract_children.push_back(std::move(classifiers));
 	extract_children.push_back(std::move(place));
 	auto at = make_uniq<FunctionExpression>(Identifier("list_extract"), std::move(extract_children));

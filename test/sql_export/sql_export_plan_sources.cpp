@@ -1200,17 +1200,16 @@ TEST_CASE("Scan filter SQL export does not bind a default collation that the ses
 		REQUIRE_NO_FAIL(connection.Query(
 		    "INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'ab'), (6, 'Ab')"));
 
-		// The constant states the collation the comparison is bound under: the text does not depend on the default.
+		// Both operands retain the bound collation: the text does not depend on the default.
 		auto text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
 		REQUIRE_NO_FAIL(*text);
 		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
-		             Catch::Contains("(r0.column1 = CAST('A' COLLATE C AS VARCHAR))"));
-		// The byte range of a prefix states no collation and would take the default, which is taken to push a key
-		// function: both operands are stated as binary.
+		             Catch::Contains("(r0.column1 COLLATE C = CAST('A' COLLATE C AS VARCHAR))"));
+		// The byte range retains C on the column, so its plain constant is combined under C rather than the default.
 		text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%'");
 		REQUIRE_NO_FAIL(*text);
 		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
-		             Catch::Contains("(r0.column1 COLLATE \"binary\" >= CAST('a' COLLATE \"binary\" AS VARCHAR))"));
+		             Catch::Contains("(r0.column1 COLLATE C >= CAST('a' AS VARCHAR))"));
 
 		REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));
 		auto result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");

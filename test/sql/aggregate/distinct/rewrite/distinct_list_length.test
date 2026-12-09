@@ -1,0 +1,158 @@
+# name: test/sql/aggregate/distinct/rewrite/distinct_list_length.test
+# description: Check distinct list lengths across filtering, grouping, and shared consumers
+# group: [rewrite]
+
+statement ok
+CREATE TABLE events AS
+SELECT CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'A' WHEN 2 THEN NULL ELSE 'b' END AS device,
+       i::DOUBLE AS duration, i % 4 < 3 AS keep
+FROM range(20480) t(i);
+
+query IR
+SELECT len(list(DISTINCT device)), sum(duration) FROM events;
+----
+4	209704960.0
+
+# Both scalar consumers of the same list can use the new cardinality binding.
+query IIR
+SELECT 10 + len(list(DISTINCT device)), 2 * len(list(DISTINCT device)), sum(duration) FROM events;
+----
+14	8	209704960.0
+
+# A list of NULL and an empty list aggregate give different lengths.
+query IIR
+SELECT len(list(DISTINCT device) FILTER (WHERE device IS NULL)),
+       len(list(DISTINCT device) FILTER (WHERE NOT keep AND device IS NULL)), sum(duration)
+FROM events;
+----
+1	NULL	209704960.0
+
+query IR
+SELECT len(list(DISTINCT device)), sum(duration) FROM events WHERE false;
+----
+NULL	NULL
+
+# A second consumer can still observe every original list element.
+query TIR
+SELECT list_sort(list(DISTINCT device)), len(list(DISTINCT device)), sum(duration) FROM events;
+----
+[A, a, b, NULL]	4	209704960.0
+
+# A raw list reference can be nested below more than one scalar function.
+query TIR
+SELECT list_extract(list_sort(list(DISTINCT device)), 3), 10 + len(list(DISTINCT device)), sum(duration)
+FROM events;
+----
+b	14	209704960.0
+
+query TIR
+SELECT list(DISTINCT device ORDER BY device DESC NULLS LAST),
+       len(list(DISTINCT device ORDER BY device DESC NULLS LAST)), sum(duration)
+FROM events;
+----
+[b, a, A, NULL]	4	209704960.0
+
+query TIR
+SELECT keep, len(list(DISTINCT device)), sum(duration) FROM events GROUP BY keep ORDER BY keep;
+----
+false	1	52433920.0
+true	3	157271040.0
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE SEQUENCE calls;
+
+# A volatile filter must run once per input row.
+query IR
+SELECT len(list(DISTINCT device) FILTER (WHERE nextval('calls') % 3 = 0)), sum(duration)
+FROM (SELECT device, duration FROM events ORDER BY duration LIMIT 12) input;
+----
+4	66.0
+
+query I
+SELECT currval('calls');
+----
+12
+
+# An ordinary HAVING between the projection and aggregate preserves the result.
+query IR
+SELECT len(list(DISTINCT device)), sum(duration)
+FROM (VALUES ('a', 1::DOUBLE), ('a', 2::DOUBLE), (NULL, 3::DOUBLE)) events(device, duration)
+HAVING sum(duration) > 0;
+----
+2	6.0
+
+# The FILTER applies independently within each group, including the NULL group.
+statement ok
+CREATE TABLE grouped_keys(g INTEGER, k INTEGER, keep BOOLEAN);
+
+statement ok
+INSERT INTO grouped_keys VALUES
+    (NULL, 7, true), (NULL, NULL, true), (NULL, 7, true),
+    (1, 3, false), (1, NULL, NULL), (2, 8, true), (2, 8, true);
+
+query II
+SELECT g, len(list(DISTINCT k) FILTER (WHERE keep))
+FROM grouped_keys GROUP BY g ORDER BY g NULLS FIRST;
+----
+NULL	2
+1	NULL
+2	1
+
+# Both aliases refer to the same list. HAVING also observes just its length.
+query II
+SELECT len(a), length(b)
+FROM (SELECT items AS a, items AS b
+      FROM (SELECT list(DISTINCT k) AS items FROM grouped_keys HAVING len(items) > 1) agg) aliases;
+----
+4	4
+
+# A raw list use in HAVING and a raw use above projected aliases must keep element semantics.
+query I
+SELECT len(list(DISTINCT k)) FROM grouped_keys HAVING list_contains(list(DISTINCT k), 7);
+----
+4
+
+query IT
+SELECT len(a), list_sort(b)
+FROM (SELECT items AS a, items AS b FROM (SELECT list(DISTINCT k) AS items FROM grouped_keys) agg) aliases;
+----
+4	[3, 7, 8, NULL]
+
+# Different aggregates can share scalar consumers and pass through the same aliases.
+query III
+SELECT len(a) + len(b), length(a), length(b)
+FROM (SELECT ks AS a, gs AS b
+      FROM (SELECT list(DISTINCT k) AS ks, list(DISTINCT g) AS gs FROM grouped_keys
+            HAVING len(ks) > 1 AND len(gs) > 1) agg) aliases;
+----
+7	4	3
+
+# Retaining one list does not prevent rewriting another.
+query IIT
+SELECT len(a), len(b), list_sort(b)
+FROM (SELECT list(DISTINCT k) AS a, list(DISTINCT g) AS b FROM grouped_keys) agg;
+----
+4	3	[1, 2, NULL]
+
+# The inner and outer aggregate each have length-only consumers.
+query I
+SELECT len(list(DISTINCT n))
+FROM (SELECT len(list(DISTINCT k)) AS n FROM grouped_keys GROUP BY g) agg;
+----
+2
+
+statement ok
+CREATE SEQUENCE arg_calls;
+
+query I
+SELECT len(list(DISTINCT (nextval('arg_calls') % 5)::INTEGER)) FROM range(12);
+----
+5
+
+query I
+SELECT currval('arg_calls');
+----
+12
