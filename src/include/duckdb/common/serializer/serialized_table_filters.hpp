@@ -14,8 +14,9 @@ namespace duckdb {
 
 //! Filters read from a plan, before converting old table column IDs to scan column indexes.
 struct SerializedTableFilters {
-	map<column_t, unique_ptr<TableFilter>> column_filters;
-	vector<unique_ptr<TableFilter>> mapped_filters;
+	map<column_t, unique_ptr<TableFilter>> legacy_column_filters;
+	vector<unique_ptr<TableFilter>> legacy_mapped_filters;
+	vector<unique_ptr<TableFilter>> filters;
 
 	void Serialize(Serializer &serializer) const;
 	static SerializedTableFilters Deserialize(Deserializer &deserializer);

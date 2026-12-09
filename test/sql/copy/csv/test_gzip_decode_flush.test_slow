@@ -1,0 +1,18 @@
+# name: test/sql/copy/csv/test_gzip_decode_flush.test_slow
+# description: A gzip stream whose decoder flushes held back output after its input ran out
+# group: [csv]
+
+require json
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h, i % 1000 AS g FROM range(8000000) t(i)) TO '{TEST_DIR}/flush.json.gz' (FORMAT json)
+
+query II
+SELECT count(*), sum(i) FROM read_json('{TEST_DIR}/flush.json.gz')
+----
+8000000	31999996000000
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/flush.json.gz', delim='\t', header=false, columns={'line': 'VARCHAR'})
+----
+8000000
