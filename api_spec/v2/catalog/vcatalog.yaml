@@ -62,8 +62,8 @@ module: vcatalog
 enums:
   VCATALOG_ENTRY_KIND:
     description: |
-      The kind of an entry of a schema of a database attached with a vcatalog. Reported by
-      `[[vcatalog_entry_get_kind]]` and `[[vcatalog_table_list_get_kind]]`.
+      The kind of an entry of a schema of a database attached with a vcatalog. Reported by `[[vcatalog_entry_get_kind]]`
+      and `[[vcatalog_table_list_get_kind]]`.
     values:
       VCATALOG_ENTRY_KIND_TABLE:
         value: 0
@@ -92,14 +92,14 @@ handles:
   vcatalog_transaction_begin_info:
     description: |
       A borrowed opaque handle to a transaction beginning on an attached database, received by the begin callback and
-      valid only for the duration of that call. It tells whether the transaction is read-only and whether it
-      commits automatically, and sets the transaction state.
+      valid only for the duration of that call. It tells whether the transaction is read-only and whether it commits
+      automatically, and sets the transaction state.
 
   vcatalog_transaction:
     description: |
-      A borrowed opaque handle to a transaction on an attached database, passed to every callback that runs in one,
-      next to the database, and valid only for the duration of that call. It gives access to the transaction state set
-      by the begin callback, see `[[vcatalog_transaction_get_state]]`.
+      A borrowed opaque handle to a transaction on an attached database, passed to every callback that runs in one, next
+      to the database, and valid only for the duration of that call. It gives access to the transaction state set by the
+      begin callback, see `[[vcatalog_transaction_get_state]]`.
 
   vcatalog_database:
     description: |
@@ -109,31 +109,31 @@ handles:
 
   vcatalog_schema_builder:
     description: |
-      An owned opaque handle to a schema being built. Created with `[[vcatalog_schema_builder_create]]`, configured
-      with `[[vcatalog_schema_builder_set_state]]`, turned into a schema with `[[vcatalog_schema_builder_build]]`, and
+      An owned opaque handle to a schema being built. Created with `[[vcatalog_schema_builder_create]]`, configured with
+      `[[vcatalog_schema_builder_set_state]]`, turned into a schema with `[[vcatalog_schema_builder_build]]`, and
       destroyed with `[[vcatalog_schema_builder_destroy]]`.
 
   vcatalog_schema:
     description: |
       An owned opaque handle to a schema of a database attached with a vcatalog. Built with
       `[[vcatalog_schema_builder_build]]`, handed to DuckDB by the schema find and list callbacks, and destroyed with
-      `[[vcatalog_schema_destroy]]` within the rules of the module notes. It carries a name and the implementation's
-      own state, and is immutable.
+      `[[vcatalog_schema_destroy]]` within the rules of the module notes. It carries a name and the implementation's own
+      state, and is immutable.
 
   vcatalog_entry:
     description: |
-      An owned opaque handle to a table or a view of a schema of a database attached with a vcatalog, told apart by
-      its kind, see `[[vcatalog_entry_get_kind]]`. Tables and views share a namespace, so they share a handle. Built
-      with `[[vcatalog_table_builder_build]]` or `[[vcatalog_view_builder_build]]`, handed to DuckDB by the table find
-      and list callbacks, and destroyed with `[[vcatalog_entry_destroy]]` within the rules of the module notes. It
-      carries a name and the implementation's own state, and is immutable. Entry kinds added later, e.g. macros or
-      sequences, are handed out through the same handle.
+      An owned opaque handle to a table or a view of a schema of a database attached with a vcatalog, told apart by its
+      kind, see `[[vcatalog_entry_get_kind]]`. Tables and views share a namespace, so they share a handle. Built with
+      `[[vcatalog_table_builder_build]]` or `[[vcatalog_view_builder_build]]`, handed to DuckDB by the table find and
+      list callbacks, and destroyed with `[[vcatalog_entry_destroy]]` within the rules of the module notes. It carries a
+      name and the implementation's own state, and is immutable. Entry kinds added later, e.g. macros or sequences, are
+      handed out through the same handle.
 
-      A table also carries its columns and the scan its rows are read with. A view carries a query, which DuckDB runs
-      in place of a statement's reference to the view: it binds the query every time, resolving unqualified names in
-      the database and schema of the view before the search path of the connection, so the query can refer to the
-      tables next to the view by their bare names. The columns of the view are those of the query: DuckDB determines
-      them when it first binds the view.
+      A table also carries its columns and the scan its rows are read with. A view carries a query, which DuckDB runs in
+      place of a statement's reference to the view: it binds the query every time, resolving unqualified names in the
+      database and schema of the view before the search path of the connection, so the query can refer to the tables
+      next to the view by their bare names. The columns of the view are those of the query: DuckDB determines them when
+      it first binds the view.
 
       The query of a view must be in DuckDB's SQL dialect. Expose a view DuckDB cannot run itself as a table instead,
       scanned with a function that leaves running the view to the backing store.
@@ -158,9 +158,8 @@ handles:
   vcatalog_table_builder:
     description: |
       An owned opaque handle to a table being built. Created with `[[vcatalog_table_builder_create]]`, configured with
-      `[[vcatalog_table_builder_add_column]]`, `[[vcatalog_table_builder_set_scan]]` and the other setters,
-      turned into a table entry with `[[vcatalog_table_builder_build]]`, and destroyed with
-      `[[vcatalog_table_builder_destroy]]`.
+      `[[vcatalog_table_builder_add_column]]`, `[[vcatalog_table_builder_set_scan]]` and the other setters, turned into
+      a table entry with `[[vcatalog_table_builder_build]]`, and destroyed with `[[vcatalog_table_builder_destroy]]`.
 
   vcatalog_view_builder:
     description: |
@@ -188,9 +187,8 @@ handles:
 
   vcatalog_view_create_info:
     description: |
-      A borrowed opaque handle to a view to create, received by the view create callback and valid only for the
-      duration of that call. It gives access to the query and the column aliases of the view, and reports the view
-      created.
+      A borrowed opaque handle to a view to create, received by the view create callback and valid only for the duration
+      of that call. It gives access to the query and the column aliases of the view, and reports the view created.
 
   vcatalog_entry_drop_info:
     description: |
@@ -205,8 +203,8 @@ handles:
   vcatalog_table_find_info:
     description: |
       A borrowed opaque handle to a request to find a table or view of a schema by name, received by the table find
-      callback and valid only for the duration of that call. It gives access to the name, and reports the table or
-      view found.
+      callback and valid only for the duration of that call. It gives access to the name, and reports the table or view
+      found.
 
   vcatalog_table_list_info:
     description: |
@@ -280,8 +278,8 @@ callbacks:
         type: error_info
         indirection: 1
         description: |
-          Borrowed error info handle to use to report errors that occur during the callback. A reported error is
-          passed on, but does not stop the transaction from ending.
+          Borrowed error info handle to use to report errors that occur during the callback. A reported error is passed
+          on, but does not stop the transaction from ending.
     return_type: void
 
   vcatalog_schema_find_callback:
@@ -568,7 +566,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Creates a new vcatalog through a factory.
 
@@ -591,12 +589,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Destroys the vcatalog, releasing its resources.
 
@@ -614,13 +613,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets the name of the database type, as `ATTACH '<path>' (TYPE <name>)` refers to it.
 
-      Names are matched case-insensitively. A name of at least two characters, all alphanumeric or underscores, can
-      also be given as a path prefix: `ATTACH '<name>:<path>'`. The name is borrowed and copied. Calling this again
-      replaces the previous name. A name must be set before registration.
+      Names are matched case-insensitively. A name of at least two characters, all alphanumeric or underscores, can also
+      be given as a path prefix: `ATTACH '<name>:<path>'`. The name is borrowed and copied. Calling this again replaces
+      the previous name. A name must be set before registration.
     parameters:
       vcatalog:
         type: vcatalog
@@ -633,22 +632,24 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets arbitrary user data on the vcatalog.
 
       Associates an opaque pointer with the vcatalog, retrievable in each of its callbacks from the database they run
-      on, via `[[vcatalog_database_get_user_data]]`. Every database attached with the vcatalog shares it, so
-      the callbacks must synchronize their own access to it. The opaque handle bundles the pointer with an optional
+      on, via `[[vcatalog_database_get_user_data]]`. Every database attached with the vcatalog shares it, so the
+      callbacks must synchronize their own access to it. The opaque handle bundles the pointer with an optional
       destructor, invoked when the data is no longer needed: once the vcatalog handle is destroyed and, if it was
       registered, the instance is too.
     parameters:
@@ -662,12 +663,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_attach_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets the attach callback of the vcatalog, invoked once for every `ATTACH` of a database of its type.
 
@@ -685,21 +687,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_transaction_begin_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
-      Sets the optional begin callback of the vcatalog, invoked when a transaction first touches a database of its
-      type.
+      Sets the optional begin callback of the vcatalog, invoked when a transaction first touches a database of its type.
 
       A transaction touches a database the first time it looks up, reads or writes anything in it, or at `BEGIN` for
-      every attached database when `immediate_transaction_mode` is set. The callback runs while DuckDB holds the lock
-      of the transaction, so it receives no context and must return quickly: set the transaction state via
-      `[[vcatalog_transaction_begin_set_transaction_state]]`, and defer work on the backing store, such as beginning
-      a transaction of its own, to the first callback that needs it.
+      every attached database when `immediate_transaction_mode` is set. The callback runs while DuckDB holds the lock of
+      the transaction, so it receives no context and must return quickly: set the transaction state via
+      `[[vcatalog_transaction_begin_set_transaction_state]]`, and defer work on the backing store, such as beginning a
+      transaction of its own, to the first callback that needs it.
 
       Reporting an error fails the statement that touched the database. Neither the commit nor the rollback callback is
       then invoked for the transaction, and a transaction state set before the error is destroyed.
@@ -715,20 +717,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_transaction_commit_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
-      Sets the optional commit callback of the vcatalog, invoked when a transaction that began on a database of its
-      type commits: at `COMMIT`, or at the end of a statement in auto-commit mode.
+      Sets the optional commit callback of the vcatalog, invoked when a transaction that began on a database of its type
+      commits: at `COMMIT`, or at the end of a statement in auto-commit mode.
 
       The callback receives no context: the connection's transaction has already ended when its databases commit.
-      Reporting an error fails the commit. The rollback callback is then invoked for the same transaction, and the
-      error is reported to the client. A transaction spanning several attached databases commits them one after the
-      other; once one of them fails, the remaining ones are rolled back instead of committed.
+      Reporting an error fails the commit. The rollback callback is then invoked for the same transaction, and the error
+      is reported to the client. A transaction spanning several attached databases commits them one after the other;
+      once one of them fails, the remaining ones are rolled back instead of committed.
 
       The transaction state is destroyed after the transaction ends, whether it committed or not.
     parameters:
@@ -741,12 +744,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_transaction_rollback_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets the optional rollback callback of the vcatalog, invoked when a transaction that began on a database of its
       type ends without committing.
@@ -771,20 +775,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_schema_find_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Sets the optional schema find callback of the vcatalog, invoked whenever DuckDB resolves a schema name in a
       database of its type: e.g. for `v.main.t`, for `USE v`, or for an unqualified name on the search path.
 
-      The callback resolves the name with `[[vcatalog_schema_find_set_schema]]`, or leaves it unresolved when there
-      is no such schema. DuckDB keeps nothing between calls, so the callback runs every time DuckDB resolves the name,
-      often several times per statement: keep it fast, e.g. by keeping the schemas in the catalog state. Without a
-      find callback, no schema of a database of the type can be resolved by name.
+      The callback resolves the name with `[[vcatalog_schema_find_set_schema]]`, or leaves it unresolved when there is
+      no such schema. DuckDB keeps nothing between calls, so the callback runs every time DuckDB resolves the name,
+      often several times per statement: keep it fast, e.g. by keeping the schemas in the catalog state. Without a find
+      callback, no schema of a database of the type can be resolved by name.
     parameters:
       vcatalog:
         type: vcatalog
@@ -795,12 +800,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_schema_list_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Sets the optional schema list callback of the vcatalog, invoked when DuckDB lists the schemas of a database of its
       type, e.g. for `duckdb_schemas()`.
@@ -817,22 +823,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_table_find_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional table find callback of the vcatalog, invoked whenever DuckDB resolves the name of a table or
-      view in a schema of a database of its type: e.g. for `SELECT * FROM v.main.t` or
-      `pragma_table_info('v.main.t')`.
+      view in a schema of a database of its type: e.g. for `SELECT * FROM v.main.t` or `pragma_table_info('v.main.t')`.
 
-      The callback resolves the name with `[[vcatalog_table_find_set_entry]]`,
-      or leaves it unresolved when the schema has no such table or view. As for schemas, DuckDB keeps nothing between
-      calls, so keep the callback fast. DuckDB finds no other kinds of entries, such as functions or types, in the
-      schemas of a vcatalog. Without a table find callback, no table or view of a database of the type can be
-      resolved by name.
+      The callback resolves the name with `[[vcatalog_table_find_set_entry]]`, or leaves it unresolved when the schema
+      has no such table or view. As for schemas, DuckDB keeps nothing between calls, so keep the callback fast. DuckDB
+      finds no other kinds of entries, such as functions or types, in the schemas of a vcatalog. Without a table find
+      callback, no table or view of a database of the type can be resolved by name.
     parameters:
       vcatalog:
         type: vcatalog
@@ -843,20 +848,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_table_list_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional table list callback of the vcatalog, invoked when DuckDB lists the tables or the views of a
       schema of a database of its type, e.g. for `duckdb_tables()`, `duckdb_views()`, `duckdb_columns()` or
       `SHOW ALL TABLES`.
 
-      The callback adds every table and view of the schema with `[[vcatalog_table_list_add_entry]]`, or only the
-      views when `[[vcatalog_table_list_get_kind]]` reports a listing of views. Without a table list callback, the
-      schemas of a database of the type list no tables and no views.
+      The callback adds every table and view of the schema with `[[vcatalog_table_list_add_entry]]`, or only the views
+      when `[[vcatalog_table_list_get_kind]]` reports a listing of views. Without a table list callback, the schemas of
+      a database of the type list no tables and no views.
     parameters:
       vcatalog:
         type: vcatalog
@@ -867,18 +873,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_schema_create_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional schema create callback of the vcatalog, invoked for `CREATE SCHEMA` in a database of its type.
 
-      The callback creates the schema named by `[[vcatalog_entry_create_get_name]]` in the backing store, and reports
-      it with `[[vcatalog_schema_create_set_schema]]`. Schemas within schemas are not supported. Without a schema
-      create callback, `CREATE SCHEMA` fails as not supported.
+      The callback creates the schema named by `[[vcatalog_entry_create_get_name]]` in the backing store, and reports it
+      with `[[vcatalog_schema_create_set_schema]]`. Schemas within schemas are not supported. Without a schema create
+      callback, `CREATE SCHEMA` fails as not supported.
     parameters:
       vcatalog:
         type: vcatalog
@@ -889,22 +896,23 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_schema_drop_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional schema drop callback of the vcatalog, invoked for `DROP SCHEMA` in a database of its type, and
       for `CREATE OR REPLACE SCHEMA` of an existing schema, before its create callback.
 
-      The callback drops the schema it receives in the backing store. What becomes of
-      the tables and views of the schema is up to the vcatalog; `[[vcatalog_entry_drop_is_cascade]]` tells whether the
-      statement asked for them to be dropped along. The handle of the schema stays owned by the implementation, which
-      must keep it alive as the module notes describe: the transaction dropping it may still be using it. Without a
-      schema drop callback, dropping a schema fails as not supported. The callback is never invoked for a schema named
-      `main`, which is internal and cannot be dropped or replaced, see `[[vcatalog_schema_builder_create]]`.
+      The callback drops the schema it receives in the backing store. What becomes of the tables and views of the schema
+      is up to the vcatalog; `[[vcatalog_entry_drop_is_cascade]]` tells whether the statement asked for them to be
+      dropped along. The handle of the schema stays owned by the implementation, which must keep it alive as the module
+      notes describe: the transaction dropping it may still be using it. Without a schema drop callback, dropping a
+      schema fails as not supported. The callback is never invoked for a schema named `main`, which is internal and
+      cannot be dropped or replaced, see `[[vcatalog_schema_builder_create]]`.
     parameters:
       vcatalog:
         type: vcatalog
@@ -915,12 +923,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_table_create_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional table create callback of the vcatalog, invoked for `CREATE TABLE` in a schema of a database of
       its type.
@@ -939,19 +948,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_table_drop_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional table drop callback of the vcatalog, invoked for `DROP TABLE` in a schema of a database of its
       type, and for `CREATE OR REPLACE TABLE` of an existing table, before its create callback.
 
-      The callback drops the table it receives in the backing store. The handle of the
-      table stays owned by the implementation, which must keep it alive as the module notes describe: the transaction
-      dropping it may still be using it. Without a table drop callback, dropping a table fails as not supported.
+      The callback drops the table it receives in the backing store. The handle of the table stays owned by the
+      implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be
+      using it. Without a table drop callback, dropping a table fails as not supported.
     parameters:
       vcatalog:
         type: vcatalog
@@ -962,15 +972,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_view_create_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Sets the optional view create callback of the vcatalog, invoked for `CREATE VIEW` in a schema of a database of
-      its type.
+      Sets the optional view create callback of the vcatalog, invoked for `CREATE VIEW` in a schema of a database of its
+      type.
 
       The callback creates the view in the backing store, from the name `[[vcatalog_entry_create_get_name]]` gives and
       the query and column aliases `[[vcatalog_view_create_info]]` gives, and reports it with
@@ -986,19 +997,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_set_view_drop_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the optional view drop callback of the vcatalog, invoked for `DROP VIEW` in a schema of a database of its
       type, and for `CREATE OR REPLACE VIEW` of an existing view, before its create callback.
 
-      The callback drops the view it receives in the backing store. The handle of the view
-      stays owned by the implementation, which must keep it alive as the module notes describe: the transaction
-      dropping it may still be using it. Without a view drop callback, dropping a view fails as not supported.
+      The callback drops the view it receives in the backing store. The handle of the view stays owned by the
+      implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be
+      using it. Without a view drop callback, dropping a view fails as not supported.
     parameters:
       vcatalog:
         type: vcatalog
@@ -1009,7 +1021,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1017,7 +1030,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_attach_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Retrieves the name the database is attached under: the alias of `ATTACH ... AS <alias>`, or else the name DuckDB
       derived from the path. The name is borrowed and valid only for the duration of the callback.
@@ -1039,16 +1052,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_attach_get_path:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Retrieves the path the database is attached from, as given to `ATTACH`, with a leading `<name>:` prefix removed.
-      What the path means is up to the vcatalog: a file, a connection string, a URL. The path is borrowed and valid
-      only for the duration of the callback.
+      What the path means is up to the vcatalog: a file, a connection string, a URL. The path is borrowed and valid only
+      for the duration of the callback.
     parameters:
       info:
         type: vcatalog_attach_info
@@ -1067,12 +1081,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_attach_is_read_only:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Retrieves whether the database is attached read-only: with the `READ_ONLY` option, or because the access mode of
       the instance is read-only.
@@ -1088,19 +1103,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_attach_get_option:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Retrieves the value of an option given to `ATTACH`, e.g. `ATTACH '<path>' (TYPE <name>, <option> <value>)`.
 
-      Option names are matched case-insensitively. The options DuckDB interprets itself, such as `TYPE` and
-      `READ_ONLY`, are not visible here. Retrieving an option marks it as recognized: an option no call retrieves fails
-      the `ATTACH` once the attach callback returns. An option that was not given has no value: `present` then
-      receives false and `value` is left untouched.
+      Option names are matched case-insensitively. The options DuckDB interprets itself, such as `TYPE` and `READ_ONLY`,
+      are not visible here. Retrieving an option marks it as recognized: an option no call retrieves fails the `ATTACH`
+      once the attach callback returns. An option that was not given has no value: `present` then receives false and
+      `value` is left untouched.
     parameters:
       info:
         type: vcatalog_attach_info
@@ -1113,7 +1129,8 @@ functions:
         description: The name of the option. Borrowed for the duration of the call.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       value:
         type: value
         indirection: 1
@@ -1127,20 +1144,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_attach_set_catalog_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets the catalog state of the database being attached.
 
       The catalog state is retrievable in every callback of the database, from the database handle it receives, via
-      `[[vcatalog_database_get_catalog_state]]`. Every connection using the database shares it, so the
-      callbacks must synchronize their own access to it. The opaque handle bundles the pointer with an optional
-      destructor, invoked when the database is detached, after every transaction state of the database was destroyed,
-      or right away if the `ATTACH` fails. Calling this again replaces the previous state, destroying it.
+      `[[vcatalog_database_get_catalog_state]]`. Every connection using the database shares it, so the callbacks must
+      synchronize their own access to it. The opaque handle bundles the pointer with an optional destructor, invoked
+      when the database is detached, after every transaction state of the database was destroyed, or right away if the
+      `ATTACH` fails. Calling this again replaces the previous state, destroying it.
     parameters:
       info:
         type: vcatalog_attach_info
@@ -1152,18 +1170,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_attach_set_default_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: |
-      Sets the name of the default schema of the database being attached: the schema a statement refers to when it
-      names the database but no schema, as in `<database>.<table>`, and the one `USE <database>` selects.
+      Sets the name of the default schema of the database being attached: the schema a statement refers to when it names
+      the database but no schema, as in `<database>.<table>`, and the one `USE <database>` selects.
 
-      Defaults to `main`. The name is not checked against the schemas of the database: a default schema the schema
-      find callback does not find behaves as a schema that does not exist. Calling this again replaces the name.
+      Defaults to `main`. The name is not checked against the schemas of the database: a default schema the schema find
+      callback does not find behaves as a schema that does not exist. Calling this again replaces the name.
     parameters:
       info:
         type: vcatalog_attach_info
@@ -1176,11 +1195,13 @@ functions:
         description: The name of the default schema. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and must not be 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and must
+          not be 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1188,7 +1209,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_transaction_begin_is_read_only:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Retrieves whether the transaction cannot write to the database: because the database is attached read-only, or
       because the transaction was started with `BEGIN TRANSACTION READ ONLY`. A transaction that can write need not.
@@ -1204,12 +1225,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_transaction_begin_is_auto_commit:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Retrieves whether the transaction commits right after the statement that began it, as opposed to one the user
       began explicitly, e.g. with `BEGIN TRANSACTION`, which stays open across statements.
@@ -1225,19 +1247,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_transaction_begin_set_transaction_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Sets the transaction state of the beginning transaction.
 
       The transaction state is retrievable from every later callback of the transaction through its transaction handle,
-      via `[[vcatalog_transaction_get_state]]`. The opaque handle bundles the pointer with an
-      optional destructor, invoked once the transaction has ended, after the commit or rollback callback returned, or
-      right away if the begin callback fails. Calling this again replaces the previous state, destroying it.
+      via `[[vcatalog_transaction_get_state]]`. The opaque handle bundles the pointer with an optional destructor,
+      invoked once the transaction has ended, after the commit or rollback callback returned, or right away if the begin
+      callback fails. Calling this again replaces the previous state, destroying it.
     parameters:
       info:
         type: vcatalog_transaction_begin_info
@@ -1249,7 +1272,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1257,7 +1281,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_transaction_get_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Retrieves the transaction state set via `[[vcatalog_transaction_begin_set_transaction_state]]`.
 
@@ -1274,7 +1298,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1288,7 +1313,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_database_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: Retrieves the user data set via `[[vcatalog_set_user_data]]`.
     parameters:
       database:
@@ -1302,12 +1327,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_database_get_catalog_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Retrieves the catalog state the attach callback set via `[[vcatalog_attach_set_catalog_state]]`. In the attach
       callback itself, this is null until the callback sets one.
@@ -1323,7 +1349,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1331,7 +1358,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_schema_builder_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Creates a builder for a schema of the database.
 
@@ -1356,7 +1383,8 @@ functions:
         description: The name of the schema. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       builder:
         type: vcatalog_schema_builder
         indirection: 1
@@ -1365,17 +1393,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_schema_builder_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Destroys the schema builder.
 
-      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer
-      or null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer or null
+      handle is a no-op. The handle is set to null on return to prevent double-destruction.
     parameters:
       builder:
         type: vcatalog_schema_builder
@@ -1385,14 +1414,14 @@ functions:
 
   vcatalog_schema_builder_set_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the implementation's own state of the schema being built, retrievable from the schema via
       `[[vcatalog_schema_get_state]]`.
 
       DuckDB never reads the state itself. The schema takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the schema is destroyed, or once the builder is destroyed without
-      having been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the schema is destroyed, or once the builder is destroyed without having
+      been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_schema_builder
@@ -1404,21 +1433,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_schema_builder_build:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Builds a schema.
 
-      The schema receives the name and the state of the builder. Building it does not make it visible: DuckDB only
-      sees the schemas the find and list callbacks hand it. The caller owns the returned handle and must destroy it
-      with `[[vcatalog_schema_destroy]]`, within the rules of the module notes.
+      The schema receives the name and the state of the builder. Building it does not make it visible: DuckDB only sees
+      the schemas the find and list callbacks hand it. The caller owns the returned handle and must destroy it with
+      `[[vcatalog_schema_destroy]]`, within the rules of the module notes.
 
-      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a
-      builder per schema.
+      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
+      per schema.
     role: constructor
     belongs_to: vcatalog_schema
     parameters:
@@ -1434,7 +1464,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1442,13 +1473,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_schema_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Destroys the schema, and its state.
 
-      Destroy a schema only once every transaction it was handed out in has ended, and after every entry built in it
-      and every builder created for it. Null-safe: passing a null pointer or null handle is a no-op. The handle is set
-      to null on return to prevent double-destruction.
+      Destroy a schema only once every transaction it was handed out in has ended, and after every entry built in it and
+      every builder created for it. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to
+      null on return to prevent double-destruction.
     parameters:
       schema:
         type: vcatalog_schema
@@ -1458,7 +1489,7 @@ functions:
 
   vcatalog_schema_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Retrieves the name of the schema. The name is borrowed and valid for as long as the schema is.
     parameters:
@@ -1479,12 +1510,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_schema_get_database:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: Retrieves the database the schema was built in.
     parameters:
       schema:
@@ -1498,12 +1530,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_schema_get_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: Retrieves the state of the schema, set via `[[vcatalog_schema_builder_set_state]]`.
     parameters:
       schema:
@@ -1517,7 +1550,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1525,11 +1559,11 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_schema_find_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Retrieves the name to resolve, as written in the statement. How it is matched against the schemas of the database
-      is up to the vcatalog; DuckDB's own databases match names case-insensitively. The name is borrowed and valid
-      only for the duration of the callback.
+      is up to the vcatalog; DuckDB's own databases match names case-insensitively. The name is borrowed and valid only
+      for the duration of the callback.
     parameters:
       info:
         type: vcatalog_schema_find_info
@@ -1548,18 +1582,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_schema_find_set_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Reports the schema the name refers to.
 
-      The schema must have been built in the database the request is for. It stays owned by the caller, which must
-      keep it alive as the module notes describe. Calling this again replaces the previous schema. If the callback
-      reports none, no schema is found.
+      The schema must have been built in the database the request is for. It stays owned by the caller, which must keep
+      it alive as the module notes describe. Calling this again replaces the previous schema. If the callback reports
+      none, no schema is found.
     parameters:
       info:
         type: vcatalog_schema_find_info
@@ -1570,7 +1605,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1578,13 +1614,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_schema_list_add_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-05" ]
+      - ["unstable", "v2.0.0", "2026-11-05"]
     description: |
       Adds a schema to the listing.
 
-      The schema must have been built in the database the listing runs on. It stays owned by the caller, which must
-      keep it alive as the module notes describe. DuckDB visits the schemas in the order they were added, once the
-      callback has returned; a schema added twice is visited once.
+      The schema must have been built in the database the listing runs on. It stays owned by the caller, which must keep
+      it alive as the module notes describe. DuckDB visits the schemas in the order they were added, once the callback
+      has returned; a schema added twice is visited once.
     parameters:
       info:
         type: vcatalog_schema_list_info
@@ -1595,7 +1631,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1603,7 +1640,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_table_builder_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Creates a builder for a table of the schema.
 
@@ -1625,7 +1662,8 @@ functions:
         description: The name of the table. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       builder:
         type: vcatalog_table_builder
         indirection: 1
@@ -1634,17 +1672,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Destroys the table builder.
 
-      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer
-      or null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer or null
+      handle is a no-op. The handle is set to null on return to prevent double-destruction.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1654,7 +1693,7 @@ functions:
 
   vcatalog_table_builder_add_column:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Appends a column to the table being built.
 
@@ -1672,19 +1711,21 @@ functions:
         description: The name of the column. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       type:
         type: logical_type
         description: The type of the column. Borrowed.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_column_not_null:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: |
       Declares a column of the table being built `NOT NULL`.
 
@@ -1700,19 +1741,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the implementation's own state of the table being built, retrievable from the table via
       `[[vcatalog_entry_get_state]]`.
 
       DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without
-      having been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having
+      been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1724,33 +1766,36 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_scan:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Sets how the rows of the table being built are read, replacing the scan set before.
 
-      The scan is shared: any number of tables can be set the same scan, which is built once, see `[[vcatalog_scan_create]]`.
-      A table built without one cannot be read: a statement that scans it fails.
+      The scan is shared: any number of tables can be set the same scan, which is built once, see
+      `[[vcatalog_scan_create]]`. A table built without one cannot be read: a statement that scans it fails.
     parameters:
       builder:
         type: vcatalog_table_builder
         description: The builder to set the scan of.
       scan:
         type: vcatalog_scan
-        description: The scan of the table. Borrowed. The table takes a snapshot of it, so it can be destroyed or changed afterwards.
+        description: The scan of the table. Borrowed. The table takes a snapshot of it, so it can be destroyed or
+          changed afterwards.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_column_default:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Sets the default of a column of the table being built, as the SQL of an expression, e.g. `5` or `now()`.
 
@@ -1773,34 +1818,36 @@ functions:
         description: The SQL of the default. Borrowed and copied.
       sql_length:
         type: idx
-        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_add_constraint:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Adds a constraint to the table being built, as the SQL of a table constraint, e.g. `PRIMARY KEY (id)`,
       `UNIQUE (a, b)`, `CHECK (x > 0)` or `FOREIGN KEY (a) REFERENCES other (b)`.
 
-      This is the form the constraints of a table to create are handed out in, see `[[vcatalog_table_create_get_constraint]]`.
-      DuckDB reports the constraint e.g. in `duckdb_constraints()`; it does not check the rows the scan function produces
-      against it. Constraints refer to columns by name, so add the columns first. Fails if the SQL is not a single table
-      constraint, refers to a column the table does not have, or is a second `PRIMARY KEY` of the table. A `NOT NULL`
-      of a column is set with `[[vcatalog_table_builder_set_column_not_null]]`; a `PRIMARY KEY` sets it for its
-      columns, as in `CREATE TABLE`.
+      This is the form the constraints of a table to create are handed out in, see
+      `[[vcatalog_table_create_get_constraint]]`. DuckDB reports the constraint e.g. in `duckdb_constraints()`; it does
+      not check the rows the scan function produces against it. Constraints refer to columns by name, so add the columns
+      first. Fails if the SQL is not a single table constraint, refers to a column the table does not have, or is a
+      second `PRIMARY KEY` of the table. A `NOT NULL` of a column is set with
+      `[[vcatalog_table_builder_set_column_not_null]]`; a `PRIMARY KEY` sets it for its columns, as in `CREATE TABLE`.
 
       DuckDB binds a `CHECK` where it uses it, as it binds those of its own tables: in `INSERT`, `UPDATE`, `DELETE` and
       `MERGE INTO`, and in `EXPORT DATABASE` and `COPY FROM DATABASE`, which write the table as `CREATE TABLE`. These
       fail with the error of `CREATE TABLE` for a `CHECK` it refuses, e.g. one with an aggregate, or one calling a
       function the session does not have. Finding, listing, reading and dropping the table do not bind it, and
-      `duckdb_constraints()` lists it by its SQL. `EXPORT DATABASE` and `COPY FROM DATABASE` also refuse a
-      `FOREIGN KEY` as `CREATE TABLE` does: its referenced table must be a table of the same schema, with a
-      `PRIMARY KEY` or `UNIQUE` on the referenced columns.
+      `duckdb_constraints()` lists it by its SQL. `EXPORT DATABASE` and `COPY FROM DATABASE` also refuse a `FOREIGN KEY`
+      as `CREATE TABLE` does: its referenced table must be a table of the same schema, with a `PRIMARY KEY` or `UNIQUE`
+      on the referenced columns.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1813,18 +1860,21 @@ functions:
         description: The SQL of the constraint. Borrowed and copied.
       sql_length:
         type: idx
-        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_comment:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
-      Sets the comment of the table being built, shown e.g. by `duckdb_tables()`. Calling this again replaces the comment.
+      Sets the comment of the table being built, shown e.g. by `duckdb_tables()`. Calling this again replaces the
+      comment.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1837,19 +1887,21 @@ functions:
         description: The comment. Borrowed and copied.
       comment_length:
         type: idx
-        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and
+          may be NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_set_column_comment:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
-      Sets the comment of a column of the table being built, shown e.g. by `duckdb_columns()`. Fails if the index is out of
-      bounds. Calling this again for the same column replaces its comment.
+      Sets the comment of a column of the table being built, shown e.g. by `duckdb_columns()`. Fails if the index is out
+      of bounds. Calling this again for the same column replaces its comment.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1865,26 +1917,28 @@ functions:
         description: The comment. Borrowed and copied.
       comment_length:
         type: idx
-        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and
+          may be NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_builder_build:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Builds a table entry.
 
       The entry receives the name, the columns, the scan and the state of the builder. A table needs at least one
-      column: building one without fails. Building an entry does not make it visible: DuckDB only sees the entries
-      the find and list callbacks hand it. The caller owns the returned handle and must destroy it with
+      column: building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the
+      find and list callbacks hand it. The caller owns the returned handle and must destroy it with
       `[[vcatalog_entry_destroy]]`, within the rules of the module notes, and before the schema.
 
-      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a
-      builder per table.
+      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
+      per table.
     role: constructor
     belongs_to: vcatalog_entry
     parameters:
@@ -1900,7 +1954,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1908,7 +1963,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_entry_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Destroys the entry, and its state.
 
@@ -1923,7 +1978,7 @@ functions:
 
   vcatalog_entry_get_kind:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Retrieves the kind of the entry: a table or a view.
     parameters:
@@ -1938,12 +1993,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: Retrieves the name of the entry. The name is borrowed and valid for as long as the entry is.
     parameters:
       entry:
@@ -1963,12 +2019,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: Retrieves the schema the entry was built in.
     parameters:
       entry:
@@ -1982,12 +2039,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: Retrieves the state of the entry, set via `[[vcatalog_table_builder_set_state]]` or
       `[[vcatalog_view_builder_set_state]]`.
     parameters:
@@ -2002,12 +2060,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: Retrieves the number of columns of a table entry. Fails for an entry of another kind.
     parameters:
       entry:
@@ -2021,15 +2080,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_column_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: |
-      Retrieves the name of the column at the given index. Fails if the index is out of bounds. The name is borrowed
-      and valid for as long as the table is.
+      Retrieves the name of the column at the given index. Fails if the index is out of bounds. The name is borrowed and
+      valid for as long as the table is.
     parameters:
       entry:
         type: vcatalog_entry
@@ -2051,12 +2111,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_get_column_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: |
       Retrieves the type of the column at the given index. Fails if the index is out of bounds. The returned type is
       owned by the caller and must be destroyed via `[[logical_type_destroy]]`.
@@ -2075,12 +2136,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_entry_is_column_not_null:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-26" ]
+      - ["unstable", "v2.0.0", "2026-11-26"]
     description: |
       Retrieves whether the column at the given index was declared `NOT NULL`, via
       `[[vcatalog_table_builder_set_column_not_null]]`. Fails if the index is out of bounds.
@@ -2099,7 +2161,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2107,7 +2170,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_table_find_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves the name to resolve, as written in the statement. How it is matched against the tables of the schema is
       up to the vcatalog. The name is borrowed and valid only for the duration of the callback.
@@ -2129,18 +2192,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_find_set_entry:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Reports the table or view the name refers to.
 
-      The entry must have been built in the schema it is searched for in. It stays owned by the caller, which must
-      keep it alive as the module notes describe. Calling this again replaces what was reported before. If the
-      callback reports none, nothing is found.
+      The entry must have been built in the schema it is searched for in. It stays owned by the caller, which must keep
+      it alive as the module notes describe. Calling this again replaces what was reported before. If the callback
+      reports none, nothing is found.
     parameters:
       info:
         type: vcatalog_table_find_info
@@ -2151,7 +2215,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2159,13 +2224,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_table_list_add_entry:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Adds a table or view to the listing.
 
-      The entry must have been built in the schema the listing runs in. It stays owned by the caller, which must keep
-      it alive as the module notes describe. DuckDB visits the entries in the order they were added, once the callback
-      has returned; an entry added twice is visited once. A table added to a listing of views, see
+      The entry must have been built in the schema the listing runs in. It stays owned by the caller, which must keep it
+      alive as the module notes describe. DuckDB visits the entries in the order they were added, once the callback has
+      returned; an entry added twice is visited once. A table added to a listing of views, see
       `[[vcatalog_table_list_get_kind]]`, is skipped.
     parameters:
       info:
@@ -2177,12 +2242,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_list_get_kind:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Retrieves the kind of entry DuckDB lists. A listing of the table kind lists the tables and the views of the
       schema, as in other catalogs: `duckdb_columns()` needs both. A listing of the view kind, e.g. for
@@ -2199,7 +2265,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2207,14 +2274,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_view_builder_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Creates a builder for a view of the schema.
 
       The builder starts out with the given name, no query, no column aliases and no state. Set its query with
-      `[[vcatalog_view_builder_set_query]]`, then build the view with `[[vcatalog_view_builder_build]]`. The caller
-      owns the returned handle and must destroy it with `[[vcatalog_view_builder_destroy]]` unless it is built, and
-      before the schema.
+      `[[vcatalog_view_builder_set_query]]`, then build the view with `[[vcatalog_view_builder_build]]`. The caller owns
+      the returned handle and must destroy it with `[[vcatalog_view_builder_destroy]]` unless it is built, and before
+      the schema.
     role: constructor
     belongs_to: vcatalog_view_builder
     parameters:
@@ -2229,7 +2296,8 @@ functions:
         description: The name of the view. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       builder:
         type: vcatalog_view_builder
         indirection: 1
@@ -2238,22 +2306,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_create_from_sql:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Creates a builder for a view of the schema from a `CREATE VIEW` statement, as e.g. a backing store that keeps
-      the statements its views were created with has them.
+      Creates a builder for a view of the schema from a `CREATE VIEW` statement, as e.g. a backing store that keeps the
+      statements its views were created with has them.
 
-      The builder starts out with the name, the column aliases and the query of the statement, and no state. A
-      database or schema the statement qualifies the name with is ignored: the view is one of the given schema. The
-      statement is parsed with DuckDB's built-in grammar, without the syntax extensions add; fails with
-      `ERROR_INPUT_INVALID` when it does not parse, or is not a single `CREATE VIEW` statement. The caller owns the
-      returned handle and must destroy it with `[[vcatalog_view_builder_destroy]]`, also after building, and before
-      the schema.
+      The builder starts out with the name, the column aliases and the query of the statement, and no state. A database
+      or schema the statement qualifies the name with is ignored: the view is one of the given schema. The statement is
+      parsed with DuckDB's built-in grammar, without the syntax extensions add; fails with `ERROR_INPUT_INVALID` when it
+      does not parse, or is not a single `CREATE VIEW` statement. The caller owns the returned handle and must destroy
+      it with `[[vcatalog_view_builder_destroy]]`, also after building, and before the schema.
     role: constructor
     belongs_to: vcatalog_view_builder
     parameters:
@@ -2268,7 +2336,8 @@ functions:
         description: The `CREATE VIEW` statement. Borrowed and copied.
       sql_length:
         type: idx
-        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       builder:
         type: vcatalog_view_builder
         indirection: 1
@@ -2277,17 +2346,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Destroys the view builder.
 
-      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer
-      or null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+      Destroys a builder that was not built: building consumes the builder. Null-safe: passing a null pointer or null
+      handle is a no-op. The handle is set to null on return to prevent double-destruction.
     parameters:
       builder:
         type: vcatalog_view_builder
@@ -2297,14 +2367,14 @@ functions:
 
   vcatalog_view_builder_set_query:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the query of the view being built: what `CREATE VIEW <name> AS <query>` would be given.
 
       The query is parsed with DuckDB's built-in grammar, without the syntax extensions add; fails with
       `ERROR_INPUT_INVALID` when it does not parse, or is not a single `SELECT` statement. It is not bound here, so a
-      name it refers to need not exist yet: a statement using the view fails if it does not exist by then. The query
-      is borrowed and copied. Calling this again replaces the previous query.
+      name it refers to need not exist yet: a statement using the view fails if it does not exist by then. The query is
+      borrowed and copied. Calling this again replaces the previous query.
     parameters:
       builder:
         type: vcatalog_view_builder
@@ -2317,21 +2387,23 @@ functions:
         description: The query. Borrowed and copied.
       sql_length:
         type: idx
-        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `sql` in bytes. `sql` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_add_column_alias:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Appends a column alias to the view being built: one of the names of `CREATE VIEW <name> (<alias>, ...)`.
 
-      The aliases rename the columns of the query in order. Columns beyond the last alias keep the names the query
-      gives them. The name is borrowed and copied.
+      The aliases rename the columns of the query in order. Columns beyond the last alias keep the names the query gives
+      them. The name is borrowed and copied.
     parameters:
       builder:
         type: vcatalog_view_builder
@@ -2344,23 +2416,25 @@ functions:
         description: The alias. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_set_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the implementation's own state of the view being built, retrievable from the view via
       `[[vcatalog_entry_get_state]]`.
 
       DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without
-      having been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having
+      been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_view_builder
@@ -2372,12 +2446,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_set_comment:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Sets the comment of the view being built, shown e.g. by `duckdb_views()`. Calling this again replaces the comment.
     parameters:
@@ -2392,26 +2467,28 @@ functions:
         description: The comment. Borrowed and copied.
       comment_length:
         type: idx
-        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `comment` in bytes. `comment` must be valid UTF-8, need not be null-terminated, and
+          may be NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_builder_build:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Builds a view entry.
 
       The entry receives the name, the column aliases, the query and the state of the builder. A view needs a query:
-      building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the
-      find and list callbacks hand it. The caller owns the returned handle and must destroy it with
-      `[[vcatalog_entry_destroy]]`, within the rules of the module notes, and before the schema.
+      building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the find and
+      list callbacks hand it. The caller owns the returned handle and must destroy it with `[[vcatalog_entry_destroy]]`,
+      within the rules of the module notes, and before the schema.
 
-      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a
-      builder per view.
+      Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
+      per view.
     role: constructor
     belongs_to: vcatalog_entry
     parameters:
@@ -2427,7 +2504,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2438,25 +2516,26 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_scan_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Creates how the tables of a database are scanned, from a table function.
 
       A statement scanning a table runs the function as it would for a call of it: its data source, filter pushdown,
-      stats, progress and partition callbacks are invoked as `[[table_function]]` describes, with the columns of the table
-      as the declared columns. Its bind callback is not invoked, and need not be set: a scan is bound by the callback set
-      via `[[vcatalog_scan_set_bind_callback]]` instead, whose bind data the callbacks of the function receive. Its "get
-      bind info" callback is not invoked either. A scan produces the columns of the table only: the table has no `rowid`.
+      stats, progress and partition callbacks are invoked as `[[table_function]]` describes, with the columns of the
+      table as the declared columns. Its bind callback is not invoked, and need not be set: a scan is bound by the
+      callback set via `[[vcatalog_scan_set_bind_callback]]` instead, whose bind data the callbacks of the function
+      receive. Its "get bind info" callback is not invoked either. A scan produces the columns of the table only: the
+      table has no `rowid`.
 
-      DuckDB assumes that scanning the table again within one query produces the same rows, as it does for its own tables,
-      and may then scan it once where a query refers to it twice, or not at all where its rows are not needed.
+      DuckDB assumes that scanning the table again within one query produces the same rows, as it does for its own
+      tables, and may then scan it once where a query refers to it twice, or not at all where its rows are not needed.
 
       The function needs a data source with an exec callback and a signature without parameters, and must have been
-      created through a factory of the instance the database is attached to. Its name is optional, and shown by `EXPLAIN`.
-      The scan copies the function: changing or destroying the handle afterwards does not affect it. The scan is built
-      once and shared by every table it is set on, so a catalog whose tables are all read the same way creates one and
-      sets it on each. The caller owns the returned handle and must destroy it with `[[vcatalog_scan_destroy]]`; setting it on a table takes a
-      snapshot, so destroying or changing it afterwards does not affect that table.
+      created through a factory of the instance the database is attached to. Its name is optional, and shown by
+      `EXPLAIN`. The scan copies the function: changing or destroying the handle afterwards does not affect it. The scan
+      is built once and shared by every table it is set on, so a catalog whose tables are all read the same way creates
+      one and sets it on each. The caller owns the returned handle and must destroy it with `[[vcatalog_scan_destroy]]`;
+      setting it on a table takes a snapshot, so destroying or changing it afterwards does not affect that table.
     role: constructor
     belongs_to: vcatalog_scan
     parameters:
@@ -2474,12 +2553,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_scan_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Destroys the scan. Tables it was set on are not affected. Null-safe: passing a null pointer or null handle is a
       no-op. The handle is set to null on return to prevent double-destruction.
@@ -2492,16 +2572,16 @@ functions:
 
   vcatalog_scan_set_bind_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-08" ]
+      - ["unstable", "v2.0.0", "2026-12-08"]
     description: |
       Sets the optional scan bind callback, invoked whenever a statement binds a scan of a table that was set the scan:
       once for every reference to the table in the statement, and again each time a prepared statement runs.
 
-      The callback stands in for the bind callback of the table function: it sets the bind data the other callbacks of the
-      function receive, via `[[vcatalog_table_scan_bind_set_bind_data]]`, and may hint at the number of rows and the order
-      of the scan. It receives the table being scanned, so one callback serves every table sharing the scan, and the
-      transaction of the statement, whose state it can put in the bind data to reach it from the callbacks of the function.
-      Without a scan bind callback, the scan has no bind data.
+      The callback stands in for the bind callback of the table function: it sets the bind data the other callbacks of
+      the function receive, via `[[vcatalog_table_scan_bind_set_bind_data]]`, and may hint at the number of rows and the
+      order of the scan. It receives the table being scanned, so one callback serves every table sharing the scan, and
+      the transaction of the statement, whose state it can put in the bind data to reach it from the callbacks of the
+      function. Without a scan bind callback, the scan has no bind data.
     parameters:
       scan:
         type: vcatalog_scan
@@ -2512,7 +2592,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2520,7 +2601,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_table_scan_bind_set_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the bind data of the scan, retrievable in the callbacks of the scan function, e.g. via
       `[[data_source_init_global_get_bind_data]]`.
@@ -2539,12 +2620,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_scan_bind_set_cardinality:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Sets the estimated number of rows the scan will produce.
 
@@ -2563,16 +2645,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_scan_bind_set_order_preservation:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Sets the order guarantee of the rows the scan produces, as `[[table_function_bind_set_order_preservation]]`
-      does for a call of a table function. Defaults to `ORDER_PRESERVATION_INSERTION_ORDER`. Fails with
-      `ERROR_INPUT_INVALID` when order is not one of the enum's declared values.
+      Sets the order guarantee of the rows the scan produces, as `[[table_function_bind_set_order_preservation]]` does
+      for a call of a table function. Defaults to `ORDER_PRESERVATION_INSERTION_ORDER`. Fails with `ERROR_INPUT_INVALID`
+      when order is not one of the enum's declared values.
     parameters:
       info:
         type: vcatalog_table_scan_bind_info
@@ -2583,7 +2666,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2591,10 +2675,10 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_entry_create_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Retrieves the name of the schema, table or view to create, as written in the statement. The name is borrowed
-      and valid only for the duration of the callback.
+      Retrieves the name of the schema, table or view to create, as written in the statement. The name is borrowed and
+      valid only for the duration of the callback.
     parameters:
       info:
         type: vcatalog_entry_create_info
@@ -2613,7 +2697,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2621,13 +2706,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_schema_create_set_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Reports the schema the callback created.
 
-      The schema must have been built in the database it is created in. It stays owned by the caller, which must keep
-      it alive as the module notes describe. A callback that reports neither a schema nor an error fails the
-      statement.
+      The schema must have been built in the database it is created in. It stays owned by the caller, which must keep it
+      alive as the module notes describe. A callback that reports neither a schema nor an error fails the statement.
     parameters:
       info:
         type: vcatalog_schema_create_info
@@ -2638,7 +2722,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2646,7 +2731,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_table_create_get_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: Retrieves the number of columns of the table to create.
     parameters:
       info:
@@ -2660,15 +2745,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_get_column_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Retrieves the name of the column at the given index. Fails if the index is out of bounds. The name is borrowed
-      and valid only for the duration of the callback.
+      Retrieves the name of the column at the given index. Fails if the index is out of bounds. The name is borrowed and
+      valid only for the duration of the callback.
     parameters:
       info:
         type: vcatalog_table_create_info
@@ -2690,12 +2776,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_get_column_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves the type of the column at the given index. Fails if the index is out of bounds. The returned type is
       owned by the caller and must be destroyed via `[[logical_type_destroy]]`.
@@ -2714,12 +2801,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_is_column_not_null:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves whether the column at the given index is declared `NOT NULL`. Fails if the index is out of bounds.
     parameters:
@@ -2737,16 +2825,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_get_column_default:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Retrieves the default of the column at the given index, as the SQL of its expression in DuckDB's dialect. Fails
-      if the index is out of bounds. A column without a default has none: `present` then receives false and `sql` is
-      left untouched. The SQL is borrowed and valid only for the duration of the callback.
+      Retrieves the default of the column at the given index, as the SQL of its expression in DuckDB's dialect. Fails if
+      the index is out of bounds. A column without a default has none: `present` then receives false and `sql` is left
+      untouched. The SQL is borrowed and valid only for the duration of the callback.
     parameters:
       info:
         type: vcatalog_table_create_info
@@ -2773,16 +2862,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_get_constraint_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves the number of constraints of the table to create, other than the `NOT NULL` of its columns: its
-      `PRIMARY KEY`, `UNIQUE`, `CHECK` and `FOREIGN KEY` constraints, whether the statement declares them on a column
-      or on the table.
+      `PRIMARY KEY`, `UNIQUE`, `CHECK` and `FOREIGN KEY` constraints, whether the statement declares them on a column or
+      on the table.
     parameters:
       info:
         type: vcatalog_table_create_info
@@ -2795,16 +2885,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_get_constraint:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves the constraint at the given index as SQL in DuckDB's dialect, in the form of a table constraint, e.g.
-      `PRIMARY KEY(id)` or `CHECK((x > 0))`. Fails if the index is out of bounds. The SQL is borrowed and valid only
-      for the duration of the callback.
+      `PRIMARY KEY(id)` or `CHECK((x > 0))`. Fails if the index is out of bounds. The SQL is borrowed and valid only for
+      the duration of the callback.
     parameters:
       info:
         type: vcatalog_table_create_info
@@ -2817,7 +2908,8 @@ functions:
         indirection: 2
         const: true
         kind: OUT_BORROW
-        description: Receives a borrowed pointer to the SQL of the constraint. Valid only for the duration of the callback.
+        description: Receives a borrowed pointer to the SQL of the constraint. Valid only for the duration of the
+          callback.
       sql_length:
         type: idx
         indirection: 1
@@ -2826,12 +2918,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_table_create_set_entry:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Reports the table the callback created.
 
@@ -2848,7 +2941,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2856,7 +2950,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_view_create_get_query:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Retrieves the query of the view to create, as SQL in DuckDB's dialect: what `[[vcatalog_view_builder_set_query]]`
       takes. The SQL is borrowed and valid only for the duration of the callback.
@@ -2878,13 +2972,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_create_get_column_alias_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
-    description: Retrieves the number of column aliases of the view to create, the names of `CREATE VIEW <name> (<alias>, ...)`.
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: Retrieves the number of column aliases of the view to create, the names of `CREATE VIEW <name>
+      (<alias>, ...)`.
     parameters:
       info:
         type: vcatalog_view_create_info
@@ -2897,15 +2993,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_create_get_column_alias:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
-      Retrieves the column alias at the given index. Fails if the index is out of bounds. The name is borrowed and
-      valid only for the duration of the callback.
+      Retrieves the column alias at the given index. Fails if the index is out of bounds. The name is borrowed and valid
+      only for the duration of the callback.
     parameters:
       info:
         type: vcatalog_view_create_info
@@ -2927,18 +3024,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   vcatalog_view_create_set_entry:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
+      - ["unstable", "v2.0.0", "2026-11-10"]
     description: |
       Reports the view the callback created.
 
       The entry must be of the view kind, and have been built in the schema it is created in. It stays owned by the
-      caller, which must keep it alive as the module notes describe. A callback that reports neither a view nor an
-      error fails the statement.
+      caller, which must keep it alive as the module notes describe. A callback that reports neither a view nor an error
+      fails the statement.
     parameters:
       info:
         type: vcatalog_view_create_info
@@ -2949,7 +3047,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2957,8 +3056,9 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vcatalog_entry_drop_is_cascade:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-10" ]
-    description: Retrieves whether the statement drops what depends on the entry along with it, as `DROP ... CASCADE` does.
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: Retrieves whether the statement drops what depends on the entry along with it, as `DROP ... CASCADE`
+      does.
     parameters:
       info:
         type: vcatalog_entry_drop_info
@@ -2971,7 +3071,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -2988,18 +3089,18 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   connection_register_vcatalog:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
-      Registers the vcatalog on the connection's instance, making its name available as a database type to `ATTACH`
-      on every connection.
+      Registers the vcatalog on the connection's instance, making its name available as a database type to `ATTACH` on
+      every connection.
 
       Registration is not transactional: it takes effect at once, also inside an explicit transaction, and a rollback
-      does not undo it. Registration requires a name and an attach callback, and fails when a database type of the
-      same name is already registered. It also fails for the names `ATTACH` does not read as the name of a database
-      type: `duckdb`, and the aliases of extensions, such as `postgres`, `sqlite` and `s3`, which `ATTACH` reads as the
-      extension they alias. The vcatalog must have been created through a factory of the same instance.
-      Its user data passes to the registered vcatalog. The caller still owns the handle after registration and must
-      destroy it with `[[vcatalog_destroy]]`, which does not affect the registered vcatalog.
+      does not undo it. Registration requires a name and an attach callback, and fails when a database type of the same
+      name is already registered. It also fails for the names `ATTACH` does not read as the name of a database type:
+      `duckdb`, and the aliases of extensions, such as `postgres`, `sqlite` and `s3`, which `ATTACH` reads as the
+      extension they alias. The vcatalog must have been created through a factory of the same instance. Its user data
+      passes to the registered vcatalog. The caller still owns the handle after registration and must destroy it with
+      `[[vcatalog_destroy]]`, which does not affect the registered vcatalog.
     role: method
     belongs_to: connection
     parameters:
@@ -3017,13 +3118,12 @@ functions:
 
   extension_register_vcatalog:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-04" ]
+      - ["unstable", "v2.0.0", "2026-11-04"]
     description: |
       Registers the vcatalog on the loading extension's instance, making its name available as a database type to
       `ATTACH` on every connection.
 
-      Use this from the extension's load callback. Registration follows the rules of
-      `[[connection_register_vcatalog]]`.
+      Use this from the extension's load callback. Registration follows the rules of `[[connection_register_vcatalog]]`.
     role: method
     belongs_to: extension
     parameters:
