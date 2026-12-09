@@ -557,6 +557,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTablePivotClause(PEGTransfo
 }
 
 PivotColumn PEGTransformerFactory::TransformPivotEnumTarget(PEGTransformer &transformer, const Identifier &identifier) {
+	VerifyNonEmptyName(identifier, "enum");
 	PivotColumn result;
 	result.pivot_enum = identifier;
 	return result;
