@@ -581,6 +581,14 @@
         "is_debug": true
     },
     {
+        "name": "debug_variant_key_encoding_version",
+        "description": "Record this variant_comparator encoding version for the VARIANT keys of checkpointed indexes, as if another engine had computed them (0: the version this engine computes).",
+        "type": "UBIGINT",
+        "scope": "global",
+        "default_value": "0",
+        "is_debug": true
+    },
+    {
         "name": "debug_verification_mode",
         "description": "Toggle the verification mode.",
         "type": "ENUM<DebugVerificationMode>",

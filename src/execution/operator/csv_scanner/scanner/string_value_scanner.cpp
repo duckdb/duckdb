@@ -43,8 +43,8 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	// Vector information
 	D_ASSERT(number_of_columns > 0);
 	if (!buffer_handle) {
-		// It Was Over Before It Even Began
-		D_ASSERT(iterator.done);
+		// It Was Over Before It Even Began: the iterator is done, or the part lies past the end of the file, which
+		// Initialize detects (parts can be handed out before the file was read)
 		return;
 	}
 	buffer_handles[buffer_handle->buffer_idx] = buffer_handle;
@@ -1283,6 +1283,19 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 
 void StringValueScanner::Initialize() {
 	states.Initialize();
+
+	const bool past_end = !cur_buffer_handle || (!iterator.first_one && cur_buffer_handle->is_last_buffer &&
+	                                             iterator.pos.buffer_pos >= cur_buffer_handle->actual_size);
+	if (past_end) {
+		// a part of the file that was handed out before the file was read, which lies past its end
+		iterator.done = true;
+		start_pos = iterator.GetGlobalCurrentPos();
+		const idx_t buffer_size = cur_buffer_handle ? cur_buffer_handle->actual_size : 0;
+		result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
+		result.current_line_position.begin = result.last_position;
+		result.current_line_position.end = result.current_line_position.begin;
+		return;
+	}
 
 	if (result.result_size != 1 && !(sniffing && state_machine->options.null_padding &&
 	                                 !state_machine->options.dialect_options.skip_rows.IsSetByUser())) {

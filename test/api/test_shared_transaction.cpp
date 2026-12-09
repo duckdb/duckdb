@@ -287,28 +287,43 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 
 TEST_CASE("Queries planned before another connection of a shared transaction writes read its rows consistently",
           "[api][transaction]") {
-	DuckDB db(nullptr);
+	DuckDB db(TestCreatePath("shared_transaction_planned.db"));
 	Connection con1(db);
 	Connection filtered(db);
 	Connection ordered(db);
 	Connection nulls(db);
+	Connection counted(db);
+	Connection limited(db);
+	Connection folded(db);
+	Connection offset(db);
 	// no background threads: the submitted queries only run when they are completed
 	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(5) t(i)"));
+	// no transaction-local changes: the row group counts are exact when the query is planned
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE u AS SELECT 1 i"));
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE big AS SELECT range::INTEGER i FROM range(245760)"));
+	// checkpointed row groups have exact min/max
+	REQUIRE_NO_FAIL(con1.Query("CHECKPOINT"));
 	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(5, 10) t(i)"));
 	auto share_id = ShareTransaction(con1);
-	for (auto con : {&filtered, &ordered, &nulls}) {
+	for (auto con : {&filtered, &ordered, &nulls, &counted, &limited, &folded, &offset}) {
 		REQUIRE_NO_FAIL(con->Query("JOIN TRANSACTION '" + share_id + "'"));
 	}
 
 	auto filtered_result = filtered.Submit("SELECT count(*) FROM s WHERE a < 100");
 	auto ordered_result = ordered.Submit("SELECT a, b FROM s ORDER BY a DESC LIMIT 1");
 	auto nulls_result = nulls.Submit("SELECT count(*) FROM s WHERE a IS NULL");
+	auto counted_result = counted.Submit("SELECT count(*) FROM u");
+	auto limited_result = limited.Submit("SELECT i FROM u LIMIT 2");
+	auto folded_result = folded.Submit("SELECT max(i) FROM u");
+	auto offset_result = offset.Submit("SELECT i FROM big ORDER BY i OFFSET 122880 LIMIT 1");
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(1000, 4000) t(i)"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s VALUES (NULL, NULL)"));
 	REQUIRE_NO_FAIL(con1.Query("UPDATE s SET a = a + 10000 WHERE a = 3"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO u VALUES (2), (3)"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO big VALUES (-1)"));
 
 	filtered_result->Complete();
 	REQUIRE(CHECK_COLUMN(filtered_result, 0, {Value::BIGINT(9)}));
@@ -317,7 +332,15 @@ TEST_CASE("Queries planned before another connection of a shared transaction wri
 	REQUIRE(CHECK_COLUMN(ordered_result, 1, {"v3"}));
 	nulls_result->Complete();
 	REQUIRE(CHECK_COLUMN(nulls_result, 0, {Value::BIGINT(1)}));
-	for (auto con : {&nulls, &ordered, &filtered, &con1}) {
+	counted_result->Complete();
+	REQUIRE(CHECK_COLUMN(counted_result, 0, {Value::BIGINT(3)}));
+	limited_result->Complete();
+	REQUIRE(limited_result->RowCount() == 2);
+	folded_result->Complete();
+	REQUIRE(CHECK_COLUMN(folded_result, 0, {3}));
+	offset_result->Complete();
+	REQUIRE(CHECK_COLUMN(offset_result, 0, {122879}));
+	for (auto con : {&offset, &folded, &limited, &counted, &nulls, &ordered, &filtered, &con1}) {
 		REQUIRE_NO_FAIL(con->Query("COMMIT"));
 	}
 }
