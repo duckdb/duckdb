@@ -1,0 +1,39 @@
+# name: test/sql/export/export_empty_names.test
+# description: Export and import a database with empty column and STRUCT member names
+# group: [export]
+
+statement ok
+CREATE TABLE es("" INTEGER, s STRUCT("" INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO es VALUES (1, {'': 2, 'b': 3});
+
+statement ok
+CREATE VIEW ev AS SELECT "" AS "", s."" AS f FROM es;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_empty_names' (FORMAT CSV);
+
+statement ok
+DROP VIEW ev;
+
+statement ok
+DROP TABLE es;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_empty_names';
+
+query III
+SELECT "", s."", s.b FROM es;
+----
+1	2	3
+
+query T
+SELECT typeof(s) FROM es;
+----
+STRUCT("" INTEGER, b INTEGER)
+
+query II
+SELECT "", f FROM ev;
+----
+1	2

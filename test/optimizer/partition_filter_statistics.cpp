@@ -184,7 +184,7 @@ TEST_CASE("Partition filter statistics validate value types independently of col
 
 TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(
+	filters.PushFilter(
 	    ExpressionFilter::CreateOptionalFilter(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
 	                                           vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
 	REQUIRE(filters.HasFilters());
@@ -210,13 +210,18 @@ TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][p
 	filters.ClearFilters();
 	REQUIRE_FALSE(filters.HasFilters());
 	REQUIRE(copy->HasFilters());
-#ifndef DUCKDB_CRASH_ON_ASSERT
-	// This prerequisite still admits mapped pruning hints only.
-	REQUIRE_THROWS_MATCHES(filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
-	                           InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
-	                           vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)})),
-	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("optional")));
-#endif
+	filters.PushFilter(make_uniq<ExpressionFilter>(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
+	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	REQUIRE(filters.HasFilters());
+	all_entries = 0;
+	filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> inputs) {
+		all_entries++;
+		REQUIRE_FALSE(ExpressionFilter::IsOptionalFilter(entry));
+		REQUIRE(inputs.size() == 2);
+		REQUIRE(inputs[0] == ProjectionIndex(0));
+		REQUIRE(inputs[1] == ProjectionIndex(1));
+	});
+	REQUIRE(all_entries == 1);
 }
 
 TEST_CASE("GET statistics do not use optional pruning evidence as row truth",

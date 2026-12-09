@@ -1,0 +1,21 @@
+diff --git a/src/postgres_filter_pushdown.cpp b/src/postgres_filter_pushdown.cpp
+--- a/src/postgres_filter_pushdown.cpp
++++ b/src/postgres_filter_pushdown.cpp
+@@ -1,4 +1,5 @@
+ #include "postgres_filter_pushdown.hpp"
++#include "duckdb/planner/operator/logical_get.hpp"
+
+ #include "duckdb/common/enum_util.hpp"
+ #include "duckdb/common/string_util.hpp"
+@@ -33,7 +34,10 @@
+ 	                                                "'::BYTEA", "C", WriteDistinctFrom);
+ }
+
+-bool PostgresFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr) {
++bool PostgresFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &get, Expression &expr) {
++	if (!get.GetExpressionColumn(expr).IsValid()) {
++		return false;
++	}
+ 	using dbconnector::table_scan::FilterPushdown;
+
+ 	auto config = CreatePostgresConfig();

@@ -41,9 +41,6 @@ bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
 }
 
 bool TypeExpression::CanRepresent(const LogicalType &type) {
-	if (HasEmptyStructMemberName(type)) {
-		return false;
-	}
 	return type.IsComplete() && !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		       const bool empty_tuple = child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0;
 		       const bool empty_enum = child.id() == LogicalTypeId::ENUM && EnumType::GetSize(child) == 0;
@@ -54,7 +51,7 @@ bool TypeExpression::CanRepresent(const LogicalType &type) {
 TypeExpression::TypeExpression(QualifiedName qualified_name_p, vector<unique_ptr<ParsedExpression>> children_p)
     : ParsedExpression(ExpressionType::TYPE, ExpressionClass::TYPE), qualified_name(std::move(qualified_name_p)),
       children(std::move(children_p)) {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 TypeExpression::TypeExpression(Identifier type_name, vector<unique_ptr<ParsedExpression>> children)
@@ -175,7 +172,7 @@ namespace {
 
 unique_ptr<ParsedExpression> TypeChild(const LogicalType &type, const Identifier &name) {
 	auto child = TypeExpression::FromLogicalType(type);
-	if (!name.empty()) {
+	if (name.IsSet()) {
 		child->SetAlias(name);
 	}
 	return std::move(child);
@@ -372,7 +369,7 @@ unique_ptr<TypeExpression> TypeExpression::FromLogicalType(const LogicalType &ty
 }
 
 void TypeExpression::Verify() const {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 } // namespace duckdb

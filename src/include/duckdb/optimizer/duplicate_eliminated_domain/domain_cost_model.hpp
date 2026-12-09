@@ -83,7 +83,8 @@ private:
 	static double EstimateRecoveryDomainRows(const RelationStats &domain);
 	static double EstimateRecoveryRowWork(double expression_work, idx_t single_row_joins);
 	double EstimateAggregateWork(double input_rows, double group_count) const;
-	double EstimateAggregateWork(const RelationStats &input, const vector<ColumnBinding> &group_bindings) const;
+	double EstimateAggregateWork(LogicalOperator &input_op, const RelationStats &input,
+	                             const vector<ColumnBinding> &group_bindings) const;
 	optional<TupleDomainRestrictionEstimate> EstimateRestriction(const DomainRestriction &existing,
 	                                                             const RelationStats &input, const RelationStats &keys);
 

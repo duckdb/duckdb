@@ -742,7 +742,7 @@ vector<Value> BindCopyOption(ClientContext &context, Binder &binder, const Ident
 	if (expr->GetExpressionType() == ExpressionType::STAR) {
 		auto &star = expr->Cast<StarExpression>();
 		// for compatibility with previous copy implementation - turn a raw * into a * string literal
-		if (star.RelationName().empty() && star.ExcludeList().empty() && star.ReplaceList().empty() &&
+		if (!star.RelationName().IsSet() && star.ExcludeList().empty() && star.ReplaceList().empty() &&
 		    star.RenameList().empty() && !star.Expression() && !star.IsColumns()) {
 			result.push_back("*");
 			return result;
