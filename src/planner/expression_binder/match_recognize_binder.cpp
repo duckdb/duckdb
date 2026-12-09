@@ -951,9 +951,7 @@ BindResult MatchRecognizeMeasureBinder::BindOverMatch(const FunctionExpression &
 	}
 
 	auto &qualified = expr.GetQualifiedName();
-	auto window =
-	    make_uniq<WindowExpression>(qualified.Catalog().GetIdentifierName(), qualified.Schema().GetIdentifierName(),
-	                                qualified.Name().GetIdentifierName());
+	auto window = make_uniq<WindowExpression>(qualified);
 	window->GetArgumentsMutable() = std::move(expr.GetArgumentsMutable());
 	window->DistinctMutable() = expr.Distinct();
 	// an ordered aggregate's input order is its own, and match order is no substitute

@@ -182,11 +182,13 @@ string DuckDBFileReaderOptions::GetCandidates(const vector<reference<TableCatalo
 			candidate_list.push_back(table.name.GetIdentifierName());
 		}
 	}
-	string search_term = schema_name.GetIdentifierName();
-	if (!search_term.empty()) {
-		search_term += ".";
+	string search_term;
+	if (schema_name.IsSet() && !schema_name.empty()) {
+		search_term = schema_name.GetIdentifierName() + ".";
 	}
-	search_term += table_name;
+	if (table_name.IsSet()) {
+		search_term += table_name.GetIdentifierName();
+	}
 	return StringUtil::CandidatesErrorMessage(candidate_list, search_term, "Candidates");
 }
 

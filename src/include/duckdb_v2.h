@@ -260,8 +260,9 @@ typedef struct _duckdb_v2_config {
 /*!
  * An opaque, owned, read-only descriptor of a single config option as registered on an instance: its canonical name,
  * default value, description, the scopes it may be written at, and aliases. It carries no current value: read that with
- * the *_get_option_value functions, and write it with the *_set_option functions. Returned by the *_get_option_by_name
- * and *_get_option_by_index functions; the caller always destroys it via `duckdb_v2_option_destroy()`.
+ * the `*_get_option_value` functions, and write it with the `*_set_option` functions. Returned by the
+ * `*_get_option_by_name` and `*_get_option_by_index` functions; the caller always destroys it via
+ * `duckdb_v2_option_destroy()`.
  */
 typedef struct _duckdb_v2_option {
 	void *internal_ptr;
@@ -275,7 +276,7 @@ typedef struct _duckdb_v2_error_info {
 /*!
  * An opaque, owned handle to a logical type. Carries a type id plus any kind-specific metadata: decimal width and
  * scale, enum dictionary, list / array / struct / map / union child types, alias. A type is read-only once constructed;
- * instances arrive from a query result schema, or from one of the create_type_* constructors. Always destroy via
+ * instances arrive from a query result schema, or from one of the `create_type_*` constructors. Always destroy via
  * `duckdb_v2_logical_type_destroy()`. Borrowed strings returned by the getters are valid only until then.
  */
 typedef struct _duckdb_v2_logical_type {
@@ -435,10 +436,9 @@ typedef void (*duckdb_v2_opaque_destroy_fn)(void *data);
 /*!
  * 16-byte storage for a variable-size, byte-backed value: VARCHAR, BLOB, BIT, or BIGNUM. The bytes are inlined when the
  * length is at most BYTES_INLINE_LENGTH, in value.inlined.inlined; otherwise value.pointer.ptr holds them and
- * value.pointer.prefix repeats the first
- * 4. The union is transparent, so read the fields directly. VARCHAR and
- * BLOB carry no further encoding; BIT and BIGNUM do. For BIT, byte 0 is the padding-bit count and bytes 1.. are the
- * data; BIGNUM is decoded via `duckdb_v2_bignum_decode()`.
+ * value.pointer.prefix repeats the first 4. The union is transparent, so read the fields directly. VARCHAR and BLOB
+ * carry no further encoding; BIT and BIGNUM do. For BIT, byte 0 is the padding-bit count and bytes 1.. are the data;
+ * BIGNUM is decoded via `duckdb_v2_bignum_decode()`.
  */
 struct duckdb_v2_bytes {
 	union {
@@ -710,10 +710,10 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
 	//! The function always returns the same result given the same input.
 	DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT = 65536,
 
-	//! The result may differ per row (e.g. random()).
+	//! The result may differ per row (e.g. `random()`).
 	DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE = 65537,
 
-	//! The result is stable within a single query/transaction but may change across queries (e.g. now()).
+	//! The result is stable within a single query/transaction but may change across queries (e.g. `now()`).
 	DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY = 65538,
 
 	//! Default NULL handling: if any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -1325,9 +1325,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_config_get_option_value(duckdb_v2_config_
  * Writes an option in this config.
  *
  * `scope` chooses the destination, mirroring SQL:
- *   - DEFAULT writes to the option's default scope, like a bare `SET name = value`.
- *   - GLOBAL writes through to the instance, visible to all connections, like `SET GLOBAL`.
- *   - SESSION writes to one connection's session only, like `SET SESSION`.
+ *
+ * - DEFAULT writes to the option's default scope, like a bare `SET name = value`.
+ * - GLOBAL writes through to the instance, visible to all connections, like `SET GLOBAL`.
+ * - SESSION writes to one connection's session only, like `SET SESSION`.
+ *
  * A scope neither the option (`duckdb_v2_option_supports_scope()`) nor the config supports returns ERROR_INPUT_INVALID;
  * an instance's config supports only GLOBAL. The value is cast to the option's type as SQL `SET` does. An unknown name
  * is rejected unless an extension that defines it can be autoloaded. An option that can only be chosen at startup is
@@ -1431,15 +1433,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_config_get_option_count(duckdb_v2_config_
 /*!
  * Describes the config option at the given index on this config's instance.
  *
- * Index space: [0, core_count) addresses core options, [core_count, total) extension options. The mapping is stable for
- * as long as no extension registers new options. An out-of-range index returns ERROR_INPUT_INVALID. The caller destroys
- * the returned option.
+ * Index space: `[0, core_count)` addresses core options, `[core_count, total)` extension options. The mapping is stable
+ * for as long as no extension registers new options. An out-of-range index returns ERROR_INPUT_INVALID. The caller
+ * destroys the returned option.
  *
  * history:
  * - unstable: v2.0.0
  *
  * @param config The config whose instance registered the options.
- * @param index The option index, in [0, option_count).
+ * @param index The option index, in `[0, option_count)`.
  * @param out_option Receives the option descriptor.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
@@ -1598,7 +1600,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_option_get_alias_count(duckdb_v2_option_h
  * - unstable: v2.0.0
  *
  * @param option The option.
- * @param index The alias index, in [0, alias_count).
+ * @param index The alias index, in `[0, alias_count)`.
  * @param out_alias Receives a borrowed pointer to the alias. Valid until the option is destroyed.
  * @param out_alias_length Receives the length of `*out_alias` in bytes. `*out_alias` is not guaranteed to be
  * null-terminated.
@@ -1757,7 +1759,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_interrupt(duckdb_v2_connection
  * - unstable: v2.0.0
  *
  * @param conn The connection.
- * @param out_percentage Receives the percentage complete in [0, 100], -1 if tracking is disabled, no query is active,
+ * @param out_percentage Receives the percentage complete in `[0, 100]`, -1 if tracking is disabled, no query is active,
  * or no progress has been published yet.
  * @param out_rows_processed Receives the number of rows processed so far.
  * @param out_total_rows_to_process Receives the total number of rows the query will process.
@@ -2480,9 +2482,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_crypto_cipher_update(duckdb_v2_crypto_cip
 /*!
  * Completes the stream.
  *
- * GCM encryption: writes the 16-byte authentication tag into `tag`. GCM decryption: verifies the 16-byte `tag`, failing
- * with an input error when it does not match, after which the cipher can only be destroyed. CTR: `tag` must be null and
- * `tag_length` 0.
+ * - GCM encryption: writes the 16-byte authentication tag into `tag`.
+ * - GCM decryption: verifies the 16-byte `tag`, failing with an input error when it does not match, after which the
+ * cipher can only be destroyed.
+ * - CTR: `tag` must be null and `tag_length` 0.
  *
  * history:
  * - unstable: v2.0.0
@@ -3090,7 +3093,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_chunk_get_vector_count(duckdb_v2_dat
  * - unstable: v2.0.0
  *
  * @param chunk The chunk.
- * @param index The vector index, in [0, vector_count).
+ * @param index The vector index, in `[0, vector_count)`.
  * @param out_vector Receives the borrowed vector handle.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -3230,10 +3233,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_error_info_get_text(duckdb_v2_error_info_
 /*!
  * Retrieves the error text body without the leading category prefix.
  *
- * Returns a borrowed view of the same text error_info_get_text reports, minus the leading "<Type> Error: " prefix. This
- * is the authoritative unprefixed body: the API exposes no type name, so the prefix cannot be reconstructed and the
- * body cannot be derived from error_info_get_text. Unprefixed does not mean plain — the body keeps whatever form it was
- * rendered in (a LINE/caret block by default, JSON under errors_as_json). NULL with a zero length when there is no
+ * Returns a borrowed view of the same text error_info_get_text reports, minus the leading `"<Type> Error: "` prefix.
+ * This is the authoritative unprefixed body: the API exposes no type name, so the prefix cannot be reconstructed and
+ * the body cannot be derived from error_info_get_text. Unprefixed does not mean plain — the body keeps whatever form it
+ * was rendered in (a LINE/caret block by default, JSON under errors_as_json). NULL with a zero length when there is no
  * text. The text is owned by DuckDB and valid until the info handle is destroyed.
  *
  * history:
@@ -3810,9 +3813,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_path_is_remote(duckdb_v2_file
  * @param path The path to expand. Borrowed for the call only.
  * @param path_length The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this
  * is 0.
- * @param sink Receives the expanded path in a single call. Borrowed for the duration of that call; see text_sink for
+ * @param sink Receives the expanded path in a single call. Borrowed for the duration of that call; see `text_sink` for
  * the full contract.
- * @param user_data Opaque pointer passed through to sink untouched. May be NULL.
+ * @param user_data Opaque pointer passed through to `sink` untouched. May be NULL.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
@@ -4133,11 +4136,16 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_destroy(duckdb_v2_file_handle *file)
  * this handle next to its own bind info. It gives access to the arguments of the call, the function's user data, and
  * the bind data.
  *
- * The arguments form one list in four parts, in this order: one argument per positional-only and standard parameter, in
- * declaration order; the arguments `*args` received, in call order; one argument per named-only parameter, in
- * declaration order; and the arguments `**kwargs` received, in call order. How the caller passed an argument does not
- * matter: a standard parameter passed by name is at its declared position. A parameter the call omitted is present with
- * its default value. See `duckdb_v2_function_bind_get_arg_count()` for the size of each part.
+ * The arguments form one list in four parts, in this order:
+ *
+ * 1. one argument per positional-only and standard parameter, in declaration order.
+ * 2. the arguments `*args` received, in call order.
+ * 3. one argument per named-only parameter, in declaration order.
+ * 4. the arguments `**kwargs` received, in call order.
+ *
+ * How the caller passed an argument does not matter: a standard parameter passed by name is at its declared position. A
+ * parameter the call omitted is present with its default value. See `duckdb_v2_function_bind_get_arg_count()` for the
+ * size of each part.
  */
 typedef struct _duckdb_v2_function_bind_info {
 	void *internal_ptr;
@@ -4193,11 +4201,16 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_bind_set_bind_data(duckdb_v2_fun
 /*!
  * Returns the number of arguments of the call site being bound, split into the four parts of the argument list.
  *
- * The parts follow each other in this order: the positional-only and standard parameters, the arguments `*args`
- * received, the named-only parameters, and the arguments `**kwargs` received. The argument at index `i` of the
- * named-only part is therefore at index `positional_fixed + positional_variadic + i`. Valid indices for the other
- * argument functions are [0, the sum of the four counts). Every out-parameter may be NULL, in which case nothing is
- * written to it.
+ * The parts follow each other in this order:
+ *
+ * 1. the positional-only and standard parameters.
+ * 2. the arguments `*args` received.
+ * 3. the named-only parameters.
+ * 4. the arguments `**kwargs` received.
+ *
+ * The argument at index `i` of the named-only part is therefore at index `positional_fixed + positional_variadic + i`.
+ * Valid indices for the other argument functions are `[0, the sum of the four counts)`. Every out-parameter may be
+ * NULL, in which case nothing is written to it.
  *
  * history:
  * - unstable: v2.0.0
@@ -4267,10 +4280,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_value(duckdb_v2_fun
 /*!
  * Retrieves the name of the argument at the given index.
  *
- * For an argument of a declared parameter, this is the parameter name. For an argument `**kwargs` received, it is the
- * name the caller passed, which may be the name of a positional-only parameter. An argument `*args` received has no
- * name, and yields an empty name. Fails if the index is out of bounds. The name is borrowed and valid only for the
- * duration of the callback.
+ * - For an argument of a declared parameter, this is the parameter name.
+ * - For an argument `**kwargs` received, it is the name the caller passed, which may be the name of a positional-only
+ * parameter.
+ * - An argument `*args` received has no name, and yields an empty name.
+ *
+ * Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
  *
  * history:
  * - unstable: v2.0.0
@@ -4549,8 +4564,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_signature_set_return_type(duckdb
  * This is the engine's own identifier rendering, so the result parses back to a name equal to the input.
  *
  * Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
- * Pass out_text = NULL to size the buffer without rendering into it: out_length then receives the length, and
- * out_capacity is ignored. With out_text != NULL, out_capacity must be at least out_length + 1, or the call returns
+ * Pass `out_text = NULL` to size the buffer without rendering into it: out_length then receives the length, and
+ * out_capacity is ignored. With `out_text != NULL`, out_capacity must be at least `out_length + 1`, or the call returns
  * ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_text left untouched.
  *
  * out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as a C
@@ -4770,21 +4785,25 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_instance_destroy(duckdb_v2_instance_handl
  * Attaches a database to the instance.
  *
  * Attaches the database at `path` exactly like `ATTACH 'path'`:
- *   - `:memory:` or an empty view attaches a fresh in-memory database.
- *   - any other path attaches that file, creating it if it does not exist.
+ *
+ * - `:memory:` or an empty view attaches a fresh in-memory database.
+ * - any other path attaches that file, creating it if it does not exist.
+ *
  * `name` is the name to attach under, like `ATTACH ... AS name`; it is how `duckdb_v2_instance_detach()` and
  * `duckdb_v2_instance_set_default()` refer to the database. Null, or an empty view, derives the name from the path the
  * way SQL `ATTACH` without `AS` does:
- *   - `memory` for `:memory:` or an empty view;
- *   - otherwise the file name up to its first `.`, without any `?query` parameters (`/data/sales.2024.db` attaches as
- * `sales`), with `_db` appended when that is a reserved name such as `system` or `temp`. Naming is how two files with
- * the same base name, or `:memory:` twice, attach side by side. `options` may be null; it carries the `(KEY value)`
- * options of SQL `ATTACH`, for per-database options such as READ_ONLY, BLOCK_SIZE or ENCRYPTION_KEY, and must have been
- * created from this instance handle. `make_default` makes the attached database the default for connections created
- * afterwards, exactly as a `duckdb_v2_instance_set_default()` call right after the attach would; otherwise the default
- * is left alone. A path that is already attached on this or any other instance of the environment returns
- * ERROR_RESOURCE_IN_USE, and a name that is already attached fails. Options that only apply at startup are passed to
- * `duckdb_v2_instance_create_with_options()`.
+ *
+ * - `memory` for `:memory:` or an empty view;
+ * - otherwise the file name up to its first `.`, without any `?query` parameters (`/data/sales.2024.db` attaches as
+ * `sales`), with `_db` appended when that is a reserved name such as `system` or `temp`.
+ *
+ * Naming is how two files with the same base name, or `:memory:` twice, attach side by side. `options` may be null; it
+ * carries the `(KEY value)` options of SQL `ATTACH`, for per-database options such as READ_ONLY, BLOCK_SIZE or
+ * ENCRYPTION_KEY, and must have been created from this instance handle. `make_default` makes the attached database the
+ * default for connections created afterwards, exactly as a `duckdb_v2_instance_set_default()` call right after the
+ * attach would; otherwise the default is left alone. A path that is already attached on this or any other instance of
+ * the environment returns ERROR_RESOURCE_IN_USE, and a name that is already attached fails. Options that only apply at
+ * startup are passed to `duckdb_v2_instance_create_with_options()`.
  *
  * history:
  * - unstable: v2.0.0
@@ -6030,9 +6049,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_parse(const char *text, idx_t text_
  * Creates a qualified name from its parts.
  *
  * The parts are ordered outermost first, so the last one is the object name. Between one and three parts are accepted
- * -- the engine qualifies at most catalog.schema.name today -- and every part must be non-empty: partial qualification
- * is expressed by passing fewer parts, never by empty placeholders. Zero parts, more than three, and an empty part are
- * all rejected with `ERROR_INPUT_INVALID`. The parts are borrowed and copied.
+ * -- the engine qualifies at most `catalog.schema.name` today -- and every part must be non-empty: partial
+ * qualification is expressed by passing fewer parts, never by empty placeholders. Zero parts, more than three, and an
+ * empty part are all rejected with `ERROR_INPUT_INVALID`. The parts are borrowed and copied.
  *
  * history:
  * - unstable: v2.0.0
@@ -6055,8 +6074,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_create(const char *const *parts, co
 /*!
  * Returns how many parts the qualified name has.
  *
- * Always at least one. Valid indices for `duckdb_v2_qname_get_part()` are [0, count), and the object name is the part
- * at count - 1.
+ * Always at least one. Valid indices for `duckdb_v2_qname_get_part()` are `[0, count)`, and the object name is the part
+ * at `count - 1`.
  *
  * history:
  * - unstable: v2.0.0
@@ -6075,8 +6094,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_get_part_count(duckdb_v2_qname_hand
 /*!
  * Borrows one part of the qualified name.
  *
- * Parts are ordered outermost first, so the object name is the part at `duckdb_v2_qname_get_part_count()` - 1. The view
- * is valid until the qualified name is destroyed. An index outside [0, count) is rejected with
+ * Parts are ordered outermost first, so the object name is the part at `duckdb_v2_qname_get_part_count() - 1`. The view
+ * is valid until the qualified name is destroyed. An index outside `[0, count)` is rejected with
  * `ERROR_INPUT_OUT_OF_RANGE`.
  *
  * history:
@@ -6102,8 +6121,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_get_part(duckdb_v2_qname_handle nam
  * back through `duckdb_v2_qname_parse()` to an equal name.
  *
  * Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
- * Pass out_text = NULL to size the buffer without rendering into it: out_length then receives the length, and
- * out_capacity is ignored. With out_text != NULL, out_capacity must be at least out_length + 1, or the call returns
+ * Pass `out_text = NULL` to size the buffer without rendering into it: out_length then receives the length, and
+ * out_capacity is ignored. With `out_text != NULL`, out_capacity must be at least `out_length + 1`, or the call returns
  * ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_text left untouched.
  *
  * out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as a C
@@ -6353,8 +6372,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_name(duckdb_v2_que
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the number of children of the node. Valid indices for `duckdb_v2_query_metrics_node_get_child()` are [0,
- * count).
+ * Returns the number of children of the node. Valid indices for `duckdb_v2_query_metrics_node_get_child()` are `[0,
+ * count)`.
  *
  * history:
  * - unstable: v2.0.0
@@ -6393,7 +6412,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_child(duckdb_v2_qu
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Returns the number of metrics the node carries. Valid indices for `duckdb_v2_query_metrics_node_get_metric_name()`
- * and `duckdb_v2_query_metrics_node_get_metric_value()` are [0, count); the order of the metrics is unspecified.
+ * and `duckdb_v2_query_metrics_node_get_metric_value()` are `[0, count)`; the order of the metrics is unspecified.
  *
  * history:
  * - unstable: v2.0.0
@@ -7757,7 +7776,7 @@ typedef struct _duckdb_v2_token_iterator {
  * the caller may free it once this call returns. Whitespace is not a token. Malformed input is not an error;
  * `duckdb_v2_token_iterator_ends_unterminated()` reports whether the input ended inside an open token.
  *
- * *out_iterator is set to NULL on failure.
+ * `*out_iterator` is set to NULL on failure.
  *
  * history:
  * - unstable: v2.0.0
@@ -7781,8 +7800,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_tokenize_sql(duckdb_v2_connection_handle 
  * Yields the next token, or END_OF_INPUT once exhausted.
  *
  * On success writes the token's class, byte offset and byte length into the out-parameters. The lexeme is the input
- * bytes [start, start + length). Once the input is exhausted, every call gives TOKEN_TYPE_END_OF_INPUT with start equal
- * to the input length and length 0. On failure out params are set to TOKEN_TYPE_INVALID, 0, 0.
+ * bytes `[start, start + length)`. Once the input is exhausted, every call gives TOKEN_TYPE_END_OF_INPUT with start
+ * equal to the input length and length 0. On failure out params are set to TOKEN_TYPE_INVALID, 0, 0.
  *
  * history:
  * - unstable: v2.0.0
@@ -7956,10 +7975,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_logical_type(duckdb_v2_vector_
  * MAP, and nothing at all for ARRAY / STRUCT / UNION, whose data lives in their children.
  *
  * DECIMAL and ENUM are typed leaf arrays too, over a storage tier that follows from the type; both mappings are
- * contract. A DECIMAL of width <= 4 stores int16, <= 9 int32, <= 18 int64, and <= 38 int128, boundaries inclusive, with
- * the width and scale available from logical_type_get_param. An ENUM stores its dictionary indices as uint8 for a
- * dictionary of at most 255 entries, uint16 for at most 65535, and uint32 beyond that, boundaries inclusive and an
- * empty dictionary uint8; logical_type_get_param resolves an index to its entry.
+ * contract. A DECIMAL of width `<= 4` stores int16, `<= 9` int32, `<= 18` int64, and `<= 38` int128, boundaries
+ * inclusive, with the width and scale available from logical_type_get_param. An ENUM stores its dictionary indices as
+ * uint8 for a dictionary of at most 255 entries, uint16 for at most 65535, and uint32 beyond that, boundaries inclusive
+ * and an empty dictionary uint8; logical_type_get_param resolves an index to its entry.
  *
  * Rejects VECTOR_TYPE_OTHER; call vector_flatten first.
  *
@@ -8036,7 +8055,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_set_size(duckdb_v2_vector_handle v
  * - unstable: v2.0.0
  *
  * @param vector The vector to read from.
- * @param row The logical row index, in [0, vector_get_size).
+ * @param row The logical row index, in `[0, vector_get_size)`.
  * @param out_value Receives the owned cell value.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -8064,7 +8083,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_value(duckdb_v2_vector_handle 
  * - unstable: v2.0.0
  *
  * @param vector The vector to write to.
- * @param row The logical row index, in [0, vector_get_size).
+ * @param row The logical row index, in `[0, vector_get_size)`.
  * @param value The borrowed value to write. Copied in; cast to the vector's type.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -8198,8 +8217,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_make_constant(duckdb_v2_vector_han
 /*!
  * Sets a vector to a SEQUENCE representation.
  *
- * Afterwards the vector represents the arithmetic sequence start, start+increment, start+2*increment, ... over count
- * elements. No data pointer is involved; the three parameters describe the sequence completely.
+ * Afterwards the vector represents the arithmetic sequence `start`, `start+increment`, `start+2*increment`, ... over
+ * count elements. No data pointer is involved; the three parameters describe the sequence completely.
  *
  * history:
  * - unstable: v2.0.0
@@ -8234,7 +8253,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_make_sequence(duckdb_v2_vector_han
  * - unstable: v2.0.0
  *
  * @param vector The vector to write to.
- * @param row The logical row index, in [0, vector_get_size).
+ * @param row The logical row index, in `[0, vector_get_size)`.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
  */
@@ -8247,7 +8266,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_set_null(duckdb_v2_vector_handle v
  * Returns a mutable pointer to the validity mask of a FLAT vector.
  *
  * Allocates the mask on first use, so the returned pointer is always non-null. Each uint64_t word covers 64 rows: bit N
- * of word W is row W*64+N. A set bit means valid; a cleared bit means NULL.
+ * of word W is row `W*64+N`. A set bit means valid; a cleared bit means NULL.
  *
  * A raw mask write marks only this vector's rows. Clearing a STRUCT or ARRAY parent bit leaves the descendant elements
  * untouched, which violates DuckDB's nested NULL invariant — a NULL STRUCT or ARRAY row requires NULL descendants — so
@@ -8310,8 +8329,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_arena(duckdb_v2_vector_handle 
 /*!
  * Returns the number of child vectors a nested vector exposes.
  *
- * 1 for LIST, MAP and ARRAY; the field count for STRUCT; member_count + 1 for UNION, the tag plus the members; and 0
- * for any non-nested kind. vector_get_child documents what each index addresses.
+ * - 1 for LIST, MAP and ARRAY.
+ * - the field count for STRUCT.
+ * - `member_count + 1` for UNION, the tag plus the members.
+ * - 0 for any non-nested kind.
+ *
+ * vector_get_child documents what each index addresses.
  *
  * history:
  * - unstable: v2.0.0
@@ -8329,9 +8352,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_child_count(duckdb_v2_vector_h
 /*!
  * Borrows a child vector by index.
  *
- * What each index addresses, by kind: LIST and ARRAY expose [0] = the elements; MAP [0] = the entries, a STRUCT(key,
- * value) whose children are the keys and the values; STRUCT and TUPLE [i] = field i; and UNION [0] = the tag with
- * [1..N] = the members. Note that value_get_child diverges on UNION, exposing only the active member.
+ * What each index addresses, by kind:
+ *
+ * - LIST and ARRAY expose `[0]` = the elements.
+ * - MAP `[0]` = the entries, a STRUCT(key, value) whose children are the keys and the values.
+ * - STRUCT and TUPLE `[i]` = field i.
+ * - UNION `[0]` = the tag with `[1..N]` = the members.
+ *
+ * Note that value_get_child diverges on UNION, exposing only the active member.
  *
  * The returned child is borrowed and lives as long as the owning chunk. Returns ERROR_INPUT_INVALID if the vector has
  * no children, or if the index is out of range.
@@ -8340,7 +8368,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_child_count(duckdb_v2_vector_h
  * - unstable: v2.0.0
  *
  * @param vector The nested vector to descend into.
- * @param index The child index, in [0, vector_get_child_count).
+ * @param index The child index, in `[0, vector_get_child_count)`.
  * @param out_child Receives the borrowed child vector.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -8359,15 +8387,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_child(duckdb_v2_vector_handle 
  * of this API, and this function is the only thing that interprets them.
  *
  * Writes the big-endian magnitude bytes into out_data and the sign flag into out_is_negative; reconstruct the integer
- * as (-1)**out_is_negative * unsigned_big_endian(out_data[0..out_length]). Materializing the bytes is unavoidable,
+ * as `(-1)**out_is_negative * unsigned_big_endian(out_data[0..out_length])`. Materializing the bytes is unavoidable,
  * since a negative bignum stores its magnitude bit-inverted, but the buffer belongs to the caller: this function never
  * allocates and hands back nothing to free.
  *
- * Pass out_data = NULL to size the buffer without decoding. out_length then receives the exact number of magnitude
+ * Pass `out_data = NULL` to size the buffer without decoding. out_length then receives the exact number of magnitude
  * bytes and out_is_negative the sign, and out_capacity is ignored. The size comes straight out of the storage header,
  * so the query is O(1) and exact — a size call followed by a decode call never needs a retry loop.
  *
- * With out_data != NULL, out_capacity must be at least out_length bytes, or the call returns ERROR_INPUT_OBJECT_SIZE
+ * With `out_data != NULL`, out_capacity must be at least out_length bytes, or the call returns ERROR_INPUT_OBJECT_SIZE
  * with out_length set to the required size and out_data left untouched. On success exactly out_length bytes are
  * written, and the rest of the buffer is not modified.
  *
@@ -8399,23 +8427,23 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_bignum_decode(const uint8_t *in_data, idx
  * out_data receives the raw storage bytes for that integer, in the form a BIGNUM vector payload expects. Those bytes
  * are opaque: the storage encoding is not a committed part of this API.
  *
- * Pass out_data = NULL to size the buffer without encoding. out_length then receives the exact number of storage bytes,
- * and out_capacity is ignored. The size is a fixed function of in_length, so the query is O(1) and exact.
+ * Pass `out_data = NULL` to size the buffer without encoding. out_length then receives the exact number of storage
+ * bytes, and out_capacity is ignored. The size is a fixed function of in_length, so the query is O(1) and exact.
  *
- * With out_data != NULL, out_capacity must be at least out_length bytes, or the call returns ERROR_INPUT_OBJECT_SIZE
+ * With `out_data != NULL`, out_capacity must be at least out_length bytes, or the call returns ERROR_INPUT_OBJECT_SIZE
  * with out_length set to the required size and out_data left untouched. On success exactly out_length bytes are
  * written, and the rest of the buffer is not modified.
  *
- * The magnitude must be canonical, matching what bignum_decode produces: in_length >= 1 with no leading zero bytes, so
- * the value zero is the single byte 0x00 with is_negative = false. A NULL in_data, an in_length of 0, a leading zero
- * byte, or a negative zero returns ERROR_INPUT_INVALID; a magnitude beyond the maximum bignum width returns
+ * The magnitude must be canonical, matching what bignum_decode produces: `in_length >= 1` with no leading zero bytes,
+ * so the value zero is the single byte 0x00 with `is_negative = false`. A NULL in_data, an in_length of 0, a leading
+ * zero byte, or a negative zero returns ERROR_INPUT_INVALID; a magnitude beyond the maximum bignum width returns
  * ERROR_INPUT_OUT_OF_RANGE.
  *
  * history:
  * - unstable: v2.0.0
  *
  * @param in_data Big-endian magnitude bytes, with no leading zero bytes.
- * @param in_length Size of in_data in bytes. Must be >= 1.
+ * @param in_length Size of in_data in bytes. Must be `>= 1`.
  * @param is_negative True to encode a negative value.
  * @param out_data Caller-owned buffer receiving the storage bytes, or NULL to only report the required size in
  * out_length.
@@ -8434,6 +8462,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_bignum_encode(const uint8_t *in_data, idx
  * Validates all `text_length` bytes of `text` as UTF-8, including bytes after embedded NUL characters.
  *
  * Returns ERROR_INPUT_INVALID if any of:
+ *
  * - text is NULL and text_length is nonzero.
  * - The input contains malformed UTF-8.
  *
@@ -8867,8 +8896,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_set_init_callback(
 /*!
  * Sets the update callback of the aggregate function.
  *
- * The update callback is invoked during query execution with a batch of input rows: row i of every argument vector must
- * be aggregated into state i of the state array. An update callback must be set before registration.
+ * The update callback is invoked during query execution with a batch of input rows: row `i` of every argument vector
+ * must be aggregated into state `i` of the state array. An update callback must be set before registration.
  *
  * history:
  * - unstable: v2.0.0
@@ -8888,8 +8917,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_set_update_callback(
 /*!
  * Sets the combine callback of the aggregate function.
  *
- * The combine callback merges partial aggregate states computed in parallel: source state i must be combined into
- * target state i. A combine callback must be set before registration.
+ * The combine callback merges partial aggregate states computed in parallel: source state `i` must be combined into
+ * target state `i`. A combine callback must be set before registration.
  *
  * history:
  * - unstable: v2.0.0
@@ -8909,7 +8938,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_set_combine_callback(
 /*!
  * Sets the finalize callback of the aggregate function.
  *
- * The finalize callback produces the function's result: state i must be finalized into result row offset + i of the
+ * The finalize callback produces the function's result: state `i` must be finalized into result row `offset + i` of the
  * result vector. A finalize callback must be set before registration.
  *
  * history:
@@ -9150,7 +9179,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_update_get_bind_data(
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Returns how many input rows this invocation carries. This is the length of the argument vectors and of the state
- * array: row i of every argument vector must be aggregated into state i.
+ * array: row `i` of every argument vector must be aggregated into state `i`.
  *
  * history:
  * - unstable: v2.0.0
@@ -9170,8 +9199,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_update_get_row_count(
  * Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
  *
  * The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the
- * vectors are at the same indices. Valid indices for `duckdb_v2_aggregate_function_update_get_arg()` are [0, the sum of
- * the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+ * vectors are at the same indices. Valid indices for `duckdb_v2_aggregate_function_update_get_arg()` are `[0, the sum
+ * of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
  *
  * history:
  * - unstable: v2.0.0
@@ -9217,8 +9246,8 @@ duckdb_v2_aggregate_function_update_get_arg(duckdb_v2_aggregate_function_update_
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the array of aggregate states to update, one pointer per input row: row i of every argument vector must be
- * aggregated into state i. Different rows may point to the same state.
+ * Returns the array of aggregate states to update, one pointer per input row: row `i` of every argument vector must be
+ * aggregated into state `i`. Different rows may point to the same state.
  *
  * history:
  * - unstable: v2.0.0
@@ -9287,7 +9316,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_combine_get_state_coun
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the array of source aggregate states, one pointer per pair. Source i must be combined into target i; the
+ * Returns the array of source aggregate states, one pointer per pair. Source `i` must be combined into target `i`; the
  * source must not be modified.
  *
  * history:
@@ -9306,7 +9335,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_combine_get_sources(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the array of target aggregate states, one pointer per pair. Source i must be combined into target i.
+ * Returns the array of target aggregate states, one pointer per pair. Source `i` must be combined into target `i`.
  *
  * history:
  * - unstable: v2.0.0
@@ -9376,8 +9405,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_finalize_get_state_cou
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the array of aggregate states to finalize, one pointer per state. State i must be finalized into result row
- * offset + i.
+ * Returns the array of aggregate states to finalize, one pointer per state. State `i` must be finalized into result row
+ * `offset + i`.
  *
  * history:
  * - unstable: v2.0.0
@@ -9396,7 +9425,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_finalize_get_states(
 /*!
  * Retrieves the result vector the finalize callback must write into.
  *
- * State i must be finalized into result row offset + i, with the offset from
+ * State `i` must be finalized into result row `offset + i`, with the offset from
  * `duckdb_v2_aggregate_function_finalize_get_result_offset()`. Borrowed; valid only for the duration of the callback.
  *
  * history:
@@ -9415,8 +9444,8 @@ duckdb_v2_aggregate_function_finalize_get_result(duckdb_v2_aggregate_function_fi
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the offset in the result vector at which to start writing: state i must be finalized into result row offset +
- * i.
+ * Returns the offset in the result vector at which to start writing: state `i` must be finalized into result row
+ * `offset + i`.
  *
  * history:
  * - unstable: v2.0.0
@@ -9539,8 +9568,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_aggregate_function_stats_get_bind_data(
  * Returns how many arguments the call site has, split into the four parts of the argument list.
  *
  * The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the
- * arguments are at the same indices. Valid indices for `duckdb_v2_aggregate_function_stats_get_arg_stats()` are [0, the
- * sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+ * arguments are at the same indices. Valid indices for `duckdb_v2_aggregate_function_stats_get_arg_stats()` are `[0,
+ * the sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
  *
  * history:
  * - unstable: v2.0.0
@@ -9783,7 +9812,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_description_is_readonly(duckdb_v2_t
  * Returns the number of columns of the described table.
  *
  * Counts every column in declared order, generated columns included. Valid indices for
- * `duckdb_v2_table_description_get_column()` are [0, count).
+ * `duckdb_v2_table_description_get_column()` are `[0, count)`.
  *
  * history:
  * - unstable: v2.0.0
@@ -11135,9 +11164,18 @@ typedef enum DUCKDB_V2_LOGICAL_TYPE_ID {
  * custom type registration.
  *
  * With parameters, the id resolves to its canonical built-in type and binds through the same constructors as
- * factory_create_type_from_name, so the parameterized kinds construct here too: decimal(width, scale); list(T);
- * array(T, size); map(K, V); struct(fields); union(members); enum(entries); and varchar with a named "collation"
- * parameter. Parameters are (name, value) pairs in two parallel arrays, exactly as for factory_create_type_from_name.
+ * factory_create_type_from_name, so the parameterized kinds construct here too:
+ *
+ * - decimal(width, scale).
+ * - list(T).
+ * - array(T, size).
+ * - map(K, V).
+ * - struct(fields).
+ * - union(members).
+ * - enum(entries).
+ * - varchar with a named "collation" parameter.
+ *
+ * Parameters are (name, value) pairs in two parallel arrays, exactly as for factory_create_type_from_name.
  *
  * Returns ERROR_INPUT_INVALID when param_count is 0 and the id needs parameters (DECIMAL, LIST, STRUCT, TUPLE, MAP,
  * ARRAY, UNION, ENUM, VARIANT, GEOMETRY, GEOGRAPHY), for the bind-time-only ids (SQLNULL, UNKNOWN), for TYPE —
@@ -11184,9 +11222,16 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_factory_create_type_from_id(
  *
  * Parameters are (name, value) pairs in two parallel arrays. param_names may be NULL to make every parameter
  * positional, and an empty entry makes that one parameter positional. Child types cross as TYPE values, built with
- * value_create_type. The built-in shapes are: decimal(width, scale); list(T); array(T, size); map(K, V); struct(fields,
- * as named or all-positional TYPE values); union(members, as named TYPE values); enum(entries, as VARCHAR values); and
- * varchar with a named "collation" VARCHAR parameter.
+ * value_create_type. The built-in shapes are:
+ *
+ * - decimal(width, scale).
+ * - list(T).
+ * - array(T, size).
+ * - map(K, V).
+ * - struct(fields, as named or all-positional TYPE values).
+ * - union(members, as named TYPE values).
+ * - enum(entries, as VARCHAR values).
+ * - varchar with a named "collation" VARCHAR parameter.
  *
  * A name that resolves to a type with no bind function takes no parameters, and passing any fails. Bind errors —
  * unknown name, wrong parameter count or types — surface from the call.
@@ -11260,7 +11305,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_factory_create_type_from_text(duckdb_v2_f
 /*!
  * Creates a copy of a logical type.
  *
- * On success, writes the new caller-owned handle into *out_type; destroy it via logical_type_destroy.
+ * On success, writes the new caller-owned handle into `*out_type`; destroy it via logical_type_destroy.
  *
  * history:
  * - unstable: v2.0.0
@@ -11362,8 +11407,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_logical_type_get_name(duckdb_v2_logical_t
  * wildcard rather than a parseable SQL type.
  *
  * Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
- * Pass out_text = NULL to size the buffer without rendering into it: out_length then receives the length, and
- * out_capacity is ignored. With out_text != NULL, out_capacity must be at least out_length + 1, or the call returns
+ * Pass `out_text = NULL` to size the buffer without rendering into it: out_length then receives the length, and
+ * out_capacity is ignored. With `out_text != NULL`, out_capacity must be at least `out_length + 1`, or the call returns
  * ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_text left untouched.
  *
  * out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as a C
@@ -11391,11 +11436,21 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_logical_type_to_text(duckdb_v2_logical_ty
  * Returns the number of value parameters of a logical type.
  *
  * The inspection dual of create_type_from_name: these are the parameters that reconstruct the type through it. Per
- * kind: DECIMAL 2 (width, scale); LIST 1 (element type); ARRAY 2 (element type, size); MAP 2 (key type, value type);
- * STRUCT and TUPLE one per field; UNION one per member; ENUM one per dictionary entry; VARCHAR 1 when a collation is
- * set, else 0; GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0; everything else 0. A bound type
- * reports only what it actually carries, so a bind-time modifier that is not retained — an ignored VARCHAR length, say
- * — does not reappear.
+ * kind:
+ *
+ * - DECIMAL 2 (width, scale).
+ * - LIST 1 (element type).
+ * - ARRAY 2 (element type, size).
+ * - MAP 2 (key type, value type).
+ * - STRUCT and TUPLE one per field.
+ * - UNION one per member.
+ * - ENUM one per dictionary entry.
+ * - VARCHAR 1 when a collation is set, else 0.
+ * - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0.
+ * - everything else 0.
+ *
+ * A bound type reports only what it actually carries, so a bind-time modifier that is not retained — an ignored VARCHAR
+ * length, say — does not reappear.
  *
  * history:
  * - unstable: v2.0.0
@@ -13120,8 +13175,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_exec_get_row_count(
  * Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
  *
  * The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the
- * vectors are at the same indices. Valid indices for `duckdb_v2_scalar_function_exec_get_arg()` are [0, the sum of the
- * four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+ * vectors are at the same indices. Valid indices for `duckdb_v2_scalar_function_exec_get_arg()` are `[0, the sum of the
+ * four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
  *
  * history:
  * - unstable: v2.0.0
@@ -13225,8 +13280,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_bind_data(
  * Returns how many arguments the call site has, split into the four parts of the argument list.
  *
  * The parts and their order are those the bind callback saw through `duckdb_v2_function_bind_get_arg_count()`, and the
- * arguments are at the same indices. Valid indices for `duckdb_v2_scalar_function_stats_get_arg_stats()` are [0, the
- * sum of the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+ * arguments are at the same indices. Valid indices for `duckdb_v2_scalar_function_stats_get_arg_stats()` are `[0, the
+ * sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
  *
  * history:
  * - unstable: v2.0.0
@@ -13487,10 +13542,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_parse_sql(duckdb_v2_connection_handle con
 /*!
  * Yields the next statement, or NULL when exhausted.
  *
- * On success *out_statement receives the next owned statement, or NULL once the iterator is exhausted — repeatedly, so
- * calling again is harmless. A parse error within the input surfaces no later than the call that reaches the failing
+ * On success `*out_statement` receives the next owned statement, or NULL once the iterator is exhausted — repeatedly,
+ * so calling again is harmless. A parse error within the input surfaces no later than the call that reaches the failing
  * statement: an implementation that parses eagerly reports it from parse_sql instead and yields no statements at all,
- * while an incremental one yields the statements ahead of the failure first. On failure *out_statement is set to NULL.
+ * while an incremental one yields the statements ahead of the failure first. On failure `*out_statement` is set to
+ * NULL.
  *
  * history:
  * - unstable: v2.0.0
@@ -13524,7 +13580,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_statement_iterator_next(duckdb_v2_stateme
  * dynamic PIVOT, or statement-expanding DDL such as ALTER ADD COLUMN with a non-constant DEFAULT) has a schema known
  * only at execution, and is reported with ERROR_INPUT_METADATA_DEFERRED; execute it instead.
  *
- * *out_schema and *out_parameters are set to NULL on failure.
+ * `*out_schema` and `*out_parameters` are set to NULL on failure.
  *
  * history:
  * - unstable: v2.0.0
@@ -13665,7 +13721,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_sql_statement_get_parameter_count(duckdb_
  * parameter schema, so position i here names field i there. The name is the binding key that
  * `duckdb_v2_statement_execute()` accepts: "1", "2", ... for a positional parameter ($1 or ?), the identifier for a
  * named one ($name). Positional indices may be gapped ($1 and $3 without $2), in which case the names are "1" and "3"
- * at positions 0 and 1. The view is valid until the statement is destroyed. An index outside [0, count) is rejected
+ * at positions 0 and 1. The view is valid until the statement is destroyed. An index outside `[0, count)` is rejected
  * with ERROR_INPUT_OUT_OF_RANGE.
  *
  * history:
@@ -15175,9 +15231,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_create_map(
 /*!
  * Returns the number of child values of a value.
  *
- * Per type kind: the element count for LIST and ARRAY; the field count for STRUCT and TUPLE; twice the entry count for
- * MAP, whose children alternate key, value; and 2 for UNION, the tag plus the active member. Everything else reports 0,
- * NULL values of any nested type included.
+ * Per type kind:
+ *
+ * - the element count for LIST and ARRAY.
+ * - the field count for STRUCT and TUPLE.
+ * - twice the entry count for MAP, whose children alternate key, value.
+ * - 2 for UNION, the tag plus the active member.
+ *
+ * Everything else reports 0, NULL values of any nested type included.
  *
  * history:
  * - unstable: v2.0.0
@@ -15195,13 +15256,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_get_child_count(duckdb_v2_value_han
 /*!
  * Returns one child of a composite value as an owned copy.
  *
- * LIST and ARRAY children are the elements. STRUCT and TUPLE children are the fields in declared order, and a STRUCT's
- * field names come from its type, via logical_type_get_param. MAP children alternate key, value, symmetric with
- * value_create_map. UNION children are [0] the tag, as a UTINYINT value, and [1] the active member, because a union
- * value holds only that one member.
+ * - LIST and ARRAY children are the elements.
+ * - STRUCT and TUPLE children are the fields in declared order, and a STRUCT's field names come from its type, via
+ * logical_type_get_param.
+ * - MAP children alternate key, value, symmetric with value_create_map.
+ * - UNION children are `[0]` the tag, as a UTINYINT value, and `[1]` the active member, because a union value holds
+ * only that one member.
  *
- * Note the divergence from vector_get_child, which descends structurally and so exposes [0] = tag and [1..N] = ALL
- * members. Code written to descend generically over both must account for that difference.
+ * Note the divergence from vector_get_child, which descends structurally and so exposes `[0] = tag` and `[1..N] = ALL
+ * members`. Code written to descend generically over both must account for that difference.
  *
  * An out-of-range index returns ERROR_INPUT_INVALID, as does any index on a non-composite or NULL value. The returned
  * value is caller-owned; destroy it via value_destroy.
@@ -15210,7 +15273,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_get_child_count(duckdb_v2_value_han
  * - unstable: v2.0.0
  *
  * @param value The value to read.
- * @param index The child index, in [0, child_count).
+ * @param index The child index, in `[0, child_count)`.
  * @param out_child Receives the owned child value.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -15315,9 +15378,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_get_logical_type(duckdb_v2_value_ha
  *
  * Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
  *
- * Pass out_string = NULL to size the buffer without rendering into it: out_length then receives the length, and
- * out_capacity is ignored. With out_string != NULL, out_capacity must be at least out_length + 1, or the call returns
- * ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_string left untouched.
+ * Pass `out_string = NULL` to size the buffer without rendering into it: out_length then receives the length, and
+ * out_capacity is ignored. With `out_string != NULL`, out_capacity must be at least `out_length + 1`, or the call
+ * returns ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_string left untouched.
  *
  * out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as a C
  * string.
@@ -15439,9 +15502,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_target_type(duckdb_v2_c
  * Sets what it costs to apply this cast implicitly.
  *
  * The binder uses the cost to choose between candidate implicit casts: a lower non-negative cost makes the cast more
- * likely to be picked, a higher one less likely. Built-in widening casts sit in the [0, 20] range, so a cost above 100
- * effectively puts this cast last. A negative cost -- the default -- means the cast is never applied implicitly and is
- * reached only through an explicit CAST or TRY_CAST.
+ * likely to be picked, a higher one less likely. Built-in widening casts sit in the `[0, 20]` range, so a cost above
+ * 100 effectively puts this cast last. A negative cost -- the default -- means the cast is never applied implicitly and
+ * is reached only through an explicit CAST or TRY_CAST.
  *
  * history:
  * - unstable: v2.0.0
@@ -15698,7 +15761,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_prepared_statement_create(duckdb_v2_conne
  * and the result type.
  *
  * `parameter_values` binds the statement's parameters as constants for this execution. Binding is positional by default
- * ($1 = element 0); supply `parameter_names` to bind by name instead, where a non-empty entry binds its value to that
+ * (`$1 = element 0`); supply `parameter_names` to bind by name instead, where a non-empty entry binds its value to that
  * named parameter ($name, matched case-insensitively) and an empty entry stays positional. Pass NULL for both arrays,
  * or a count of 0, for a statement without parameters. Both arrays are borrowed and copied in, so the caller still owns
  * and destroys them. A key set that does not match the statement's parameters is rejected with `ERROR_INPUT_INVALID`,
@@ -15719,13 +15782,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_prepared_statement_create(duckdb_v2_conne
  *
  * @param prepared The prepared statement to execute. Borrowed; not consumed.
  * @param parameter_names Optional. An array of `parameter_count` parameter names; a non-empty entry binds its value to
- * the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional ($1 = element
- * 0). Pass NULL to bind everything positionally.
+ * the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional (`$1 =
+ * element 0`). Pass NULL to bind everything positionally.
  * @param parameter_names_lengths Byte lengths of the entries in `parameter_names`; element i is the length of
  * `parameter_names[i]`. May be NULL only when `parameter_names` is NULL.
  * @param parameter_values Optional. An array of `parameter_count` values. Each binds by name when `parameter_names`
- * supplies one, and positionally ($1 = element 0) otherwise. Borrowed and copied in. Pass NULL for a statement without
- * parameters.
+ * supplies one, and positionally (`$1 = element 0`) otherwise. Borrowed and copied in. Pass NULL for a statement
+ * without parameters.
  * @param parameter_count The number of entries in `parameter_names` and `parameter_values`. Pass 0 for a statement
  * without parameters.
  * @param out_result On success, receives the new result. Owned by the caller; destroy via `duckdb_v2_result_destroy()`.
@@ -15813,7 +15876,7 @@ typedef enum DUCKDB_V2_RESULT_STEP_STATUS {
 	//! No chunk yet; step again, or block in result_wait.
 	DUCKDB_V2_RESULT_STEP_STATUS_WAITING = 0,
 
-	//! A caller-owned chunk was written to *out_chunk, or an array to *out_array.
+	//! A caller-owned chunk was written to `*out_chunk`, or an array to `*out_array`.
 	DUCKDB_V2_RESULT_STEP_STATUS_CHUNK = 1,
 
 	//! Stream exhausted. Sticky.
@@ -15847,14 +15910,14 @@ typedef enum DUCKDB_V2_RESULT_STEP_STATUS {
  * different set of values, and the caller destroys it with sql_statement_destroy.
  *
  * parameter_values binds the statement's parameters as constants for this execution. Binding is positional by default:
- * the i-th value binds $(i+1), matching SQL's own convention, so dense $1..$N and ? placeholders work directly. Supply
- * parameter_names to bind by name instead — a non-empty name binds its value to that named parameter ($name, matched
- * case-insensitively), while an empty entry leaves that value positional. The parameter schema from statement_bind
- * lists the names to use. Both arrays are borrowed and copied in; the caller still owns and destroys them. Pass NULL
- * for both, or a count of 0, for an unparameterized statement. A key set that does not match the statement's parameters
- * — names for a positional statement, or the reverse — is rejected with ERROR_INPUT_INVALID, and named and positional
- * parameters cannot be mixed within one statement. Parameters and statement expansion are mutually exclusive: passing
- * values for a statement that preprocesses into a group is rejected with ERROR_INPUT_INVALID.
+ * the i-th value binds `$(i+1)`, matching SQL's own convention, so dense `$1..$N` and `?` placeholders work directly.
+ * Supply parameter_names to bind by name instead — a non-empty name binds its value to that named parameter ($name,
+ * matched case-insensitively), while an empty entry leaves that value positional. The parameter schema from
+ * statement_bind lists the names to use. Both arrays are borrowed and copied in; the caller still owns and destroys
+ * them. Pass NULL for both, or a count of 0, for an unparameterized statement. A key set that does not match the
+ * statement's parameters — names for a positional statement, or the reverse — is rejected with ERROR_INPUT_INVALID, and
+ * named and positional parameters cannot be mixed within one statement. Parameters and statement expansion are mutually
+ * exclusive: passing values for a statement that preprocesses into a group is rejected with ERROR_INPUT_INVALID.
  *
  * DuckDB can expand one statement into a group: a dynamic PIVOT, or statement-expanding DDL such as ALTER ... ADD
  * COLUMN with a non-constant DEFAULT. The group executes as one result through the same steps, and the stream surfaces
@@ -15867,7 +15930,7 @@ typedef enum DUCKDB_V2_RESULT_STEP_STATUS {
  * Schema metadata — result type, statement type, column count, names, logical types — is available on the returned
  * handle immediately, before the first step.
  *
- * *out_result is set to nullptr on failure.
+ * `*out_result` is set to nullptr on failure.
  *
  * history:
  * - unstable: v2.0.0
@@ -15875,12 +15938,13 @@ typedef enum DUCKDB_V2_RESULT_STEP_STATUS {
  * @param conn The connection on which to execute the statement.
  * @param statement The statement to execute. Borrowed and copied; not consumed. Destroy it with sql_statement_destroy.
  * @param parameter_names Optional. An array of parameter_count parameter names; a non-empty entry binds its value to
- * the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional ($1 = element
- * 0). Pass NULL for all-positional binding. Named and positional parameters cannot be mixed within one statement.
+ * the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional (`$1 =
+ * element 0`). Pass NULL for all-positional binding. Named and positional parameters cannot be mixed within one
+ * statement.
  * @param parameter_names_lengths Byte lengths of the entries in `parameter_names`; element i is the length of
  * `parameter_names[i]`. May be NULL only when `parameter_names` is NULL.
  * @param parameter_values Optional. An array of parameter_count value handles. Each binds by name when parameter_names
- * supplies one, otherwise positionally ($1 = element 0). Borrowed (copied in). Pass NULL for an unparameterized
+ * supplies one, otherwise positionally (`$1 = element 0`). Borrowed (copied in). Pass NULL for an unparameterized
  * statement.
  * @param parameter_count The number of parameters in parameter_names and parameter_values. Pass 0 for an
  * unparameterized statement.
@@ -15922,7 +15986,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_destroy(duckdb_v2_result_handle *r
  * result_wait, result_fetch_chunk, result_drain — block, and are for synchronous callers. out_status reports the
  * outcome:
  *
- * - CHUNK: *out_chunk receives a caller-owned chunk (destroy via data_chunk_destroy). Written only for this status;
+ * - CHUNK: `*out_chunk` receives a caller-owned chunk (destroy via data_chunk_destroy). Written only for this status;
  * nullptr otherwise.
  * - WAITING: no chunk yet, but work was done. Transient: keep stepping and it resolves to CHUNK, FINISHED, CANCELLED,
  * or an error. Block in result_wait rather than busy-stepping.
@@ -15931,13 +15995,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_destroy(duckdb_v2_result_handle *r
  * result_fetch_chunk, which has no status out-param, reports it as ERROR_RUNTIME_INTERRUPT.
  *
  * Execution errors come back as the return code plus err, never as a status; out_status is then unspecified and
- * *out_chunk is nullptr. Errors are sticky, so later steps report the same code.
+ * `*out_chunk` is nullptr. Errors are sticky, so later steps report the same code.
  *
  * history:
  * - unstable: v2.0.0
  *
  * @param result The result to step.
- * @param out_chunk Receives an owned chunk if *out_status is CHUNK; set to nullptr otherwise.
+ * @param out_chunk Receives an owned chunk if `*out_status` is CHUNK; set to nullptr otherwise.
  * @param out_status Receives the step status.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
@@ -15952,14 +16016,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_step(duckdb_v2_result_handle resul
 /*!
  * Blocks until the next chunk is available and returns it.
  *
- * A convenience over result_step: blocks until a chunk is produced or the stream ends. On success *out_chunk receives a
- * caller-owned chunk (destroy via data_chunk_destroy), or nullptr at end-of-stream. End-of-stream is sticky, so later
- * calls keep succeeding with *out_chunk set to nullptr.
+ * A convenience over result_step: blocks until a chunk is produced or the stream ends. On success `*out_chunk` receives
+ * a caller-owned chunk (destroy via data_chunk_destroy), or nullptr at end-of-stream. End-of-stream is sticky, so later
+ * calls keep succeeding with `*out_chunk` set to nullptr.
  *
  * An interrupted query returns ERROR_RUNTIME_INTERRUPT — the same event result_step reports as status CANCELLED,
  * carried on the error channel because this function has no status out-param.
  *
- * On failure *out_chunk is set to nullptr. Errors are sticky, so later calls report the same code.
+ * On failure `*out_chunk` is set to nullptr. Errors are sticky, so later calls report the same code.
  *
  * history:
  * - unstable: v2.0.0
@@ -16046,12 +16110,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_render_box(duckdb_v2_result_handle
  * Runs the result to completion and reports the changed-row count.
  *
  * A convenience over result_step: blocks until the stream is fully consumed, so every side effect is applied. Rows of a
- * row-producing result are discarded. For a CHANGED_ROWS result *out_rows_changed receives the affected row count; for
- * every other result type, and for a stream whose Count chunk was already consumed, it receives 0.
+ * row-producing result are discarded. For a CHANGED_ROWS result `*out_rows_changed` receives the affected row count;
+ * for every other result type, and for a stream whose Count chunk was already consumed, it receives 0.
  *
  * The result type (result_get_result_type) is prepare-time metadata, so a caller can choose between consuming rows and
  * draining without inspecting the SQL. Draining an already FINISHED result succeeds. Cancellation surfaces as
- * ERROR_RUNTIME_INTERRUPT; errors are sticky, and on failure *out_rows_changed is unspecified.
+ * ERROR_RUNTIME_INTERRUPT; errors are sticky, and on failure `*out_rows_changed` is unspecified.
  *
  * history:
  * - unstable: v2.0.0
@@ -16113,7 +16177,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_get_statement_type(duckdb_v2_resul
 /*!
  * Returns the result's output schema as a single schema handle.
  *
- * Builds an owned schema of the result's column names and types into *out_schema; destroy it via schema_destroy.
+ * Builds an owned schema of the result's column names and types into `*out_schema`; destroy it via schema_destroy.
  * Prepare-time metadata, available before the first step, or for an expanding statement once stepping has bound the
  * row-producing statement (before that it fails with ERROR_INPUT_METADATA_DEFERRED). Never empty: a non-SELECT reports
  * a single status column, either a BIGINT changed-rows count or a BOOLEAN success.
@@ -16121,7 +16185,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_get_statement_type(duckdb_v2_resul
  * This schema is the authoritative source for the column types of the chunks the result produces; vectors do not carry
  * their own type.
  *
- * *out_schema is set to NULL on failure.
+ * `*out_schema` is set to NULL on failure.
  *
  * history:
  * - unstable: v2.0.0
@@ -16168,7 +16232,7 @@ typedef enum DUCKDB_V2_TABLE_PARTITION_INFO {
  * A column a table function can produce next to the columns it declares in bind. A query asks for it by name, but it is
  * not part of the function's result columns. Declared with `duckdb_v2_table_function_add_virtual_column()`. In the
  * column lists of the scan (e.g. `duckdb_v2_data_source_exec_get_column_index()`), a virtual column is identified by
- * 2^63 plus its value in this enum.
+ * `2^63` plus its value in this enum.
  */
 typedef enum DUCKDB_V2_TABLE_VIRTUAL_COLUMN {
 	/*!
@@ -16525,7 +16589,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_projection_pushdown(du
  * produces it when it is asked for. It then takes up a vector of the exec callback's output chunk, like any other
  * column the scan produces. This requires projection pushdown (see
  * `duckdb_v2_table_function_set_projection_pushdown()`), which is what lets the engine ask for it. The global init,
- * local init and exec callbacks recognize the vector by its column index, which is 2^63 plus the value of the
+ * local init and exec callbacks recognize the vector by its column index, which is `2^63` plus the value of the
  * `DUCKDB_V2_TABLE_VIRTUAL_COLUMN` (see e.g. `duckdb_v2_data_source_exec_get_column_index()`).
  *
  * history:
@@ -17901,10 +17965,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_arrow_exporter_get_schema(duckdb_v2_arrow
  * The chunk's types must match the ones the exporter was created with, or the call is rejected with
  * `ERROR_INPUT_INVALID` before anything is read.
  *
- * `consume` decides only what happens to the caller's handle, since the data is copied either way. When true the chunk
- * is destroyed and the slot set to NULL, saving a `duckdb_v2_data_chunk_destroy()` for a chunk the caller owns. When
- * false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output chunk of
- * a table function's exec callback, which the caller does not own and must not destroy.
+ * `consume` decides only what happens to the caller's handle, since the data is copied either way.
+ *
+ * - When true the chunk is destroyed and the slot set to NULL, saving a `duckdb_v2_data_chunk_destroy()` for a chunk
+ * the caller owns.
+ * - When false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output
+ * chunk of a table function's exec callback, which the caller does not own and must not destroy.
  *
  * history:
  * - unstable: v2.0.0
@@ -19102,7 +19168,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_progress_get_global_state(
  * - unstable: v2.0.0
  *
  * @param info The progress info handle.
- * @param progress The fraction of the scan that is complete, in [0.0, 1.0].
+ * @param progress The fraction of the scan that is complete, in `[0.0, 1.0]`.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
@@ -19301,8 +19367,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_partition_data_set_batch_inde
  * Every partition reported this way carries exactly one distinct value for the column, so the value serves as both the
  * minimum and maximum of the partition's range. The value is borrowed and copied, and must be of the declared type of
  * the corresponding result column. Required once for every index in `[0,
- * `duckdb_v2_data_source_partition_data_get_partition_column_count()`)` before the callback returns; calling it again
- * for the same index overwrites the previous value. The reported value only takes effect together with a changed
+ * duckdb_v2_data_source_partition_data_get_partition_column_count())` before the callback returns; calling it again for
+ * the same index overwrites the previous value. The reported value only takes effect together with a changed
  * `duckdb_v2_data_source_partition_data_set_batch_index()`: reporting a different value under an unchanged batch index
  * fails the query once the callback returns. Fails with `ERROR_INPUT_INVALID` when the index is out of bounds or the
  * value's type does not match.
@@ -19383,6 +19449,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_metrics_get_global_state(
  * accepts).
  *
  * The metrics a scan can report are counters:
+ *
  * - `operator.rows_scanned`: the rows the scan read.
  * - `operator.row_groups_scanned`: the row groups the scan read. A row group is the unit a format lets the scan skip,
  * e.g. a Parquet row group or an ORC stripe.
@@ -19932,8 +19999,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_bind_get_file_path(duckdb_v2_copy
 /*!
  * Returns the number of columns being written, i.e. the columns of the rows every batch carries.
  *
- * Valid indices for `duckdb_v2_copy_to_bind_get_column_type()` and `duckdb_v2_copy_to_bind_get_column_name()` are [0,
- * count).
+ * Valid indices for `duckdb_v2_copy_to_bind_get_column_type()` and `duckdb_v2_copy_to_bind_get_column_name()` are `[0,
+ * count)`.
  *
  * history:
  * - unstable: v2.0.0
@@ -19998,7 +20065,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_bind_get_column_name(duckdb_v2_co
  *
  * The engine's own options (e.g. `USE_TMP_FILE` or `BATCH_SIZE`) are handled before the function sees the statement and
  * are not included. Valid indices for `duckdb_v2_copy_to_bind_get_option_name()` and
- * `duckdb_v2_copy_to_bind_get_option_value()` are [0, count). The options are ordered by name.
+ * `duckdb_v2_copy_to_bind_get_option_value()` are `[0, count)`. The options are ordered by name.
  *
  * history:
  * - unstable: v2.0.0
@@ -20040,10 +20107,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_bind_get_option_name(duckdb_v2_co
 /*!
  * Retrieves the value of the option at the given index.
  *
- * An option written with a single value (e.g. `DELIM ','`) yields that value. An option written as a bare name (e.g.
- * `HEADER`) yields the BOOLEAN `true`. An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple:
- * an unnamed STRUCT with one field per element, in order. Fails if the index is out of bounds. The returned value is
- * owned by the caller and must be destroyed via `duckdb_v2_value_destroy()`.
+ * - An option written with a single value (e.g. `DELIM ','`) yields that value.
+ * - An option written as a bare name (e.g. `HEADER`) yields the BOOLEAN `true`.
+ * - An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple: an unnamed STRUCT with one field
+ * per element, in order.
+ *
+ * Fails if the index is out of bounds. The returned value is owned by the caller and must be destroyed via
+ * `duckdb_v2_value_destroy()`.
  *
  * history:
  * - unstable: v2.0.0
@@ -20529,7 +20599,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_file_path(duckdb_v2_co
  * carry, in this order.
  *
  * Valid indices for `duckdb_v2_copy_from_bind_get_column_type()` and `duckdb_v2_copy_from_bind_get_column_name()` are
- * [0, count).
+ * `[0, count)`.
  *
  * history:
  * - unstable: v2.0.0
@@ -20594,7 +20664,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_column_name(duckdb_v2_
  * Returns the number of options the `COPY` statement passed to the function.
  *
  * Every option other than `FORMAT` is included. Valid indices for `duckdb_v2_copy_from_bind_get_option_name()` and
- * `duckdb_v2_copy_from_bind_get_option_value()` are [0, count). The options are ordered by name.
+ * `duckdb_v2_copy_from_bind_get_option_value()` are `[0, count)`. The options are ordered by name.
  *
  * history:
  * - unstable: v2.0.0
@@ -20637,10 +20707,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_option_name(duckdb_v2_
 /*!
  * Retrieves the value of the option at the given index.
  *
- * An option written with a single value (e.g. `DELIM ','`) yields that value. An option written as a bare name (e.g.
- * `HEADER`) yields the BOOLEAN `true`. An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple:
- * an unnamed STRUCT with one field per element, in order. Fails if the index is out of bounds. The returned value is
- * owned by the caller and must be destroyed via `duckdb_v2_value_destroy()`.
+ * - An option written with a single value (e.g. `DELIM ','`) yields that value.
+ * - An option written as a bare name (e.g. `HEADER`) yields the BOOLEAN `true`.
+ * - An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple: an unnamed STRUCT with one field
+ * per element, in order.
+ *
+ * Fails if the index is out of bounds. The returned value is owned by the caller and must be destroyed via
+ * `duckdb_v2_value_destroy()`.
  *
  * history:
  * - unstable: v2.0.0
