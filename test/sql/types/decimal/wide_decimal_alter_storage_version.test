@@ -1,5 +1,5 @@
 # name: test/sql/types/decimal/wide_decimal_alter_storage_version.test
-# description: ALTER TABLE refuses an expression with a wide DECIMAL on a storage version that cannot store it, as CREATE TABLE does
+# description: ALTER TABLE refuses a stored expression with a wide DECIMAL cast on a storage version that cannot store it, as CREATE TABLE does
 # group: [decimal]
 
 statement ok
@@ -14,22 +14,54 @@ INSERT INTO old_db.tbl VALUES (1);
 statement error
 CREATE TABLE old_db.tbl2 (i INTEGER DEFAULT (1::DECIMAL(39,0))::INTEGER);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to
 
 statement error
 ALTER TABLE old_db.tbl ALTER i SET DEFAULT (1::DECIMAL(39,0))::INTEGER;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to
 
 statement error
 ALTER TABLE old_db.tbl ADD COLUMN j INTEGER DEFAULT 1::DECIMAL(39,0);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to
 
 statement error
 ALTER TABLE old_db.tbl ADD COLUMN IF NOT EXISTS j INTEGER DEFAULT 1::DECIMAL(39,0);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to
+
+# the USING expression of ALTER TYPE is not stored in the catalog, it may cast through a wide decimal
+
+statement ok
+ALTER TABLE old_db.tbl ALTER i TYPE BIGINT USING (i::DECIMAL(50,2) * 2)::BIGINT;
+
+query I
+SELECT i FROM old_db.tbl;
+----
+2
+
+statement ok
+ALTER TABLE old_db.tbl ALTER i TYPE INTEGER USING (i::DECIMAL(50,2) / 2)::INTEGER;
+
+# the ALTER replays from the WAL
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+DETACH old_db;
+
+statement ok
+ATTACH '{TEST_DIR}/wide_decimal_alter_storage_version.db' AS old_db;
+
+query I
+SELECT i FROM old_db.tbl;
+----
+1
+
+statement ok
+PRAGMA enable_checkpoint_on_shutdown;
 
 # expressions without a wide decimal are accepted
 

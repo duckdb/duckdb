@@ -154,8 +154,9 @@ public:
 	//! Why a type written to the catalog holds a DECIMAL wider than this storage version stores, empty when it does
 	//! not; the subject names what is stored (columns, index keys)
 	string GetUnsupportedDecimalWidthReason(const LogicalType &type, const string &subject = "columns") const;
-	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores
-	void CheckDecimalWidthIsSupported(const LogicalType &type) const;
+	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores; the subject
+	//! names what is stored (columns, casts)
+	void CheckDecimalWidthIsSupported(const LogicalType &type, const string &subject = "columns") const;
 	//! Throws when a stored expression casts to a DECIMAL wider than this storage version stores: below v2.0.0 a CAST
 	//! serializes its target as a LogicalType, which the engines of that version read as a fixed-size decimal
 	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
