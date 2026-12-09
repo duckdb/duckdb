@@ -5,15 +5,15 @@
 require parquet
 
 statement ok
-COPY (SELECT 1 AS "", 'v' AS b) TO '__TEST_DIR__/empty_column_name.parquet';
+COPY (SELECT 1 AS "", 'v' AS b) TO '{TEST_DIR}/empty_column_name.parquet';
 
 query T
-SELECT column_name FROM (DESCRIBE SELECT * FROM '__TEST_DIR__/empty_column_name.parquet');
+SELECT column_name FROM (DESCRIBE SELECT * FROM '{TEST_DIR}/empty_column_name.parquet');
 ----
 (empty)
 b
 
 query IT
-SELECT "", b FROM '__TEST_DIR__/empty_column_name.parquet';
+SELECT "", b FROM '{TEST_DIR}/empty_column_name.parquet';
 ----
 1	v

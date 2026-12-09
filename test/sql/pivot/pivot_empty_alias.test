@@ -28,7 +28,7 @@ _b
 foreach threshold 0 100
 
 statement ok
-SET pivot_filter_threshold = ${threshold};
+SET pivot_filter_threshold = {threshold};
 
 query T
 SELECT column_name FROM (DESCRIBE PIVOT (SELECT 'a' AS k, 1 AS v) ON k IN ('a') USING sum(v) AS "", max(v) AS m);

@@ -7,7 +7,7 @@ load {TEST_DIR}/empty_names_storage_version_base.db
 foreach version v1.0.0 v2.0.0
 
 statement ok
-ATTACH '{TEST_DIR}/empty_names_storage_${version}.db' AS old (STORAGE_VERSION '${version}');
+ATTACH '{TEST_DIR}/empty_names_storage_{version}.db' AS old (STORAGE_VERSION '{version}');
 
 # an empty alias and a reference to an empty column name
 statement error
@@ -75,7 +75,7 @@ statement ok
 DETACH old;
 
 statement ok
-ATTACH '{TEST_DIR}/empty_names_storage_${version}.db' AS old;
+ATTACH '{TEST_DIR}/empty_names_storage_{version}.db' AS old;
 
 query I
 SELECT s."" FROM old.t;

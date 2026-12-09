@@ -12,7 +12,7 @@ statement ok
 CREATE VIEW ev AS SELECT "" AS "", s."" AS f FROM es;
 
 statement ok
-EXPORT DATABASE '__TEST_DIR__/export_empty_names' (FORMAT CSV);
+EXPORT DATABASE '{TEST_DIR}/export_empty_names' (FORMAT CSV);
 
 statement ok
 DROP VIEW ev;
@@ -21,7 +21,7 @@ statement ok
 DROP TABLE es;
 
 statement ok
-IMPORT DATABASE '__TEST_DIR__/export_empty_names';
+IMPORT DATABASE '{TEST_DIR}/export_empty_names';
 
 query III
 SELECT "", s."", s.b FROM es;
