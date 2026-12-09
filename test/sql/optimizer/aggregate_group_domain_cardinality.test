@@ -78,3 +78,9 @@ query II
 EXPLAIN (FORMAT compact) SELECT (id % 2 = 0)::VARCHAR AS g, count(*) FROM t GROUP BY (id % 2 = 0)::VARCHAR;
 ----
 physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]\).*
+
+# the same key computed in a subquery, where one input's domain does not bound a key over several columns
+query II
+EXPLAIN (FORMAT compact) SELECT g, count(*) FROM (SELECT l.k * 100 + r.k AS g FROM domain_input l CROSS JOIN domain_input r) GROUP BY g;
+----
+physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]{1,3}\).*

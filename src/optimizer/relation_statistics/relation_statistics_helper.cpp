@@ -412,6 +412,11 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 			} else {
+				if (IsMultiColumnExpression(expression)) {
+					// the domain of one input column does not bound a key over several columns
+					distinct_count = DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY);
+					current_domain = distinct_count;
+				}
 				// cap a derived key (cast or function) by the range of the expression
 				auto bound = DeriveExpressionDomain(expression, child_columns, context);
 				if (bound.IsValid()) {
@@ -424,12 +429,6 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 					}
 					current_domain.distinct_count =
 					    MinValue(current_domain.distinct_count, CardinalityValue(bound.GetIndex()));
-				} else if (IsMultiColumnExpression(expression)) {
-					// no expression-derived bound and multiple input columns (e.g. COALESCE after
-					// a LEFT join drops base_stats): the single-column estimate is unreliable,
-					// fall back to the projection cardinality
-					distinct_count = DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY);
-					current_domain = distinct_count;
 				}
 			}
 		}
