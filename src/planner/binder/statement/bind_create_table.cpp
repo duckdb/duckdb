@@ -188,6 +188,28 @@ void Binder::VerifyConstraintCheckModeStorageVersion(const Constraint &constrain
 	}
 }
 
+//! Throws when the database cannot store the keys of the indexes backing the constraints at its storage version
+static void VerifyIndexKeyTypes(AttachedDatabase &db, const ColumnList &columns,
+                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+	for (auto &bound_constraint : bound_constraints) {
+		vector<LogicalType> key_types;
+		if (bound_constraint->type == ConstraintType::UNIQUE) {
+			for (auto &key : bound_constraint->Cast<BoundUniqueConstraint>().keys) {
+				key_types.push_back(columns.GetColumn(key).Type());
+			}
+		} else if (bound_constraint->type == ConstraintType::FOREIGN_KEY) {
+			auto &fk = bound_constraint->Cast<BoundForeignKeyConstraint>();
+			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
+				continue;
+			}
+			for (auto &key : fk.info.fk_keys) {
+				key_types.push_back(columns.GetColumn(key).Type());
+			}
+		}
+		IndexBinder::CheckKeyTypesAreSupported(db, key_types);
+	}
+}
+
 unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
                                                          const ColumnList &columns) {
 	auto &unique = constraint.Cast<UniqueConstraint>();
@@ -231,7 +253,9 @@ unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &const
 
 unique_ptr<BoundConstraint> BindForeignKey(const Constraint &constraint) {
 	auto &fk = constraint.Cast<ForeignKeyConstraint>();
-	D_ASSERT((fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE && !fk.info.pk_keys.empty()) ||
+	// Catalogs that only describe their foreign keys, without resolving the referenced table, leave the keys empty
+	D_ASSERT((fk.info.pk_keys.empty() && fk.info.fk_keys.empty()) ||
+	         (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE && !fk.info.pk_keys.empty()) ||
 	         (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && !fk.info.pk_keys.empty()) ||
 	         fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE);
 
@@ -583,6 +607,16 @@ static void CheckForeignKeyTypes(const ColumnList &pk_columns, const ColumnList 
 	}
 }
 
+void Binder::BindForeignKeyReference(const ColumnList &columns, const ColumnList &pk_columns,
+                                     const vector<unique_ptr<Constraint>> &pk_constraints, ForeignKeyConstraint &fk) {
+	if (fk.info.fk_keys.empty()) {
+		FindForeignKeyIndexes(columns, fk.fk_columns, fk.info.fk_keys);
+	}
+	FindMatchingPrimaryKeyColumns(pk_columns, pk_constraints, fk);
+	FindForeignKeyIndexes(pk_columns, fk.pk_columns, fk.info.pk_keys);
+	CheckForeignKeyTypes(pk_columns, columns, fk);
+}
+
 static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntryRetriever &entry_retriever,
                                        SchemaCatalogEntry &schema) {
 	// If there is a foreign key constraint, resolve primary key column's index from primary key column's name
@@ -622,9 +656,7 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 		if (fk_name == schema.GetQualifiedName(create_info.GetTableName())) {
 			fk.info.type = ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE;
 			fk.referenced_table = QualifiedName(schema.GetSchemaPath(), fk.info.table);
-			FindMatchingPrimaryKeyColumns(create_info.columns, create_info.constraints, fk);
-			FindForeignKeyIndexes(create_info.columns, fk.pk_columns, fk.info.pk_keys);
-			CheckForeignKeyTypes(create_info.columns, create_info.columns, fk);
+			Binder::BindForeignKeyReference(create_info.columns, create_info.columns, create_info.constraints, fk);
 			continue;
 		}
 
@@ -642,9 +674,8 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 			throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
 		}
 		fk.referenced_table = QualifiedName(schema.GetSchemaPath(), fk.info.table);
-		FindMatchingPrimaryKeyColumns(pk_table_entry_ptr.GetColumns(), pk_table_entry_ptr.GetConstraints(), fk);
-		FindForeignKeyIndexes(pk_table_entry_ptr.GetColumns(), fk.pk_columns, fk.info.pk_keys);
-		CheckForeignKeyTypes(pk_table_entry_ptr.GetColumns(), create_info.columns, fk);
+		Binder::BindForeignKeyReference(create_info.columns, pk_table_entry_ptr.GetColumns(),
+		                                pk_table_entry_ptr.GetConstraints(), fk);
 		if (pk_table_entry_ptr.IsDuckTable()) {
 			auto &storage = pk_table_entry_ptr.GetStorage();
 
@@ -764,6 +795,9 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
+		}
+		if (catalog.IsDuckCatalog()) {
+			VerifyIndexKeyTypes(catalog.GetAttached(), base.columns, bound_constraints);
 		}
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
 			// bind the default values

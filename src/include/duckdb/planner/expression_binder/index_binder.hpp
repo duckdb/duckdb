@@ -45,6 +45,11 @@ public:
 	                                            unique_ptr<AlterTableInfo> alter_table_info);
 
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info);
+	//! Throws when the database cannot store index keys of one of the types at its storage version
+	static void CheckKeyTypesAreSupported(AttachedDatabase &db, const vector<LogicalType> &key_types);
+
+	//! The storage version from which on VARIANT values can be index keys
+	static constexpr StorageVersion VARIANT_KEYS_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Deprecated: the schema is derived from the table the index is created on
 	static void InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, const Identifier &schema);
 
