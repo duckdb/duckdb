@@ -17,6 +17,7 @@
 
 namespace duckdb {
 class ExpressionExecutor;
+class LogicalGet;
 struct DynamicFilterData;
 
 class BoundFunctionExpression;
@@ -33,8 +34,6 @@ public:
 
 	//! The expression to evaluate
 	unique_ptr<Expression> expr;
-	//! For multi-column filters, maps BoundReferenceExpression indexes to scan projection indexes
-	vector<ProjectionIndex> column_indexes;
 
 public:
 	bool EvaluateWithConstant(ClientContext &context, const Value &val) const;
@@ -59,6 +58,8 @@ public:
 	static unique_ptr<ExpressionFilter> CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
 	                                                                    const LogicalType &column_type,
 	                                                                    SelectivityOptionalFilterType type);
+	static void CopyVerificationStats(const Expression &source, Expression &target);
+	bool IsColumnNotNullFilter() const;
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
 	//! Whether a literal IN can use the native single-column scan executor.
 	static bool IsNativeInFilter(const Expression &expr);
@@ -82,6 +83,11 @@ public:
 	static FilterPropagateResult
 	CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
 	                          const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	//! Prove row truth without treating optional pruning hints as required predicates.
+	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
+	                                                const BaseStatistics &stats);
+	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
+	                                                const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Check comparisons against non-NULL constants of the statistics' type.
 	static FilterPropagateResult CheckZonemapAgainstConstants(const BaseStatistics &stats,
 	                                                          ExpressionType comparison_type,
@@ -121,7 +127,14 @@ public:
 	string DebugToString() const;
 	bool Equals(const ExpressionFilter &other) const;
 	unique_ptr<ExpressionFilter> Copy() const;
+	unique_ptr<ExpressionFilter> CopyWithVerificationStats() const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
+	//! Bind logical references to the declared scan inputs, validating their scope and types.
+	//! This converts representation; it does not ask the reader to accept the predicate.
+	static unique_ptr<Expression> ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
+	                                               array_ptr<const ProjectionIndex> columns);
+	//! Convert visible input references to logical bindings using the declared scan projections.
+	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<TableFilter> Deserialize(Deserializer &deserializer);
 	static void ReplaceExpressionRecursive(unique_ptr<Expression> &expr, const Expression &column,

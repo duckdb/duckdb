@@ -34,7 +34,6 @@ def third_party_includes():
     includes += [os.path.join('third_party', 'brotli', 'enc')]
     includes += [os.path.join('third_party', 'mbedtls', 'include')]
     includes += [os.path.join('third_party', 'mbedtls', 'library')]
-    includes += [os.path.join('third_party', 'miniz')]
     includes += [os.path.join('third_party', 'pcg')]
     includes += [os.path.join('third_party', 'pdqsort')]
     includes += [os.path.join('third_party', 're2')]
@@ -54,7 +53,6 @@ def third_party_sources():
     sources = []
     sources += [os.path.join('third_party', 'fmt')]
     sources += [os.path.join('third_party', 'fsst')]
-    sources += [os.path.join('third_party', 'miniz')]
     sources += [os.path.join('third_party', 're2')]
     sources += [os.path.join('third_party', 'hyperloglog')]
     sources += [os.path.join('third_party', 'skiplist')]
@@ -226,7 +224,8 @@ def include_package(pkg_name, pkg_dir, include_files, include_list, source_list)
 
     include_files += amalgamation.list_includes_files(ext_include_dirs)
     include_list += ext_include_dirs
-    source_list += ext_source_files
+    # extensions on the stable C++ API share its sources: compile them once
+    source_list += [x for x in ext_source_files if x not in source_list]
 
     sys.path = original_path
 

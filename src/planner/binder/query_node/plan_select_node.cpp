@@ -58,9 +58,11 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	// "SELECT grp, first(finalize(sum_state)) FROM (SELECT grp, SUM(col) export_state FROM tbl GROUP BY grp) GROUP BY
 	// grp the second grouping is technically not necessary - we add this just so that subsequent binding remains
 	// correct first push an aggregate that actually does the state export
-	vector<unique_ptr<Expression>> finalize_expressions;
-	vector<unique_ptr<Expression>> final_group_expressions;
-	vector<unique_ptr<Expression>> final_aggregates;
+	auto finalize_expressions = vector<unique_ptr<Expression>>::WithCapacity(statement.groups.group_expressions.size() +
+	                                                                         statement.aggregates.size());
+	auto final_group_expressions =
+	    vector<unique_ptr<Expression>>::WithCapacity(statement.groups.group_expressions.size());
+	auto final_aggregates = vector<unique_ptr<Expression>>::WithCapacity(statement.aggregates.size());
 	auto intermediate_group_index = GenerateTableIndex();
 	auto intermediate_aggregate_index = GenerateTableIndex();
 	auto intermediate_proj_index = GenerateTableIndex();
@@ -285,7 +287,7 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	// add a prune node if necessary
 	if (statement.need_prune) {
 		D_ASSERT(root);
-		vector<unique_ptr<Expression>> prune_expressions;
+		auto prune_expressions = vector<unique_ptr<Expression>>::WithCapacity(statement.column_count);
 		for (idx_t i = 0; i < statement.column_count; i++) {
 			prune_expressions.push_back(
 			    make_uniq<BoundColumnRefExpression>(projection.expressions[i]->GetReturnType(),

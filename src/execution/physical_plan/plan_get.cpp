@@ -17,31 +17,8 @@
 namespace duckdb {
 
 static unique_ptr<TableFilterSet> MoveTableFilters(LogicalGet &get) {
-	auto &table_filters = get.table_filters;
-	// create the table filter map
-	auto table_filter_set = make_uniq<TableFilterSet>();
-	for (auto &entry : table_filters) {
-		table_filter_set->SetFilterByColumnIndex(entry.GetIndex(), entry.TakeFilter());
-	}
-	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
-		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "MoveTableFilters");
-		for (auto column : expression_filter.column_indexes) {
-			if (!column.IsValid() || column >= get.GetColumnIds().size()) {
-				throw InternalException("Multi-column filter column is out of range");
-			}
-		}
-		// Validate the visible scan inputs; the private predicate references optional-function arguments.
-		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
-		    *expression_filter.expr, [&](const BoundReferenceExpression &ref) {
-			    if (ref.Index() >= expression_filter.column_indexes.size() ||
-			        ref.GetReturnType() !=
-			            get.GetColumnType(get.GetColumnIndex(expression_filter.column_indexes[ref.Index()]))) {
-				    throw InternalException("Multi-column filter input type does not match its scan column");
-			    }
-		    });
-		table_filter_set->PushMultiColumnFilter(expression_filter.Copy());
-	}
-	return table_filter_set;
+	get.table_filters.Verify(get);
+	return make_uniq<TableFilterSet>(std::move(get.table_filters));
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
@@ -84,7 +61,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		}
 
 		unique_ptr<TableFilterSet> table_filters;
-		if (op.table_filters.HasAnyFilters()) {
+		if (op.table_filters.HasFilters()) {
 			table_filters = MoveTableFilters(op);
 		}
 		vector<idx_t> projection_indices;
@@ -133,7 +110,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	}
 
 	unique_ptr<TableFilterSet> table_filters;
-	if (op.table_filters.HasAnyFilters()) {
+	if (op.table_filters.HasFilters()) {
 		table_filters = MoveTableFilters(op);
 	}
 
@@ -156,7 +133,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		unique_ptr<Expression> unsupported_filter;
 		unordered_set<ProjectionIndex> to_remove;
 
-		for (auto &entry : *table_filters) {
+		for (auto &entry : table_filters->ColumnFilters()) {
 			auto filter_idx = entry.GetIndex();
 			auto &filter_expr = entry.Filter();
 			auto &column_idx = op.GetColumnIndex(filter_idx);

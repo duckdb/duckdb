@@ -26,6 +26,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -580,6 +581,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// the main WAL is no longer needed, we only need to replay the checkpoint WAL
 				// if this is a read-only connection then replay the checkpoint WAL directly
 				if (storage_manager.GetAttached().IsReadOnly()) {
+					// End the scan transaction: replayed commits must not see it as a concurrent transaction
+					con.Rollback();
 					return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 				}
 				// if this is not a read-only connection we need to finish the checkpoint
@@ -594,6 +597,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// now open the handle again and replay the checkpoint WAL
 				checkpoint_handle =
 				    fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+				con.Rollback();
 				return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 			// the checkpoint was unsuccessful
@@ -607,6 +611,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 
 				// replay the (combined) recovery WAL
 				auto main_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ);
+				con.Rollback();
 				return ReplayLog(std::move(main_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 		}
@@ -999,6 +1004,10 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 		    !table_info.Cast<AddFieldInfo>().new_field.Type().HasPhysicalType()) {
 			throw DataCorruptionException("Corrupt WAL file: add field entry with a type that no column can have");
 		}
+		if (table_info.alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
+		}
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
@@ -1362,6 +1371,9 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	// Append to the current table without constraint verification.
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
+	if (chunk.GetTypes() != storage.GetTypes()) {
+		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
+	}
 	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
 }
 

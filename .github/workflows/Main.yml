@@ -176,6 +176,7 @@ jobs:
               - test/**/*.test_slow
             format:
               - CMakeLists.txt
+              - api_spec/v2/**
               - src/**
               - benchmark/**
               - test/**
@@ -942,7 +943,7 @@ jobs:
     - name: Test runner regressions
       env:
         DUCKDB_TEST_BINARY: build/release/duckdb
-      run: python -m unittest scripts.ci.test_test_extension
+      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load
 
     - name: Tools Tests
       run: python -m pytest tools/shell/tests --shell-binary build/release/duckdb

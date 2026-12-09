@@ -1,18 +1,13 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_aggregate.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
-#include "duckdb/optimizer/duplicate_eliminated_domain/domain_cost_model.hpp"
 
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
-#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
-#include "duckdb/storage/statistics/node_statistics.hpp"
-#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -35,9 +30,6 @@
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
-#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
-#include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/table/table_index_list.hpp"
 
 namespace duckdb {
 
@@ -50,7 +42,8 @@ DomainAnalysis::DomainAnalysis(ClientContext &context_p)
 	          return owner && owner->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? owner->children[0].get()
 	                                                                                       : nullptr;
           },
-          properties) {
+          properties, [this](const LogicalCTERef &ref) { return estimates->Definition(ref); }),
+      estimates(make_uniq<DomainStatistics>(context, *this, statistics)) {
 }
 
 DomainAnalysis::~DomainAnalysis() = default;
@@ -215,12 +208,12 @@ void DomainAnalysis::SummarizeSafety(LogicalOperator &op, DomainInput &result) {
 		auto &get = op.Cast<LogicalGet>();
 		// Scan predicates are not included in EnumerateExpressions.
 		result.safe &= get.GetTable() && get.children.empty();
-		for (auto &entry : get.table_filters) {
-			auto &expression = *ExpressionFilter::GetExpressionFilter(entry.Filter(), "DomainAnalysis").expr;
+		get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			auto &expression = *ExpressionFilter::GetExpressionFilter(filter, "DomainAnalysis").expr;
 			auto safe = DomainExpression::IsSafe(expression);
 			result.can_change_readers &= safe;
 			result.safe &= safe;
-		}
+		});
 	}
 	for (auto &child : op.children) {
 		auto &child_input = inputs.at(*child);
@@ -240,7 +233,6 @@ void DomainAnalysis::SummarizeSources(LogicalOperator &op, DomainInput &result) 
 		result.visible_references &= input.visible_references;
 		result.shared_source |= input.shared_source;
 		result.latest_source = MaxValue(result.latest_source, input.latest_source);
-		result.indexed_scan_work += input.indexed_scan_work;
 		result.reference_count += input.reference_count;
 		if (input.single_reference) {
 			result.single_reference = input.single_reference;
@@ -333,21 +325,6 @@ void DomainAnalysis::SummarizePassthrough(LogicalOperator &op, DomainInput &resu
 	}
 }
 
-static bool DomainScanHasIndex(LogicalGet &get) {
-	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable()) {
-		return false;
-	}
-	auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-	for (auto &index : storage.GetDataTableInfo()->GetIndexes().GetStorageInfo()) {
-		// Compound index scans are not supported.
-		if (index.column_set.size() == 1) {
-			return true;
-		}
-	}
-	return false;
-}
-
 void DomainAnalysis::Summarize(LogicalOperator &op) {
 	DomainInput result;
 	SummarizeSafety(op, result);
@@ -362,104 +339,23 @@ void DomainAnalysis::Summarize(LogicalOperator &op) {
 	CaptureColumns(op, result);
 	CaptureKeys(op, result);
 	properties.GetUniqueSets(op);
-	auto stats = EstimateStats(op, result);
-	if (stats) {
-		result.maximum_rows = stats->max_cardinality;
-		result.stats = make_shared_ptr<RelationStats>(std::move(*stats));
-		if (op.type == LogicalOperatorType::LOGICAL_GET && DomainScanHasIndex(op.Cast<LogicalGet>())) {
-			result.indexed_scan_work += result.stats->cardinality.GetDouble();
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			result.key_production_work =
-			    result.stats->cardinality.GetDouble() * static_cast<double>(result.stats->columns.size());
-		} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			auto &child = inputs.at(*op.children[0]);
-			if (child.stats) {
-				result.key_production_work =
-				    DomainCostModel::EstimateDomainProductionWork(child.stats->cardinality.GetDouble(),
-				                                                  result.stats->cardinality.GetDouble()) +
-				    child.key_production_work;
-			}
-		}
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		result.key_production_work = inputs.at(*op.children[0]).key_production_work;
-	}
 	SummarizeStructure(op, result);
-	CaptureBounds(op, result);
+	estimates->Register(op, result,
+	                    op.type == LogicalOperatorType::LOGICAL_CTE_REF ? FindOwner(op.Cast<LogicalCTERef>().cte_index)
+	                                                                    : nullptr);
 	inputs.insert_or_assign(op, std::move(result));
 }
 
 optional_ptr<const RelationStats> DomainAnalysis::Stats(const LogicalOperator &op) const {
-	auto entry = inputs.find(op);
-	return entry == inputs.end() ? nullptr : entry->second.stats.get();
+	return Estimate(op).stats.get();
 }
 
 RelationStatsExtractor &DomainAnalysis::Statistics() {
 	return statistics;
 }
 
-optional<RelationStats> DomainAnalysis::EstimateStats(LogicalOperator &op, DomainInput &input_layout) {
-	static constexpr idx_t MAX_ESTIMATION_NODES = 64;
-	for (auto &child : op.children) {
-		input_layout.estimation_nodes =
-		    MinValue(MAX_ESTIMATION_NODES + 1, input_layout.estimation_nodes + Get(*child).estimation_nodes);
-	}
-	input_layout.join_region = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-	                           (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	                            (op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER ||
-	                             op.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT)) ||
-	                           (op.type == LogicalOperatorType::LOGICAL_FILTER && Get(*op.children[0]).join_region);
-	if (!input_layout.layout) {
-		return {};
-	}
-	if (input_layout.join_region) {
-		// Do not substitute generic join estimates when a region exceeds the work budget.
-		if (input_layout.estimation_nodes > MAX_ESTIMATION_NODES) {
-			return {};
-		}
-		auto stats = statistics.ExtractJoinStats(op);
-		if (stats) {
-			return stats;
-		}
-		// Retain operator-specific estimates for boundaries the join model cannot represent.
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &reference = op.Cast<LogicalCTERef>();
-		auto owner = FindOwner(reference.cte_index);
-		if (!owner || reference.is_recurring || reference.correlated_columns) {
-			return {};
-		}
-		auto input = Stats(*owner->children[0]);
-		if (!input) {
-			return {};
-		}
-		if (owner->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			auto frontier = RelationStatisticsHelper::RecursiveReferenceStats(*input, input->cardinality);
-			return RelationStatisticsHelper::RebindOutputStats(frontier, op);
-		}
-		return RelationStatisticsHelper::RebindOutputStats(*input, op);
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		auto input = Stats(*op.children[1]);
-		return input ? RelationStatisticsHelper::ProjectOutputStats(*input, input_layout.layout->bindings)
-		             : optional<RelationStats>();
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		return {};
-	}
-	vector<reference<const RelationStats>> children;
-	for (auto &child : op.children) {
-		auto stats = Stats(*child);
-		if (!stats) {
-			return {};
-		}
-		children.push_back(*stats);
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		return RelationStatisticsHelper::ExtractAggregationStats(op.Cast<LogicalAggregate>(), children[0], statistics);
-	}
-	return RelationStatisticsHelper::ExtractOperatorStats(op, context, children, input_layout.layout->bindings);
+const DomainStatistics::Estimate &DomainAnalysis::Estimate(const LogicalOperator &op) const {
+	return estimates->Get(op);
 }
 
 void DomainAnalysis::EnterOperator(LogicalOperator &op) {
@@ -620,6 +516,7 @@ bool DomainAnalysis::HasRuntimeFilterTargets(LogicalAggregate &aggregate) {
 }
 
 void DomainAnalysis::Invalidate(LogicalOperator &op) {
+	estimates->Invalidate(op);
 	auto entry = inputs.find(op);
 	if (entry != inputs.end() && entry->second.layout &&
 	    (op.type == LogicalOperatorType::LOGICAL_PROJECTION || op.type == LogicalOperatorType::LOGICAL_CTE_REF ||
@@ -627,7 +524,6 @@ void DomainAnalysis::Invalidate(LogicalOperator &op) {
 		for (auto &binding : entry->second.layout->bindings) {
 			origins.erase(binding);
 			lineage.RemoveSource(binding);
-			value_bounds.erase(binding);
 		}
 	}
 	inputs.erase(op);
@@ -700,89 +596,6 @@ void DomainAnalysis::RemoveSubtree(LogicalOperator &op) {
 	}
 }
 
-unique_ptr<BaseStatistics> DomainAnalysis::ExpressionBounds(const Expression &expression) const {
-	auto column = DomainExpression::DirectColumn(expression);
-	if (column) {
-		auto entry = value_bounds.find(column->Binding());
-		if (entry != value_bounds.end()) {
-			return entry->second->Copy().ToUnique();
-		}
-	}
-	auto &type = expression.GetReturnType();
-	if (type.id() != LogicalTypeId::DECIMAL || BaseStatistics::GetStatsType(type) != StatisticsType::NUMERIC_STATS) {
-		return nullptr;
-	}
-	auto stats = NumericStats::CreateUnknown(type).ToUnique();
-	NumericStats::SetMin(*stats, Value::MinimumValue(type));
-	NumericStats::SetMax(*stats, Value::MaximumValue(type));
-	return stats;
-}
-
-void DomainAnalysis::CaptureBounds(LogicalOperator &op, DomainInput &result) {
-	if (!result.layout) {
-		return;
-	}
-	auto remember = [&](ColumnBinding binding, unique_ptr<BaseStatistics> bounds) {
-		if (bounds) {
-			value_bounds.insert_or_assign(binding, std::move(bounds));
-		}
-	};
-	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		for (idx_t index = 0; index < op.expressions.size(); index++) {
-			remember(result.layout->bindings[index], ExpressionBounds(*op.expressions[index]));
-		}
-	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &ref = op.Cast<LogicalCTERef>();
-		auto owner = FindMaterializedOwner(ref.cte_index);
-		if (!owner || ref.correlated_columns || ref.is_recurring) {
-			return;
-		}
-		auto &bindings = Bindings(*owner->children[0]);
-		if (bindings.size() != result.layout->bindings.size()) {
-			return;
-		}
-		for (idx_t index = 0; index < bindings.size(); index++) {
-			auto entry = value_bounds.find(bindings[index]);
-			if (entry != value_bounds.end()) {
-				remember(result.layout->bindings[index], entry->second->Copy().ToUnique());
-			}
-		}
-	} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		auto &aggregate = op.Cast<LogicalAggregate>();
-		if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
-			return;
-		}
-		for (idx_t index = 0; index < aggregate.groups.size(); index++) {
-			remember(ColumnBinding(aggregate.group_index, ProjectionIndex(index)),
-			         ExpressionBounds(*aggregate.groups[index]));
-		}
-		result.aggregate_can_expand = true;
-		for (idx_t index = 0; index < aggregate.expressions.size(); index++) {
-			auto copy = aggregate.expressions[index]->Copy();
-			unique_ptr<BaseStatistics> bounds;
-			auto maximum = Get(*op.children[0]).maximum_rows;
-			if (copy->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE && maximum.IsValid()) {
-				auto &bound = copy->Cast<BoundAggregateExpression>();
-				if (bound.Function().HasStatisticsCallback()) {
-					vector<BaseStatistics> children;
-					for (auto &child : bound.GetChildren()) {
-						auto stats = ExpressionBounds(*child);
-						children.push_back(stats ? stats->Copy()
-						                         : BaseStatistics::CreateUnknown(child->GetReturnType()));
-					}
-					NodeStatistics rows(maximum.GetIndex(), maximum.GetIndex());
-					AggregateStatisticsInput statistics(bound.BindInfoMutable(), children, &rows);
-					bounds = bound.Function().GetCallbacks().GetStatisticsCallback()(context, bound, statistics);
-				}
-			}
-			result.aggregate_can_expand &= !copy->CanThrow();
-			if (!copy->CanThrow()) {
-				remember(ColumnBinding(aggregate.aggregate_index, ProjectionIndex(index)), std::move(bounds));
-			}
-		}
-	}
-}
-
 void DomainAnalysis::SummarizeStructure(LogicalOperator &op, DomainInput &result) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -812,7 +625,6 @@ void DomainAnalysis::SummarizeStructure(LogicalOperator &op, DomainInput &result
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		auto &child = inputs.at(*op.children[0]);
 		result.fixed_rows = child.fixed_rows;
-		result.maximum_rows = child.maximum_rows;
 		result.closed_scan = child.closed_scan;
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			bool safe_projection = true;
@@ -828,30 +640,8 @@ void DomainAnalysis::SummarizeStructure(LogicalOperator &op, DomainInput &result
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		auto &aggregate = op.Cast<LogicalAggregate>();
 		result.aggregate = aggregate;
-		if (aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1) {
-			result.maximum_rows = 1;
-		} else if (!aggregate.groups.empty() && aggregate.grouping_functions.empty() &&
-		           (aggregate.grouping_sets.empty() ||
-		            (aggregate.grouping_sets.size() == 1 &&
-		             aggregate.grouping_sets[0].size() == aggregate.groups.size()))) {
-			result.maximum_rows = inputs.at(*op.children[0]).maximum_rows;
-		}
 		if (aggregate.grouping_sets.size() == 1 && !aggregate.grouping_sets[0].empty()) {
 			result.fixed_rows = inputs.at(*op.children[0]).fixed_rows;
-		}
-		break;
-	}
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
-		auto &left = inputs.at(*op.children[0]);
-		auto &right = inputs.at(*op.children[1]);
-		auto type = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? JoinType::INNER
-		                                                                  : op.Cast<LogicalComparisonJoin>().join_type;
-		if (type == JoinType::SEMI || type == JoinType::ANTI) {
-			result.maximum_rows = left.maximum_rows;
-		} else if (type == JoinType::INNER) {
-			result.maximum_rows =
-			    RelationStatisticsHelper::MultiplyCardinalityBounds(left.maximum_rows, right.maximum_rows);
 		}
 		break;
 	}
@@ -860,9 +650,6 @@ void DomainAnalysis::SummarizeStructure(LogicalOperator &op, DomainInput &result
 		break;
 	default:
 		break;
-	}
-	if (!result.maximum_rows.IsValid()) {
-		result.maximum_rows = result.fixed_rows;
 	}
 }
 

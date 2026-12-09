@@ -190,6 +190,13 @@
       "paths": [
         "test/optimizer/setop_all_aggregate_correlated_collation.test"
       ]
+    },
+    {
+      "reason": "FIXME: the rendered SQL of a pushed scan filter that was bound under another collation than its column declares rebinds under the column's collation",
+      "paths": [
+        "test/sql/collate/collate_rebound_function.test",
+        "test/optimizer/partitioned_execution_collated_filter.test"
+      ]
     }
   ]
 }

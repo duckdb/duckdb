@@ -58,9 +58,9 @@ public:
 	                                                                          const vector<LogicalType> &arguments,
 	                                                                          const LogicalType &return_type) {
 		LogicalPlanVerificationFunctionIdentity identity;
-		identity.catalog = definition.GetCatalogName().GetIdentifierName();
-		identity.schema = definition.GetSchemaName().GetIdentifierName();
-		identity.name = definition.GetName().GetIdentifierName();
+		identity.catalog = definition.GetCatalogName();
+		identity.schema = definition.GetSchemaName();
+		identity.name = definition.GetName();
 		identity.arguments = arguments;
 		identity.return_type = return_type;
 		return identity;
@@ -145,6 +145,8 @@ private:
 	                                             const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportConjunction(const BoundConjunctionExpression &expression,
 	                                                 const LogicalPlanVerificationPath &path);
+	BoundExpressionSQLExportResult ExportCaseAlternative(const Expression &test,
+	                                                     const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportCase(const BoundCaseExpression &expression,
 	                                          const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportOperator(const BoundOperatorExpression &expression,

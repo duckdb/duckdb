@@ -23,6 +23,7 @@ set(TEST_API_OBJECTS
     test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
+    test_state_layout_finalize.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
@@ -82,6 +83,7 @@ set(TEST_API_OBJECTS
     test_extension_metrics.cpp
     test_read_ahead_abandon.cpp
     test_read_ahead_progress.cpp
+    test_read_head_affinity.cpp
     test_native_scan.cpp
     test_read_ahead_failure.cpp
     test_row_id_deduplicator.cpp
@@ -93,6 +95,7 @@ set(TEST_API_OBJECTS
     test_query_node_copy.cpp
     test_statement_tostring.cpp
     test_grammar_extension.cpp
+    test_recovery_rule_overlap.cpp
     test_parser_query_completeness.cpp
     test_passthrough_dialect.cpp
     test_passthrough_token_matcher.cpp
@@ -132,6 +135,12 @@ if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
 endif()
 
 add_library(test_api OBJECT ${TEST_API_OBJECTS})
+set_source_files_properties(
+  test_read_head_affinity.cpp
+  PROPERTIES
+    INCLUDE_DIRECTORIES
+    "${PROJECT_SOURCE_DIR}/extension/parquet/include;${PROJECT_SOURCE_DIR}/third_party/thrift"
+)
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_api>
     PARENT_SCOPE)

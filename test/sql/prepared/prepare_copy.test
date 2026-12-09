@@ -72,3 +72,25 @@ SELECT * FROM t ORDER BY ALL;
 ----
 1	2
 1	2
+
+# COPY FROM binds the file again at each execution, so it reads a rewritten file
+statement ok
+COPY (SELECT 3 AS a, 4 AS b) TO '{TEST_DIR}/res5.csv' (HEADER);
+
+statement ok
+PREPARE q6 AS COPY t FROM '{TEST_DIR}/res5.csv';
+
+statement ok
+COPY (SELECT 5 AS a, 6 AS b UNION ALL SELECT 7, 8) TO '{TEST_DIR}/res5.csv' (HEADER);
+
+statement ok
+DELETE FROM t;
+
+statement ok
+EXECUTE q6;
+
+query II
+SELECT * FROM t ORDER BY ALL;
+----
+5	6
+7	8

@@ -1,0 +1,45 @@
+diff --git a/src/spatial/index/rtree/rtree_index_plan_scan.cpp b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+index d22f823..86b4b87 100644
+--- a/src/spatial/index/rtree/rtree_index_plan_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+@@ -203,7 +203,7 @@ public:
+ 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+ 			// this is a LogicalGet - check if there is an ExpressionFilter
+ 			auto &get = op.Cast<LogicalGet>();
+-			for (auto &entry : get.table_filters) {
++			for (auto &entry : get.table_filters.ColumnFilters()) {
+ 				auto proj_id = entry.GetIndex();
+ 				auto &filter = entry.Filter();
+ 				if (filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+@@ -263,13 +263,15 @@ public:
+ 
+ 		get.projection_ids.clear();
+ 		get.types.clear();
++		get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
++			auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RewriteGetToIndexScan");
++			new_filter->expressions.push_back(expr_filter.ToExpression(get, columns));
++		});
+ 		vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> optional_filters;
+-		for (const auto &entry : get.table_filters) {
++		for (const auto &entry : get.table_filters.ColumnFilters()) {
+ 			auto index_ref = entry.GetIndex();
+ 			auto &column_id = get.GetColumnIndex(index_ref);
+ 			auto &type = get.returned_types[column_id.GetPrimaryIndex()];
+-			auto column = make_uniq<BoundColumnRefExpression>(type, ColumnBinding(get.table_index, index_ref));
+-			new_filter->expressions.push_back(entry.Filter().ToExpression(*column));
+ 
+ 			// The pulled-up filter now does the row-level filtering. Keep the filter in the scan too,
+ 			// but wrapped as optional: it still prunes row groups via zonemaps (which matters when a deferred scan
+diff --git a/src/spatial/index/rtree/rtree_index_scan.cpp b/src/spatial/index/rtree/rtree_index_scan.cpp
+index 3151e91..165fd79 100644
+--- a/src/spatial/index/rtree/rtree_index_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_scan.cpp
+@@ -200,7 +200,7 @@ static unique_ptr<GlobalTableFunctionState> RTreeIndexScanInitGlobal(ClientConte
+ 				const auto &indexed_columns = index_handle->GetColumnIds();
+ 				const auto indexed_column =
+ 				    bind_data.table.GetColumns().PhysicalToLogical(PhysicalIndex(indexed_columns[0])).index;
+-				for (const auto &entry : *input.filters) {
++				for (const auto &entry : input.filters->ColumnFilters()) {
+ 					// Only consider filters on the indexed column (the filter keys index into the scanned columns)
+ 					const auto proj_idx = entry.GetIndex().GetIndex();
+ 					if (proj_idx >= input.column_ids.size() || input.column_ids[proj_idx] != indexed_column) {

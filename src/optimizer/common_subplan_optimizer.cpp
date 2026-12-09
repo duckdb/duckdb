@@ -178,14 +178,25 @@ public:
 		table_index_map.at(table_index).Insert(original, canonical);
 	}
 
-	template <ConversionType TYPE>
-	bool Convert(LogicalOperator &op) {
+	bool Canonicalize(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::TO_CANONICAL;
 		Initialize<TYPE>(op);
 		ConvertTableIndices<TYPE>(op);
 		ConvertProjectionMaps<TYPE>(op);
 		auto can_materialize = ConvertColumnIndices<TYPE>(op);
 		ConvertChildren<TYPE>(op);
 		return ConvertExpressions<TYPE>(op) && can_materialize;
+	}
+
+	bool Restore(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::RESTORE_ORIGINAL;
+		Initialize<TYPE>(op);
+		ConvertTableIndices<TYPE>(op);
+		ConvertProjectionMaps<TYPE>(op);
+		// Restore table-filter expressions while the scan columns still have canonical indexes.
+		ConvertChildren<TYPE>(op);
+		auto can_materialize = ConvertExpressions<TYPE>(op);
+		return ConvertColumnIndices<TYPE>(op) && can_materialize;
 	}
 
 private:
@@ -480,19 +491,19 @@ private:
 	bool ConvertExpressions(LogicalOperator &op) {
 		idx_t info_idx = 0;
 		bool can_materialize = true;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
-			ExpressionIterator::EnumerateExpression(*expr, [&](unique_ptr<Expression> &child) {
+		auto convert = [&](unique_ptr<Expression> &expr) {
+			ExpressionIterator::EnumerateExpression(expr, [&](unique_ptr<Expression> &child) {
 				ConvertExpression<TYPE>(child, info_idx, can_materialize);
 			});
-		});
+		};
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { convert(*expr); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			for (auto &entry : get.table_filters) {
-				auto &expression_filter =
-				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer::ConvertExpressions");
-				ConvertExpression<TYPE>(expression_filter.expr, info_idx, can_materialize);
+			for (auto entry : get.table_filters.GetFilters()) {
+				convert(ExpressionFilter::GetExpressionFilter(*entry, "CommonSubplanOptimizer").expr);
 			}
 		}
+		D_ASSERT(TYPE != ConversionType::RESTORE_ORIGINAL || info_idx == expression_info.size());
 		return can_materialize;
 	}
 
@@ -510,7 +521,7 @@ private:
 			break;
 		case ConversionType::RESTORE_ORIGINAL: {
 			auto &info = expression_info[info_idx++];
-			alias = Identifier(std::move(info.first));
+			alias = std::move(info.first);
 			query_location = info.second;
 			break;
 		}
@@ -566,7 +577,7 @@ private:
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;
-	vector<pair<string, optional_idx>> expression_info;
+	vector<pair<Identifier, QueryLocation>> expression_info;
 	vector<unique_ptr<LogicalOperator>> children;
 };
 
@@ -633,7 +644,14 @@ private:
 
 	static bool OperatorIsSupported(LogicalOperator &op) {
 		if (!op.SupportSerialization()) {
-			return false;
+			if (op.type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			// signatures only compare scans within this query, they are never deserialized
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.bind_data || !get.bind_data->IsIdentifiedByCall()) {
+				return false;
+			}
 		}
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -764,7 +782,7 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 		return nullptr;
 	}
 
-	auto can_materialize = state.table_index_map.Convert<ConversionType::TO_CANONICAL>(op);
+	auto can_materialize = state.table_index_map.Canonicalize(op);
 
 	// Serialize canonical representation of operator
 	const auto offset = state.stream.GetPosition();
@@ -781,7 +799,7 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 	const auto length = state.stream.GetPosition() - offset;
 
 	// Convert back from canonical
-	state.table_index_map.Convert<ConversionType::RESTORE_ORIGINAL>(op);
+	state.table_index_map.Restore(op);
 
 	if (!can_materialize) {
 		return nullptr; // Cannot materialize, no point in adding it
@@ -1736,15 +1754,17 @@ private:
 			return create();
 		}
 		auto &get = op->Cast<LogicalGet>();
-		if (!get.children.empty() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
-		    get.extra_info.sample_options || get.has_pushed_projection) {
+		if (!get.children.empty() || get.dynamic_filters || get.extra_info.sample_options ||
+		    get.has_pushed_projection) {
 			return create();
 		}
-		for (auto &entry : get.table_filters) {
-			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonJoinFilters");
-			if (!CanShareSubplanExpression(*filter.expr) || ExpressionFilter::IsOptionalFilter(filter)) {
-				return create();
-			}
+		bool shareable = true;
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			shareable &= CanShareSubplanExpression(*filter.expr) && !ExpressionFilter::IsOptionalFilter(filter);
+		});
+		if (!shareable) {
+			return create();
 		}
 		auto filters = std::move(get.table_filters);
 		auto signature = create();
@@ -1769,12 +1789,10 @@ private:
 
 	static unique_ptr<Expression> ScanPredicate(LogicalGet &get) {
 		vector<unique_ptr<Expression>> expressions;
-		for (auto &entry : get.table_filters) {
-			const auto index = entry.GetIndex();
-			BoundColumnRefExpression column(get.GetColumnType(get.GetColumnIds()[index]),
-			                                ColumnBinding(get.table_index, index));
-			expressions.push_back(entry.Filter().ToExpression(column));
-		}
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			expressions.push_back(filter.ToExpression(get, columns));
+		});
 		if (expressions.empty()) {
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}
