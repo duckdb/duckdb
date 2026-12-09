@@ -758,16 +758,12 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	if (!fs.FileExists(demo) || !fs.FileExists(other)) {
 		return;
 	}
-	// the load path is relative to the working directory
-	auto working_directory = FileSystem::GetWorkingDirectory();
-	auto base = TestJoinPath(LocalTestDirectoryPath(), "dotdot_link");
-	if (fs.IsPathAbsolute(base)) {
-		if (!StringUtil::StartsWith(base, working_directory + "/")) {
-			return;
-		}
-		base = base.substr(working_directory.size() + 1);
-	}
+	demo = LocalFileSystem().MakePathAbsolute(demo, "");
+	other = LocalFileSystem().MakePathAbsolute(other, "");
+	// the load path is relative to the working directory; the test environment restores it
+	auto base = LocalFileSystem().MakePathAbsolute(TestJoinPath(LocalTestDirectoryPath(), "dotdot_link"), "");
 	fs.CreateDirectoriesRecursive(base);
+	TestChangeDirectory(base);
 	// the symlink target is outside the working directory
 	auto temp_root = string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
 	string target_template = fs.JoinPath(temp_root, "duckdb_dotdot_XXXXXX");
@@ -786,7 +782,7 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
 	Connection con(db);
-	auto result = con.Query("LOAD './" + base + "/link/../" + file_name + "'");
+	auto result = con.Query("LOAD './link/../" + file_name + "'");
 	fs.RemoveDirectory(target);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(
@@ -794,6 +790,50 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 	    {true}));
 }
 #endif
+
+TEST_CASE("Test that relative extension directories resolve against the working directory", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto extension = fs.JoinPath(TestBuildDirectory(), "test/extension/explicit_extension_schema.duckdb_extension");
+	if (!fs.FileExists(extension)) {
+		return;
+	}
+	extension = LocalFileSystem().MakePathAbsolute(extension, "");
+	// the relative directories are relative to the working directory; the test environment restores it
+	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("relative_dirs"), "");
+	fs.CreateDirectoriesRecursive(test_directory);
+	TestChangeDirectory(test_directory);
+	auto working_directory = FileSystem::GetWorkingDirectory();
+
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = './relative_install'"));
+	REQUIRE_NO_FAIL(con.Query("INSTALL '" + extension + "'"));
+	REQUIRE(fs.DirectoryExists(fs.JoinPath(working_directory, "relative_install")));
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = ''"));
+
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./relative_missing', './relative_install']"));
+	REQUIRE_NO_FAIL(con.Query("LOAD explicit_extension_schema"));
+	REQUIRE(CHECK_COLUMN(
+	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'"), 0,
+	    {true}));
+
+	// the error names the absolute path of the first directory
+	auto missing = con.Query("LOAD loadable_extension_demo_missing");
+	REQUIRE(missing->HasError());
+	auto &error = missing->GetError();
+	const string prefix = "Extension \"";
+	auto start = error.find(prefix);
+	REQUIRE(start != string::npos);
+	start += prefix.size();
+	auto missing_path = error.substr(start, error.find('"', start) - start);
+	INFO(error);
+	REQUIRE(fs.IsPathAbsolute(missing_path));
+	REQUIRE(StringUtil::StartsWith(missing_path, working_directory));
+	REQUIRE(StringUtil::Contains(missing_path, "relative_missing"));
+}
 
 // One "extension|repository|result|previous version|current version|error" string per row
 static vector<string> UpdateRows(Connection &con, const string &statement) {
