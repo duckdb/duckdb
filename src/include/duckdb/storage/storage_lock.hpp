@@ -21,6 +21,7 @@ class StorageLock;
 
 enum class StorageLockType { SHARED = 0, EXCLUSIVE = 1 };
 
+//! Holds a borrowed lock guard on a StorageLock; the StorageLock must outlive every key taken from it.
 class StorageLockKey {
 	friend class StorageLock;
 
