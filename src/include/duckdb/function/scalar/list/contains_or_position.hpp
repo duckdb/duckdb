@@ -105,6 +105,20 @@ idx_t ListSearchNestedOp(const Vector &list_vec, const Vector &source_vec, const
 	                                                             result_vec, target_count);
 }
 
+//! Whether the (possibly nested) varchar leaves of the type carry an explicit collation
+inline bool ListSearchTypeHasCollation(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::VARCHAR:
+		return !type.HasAlias() && !StringType::GetCollation(type).empty();
+	case LogicalTypeId::LIST:
+		return ListSearchTypeHasCollation(ListType::GetChildType(type));
+	case LogicalTypeId::ARRAY:
+		return ListSearchTypeHasCollation(ArrayType::GetChildType(type));
+	default:
+		return false;
+	}
+}
+
 //! "Search" each list in the list vector for the corresponding value in the target vector, returning either
 //! true/false or the position of the value in the list. The result vector is populated with the result of the search.
 //! usually the "source" vector is the list child vector, but it is passed separately to enable searching nested
