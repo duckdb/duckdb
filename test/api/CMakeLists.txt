@@ -38,6 +38,7 @@ set(TEST_API_OBJECTS
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
     test_remote_pushdown_macro_arguments.cpp
+    test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
     test_compression_select.cpp

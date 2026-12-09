@@ -386,8 +386,9 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
+    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+    const std::function<void(TableRef &ref)> &ref_callback) {
+	QueryExpressionIterator {expr_callback, ref_callback, true}.Visit(node);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(

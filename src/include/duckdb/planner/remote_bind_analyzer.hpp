@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/optimizer/remote_pushdown_optimizer.hpp
+// duckdb/planner/remote_bind_analyzer.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -83,23 +83,29 @@ struct RemotePushdownState {
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
 };
 
-class RemotePushdownOptimizer {
+class RemoteBindAnalyzer {
 public:
-	explicit RemotePushdownOptimizer(Binder &binder);
-	explicit RemotePushdownOptimizer(optional_ptr<RemotePushdownOptimizer> parent);
+	explicit RemoteBindAnalyzer(Binder &binder);
+	explicit RemoteBindAnalyzer(optional_ptr<RemoteBindAnalyzer> parent);
 
 	void Rewrite(unique_ptr<SQLStatement> &statement);
 
-	//! Drop the given catalog qualifier from every name in the tree. A two-part name (e.g. "db1.t") parses as
-	//! schema.name, so the catalog can sit in either slot
-	static void StripCatalogName(SQLStatement &statement, const Identifier &catalog_name);
-	static void StripCatalogName(QueryNode &node, const Identifier &catalog_name);
-	static void StripCatalogName(TableRef &ref, const Identifier &catalog_name);
-	static void StripCatalogName(CreateInfo &info, const Identifier &catalog_name);
-	static void StripCatalogName(AlterInfo &info, const Identifier &catalog_name);
-	//! Strip catalog prefix from expression column refs. When strip_subquery_bodies=false, leaves subquery
-	//! bodies untouched (used for partial pushdown where inner subqueries are not being pushed).
-	static void StripCatalogName(ParsedExpression &expr, const Identifier &catalog_name);
+	//! Entry points for the binder, which owns the table reference / query node propagation when remote binding is
+	//! enabled. Expressions are still analyzed (and constant-folded) here
+	//! Analyze a SELECT node whose FROM clause has already been analyzed by the caller
+	CatalogPushdownResult RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result);
+	//! Analyze a statement without rewriting it. A statement that is not covered is Unknown
+	CatalogPushdownResult AnalyzeStatement(SQLStatement &statement);
+	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr
+	unique_ptr<SQLStatement> PushdownStatement(const SQLStatement &statement, CatalogPushdownResult result);
+	//! Analyze a query node / table reference the binder does not propagate natively (yet)
+	CatalogPushdownResult AnalyzeQueryNode(QueryNode &node);
+	CatalogPushdownResult AnalyzeTableRef(unique_ptr<TableRef> &ref);
+	//! Analyze (and constant-fold) a single expression tree
+	CatalogPushdownResult AnalyzeExpressionTree(unique_ptr<ParsedExpression> &expr);
+	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
+	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
+	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
 
 private:
 	void FindRemoteCatalogsInSearchPath();
@@ -193,10 +199,6 @@ private:
 
 	void FinishPushdown(unique_ptr<SQLStatement> &statement, CatalogPushdownResult result);
 	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
-	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
-	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
-
-	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
 	bool RefersToLocalTable(const ColumnRefExpression &col_ref) const;
 
@@ -204,7 +206,7 @@ private:
 
 private:
 	Binder &binder;
-	optional_ptr<RemotePushdownOptimizer> parent;
+	optional_ptr<RemoteBindAnalyzer> parent;
 	unique_ptr<RemotePushdownState> owned_pushdown_state;
 	RemotePushdownState &pushdown_state;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries
