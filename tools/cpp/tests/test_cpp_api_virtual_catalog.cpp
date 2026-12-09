@@ -4,6 +4,8 @@
 #include "test_cpp_api.hpp"
 #include "test_helpers.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -1276,4 +1278,167 @@ TEST_CASE("Stable C++API: virtual catalog constraints are refused as CREATE TABL
 	// What CREATE TABLE accepts is still accepted.
 	attach("CHECK (value IN (1, 2))");
 	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM duckdb_constraints() WHERE constraint_type = 'CHECK'") == 1);
+}
+
+namespace {
+
+// --- A parallel scan of 0, 1, ..., count - 1 where every third row is NULL, accepting `value < constant` ---
+
+struct NullableScanData {
+	int64_t count = 0;
+	//! The accepted upper bound of `value < bound`, or -1
+	int64_t bound = -1;
+
+	bool operator==(const NullableScanData &other) const {
+		return count == other.count && bound == other.bound;
+	}
+};
+struct NullableScanGlobal {
+	std::atomic<int64_t> position {0};
+};
+
+constexpr int64_t NULLABLE_CLAIM_ROWS = 64;
+std::atomic<int64_t> nullable_rows_produced {0};
+
+void NullableScanPushdown(TableFunction::FilterPushdownInput &input) {
+	auto &bind = input.GetBindData<NullableScanData>();
+	for (idx_t i = 0; i < input.GetFilterCount(); i++) {
+		auto filter = input.GetFilter(i);
+		if (filter.GetType() != ExpressionType::COMPARE_LESSTHAN) {
+			continue;
+		}
+		auto left = filter.GetChild(0);
+		auto right = filter.GetChild(1);
+		if (left.GetType() != ExpressionType::BOUND_COLUMN_REF || right.GetType() != ExpressionType::VALUE_CONSTANT ||
+		    input.GetColumnIndex(left.GetColumnIndex()) != 0) {
+			continue;
+		}
+		bind.bound = right.GetConstantValue().Get<int64_t>();
+		input.Accept(i);
+	}
+}
+
+void NullableScanInitGlobal(TableFunction::InitGlobalInput &input) {
+	input.SetGlobalState<NullableScanGlobal>();
+	input.SetMaxThreads(4);
+}
+
+void NullableScanExec(TableFunction::ExecInput &input) {
+	const auto &bind = input.GetBindData<NullableScanData>();
+	auto &global = input.GetGlobalState<NullableScanGlobal>();
+	auto chunk = input.GetOutputChunk();
+	auto vector = chunk.GetVector(0);
+	auto *out = vector.GetDataMutable<int64_t>();
+	idx_t produced = 0;
+	std::vector<idx_t> null_rows;
+	// A claim the accepted filter leaves empty is followed by the next one: no rows ends the scan of this thread
+	while (produced == 0) {
+		const auto start = global.position.fetch_add(NULLABLE_CLAIM_ROWS);
+		if (start >= bind.count) {
+			break;
+		}
+		const auto end = std::min<int64_t>(start + NULLABLE_CLAIM_ROWS, bind.count);
+		for (auto row = start; row < end; row++) {
+			const bool is_null = row % 3 == 0;
+			if (bind.bound >= 0 && (is_null || row >= bind.bound)) {
+				continue;
+			}
+			out[produced] = row;
+			if (is_null) {
+				null_rows.push_back(produced);
+			}
+			produced++;
+		}
+	}
+	nullable_rows_produced += static_cast<int64_t>(produced);
+	vector.SetSize(produced);
+	for (auto row : null_rows) {
+		vector.SetNull(row);
+	}
+}
+
+class NullableTable final : public VirtualTableEntry {
+public:
+	NullableTable(VirtualSchemaEntry &schema, const VirtualTableInfo &info) : VirtualTableEntry(schema, info) {
+	}
+
+	void BindScan(ScanBindInput &input) override {
+		input.SetBindData<NullableScanData>(NullableScanData {5000, -1});
+	}
+};
+
+class NullableSchema final : public VirtualSchemaEntry {
+public:
+	NullableSchema(VirtualDatabase &database, Factory &factory, VirtualScanFunction &scan)
+	    : VirtualSchemaEntry(database, "main") {
+		VirtualTableInfo info("numbers");
+		info.AddColumn("value", factory.ParseType("BIGINT")).SetScanFunction(scan);
+		numbers = std::make_unique<NullableTable>(*this, info);
+	}
+
+	VirtualCatalogEntry *FindTable(TableFindInput &input) override {
+		return input.GetName() == "numbers" ? numbers.get() : nullptr;
+	}
+	void ListTables(TableListInput &input) override {
+		input.Add(*numbers);
+	}
+
+	std::unique_ptr<VirtualTableEntry> numbers;
+};
+
+class NullableDatabase final : public VirtualDatabase {
+public:
+	explicit NullableDatabase(VirtualCatalog::AttachInput &input)
+	    : VirtualDatabase(input), scan(*this, MakeScan(input.GetContext().GetFactory())),
+	      main(*this, input.GetContext().GetFactory(), scan) {
+	}
+
+	static TableFunction MakeScan(Factory &factory) {
+		auto function = TableFunction::Create(factory);
+		function.SetInitGlobalCallback(NullableScanInitGlobal)
+		    .SetExecCallback(NullableScanExec)
+		    .SetFilterPushdownCallback(NullableScanPushdown);
+		return function;
+	}
+
+	std::unique_ptr<VirtualCatalogTransaction> BeginTransaction(BeginTransactionInput &) override {
+		return std::make_unique<BareTransaction>();
+	}
+	VirtualSchemaEntry *FindSchema(SchemaFindInput &input) override {
+		return input.GetName() == "main" ? &main : nullptr;
+	}
+	void ListSchemas(SchemaListInput &input) override {
+		input.Add(main);
+	}
+
+	VirtualScanFunction scan;
+	NullableSchema main;
+};
+
+} // namespace
+
+TEST_CASE("Stable C++API: virtual catalog scans in parallel, with NULLs and an accepted filter",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<NullableDatabase>(conn.GetFactory(), "vnullable");
+	conn.Register(catalog);
+	conn.Execute("SET threads = 4").Drain();
+	conn.Execute("ATTACH 'x' AS n (TYPE vnullable)").Drain();
+
+	// 1667 of the 5000 rows are NULL
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM n.main.numbers") == 5000);
+	REQUIRE(QueryBigint(conn, "SELECT count(value) FROM n.main.numbers") == 3333);
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM n.main.numbers WHERE value IS NULL") == 1667);
+	REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM n.main.numbers") == 8331667);
+
+	// The scan applies the filter it accepted, and produces only the rows that pass it
+	nullable_rows_produced = 0;
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM n.main.numbers WHERE value < 100") == 66);
+	REQUIRE(nullable_rows_produced == 66);
+	REQUIRE(QueryBigint(conn, "SELECT sum(value)::BIGINT FROM n.main.numbers WHERE value < 100") == 3267);
+	// A filter it did not accept is applied by DuckDB
+	nullable_rows_produced = 0;
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM n.main.numbers WHERE value > 4900") == 66);
+	REQUIRE(nullable_rows_produced == 5000);
 }
