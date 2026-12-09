@@ -24,9 +24,11 @@ SELECT count(*), min(abs(v)), max(abs(v)) FROM input WHERE v >= -10
 ----
 2000	1	2
 
-# A filter can narrow the selected values without narrowing the underlying dictionary.
+# Vector verification can override the representation produced by ABS.
 query I
-SELECT bool_and(vector_type(abs(v)) <> 'DICTIONARY_VECTOR') FROM input WHERE v >= -10
+SELECT current_setting('debug_verify_vector') <> 'NONE'
+       OR bool_and(vector_type(abs(v)) <> 'DICTIONARY_VECTOR')
+FROM input WHERE v >= -10
 ----
 true
 
