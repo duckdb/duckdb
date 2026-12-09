@@ -8,7 +8,10 @@
 
 #pragma once
 
-#include "duckdb.h"
+#ifndef DUCKDB_V2_API_ALLOW_UNSTABLE
+#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
+#endif
+#include "duckdb_v2.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,11 +28,26 @@ struct DuckDBAdbcStatementWrapper;
 namespace duckdb {
 
 struct DuckDBAdbcConnectionWrapper {
-	duckdb_connection connection;
+	duckdb_v2_connection_handle connection = nullptr;
 	std::unordered_map<std::string, std::string> options;
 	//! A cancel and a max_execution_time timeout raise the same exception type, and errors_as_json rewrites the
 	//! message that would tell them apart. Cleared when a statement starts executing
 	std::atomic<bool> cancel_requested {false};
+
+	//! The transaction state of the connection, kept up to date by the callbacks the driver registers on it, so that
+	//! it also follows a BEGIN, COMMIT or ROLLBACK that is run as a statement. Whether a transaction is open:
+	std::atomic<bool> transaction_active {false};
+	//! Whether the connection commits each statement on its own. A statement that leaves a transaction open behind it
+	//! has turned that off, so this is what the last statement left, also while the next one is still running.
+	std::atomic<bool> auto_commit {true};
+	//! Set when a transaction is rolled back. Cleared before a COMMIT, which the engine turns into a rollback when an
+	//! earlier error invalidated the transaction.
+	std::atomic<bool> transaction_rolled_back {false};
+	//! The last error of a statement in the open transaction, which is what invalidated it if it is invalidated
+	std::mutex transaction_error_mutex;
+	std::string transaction_error;
+	//! What the driver wants done with the context of the connection by the statement it runs next, if anything
+	std::atomic<void *> context_task {nullptr};
 
 	//! Register a stream wrapper so it can be materialized if another query runs on this connection.
 	void RegisterStream(duckdb_adbc::DuckDBAdbcStreamWrapper *stream);
