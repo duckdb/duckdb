@@ -2,15 +2,14 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/trampoline_branch_options.hpp"
 
 namespace duckdb {
 
 //! One parsed BRANCH clause of a trampoline CTE
 struct TrampolineBranch {
 	idx_t label;
-	bool distinct;
-	bool merge;
-	bool tee;
+	TrampolineBranchOptions options;
 	unique_ptr<SelectStatement> statement;
 };
 

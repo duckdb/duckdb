@@ -1193,6 +1193,13 @@ TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTrans
 	if (distinct && merge) {
 		throw ParserException(label->GetQueryLocation(), "a BRANCH cannot be both DISTINCT and MERGE");
 	}
+	TrampolineBranchOptions options;
+	if (distinct) {
+		options.input_mode = TrampolineBranchInputMode::DISTINCT;
+	} else if (merge) {
+		options.input_mode = TrampolineBranchInputMode::MERGE;
+	}
+	options.tee = tee;
 	if (label->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
 		throw ParserException(label->GetQueryLocation(), "BRANCH label must be an integer literal");
 	}
@@ -1208,7 +1215,7 @@ TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTrans
 	if (label_number < 1) {
 		throw ParserException(label->GetQueryLocation(), "BRANCH labels start at 1; selector 0 emits a result row");
 	}
-	return TrampolineBranch {NumericCast<idx_t>(label_number), distinct, merge, tee, std::move(body)};
+	return TrampolineBranch {NumericCast<idx_t>(label_number), options, std::move(body)};
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransformer &transformer,
@@ -1227,13 +1234,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransf
 			throw ParserException("duplicate BRANCH label %llu", branch.label);
 		}
 		slot = std::move(branch.statement->node);
-		auto &options = node->branch_options[branch.label - 1];
-		if (branch.distinct) {
-			options.input_mode = TrampolineBranchInputMode::DISTINCT;
-		} else if (branch.merge) {
-			options.input_mode = TrampolineBranchInputMode::MERGE;
-		}
-		options.tee = branch.tee;
+		node->branch_options[branch.label - 1] = branch.options;
 	}
 	auto statement = make_uniq<SelectStatement>();
 	statement->node = std::move(node);
