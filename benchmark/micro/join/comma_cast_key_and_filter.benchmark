@@ -1,0 +1,17 @@
+# name: benchmark/micro/join/comma_cast_key_and_filter.benchmark
+# description: Comma join with a cast key and a second fallible filter
+# group: [join]
+
+name Comma join with a cast key and a second fallible filter
+group micro
+subgroup join
+
+load
+CREATE TABLE orders AS SELECT i AS cust_id FROM range(6000) t(i);
+CREATE TABLE customers AS SELECT i::VARCHAR AS id, (i % 100)::VARCHAR AS age FROM range(6000) t(i);
+
+run
+SELECT count(*) FROM orders o, customers c WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER > 30;
+
+result I
+4140
