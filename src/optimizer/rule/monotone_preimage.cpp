@@ -81,9 +81,9 @@ static bool GetFiniteDomain(const LogicalType &type, int64_t &lo, int64_t &hi, b
 
 //! The functions rounding a FLOAT or DOUBLE to an integer. They are exact, unlike the libm functions that are
 //! declared monotone, so their preimage is computed in closed form instead of by bisection.
-static bool GetFloatRounding(const BoundFunctionExpression &func, idx_t col_idx, const LogicalType &col_type,
+static bool GetFloatRounding(const BoundFunctionExpression &func, const LogicalType &col_type,
                              IntegerRounding &rounding) {
-	if (func.GetChildren().size() != 1 || col_idx != 0) {
+	if (func.GetChildren().size() != 1) {
 		return false;
 	}
 	if (col_type.id() != LogicalTypeId::FLOAT && col_type.id() != LogicalTypeId::DOUBLE) {
@@ -163,18 +163,17 @@ static unique_ptr<Expression> BuildProbeFunc(ClientContext &context, const Bound
 		if (i == col_idx) {
 			continue;
 		}
-		Value val;
 		if (children[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			val = children[i]->Cast<BoundConstantExpression>().GetValue();
-		} else {
-			if (!ExpressionExecutor::TryEvaluateScalar(context, *children[i], val)) {
+			if (children[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
 				return nullptr;
 			}
-			children[i] = make_uniq<BoundConstantExpression>(val);
+			continue;
 		}
-		if (val.IsNull()) {
+		Value val;
+		if (!ExpressionExecutor::TryEvaluateScalar(context, *children[i], val) || val.IsNull()) {
 			return nullptr;
 		}
+		children[i] = make_uniq<BoundConstantExpression>(std::move(val));
 	}
 	return probe;
 }
@@ -336,7 +335,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	int64_t dom_lo = 0, dom_hi = 0;
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
-	const bool is_float_rounding = GetFloatRounding(func, col_idx, col_type, rounding);
+	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
 	if (!is_float_rounding && !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity)) {
 		return nullptr;
 	}
@@ -477,8 +476,8 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	b = MinValue<int64_t>(b, dom_hi);
 
 	if (a > b) {
-		// empty preimage. On types with ±infinity, f(±inf) is NULL (not false), so returning a plain
-		// constant would mishandle those rows - bail instead.
+		// empty preimage. On types with ±infinity, ±infinity or INT_MIN may still match or evaluate to NULL -
+		// bail instead.
 		if (has_infinity) {
 			return nullptr;
 		}
@@ -515,13 +514,12 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	if (has_infinity) {
 		if (a > dom_lo) {
 			lower = MakeColBound(true, col, col_type, a, dom_lo, true);
-		} else if (below_sentinel_matches != neg_inf_matches) {
-			auto lower_cmp = below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
-			                                        : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+		} else if (!below_sentinel_matches || !neg_inf_matches) {
+			auto lower_cmp = neg_inf_matches          ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
+			                 : below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
+			                                          : ExpressionType::COMPARE_GREATERTHAN;
 			lower = BoundComparisonExpression::Create(
 			    lower_cmp, col.Copy(), make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
-		} else if (!below_sentinel_matches && !neg_inf_matches) {
-			lower = MakeColBound(true, col, col_type, a, dom_lo, true);
 		}
 		if (!pos_inf_matches) {
 			upper = MakeColBound(false, col, col_type, b, dom_hi, true);

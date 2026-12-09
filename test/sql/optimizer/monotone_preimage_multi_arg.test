@@ -375,3 +375,20 @@ query I
 SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d2) = 10;
 ----
 1
+
+# Column in a non-monotone argument position must not be rewritten
+statement ok
+CREATE TABLE precs(p INTEGER);
+
+statement ok
+INSERT INTO precs VALUES (-3), (-2), (-1), (0), (NULL);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM precs WHERE round(1234, p) = 1200;
+----
+analyzed_plan	<REGEX>:.*round.*
+
+query I
+SELECT count(*) FROM precs WHERE round(1234, p) = 1200;
+----
+1
