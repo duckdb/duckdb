@@ -309,7 +309,8 @@ public:
 	//! Called when a row was added - returns whether that row completes the chunk
 	bool RowCompletesChunk() {
 		last_row_buffer_idx = iterator.pos.buffer_idx;
-		if (!sniffing && number_of_rows > 0 && buffer_handles.size() > 1) {
+		// the rows of a chunk are in one buffer but for the row or two at the end of a buffer: this is asked first
+		if (DUCKDB_UNLIKELY(buffer_handles.size() > 1) && !sniffing && number_of_rows > 0) {
 			chunk_closed = true;
 		}
 		return ChunkIsFull();

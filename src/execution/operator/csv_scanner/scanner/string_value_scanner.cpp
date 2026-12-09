@@ -881,8 +881,8 @@ void StringValueResult::StoreLinePosition(const FullLinePosition &line_position)
 	// a removed row leaves number_of_rows at -1, nothing reads a position for it
 	if (number_of_rows >= 0) {
 		line_positions_per_row[static_cast<idx_t>(number_of_rows)] = line_position;
+		lines_read_per_row[static_cast<idx_t>(number_of_rows)] = lines_read;
 	}
-	StoreLinesRead();
 }
 
 void StringValueResult::StoreLinesRead() {
