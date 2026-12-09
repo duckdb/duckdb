@@ -110,6 +110,8 @@ private:
 	const idx_t file_size;
 	//! Whether the file is compressed - the read position then refers to the decompressed data
 	const bool compressed;
+	//! Whether the file is read in blocks through compressed_reader
+	const bool reads_blocks;
 
 	//! Read properties
 	atomic<idx_t> read_position;

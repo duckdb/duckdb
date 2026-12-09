@@ -24,15 +24,15 @@ JSONBufferHandle::JSONBufferHandle(JSONReader &reader, idx_t buffer_index_p, idx
 JSONFileHandle::JSONFileHandle(Context &context_p, unique_ptr<FileHandle> file_handle_p, Allocator &allocator_p)
     : context(context_p), file_handle(std::move(file_handle_p)), allocator(allocator_p),
       can_seek(file_handle->CanSeek()), file_size(file_handle->GetFileSize()),
-      compressed(file_handle->GetFileCompressionType() != FileCompressionType::UNCOMPRESSED), read_position(0),
-      requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
+      compressed(file_handle->GetFileCompressionType() != FileCompressionType::UNCOMPRESSED), reads_blocks(false),
+      read_position(0), requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
 }
 
 JSONFileHandle::JSONFileHandle(Context &context_p, shared_ptr<CompressedFileReader> compressed_reader_p,
                                Allocator &allocator_p)
     : context(context_p), compressed_reader(std::move(compressed_reader_p)), allocator(allocator_p), can_seek(true),
-      file_size(compressed_reader->CompressedSize()), compressed(true), read_position(0), requested_reads(0),
-      actual_reads(0), last_read_requested(false), cached_size(0) {
+      file_size(compressed_reader->CompressedSize()), compressed(true), reads_blocks(true), read_position(0),
+      requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
 }
 
 JSONFileHandle::~JSONFileHandle() {
@@ -93,12 +93,15 @@ double JSONFileHandle::GetProgress() const {
 		return 0;
 	}
 	idx_t position;
-	if (compressed) {
+	if (reads_blocks) {
+		// the last block read closes the reader without the reader lock: use the compressed bytes counted so far
+		position = compressed_bytes_counted;
+	} else if (compressed) {
 		if (!IsOpen()) {
 			return last_read_requested ? 1 : 0;
 		}
 		// the progress of a compressed file is the position in the compressed stream
-		position = compressed_reader ? compressed_reader->GetProgress() : file_handle->GetProgress();
+		position = file_handle->GetProgress();
 	} else {
 		position = read_position;
 	}
