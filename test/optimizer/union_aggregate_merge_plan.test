@@ -675,6 +675,40 @@ EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 
 ----
 physical_plan	<REGEX>:.*Union.*
 
+# the row groups of a table with more than 128 of them are sampled: of the 129 row groups of 2048 rows here, every
+# other one is checked against the constants of the branches
+statement ok
+SET threads = 1;
+
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_sampled.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE TABLE s.u AS SELECT (i % 12 + 1)::INTEGER AS k, i::BIGINT AS v FROM range(264192) r(i);
+
+statement ok
+CREATE TABLE s.c AS SELECT (i // 22016 + 1)::INTEGER AS k, i::BIGINT AS v FROM range(264192) r(i);
+
+statement ok
+CHECKPOINT s;
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('s.u');
+----
+129
+
+# every sampled row group holds both constants: one scan
+query II
+EXPLAIN SELECT 'a' AS name, sum(v), count(*) FROM s.u WHERE k = 1 UNION ALL SELECT 'b', sum(v), count(*) FROM s.u WHERE k = 2;
+----
+physical_plan	<REGEX>:.*Filters: k <= 2.*
+
+# every sampled row group holds one of the constants: the branches read disjoint parts of the table and are kept
+query II
+EXPLAIN SELECT 'a' AS name, sum(v), count(*) FROM s.c WHERE k = 1 UNION ALL SELECT 'b', sum(v), count(*) FROM s.c WHERE k = 2;
+----
+physical_plan	<REGEX>:.*Union.*
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
