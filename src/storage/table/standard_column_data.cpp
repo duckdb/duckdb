@@ -171,13 +171,19 @@ void StandardColumnData::RevertAppend(row_t new_count) {
 
 void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                 Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		validity->UpdateWithBase(transaction, table_entry, column_index, update_vector, row_ids, update_count, *this,
+		                         row_group_start);
+		return;
+	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
-	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	                         row_group_start);
 }
 

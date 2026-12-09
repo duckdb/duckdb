@@ -376,17 +376,23 @@ void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vecto
 	updates->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
 }
 
-void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,
-                                idx_t row_group_start) {
+bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+                                Vector &update_vector, row_t *row_ids, idx_t update_count,
+                                optional_ptr<const Vector> base_vector, idx_t row_group_start) {
+	if (!base_vector && !updates_may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
+		if (!base_vector) {
+			return false;
+		}
 		// Publish before construction so readers synchronize through update_lock.
 		updates_may_exist.store(true, std::memory_order_release);
 		updates = make_uniq<UpdateSegment>(*this);
 	}
-	updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
-	                row_group_start);
+	return updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	                       row_group_start);
 }
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -902,10 +908,14 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                         Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 

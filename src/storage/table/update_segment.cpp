@@ -1555,10 +1555,22 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
-void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                           Vector &update_p, row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start) {
+bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+                           Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
+                           idx_t row_group_start) {
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
+
+	if (!base_data) {
+		D_ASSERT(count > 0);
+		if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
+			throw InternalException("UpdateSegment::Update - row id out of range");
+		}
+		idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
+		if (!GetUpdateNode(*write_lock, vector_index).IsSet()) {
+			return false;
+		}
+	}
 
 	UnifiedVectorFormat update_format;
 	update_p.ToUnifiedFormat(update_format);
@@ -1571,7 +1583,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	count = statistics_update_function(this, update_stats, update_format, count, sel);
 	if (count == 0) {
 		MergeStatistics(update_stats);
-		return;
+		return true;
 	}
 
 	// subsequent algorithms used by the update require row ids to be (1) sorted, and (2) unique
@@ -1587,16 +1599,17 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	idx_t vector_index = (UnsafeNumericCast<idx_t>(first_id) - row_group_start) / STANDARD_VECTOR_SIZE;
 	idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
 
-	if (!root || vector_index >= root->info.size() || !root->info[vector_index].IsSet()) {
+	if (!GetUpdateNode(*write_lock, vector_index).IsSet()) {
 		// get a list of effective updates - i.e. updates that actually change rows
 		// if updates have the same value as the base row we can skip them
 		// we only do that if we have no updates for this vector
 		// we could do it otherwise - but that would require merging updates in order to find the current values
-		D_ASSERT(base_data.GetVectorType() == VectorType::FLAT_VECTOR);
-		count = get_effective_updates(update_format, count, sel, base_data);
+		D_ASSERT(base_data);
+		D_ASSERT(base_data->GetVectorType() == VectorType::FLAT_VECTOR);
+		count = get_effective_updates(update_format, count, sel, *base_data);
 		if (count == 0) {
 			MergeStatistics(update_stats);
-			return;
+			return true;
 		}
 	}
 	InitializeUpdateInfo(vector_index);
@@ -1744,6 +1757,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	merge_update_function(root_info, update_format, ids, count, sel, vector_offset);
 	root_info.Verify();
 	MergeStatistics(update_stats);
+	return true;
 }
 
 void UpdateSegment::MergeStatistics(const SegmentStatistics &update_stats) {
