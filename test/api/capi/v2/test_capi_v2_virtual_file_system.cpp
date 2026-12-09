@@ -2516,4 +2516,23 @@ TEST_CASE("V2 virtual file system: a positional read of a pipe does not report t
 	duckdb_v2_file_destroy(&file);
 }
 
+TEST_CASE("V2 virtual file system: an open pipe is stat'ed as a pipe", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.report_pipe = true;
+	mem.seekable = false;
+	mem.files["mem://pipe"] = "abc";
+	RegisterMemFs(fx.conn, mem);
+	auto file = VfsOpen(VfsEngineFs(fx.conn), "mem://pipe", {DUCKDB_V2_FILE_FLAG_READ});
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_stat(file, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_view_handle view = nullptr;
+	REQUIRE(duckdb_v2_file_metadata_as_view(metadata, &view, nullptr) == DUCKDB_V2_ERROR_NONE);
+	DUCKDB_V2_FILE_TYPE type = DUCKDB_V2_FILE_TYPE_OTHER;
+	REQUIRE(duckdb_v2_file_metadata_view_get_type(view, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(type == DUCKDB_V2_FILE_TYPE_PIPE);
+}
+
 } // namespace test_capi_v2
