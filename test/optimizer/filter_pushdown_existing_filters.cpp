@@ -510,6 +510,7 @@ TEST_CASE("Pooled mapped filter readers release input buffers before reuse", "[s
 
 TEST_CASE("Committed mapped scans filter the sampled row domain", "[storage][filter_pushdown]") {
 	const auto sampled = GENERATE(false, true);
+	const auto dense_row_number = GENERATE(false, true);
 	DuckDB db;
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE committed_mapped AS SELECT i, (i%17)::INTEGER AS a, "
@@ -519,7 +520,8 @@ TEST_CASE("Committed mapped scans filter the sampled row domain", "[storage][fil
 	con.BeginTransaction();
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("committed_mapped"));
 	auto &collection = *table.GetStorage().GetRowGroupCollection();
-	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
+	vector<StorageIndex> columns {StorageIndex(dense_row_number ? COLUMN_IDENTIFIER_ROW_NUMBER : 0), StorageIndex(1),
+	                              StorageIndex(2)};
 	TableFilterSet filters;
 	filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
@@ -533,6 +535,9 @@ TEST_CASE("Committed mapped scans filter the sampled row domain", "[storage][fil
 	auto scan = [&](bool pushdown) {
 		TableScanState reader;
 		reader.Initialize(columns, *con.context, pushdown ? &filters : nullptr, sampled ? &sample : nullptr, 8195);
+		if (dense_row_number) {
+			reader.table_state.row_number_base = 0;
+		}
 		collection.InitializeScan(con.context->GetContext(), reader.table_state, columns,
 		                          pushdown ? &filters : nullptr);
 		DataChunk chunk;
@@ -565,6 +570,37 @@ TEST_CASE("Committed mapped scans filter the sampled row domain", "[storage][fil
 	REQUIRE_FALSE(reference.empty());
 	REQUIRE(scan(true) == reference);
 	con.Rollback();
+}
+
+TEST_CASE("Committed scans report outstanding updates on rows rejected by a mapped filter",
+          "[storage][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i AS payload, i%7 AS a, i%7 AS b FROM range(2048) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	Connection writer(db);
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("UPDATE t SET payload=42 WHERE payload=5"));
+
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("t"));
+	auto &collection = *table.GetStorage().GetRowGroupCollection();
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
+	TableFilterSet filters;
+	filters.PushFilter(make_uniq<ExpressionFilter>(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL)),
+	    vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(2)}));
+	TableScanState reader;
+	reader.Initialize(columns, *con.context, &filters);
+	collection.InitializeScan(con.context->GetContext(), reader.table_state, columns, &filters);
+	DataChunk chunk;
+	chunk.Initialize(*con.context, table.GetStorage().GetTypes());
+	REQUIRE_THROWS_MATCHES(reader.table_state.Scan(chunk, TableScanType::TABLE_SCAN_COMMITTED_ROWS), std::exception,
+	                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("outstanding updates")));
+	con.Rollback();
+	writer.Rollback();
 }
 
 TEST_CASE("Scanned chunks retain their row selections across the next vector",
