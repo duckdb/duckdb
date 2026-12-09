@@ -2,7 +2,7 @@
 # description: Issue #30048: CREATE RECURSIVE VIEW with a qualified view name
 # group: [view]
 
-load __TEST_DIR__/recursive_view_qualified_name.db
+load {TEST_DIR}/recursive_view_qualified_name.db
 
 statement ok
 CREATE SCHEMA s;
@@ -63,6 +63,19 @@ SELECT * FROM s.x ORDER BY n
 ----
 10
 11
+
+statement ok
+CREATE VIEW s.rep AS SELECT 99 AS n;
+
+statement ok
+CREATE OR REPLACE RECURSIVE VIEW s.rep (n) AS SELECT 1 UNION ALL SELECT n + 1 FROM rep WHERE n < 3;
+
+query I
+SELECT * FROM s.rep ORDER BY n
+----
+1
+2
+3
 
 statement ok
 ATTACH ':memory:' AS other;
