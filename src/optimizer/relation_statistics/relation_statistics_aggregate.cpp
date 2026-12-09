@@ -29,50 +29,81 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
 }
 
+struct GroupKeyStats {
+	RelationColumnStats stats;
+	optional_ptr<const RelationColumnStats> source_column;
+	bool has_domain;
+};
+
+static vector<DistinctCount> GetGroupCounts(const vector<GroupKeyStats> &keys, const vector<idx_t> &group_indexes) {
+	vector<DistinctCount> counts;
+	column_binding_map_t<idx_t> source_counts;
+	for (auto group_idx : group_indexes) {
+		auto &key = keys[group_idx];
+		if (!key.has_domain) {
+			continue;
+		}
+		auto count = key.stats.current_domain;
+		if (count.distinct_count.IsZero()) {
+			count.distinct_count = CardinalityValue(1);
+		}
+		if (!key.source_column) {
+			counts.push_back(count);
+			continue;
+		}
+		auto entry = source_counts.emplace(key.source_column->binding, counts.size());
+		if (entry.second) {
+			counts.push_back(count);
+			continue;
+		}
+		auto &merged = counts[entry.first->second].distinct_count;
+		auto source_domain = MaxValue(key.source_column->current_domain.distinct_count, CardinalityValue(1));
+		merged = MinValue(merged * count.distinct_count, source_domain);
+	}
+	return counts;
+}
+
 static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
                                                                const RelationStats &child_stats,
                                                                RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
 	                              &extractor.GetCTEScope());
+	auto bindings = aggregate.GetColumnBindings();
+	vector<GroupKeyStats> group_keys;
+	bool column_ref_groups = true;
+	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+		auto &group = *aggregate.groups[group_idx];
+		auto domain = RelationStatisticsHelper::ExtractExpressionDomain(
+		    group, bindings[group_idx], child_columns, child_stats.cardinality, extractor.GetContext());
+		if (!domain) {
+			return {};
+		}
+		auto has_domain = domain->input_column || domain->stats.total_domain.source != DistinctCountSource::CARDINALITY;
+		group_keys.push_back({std::move(domain->stats), domain->input_column, has_domain});
+		column_ref_groups = column_ref_groups && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+	}
 	vector<DistinctCount> cardinality_counts;
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
 	CardinalityValue grouping_sets_cardinality(0);
-	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
-		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return true;
-		}
-		auto column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-		if (!column) {
-			return false;
-		}
-		auto count = column->current_domain;
-		if (count.distinct_count.IsZero()) {
-			count.distinct_count = CardinalityValue(1);
-		}
-		counts.push_back(count);
-		return true;
-	};
 	// An absent grouping-set list denotes the single set containing all groups.
 	if (aggregate.grouping_sets.empty()) {
-		for (auto &group : aggregate.groups) {
-			if (!add_group(*group, cardinality_counts)) {
-				return {};
-			}
+		vector<idx_t> all_groups;
+		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+			all_groups.push_back(group_idx);
 		}
+		cardinality_counts = GetGroupCounts(group_keys, all_groups);
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
-		vector<DistinctCount> set_counts;
 		column_binding_set_t set_keys;
 		for (auto group_idx : grouping_set) {
 			auto &group = aggregate.GetGroupExpression(group_idx);
-			if (!add_group(group, set_counts)) {
-				return {};
-			}
 			if (has_multiple_grouping_sets && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
 			}
 		}
+		vector<idx_t> set_groups(grouping_set.begin(), grouping_set.end());
+		auto set_counts = GetGroupCounts(group_keys, set_groups);
 		if (has_multiple_grouping_sets) {
 			if (grouping_set.empty()) {
 				grouping_sets_cardinality += CardinalityValue(1);
@@ -99,14 +130,13 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			    result.max_cardinality, grouping_set.empty() ? optional_idx(1) : child_stats.max_cardinality);
 		}
 	}
-	auto bindings = aggregate.GetColumnBindings();
 	auto preserves_group_evidence =
 	    aggregate.grouping_sets.empty() ||
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
 	if (has_multiple_grouping_sets) {
 		result.cardinality = grouping_sets_cardinality;
 	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	           cardinality_counts.size() == aggregate.groups.size()) {
+	           column_ref_groups) {
 		column_binding_map_t<idx_t> positions;
 		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
 			positions.emplace(child_stats.columns[index].binding, index);
@@ -131,20 +161,16 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		}
 	}
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-		auto &group = *aggregate.groups[group_idx];
+		auto &key = group_keys[group_idx];
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-			if (!child_column) {
-				return {};
-			}
-			distinct_count = child_column->total_domain;
-			current_domain = child_column->current_domain;
-			if (preserves_group_evidence) {
-				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-			}
+		if (key.has_domain) {
+			distinct_count = key.stats.total_domain;
+			current_domain = key.stats.current_domain;
+		}
+		if (preserves_group_evidence) {
+			semi_anti_join_domain_evidence = key.stats.semi_anti_join_domain_evidence;
 		}
 		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
 			semi_anti_join_domain_evidence.MarkUnique();

@@ -182,7 +182,8 @@ TEST_CASE("Singleton aggregate domains reject overridden casts", "[api][singleto
 
 	CastFunctionSet::Get(*connection.context)
 	    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(SingletonCollapsingCast));
-	REQUIRE(SingletonJoinEstimate(connection) == 1);
+	// without the singleton proof, the groups are still bounded by the two id values
+	REQUIRE(SingletonJoinEstimate(connection) == 2);
 	CheckSingletonResult(connection, "1");
 }
 

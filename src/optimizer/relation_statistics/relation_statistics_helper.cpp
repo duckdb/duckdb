@@ -378,6 +378,55 @@ shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression 
 	return shared_ptr<BaseStatistics>(callback_stats.release());
 }
 
+optional<ExpressionDomain>
+RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, ColumnBinding binding,
+                                                  const RelationColumnStatsLookup &child_columns,
+                                                  CardinalityValue cardinality, ClientContext &context) {
+	auto expression_binding = GetChildColumnBinding(expression);
+	DistinctCount distinct_count(cardinality, DistinctCountSource::CARDINALITY);
+	SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+	optional_ptr<const RelationColumnStats> child_column;
+	if (expression_binding.expression_is_constant) {
+		distinct_count = DistinctCount(MinValue(cardinality, CardinalityValue(1)), DistinctCountSource::EXACT);
+	} else if (expression_binding.FoundColumnRef()) {
+		child_column = child_columns.Find(expression_binding.child_binding);
+		if (!child_column) {
+			return {};
+		}
+		distinct_count = child_column->total_domain;
+	}
+	auto current_domain = distinct_count;
+	auto input_column = child_column;
+	if (child_column) {
+		current_domain = child_column->current_domain;
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
+		} else {
+			if (IsMultiColumnExpression(expression)) {
+				input_column = nullptr;
+				distinct_count = DistinctCount(cardinality, DistinctCountSource::CARDINALITY);
+				current_domain = distinct_count;
+			}
+			// cap a derived key (cast or function) by the range of the expression
+			auto bound = DeriveExpressionDomain(expression, child_columns, context);
+			if (bound.IsValid()) {
+				if (bound.GetIndex() < distinct_count.distinct_count) {
+					// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
+					auto source = distinct_count.source == DistinctCountSource::CARDINALITY
+					                  ? DistinctCountSource::MIN_MAX
+					                  : distinct_count.source;
+					distinct_count = DistinctCount(bound.GetIndex(), source);
+				}
+				current_domain.distinct_count =
+				    MinValue(current_domain.distinct_count, CardinalityValue(bound.GetIndex()));
+			}
+		}
+	}
+	// a name would render the expression as SQL, which can cost more than running the query
+	RelationColumnStats stats(binding, distinct_count, current_domain, Identifier(), semi_anti_join_domain_evidence);
+	return ExpressionDomain {std::move(stats), input_column};
+}
+
 optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(LogicalProjection &projection,
                                                                          const RelationStats &child_stats,
                                                                          ClientContext &context) {
@@ -392,58 +441,23 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 	RelationColumnStatsLookup child_columns(child_stats);
 	for (idx_t expression_idx = 0; expression_idx < projection.expressions.size(); expression_idx++) {
 		auto &expression = *projection.expressions[expression_idx];
-		auto expression_binding = GetChildColumnBinding(expression);
-		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
-		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		optional_ptr<const RelationColumnStats> child_column;
-		if (expression_binding.expression_is_constant) {
-			distinct_count =
-			    DistinctCount(MinValue(result.cardinality, CardinalityValue(1)), DistinctCountSource::EXACT);
-		} else if (expression_binding.FoundColumnRef()) {
-			child_column = child_columns.Find(expression_binding.child_binding);
-			if (!child_column) {
-				return {};
-			}
-			distinct_count = child_column->total_domain;
+		auto domain =
+		    ExtractExpressionDomain(expression, bindings[expression_idx], child_columns, result.cardinality, context);
+		if (!domain) {
+			return {};
 		}
-		auto current_domain = distinct_count;
-		if (child_column) {
-			current_domain = child_column->current_domain;
-			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-			} else {
-				if (IsMultiColumnExpression(expression)) {
-					// the domain of one input column does not bound a key over several columns
-					distinct_count = DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY);
-					current_domain = distinct_count;
-				}
-				// cap a derived key (cast or function) by the range of the expression
-				auto bound = DeriveExpressionDomain(expression, child_columns, context);
-				if (bound.IsValid()) {
-					if (bound.GetIndex() < distinct_count.distinct_count) {
-						// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
-						auto source = distinct_count.source == DistinctCountSource::CARDINALITY
-						                  ? DistinctCountSource::MIN_MAX
-						                  : distinct_count.source;
-						distinct_count = DistinctCount(bound.GetIndex(), source);
-					}
-					current_domain.distinct_count =
-					    MinValue(current_domain.distinct_count, CardinalityValue(bound.GetIndex()));
-				}
-			}
-		}
-		// a name would render the expression as SQL, which can cost more than running the query
-		result.columns.emplace_back(bindings[expression_idx], distinct_count, current_domain, Identifier(),
-		                            semi_anti_join_domain_evidence);
-		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &column = domain->stats;
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column_ref = expression.Cast<BoundColumnRefExpression>();
+			auto child_column = child_columns.Find(column_ref.Binding());
 			// keep base stats for a projection on top of this one
-			result.columns.back().base_stats = child_column->base_stats;
+			column.base_stats = child_column->base_stats;
+			if (column_ref.Depth() == 0) {
+				column.value_bounds = child_column->value_bounds;
+			}
 		}
-		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
-		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-		    expression.Cast<BoundColumnRefExpression>().Depth() == 0) {
-			result.columns.back().value_bounds = child_column->value_bounds;
-		}
+		column.list_stats = DeriveListStats(expression, child_columns, context);
+		result.columns.push_back(std::move(column));
 	}
 	result.Verify(bindings);
 	return result;

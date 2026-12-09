@@ -351,7 +351,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY CAST(id AS BOOLEAN)) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY CAST(id AS BOOLEAN)) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
 
 # TRY_CAST can turn distinct key values into NULL and cannot certify uniqueness.
 query II
@@ -359,7 +359,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY TRY_CAST(id AS TINYINT)) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY TRY_CAST(id AS TINYINT)) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
 
 # Joins can multiply a key's rows and must invalidate the singleton proof.
 query II
@@ -497,7 +497,7 @@ EXPLAIN (FORMAT JSON) SELECT count(*)
 FROM (SELECT first(x ORDER BY id) AS k FROM overflowing_keys GROUP BY TRY_CAST(id AS TINYINT)) l
 JOIN (SELECT first(x ORDER BY id) AS k FROM overflowing_keys GROUP BY TRY_CAST(id AS TINYINT)) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*"Join Type": "INNER",\s*"Conditions": "\(k = k\)",\s*"Estimated Cardinality": "1".*
+logical_opt	<REGEX>:(?s).*"Join Type": "INNER",\s*"Conditions": "\(k = k\)",\s*"Estimated Cardinality": "2".*
 
 query I
 SELECT count(*)
