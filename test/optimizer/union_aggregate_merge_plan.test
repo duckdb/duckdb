@@ -631,7 +631,11 @@ EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM rg.big WHERE month = 1 
 physical_plan	<REGEX>:.*Union.*
 
 # the row group size is an option of the ATTACH, not of the file: attached again without it, the table still has one
-# row group, which the merged scan would hand to one thread
+# row group, which the merged scan would hand to one thread; the checkpoint writes that row group into the file
+# before the database is attached again (without a checkpoint on shutdown the table would be replayed from the WAL)
+statement ok
+CHECKPOINT rg;
+
 statement ok
 DETACH rg;
 
