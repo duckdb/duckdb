@@ -22,7 +22,6 @@
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
-#include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
@@ -667,10 +666,6 @@ static bool HasEmptyName(const QueryNode &node) {
 	switch (node.type) {
 	case QueryNodeType::RECURSIVE_CTE_NODE: {
 		auto &cte = node.Cast<RecursiveCTENode>();
-		return HasEmptyName(cte.aliases);
-	}
-	case QueryNodeType::CTE_NODE: {
-		auto &cte = node.Cast<CTENode>();
 		return HasEmptyName(cte.aliases);
 	}
 	case QueryNodeType::INSERT_QUERY_NODE:
