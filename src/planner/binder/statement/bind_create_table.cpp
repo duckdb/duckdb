@@ -556,7 +556,7 @@ static void FindMatchingPrimaryKeyColumns(const ColumnList &columns, const vecto
 			if (unique.IsDeferred()) {
 				ThrowDeferredReferencedKey();
 			}
-			fk.pk_columns = pk_names;
+			fk.pk_columns = std::move(pk_names);
 			return;
 		}
 		if (pk_names != fk.pk_columns) {
