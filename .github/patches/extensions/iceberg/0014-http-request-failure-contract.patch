@@ -39,7 +39,7 @@ index ab58496..37ea596 100644
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
 diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
-index e280efc..3c4814b 100644
+index e280efc..ec19b43 100644
 --- a/src/catalog/rest/api/catalog_api.cpp
 +++ b/src/catalog/rest/api/catalog_api.cpp
 @@ -55,9 +55,7 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
@@ -53,7 +53,44 @@ index e280efc..3c4814b 100644
  	if (response.HasRequestError()) {
  		//! Request error - this means something went wrong performing the request
  		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
-@@ -194,7 +192,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
+@@ -112,12 +110,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 	if (execute_head) {
+ 		// First response of Head request
+ 		response = catalog.auth_handler->Request(RequestType::HEAD_REQUEST, context, url_builder, headers);
++		if (response->retry_stop_reason != HTTPRetryStopReason::NONE) {
++			// Do not start GET with a fresh retry budget after HEAD retries were refused.
++			ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
++		}
+ 		if (response->status == HTTPStatusCode::Forbidden_403 || response->status == HTTPStatusCode::Unauthorized_401) {
+ 			// A denied existence check is authoritative, even if GET would return success or not found.
+ 			ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
+ 		}
+-		// the httputil currently only sets 200 and 304 response to success
+-		// for AWS all responses < 400 are successful
+ 		entry_status = CheckVerificationResponse(context, response->status);
+ 		switch (entry_status) {
+ 		case IRCEntryLookupStatus::EXISTS:
+@@ -129,9 +129,8 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 		}
+ 	}
+ 	D_ASSERT(entry_status == IRCEntryLookupStatus::API_ERROR);
++	// If HEAD returns an unexpected status, fall back to GET just in case.
+ 	response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+-	// if execute head has a weird response, fall back to GET just in case.
+-	// check response of GET REQUEST
+ 	entry_status = CheckVerificationResponse(context, response->status);
+ 	switch (entry_status) {
+ 	case IRCEntryLookupStatus::EXISTS:
+@@ -139,8 +138,6 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 	case IRCEntryLookupStatus::NOT_FOUND:
+ 		return false;
+ 	default:
+-		// both head and get responses have returned a status that is an
+-		// error status
+ 		ThrowException(url_builder.GetURLEncoded(), *response, "GET");
+ 	}
+ }
+@@ -194,7 +191,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
  		unique_ptr<JSONDocument> out_doc;
  		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
  		if (!error_obj.IsValid()) {
@@ -62,7 +99,7 @@ index e280efc..3c4814b 100644
  		}
  		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
  		return ret;
-@@ -257,7 +255,7 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
+@@ -257,7 +254,7 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
  		unique_ptr<JSONDocument> out_doc;
  		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
  		if (!error_obj.IsValid()) {
@@ -71,7 +108,7 @@ index e280efc..3c4814b 100644
  		}
  		ret.status_ = result->status;
  		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
-@@ -294,7 +292,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
+@@ -294,7 +291,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
  		unique_ptr<JSONDocument> out_doc;
  		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
  		if (!error_obj.IsValid()) {
@@ -80,7 +117,7 @@ index e280efc..3c4814b 100644
  		}
  		ret.status_ = result->status;
  		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
-@@ -351,7 +349,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
+@@ -351,7 +348,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
  				return nullopt;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -89,7 +126,7 @@ index e280efc..3c4814b 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -412,7 +410,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
+@@ -412,7 +409,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
  				return result;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -98,7 +135,7 @@ index e280efc..3c4814b 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -688,7 +686,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
+@@ -688,7 +685,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
  				return nullopt;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -107,7 +144,7 @@ index e280efc..3c4814b 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -736,7 +734,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
+@@ -736,7 +733,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
  		unique_ptr<JSONDocument> out_doc;
  		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
  		if (!error_obj.IsValid()) {
@@ -209,10 +246,39 @@ index d15c6bd..d997420 100644
  	static IcebergListTablesResult GetTables(ClientContext &context, IcebergCatalog &catalog,
  	                                         const IcebergSchemaEntry &schema);
 diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
-index 4c702be..877bfd1 100644
+index 4c702be..d4fe986 100644
 --- a/test/native_catalog/catalog_transport.cpp
 +++ b/test/native_catalog/catalog_transport.cpp
-@@ -184,36 +184,36 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
+@@ -73,11 +73,11 @@ public:
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(ClientContext &context, const string &url) override {
+ 		CheckOrigin(url);
+-		return HTTPUtil::InitializeParameters(context.GetContext(), nullptr);
++		return InitializeCatalogParameters(context.GetContext());
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(DatabaseInstance &db, const string &url) override {
+ 		CheckOrigin(url);
+-		return HTTPUtil::InitializeParameters(db.GetContext(), nullptr);
++		return InitializeCatalogParameters(db.GetContext());
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(Context &context, optional_ptr<FileLookupInfo>) override {
+ 		// HTTPFS casts filesystem-session parameters to its own HTTPFSParams before
+@@ -96,6 +96,14 @@ public:
+ 	}
+ 
+ private:
++	unique_ptr<HTTPParams> InitializeCatalogParameters(Context &context) {
++		auto params = HTTPUtil::InitializeParameters(context, nullptr);
++		context.TryGetCurrentSetting("http_retries", params->retries);
++		context.TryGetCurrentSetting("http_retry_wait_ms", params->retry_wait_ms);
++		context.TryGetCurrentSetting("http_retry_backoff", params->retry_backoff);
++		return params;
++	}
++
+ 	static void CheckOrigin(const string &url) {
+ 		string path;
+ 		string origin;
+@@ -184,36 +192,36 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
  	auto &body = arguments[2];
  	if (method == "GET") {
  		GetRequestInfo request(url, headers, params, nullptr, nullptr);
@@ -309,3 +375,86 @@ index d17c3a2..5823695 100644
  # Overrides replace native signing options after the initial config request.
  query I
  SELECT * FROM config_response('{"default_schema":"default"}',
+diff --git a/test/sql/local/native_catalog/namespace_existence.test b/test/sql/local/native_catalog/namespace_existence.test
+index a12118a..bab4269 100644
+--- a/test/sql/local/native_catalog/namespace_existence.test
++++ b/test/sql/local/native_catalog/namespace_existence.test
+@@ -1,5 +1,5 @@
+ # name: test/sql/local/native_catalog/namespace_existence.test
+-# description: Namespace existence distinguishes permission errors, absence and unsupported HEAD
++# description: Namespace existence distinguishes HEAD failures, absence and unsupported methods
+ # group: [native_catalog]
+ 
+ require-env CATALOG_TEST_CONFIG_SETUP mock
+@@ -93,6 +93,60 @@ endloop
+ 
+ endloop
+ 
++# Exhausted HEAD retries must not gain a GET fallback.
++statement ok
++SET http_retry_wait_ms=0;
++
++statement ok
++SET http_retry_throttled_wait_ms=0;
++
++foreach retries 0 1
++
++statement ok
++SET http_retries={retries};
++
++foreach head_status,get_status 429,200 503,404
++
++query I
++SELECT * FROM existence_response('HEAD', {head_status}, NULL);
++----
++204
++
++query I
++SELECT * FROM existence_response('GET', {get_status}, '{"namespace":["existence"],"properties":{}}');
++----
++204
++
++statement ok
++CALL truncate_duckdb_logs();
++
++statement error
++CREATE SCHEMA IF NOT EXISTS my_datalake.existence;
++----
++<REGEX>:.*HEAD request.*HTTP (429|503).*
++
++query II
++SELECT CASE WHEN {retries} = 0 THEN count(*) FILTER (WHERE request.type = 'HEAD') = 1
++	ELSE count(*) FILTER (WHERE request.type = 'HEAD') > 1 END,
++	count(*) FILTER (WHERE request.type = 'GET')
++FROM duckdb_logs_parsed('HTTP')
++WHERE request.url LIKE '%/namespaces/existence';
++----
++true	0
++
++endloop
++
++endloop
++
++statement ok
++RESET http_retries;
++
++statement ok
++RESET http_retry_wait_ms;
++
++statement ok
++RESET http_retry_throttled_wait_ms;
++
+ # Both standard success codes establish existence without GET, even if GET would be denied.
+ foreach status_code 200 204
+ 
+@@ -145,8 +199,8 @@ FROM duckdb_logs_parsed('HTTP');
+ ----
+ 2	0
+ 
+-# Preserve DuckDB's compatibility fallback for servers that advertise an unsupported HEAD.
+-foreach head_status 405 501
++# Preserve DuckDB's compatibility fallback for unexpected HEAD responses without retry exhaustion.
++foreach head_status 400 405 501
+ 
+ query I
+ SELECT * FROM existence_response('HEAD', {head_status}, NULL);
