@@ -417,8 +417,9 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	}
 	const auto mode = binder.GetBindingMode();
 	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
-	// The built-in ROW binder preserves tuple arity without evaluating its children.
-	if (extract_names && !(func.internal && func.name == "row" && func.ParentCatalog().IsSystemCatalog())) {
+	// Preserve exact ROW arity even when extraction leaves its individual fields untyped.
+	if (extract_names && (function.HasUnknownArgumentCount() ||
+	                      !(func.internal && func.name == "row" && func.ParentCatalog().IsSystemCatalog()))) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
 

@@ -527,7 +527,8 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		}
 		// Try the replacement in each uncertain slot without shifting the other arguments.
 		for (auto position : expansion_info.unknown_column_positions) {
-			auto dependency = CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement);
+			auto dependency =
+			    CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, has_unknown_column_count);
 			if (dependency) {
 				bind_dependency(std::move(dependency));
 			}
@@ -645,7 +646,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		if (StarExpression::IsColumnsUnpacked(*expr)) {
 			throw BinderException("*COLUMNS not allowed at the root level, use COLUMNS instead");
 		}
-		ReplaceUnpackedStarExpression(expr, star_list, copied_star, regex.get());
+		ReplaceUnpackedStarExpression(expr, star_list, copied_star, regex.get(), has_unknown_column_count);
 		new_select_list.push_back(std::move(expr));
 		return false;
 	}

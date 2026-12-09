@@ -950,3 +950,48 @@ TEST_CASE("GetTableNames follows applicable DML triggers without executing them"
 	auto tail = con.Query("SELECT a FROM trg_tail");
 	CHECK(CHECK_COLUMN(tail, 0, {42}));
 }
+
+TEST_CASE("GetTableNames defers ROW arity only for unknown-width unpacked arguments", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE width_source(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE three_fields(a INTEGER, b INTEGER, c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_row_argument(arg) AS arg"));
+
+	const char *comparison = "SELECT row(*COLUMNS(*)) = (1, 2) FROM missing_input";
+	const char *subquery = "SELECT row(*COLUMNS(*)) IN (SELECT * FROM "
+	                       "width_source) FROM missing_input";
+	const char *setop = "SELECT row(*COLUMNS(*)) FROM missing_input UNION ALL SELECT row(1, 2)";
+	const char *macro = "SELECT keep_row_argument(row(*COLUMNS(*))) = (1, 2) FROM missing_input";
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> missing {"missing_input"};
+		const unordered_set<string> both {"missing_input", "width_source"};
+		CHECK(con.GetTableNames(comparison, qualified) == missing);
+		CHECK(con.GetTableNames(subquery, qualified) == both);
+		CHECK(con.GetTableNames(setop, qualified) == missing);
+		CHECK(con.GetTableNames(macro, qualified) == missing);
+		CHECK(con.GetTableNames("SELECT row(*COLUMNS(* REPLACE ((SELECT max(v) "
+		                        "FROM extra_table) AS a))) = (1, 2) "
+		                        "FROM missing_input",
+		                        qualified) == unordered_set<string> {"missing_input", "extra_table"});
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT row(1) IN (SELECT * FROM width_source) FROM missing_input", qualified),
+		    Catch::Contains("Subquery returns 2 columns - expected 1"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT row(coalesce(*COLUMNS(*))) IN (SELECT * FROM "
+		                                    "width_source) FROM missing_input",
+		                                    qualified),
+		                  Catch::Contains("Subquery returns 2 columns - expected 1"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT row(*COLUMNS(width_source.*)) IN (SELECT * "
+		                                    "FROM three_fields) "
+		                                    "FROM width_source, missing_input",
+		                                    qualified),
+		                  Catch::Contains("Subquery returns 3 columns - expected 2"));
+	}
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(comparison));
+	REQUIRE_NO_FAIL(con.Query(subquery));
+	REQUIRE_NO_FAIL(con.Query(setop));
+	REQUIRE_NO_FAIL(con.Query(macro));
+}

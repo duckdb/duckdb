@@ -21,6 +21,7 @@ struct UnpackedStarExpansion {
 	StarExpression &star;
 	optional_ptr<duckdb_re2::RE2> regex;
 	optional_ptr<UnpackedStarDependency> dependency;
+	bool has_unknown_column_count;
 };
 
 static void AddChild(unique_ptr<ParsedExpression> &child, expression_list_t &new_children,
@@ -99,8 +100,14 @@ static void ReplaceInFunction(Binder &binder, unique_ptr<ParsedExpression> &expr
 
 	// Replace children
 	expression_list_t new_children;
+	const auto may_have_unknown_argument_count =
+	    expansion.has_unknown_column_count && function_expr.FunctionName() == "row";
 	for (auto &child : function_expr.GetArgumentsMutable()) {
-		AddChild(child.GetExpressionMutable(), new_children, arguments);
+		auto &argument = child.GetExpressionMutable();
+		if (may_have_unknown_argument_count && StarExpression::IsColumnsUnpacked(*argument)) {
+			function_expr.SetUnknownArgumentCount();
+		}
+		AddChild(argument, new_children, arguments);
 	}
 
 	function_expr.GetArgumentsMutable().clear();
@@ -184,17 +191,19 @@ static void ExpandUnpackedStar(Binder &binder, unique_ptr<ParsedExpression> &exp
 }
 
 void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, expression_list_t &star_list,
-                                           StarExpression &star, optional_ptr<duckdb_re2::RE2> regex) {
-	ExpandUnpackedStar(*this, expr, {star_list, star, regex, nullptr});
+                                           StarExpression &star, optional_ptr<duckdb_re2::RE2> regex,
+                                           bool has_unknown_column_count) {
+	ExpandUnpackedStar(*this, expr, {star_list, star, regex, nullptr, has_unknown_column_count});
 }
 
 unique_ptr<ParsedExpression> Binder::CreateUnpackedStarDependency(const ParsedExpression &expr,
                                                                   expression_list_t &columns, StarExpression &star,
                                                                   idx_t position,
-                                                                  unique_ptr<ParsedExpression> &replacement) {
+                                                                  unique_ptr<ParsedExpression> &replacement,
+                                                                  bool has_unknown_column_count) {
 	auto copy = expr.Copy();
 	UnpackedStarDependency dependency {position, replacement};
-	ExpandUnpackedStar(*this, copy, {columns, star, nullptr, &dependency});
+	ExpandUnpackedStar(*this, copy, {columns, star, nullptr, &dependency, has_unknown_column_count});
 	return dependency.used ? std::move(copy) : nullptr;
 }
 

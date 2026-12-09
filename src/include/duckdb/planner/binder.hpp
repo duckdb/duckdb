@@ -727,11 +727,12 @@ private:
 	                                      bool in_columns);
 	void ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr,
 	                                   vector<unique_ptr<ParsedExpression>> &replacements, StarExpression &star,
-	                                   optional_ptr<duckdb_re2::RE2> regex);
+	                                   optional_ptr<duckdb_re2::RE2> regex, bool has_unknown_column_count);
 	unique_ptr<ParsedExpression> CreateUnpackedStarDependency(const ParsedExpression &expr,
 	                                                          vector<unique_ptr<ParsedExpression>> &columns,
 	                                                          StarExpression &star, idx_t position,
-	                                                          unique_ptr<ParsedExpression> &replacement);
+	                                                          unique_ptr<ParsedExpression> &replacement,
+	                                                          bool has_unknown_column_count);
 	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr,
 	                             optional_ptr<const std::function<void()>> collect_dependency = nullptr);
 	void NormalizeFilterStarExpression(ParsedExpression &expr);
