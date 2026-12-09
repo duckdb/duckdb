@@ -38,6 +38,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAttachStatement(
 }
 
 Identifier PEGTransformerFactory::TransformAttachAlias(PEGTransformer &transformer, const Identifier &col_id) {
+	VerifyNonEmptyName(col_id, "database");
 	return Identifier(col_id);
 }
 

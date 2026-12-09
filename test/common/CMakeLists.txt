@@ -30,6 +30,7 @@ add_library_unity(
   test_expression_executor.cpp
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
+  test_http_patch_request.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
   test_httplib_download.cpp
@@ -83,6 +84,7 @@ add_library_unity(
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
+  test_vector_to_string.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
   test_musl_stack_size.cpp)

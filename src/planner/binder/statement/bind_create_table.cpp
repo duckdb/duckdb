@@ -100,7 +100,7 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEn
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
                                                             const Identifier &table_name, const ColumnList &columns) {
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	auto bound_constraints = vector<unique_ptr<BoundConstraint>>::WithCapacity(constraints.size());
 	for (const auto &constr : constraints) {
 		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
 	}
@@ -188,6 +188,28 @@ void Binder::VerifyConstraintCheckModeStorageVersion(const Constraint &constrain
 	}
 }
 
+//! Throws when the database cannot store the keys of the indexes backing the constraints at its storage version
+static void VerifyIndexKeyTypes(AttachedDatabase &db, const ColumnList &columns,
+                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+	for (auto &bound_constraint : bound_constraints) {
+		vector<LogicalType> key_types;
+		if (bound_constraint->type == ConstraintType::UNIQUE) {
+			for (auto &key : bound_constraint->Cast<BoundUniqueConstraint>().keys) {
+				key_types.push_back(columns.GetColumn(key).Type());
+			}
+		} else if (bound_constraint->type == ConstraintType::FOREIGN_KEY) {
+			auto &fk = bound_constraint->Cast<BoundForeignKeyConstraint>();
+			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
+				continue;
+			}
+			for (auto &key : fk.info.fk_keys) {
+				key_types.push_back(columns.GetColumn(key).Type());
+			}
+		}
+		IndexBinder::CheckKeyTypesAreSupported(db, key_types);
+	}
+}
+
 unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
                                                          const ColumnList &columns) {
 	auto &unique = constraint.Cast<UniqueConstraint>();
@@ -206,6 +228,7 @@ unique_ptr<BoundConstraint> Binder::BindUniqueConstraint(const Constraint &const
 	}
 
 	// The UNIQUE constraint is defined on a list of columns.
+	indexes.reserve(unique.GetColumnNames().size());
 	for (auto &col_name : unique.GetColumnNames()) {
 		if (!columns.ColumnExists(col_name)) {
 			throw CatalogException("table %s does not have a column named %s", table, col_name);
@@ -282,8 +305,8 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		return;
 	}
 
-	vector<Identifier> names;
-	vector<LogicalType> types;
+	auto names = vector<Identifier>::WithCapacity(base.columns.LogicalColumnCount());
+	auto types = vector<LogicalType>::WithCapacity(base.columns.LogicalColumnCount());
 
 	D_ASSERT(base.type == CatalogType::TABLE_ENTRY);
 	for (auto &col : base.columns.Logical()) {
@@ -763,6 +786,9 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
+		}
+		if (catalog.IsDuckCatalog()) {
+			VerifyIndexKeyTypes(catalog.GetAttached(), base.columns, bound_constraints);
 		}
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
 			// bind the default values

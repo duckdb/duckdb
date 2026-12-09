@@ -1018,7 +1018,7 @@ static bool IsScanKeyConstraint(const LogicalGet &get, ProjectionIndex column_in
 		return false;
 	}
 	auto &expression = filter.Cast<ExpressionFilter>();
-	if (!expression.column_indexes.empty()) {
+	if (expression.GetColumnIndexes().size() > 1) {
 		return false;
 	}
 	auto &column = get.GetColumnIds()[column_index];
@@ -1076,7 +1076,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		}
 		auto &probe_expression = probe_filter->Cast<ExpressionFilter>();
 		auto &build_expression = build_filter->Cast<ExpressionFilter>();
-		if (!probe_expression.Equals(build_expression)) {
+		if (!probe_expression.expr->Equals(*build_expression.expr)) {
 			continue;
 		}
 		// The build predicate and equality still enforce this constraint on every output row.
