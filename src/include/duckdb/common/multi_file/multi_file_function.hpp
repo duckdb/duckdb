@@ -74,6 +74,12 @@ struct MultiFileReaderInterface {
 	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
 		return MultiFileReadAhead::NONE;
 	}
+	//! The memory a file holds while it is open that the buffer manager cannot reclaim, e.g. decompressed data and
+	//! decoder state. Reserved before the file is opened ahead of being scanned
+	virtual idx_t GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+	                                const OpenFileInfo &file) const {
+		return 0;
+	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
 	                                                const MultiFileBindData &bind_data_p) = 0;
@@ -514,10 +520,16 @@ public:
 				if (TrySkipFileFromFilters(context, bind_data, gstate, reader_data, current_file_index)) {
 					break; // skipped file - keep scanning for a real file to guarantee progress
 				}
-				reader_data.file_state = MultiFileFileState::OPENING;
 				{
+					// files opened ahead hold memory until they are closed, so only open what is granted
+					const auto memory =
+					    bind_data.interface->GetOpenFileMemory(context, bind_data, reader_data.file_to_be_opened);
+					auto open_file = read_ahead.TryReserveOpen(memory, !progress_guaranteed);
+					if (!open_file) {
+						return;
+					}
+					reader_data.file_state = MultiFileFileState::OPENING;
 					MultiFileReaderData *reader_ptr = &reader_data;
-					auto open_file = make_shared_ptr<ReadAheadOpenFile>();
 					read_ahead.ScheduleFileOpen(
 					    [&context, &bind_data, &gstate, reader_ptr, current_file_index, open_file]() {
 						    OpenMarkedFileAsync(context, bind_data, gstate, *reader_ptr, current_file_index, open_file);
@@ -1012,7 +1024,7 @@ public:
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
 		}
-		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk);
+		auto res = job.reader->ScanOrPark(context, *gstate.global_state, *job.scan_state, scan_chunk, data_p);
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
