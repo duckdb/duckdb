@@ -1292,6 +1292,10 @@ unique_ptr<NodeStatistics> TableScanCardinality(ClientContext &context, const Fu
 	auto &storage = duck_table.GetStorage();
 	idx_t table_rows = storage.GetTotalRows();
 	idx_t estimated_cardinality = table_rows + local_storage.AddedRows(duck_table.GetStorage());
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can append rows before the query reads them
+		return make_uniq<NodeStatistics>(estimated_cardinality);
+	}
 	return make_uniq<NodeStatistics>(estimated_cardinality, estimated_cardinality);
 }
 
