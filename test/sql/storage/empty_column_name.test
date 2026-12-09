@@ -1,0 +1,99 @@
+# name: test/sql/storage/empty_column_name.test
+# description: Empty column names survive a restart and can be altered like any other column
+# group: [storage]
+
+load {TEST_DIR}/empty_column_name_base.db
+
+# views with empty names need storage v2.1.0
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+USE ecn;
+
+statement ok
+CREATE TABLE t("" INTEGER, a VARCHAR, s STRUCT("" INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO t VALUES (1, 'x', {'': 10, 'b': 20});
+
+statement ok
+CREATE VIEW v AS SELECT "" AS "", s."" AS f FROM t;
+
+# empty aliases and argument names nested inside a view
+statement ok
+CREATE VIEW nested AS SELECT x, p FROM (SELECT 1 AS "", 2 AS x, struct_pack(a := 3, b := 4) AS p) WHERE "" = 1;
+
+statement ok
+USE empty_column_name_base;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn;
+
+statement ok
+USE ecn;
+
+query IIII
+SELECT "", a, s."", s.b FROM t;
+----
+1	x	10	20
+
+query II
+SELECT "", f FROM v;
+----
+1	10
+
+query IT
+SELECT x, p FROM nested;
+----
+2	{'a': 3, 'b': 4}
+
+query T
+SELECT column_name FROM (DESCRIBE t) ORDER BY ALL;
+----
+(empty)
+a
+s
+
+statement ok
+ALTER TABLE t RENAME COLUMN "" TO renamed;
+
+query I
+SELECT renamed FROM t;
+----
+1
+
+statement ok
+ALTER TABLE t RENAME COLUMN a TO "";
+
+query I
+SELECT "" FROM t;
+----
+x
+
+statement error
+ALTER TABLE t ADD COLUMN "" INTEGER;
+----
+<REGEX>:.*already exists.*
+
+statement ok
+ALTER TABLE t DROP COLUMN "";
+
+statement ok
+USE empty_column_name_base;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/empty_column_name.db' AS ecn;
+
+statement ok
+USE ecn;
+
+query T
+SELECT column_name FROM (DESCRIBE t) ORDER BY ALL;
+----
+renamed
+s
