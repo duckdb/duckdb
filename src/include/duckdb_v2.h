@@ -19184,14 +19184,17 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_name(duckdb_v2_mu
  * multi-file function takes one: as the VARCHAR path of the file when there is nothing more to know about it, and
  * otherwise as a STRUCT holding the path in its `filename` field and the options to open the file with in its other
  * fields - e.g. the size of the file, as a file system reported it while globbing, or the options a caller passed along
- * with the file (`read_x([{'filename': 'f.x', 'file_size': 42}])`). Opening the file with those options, set with
- * `duckdb_v2_file_metadata_set_value()` on the metadata whose view is passed to `duckdb_v2_file_system_open()`, lets
- * the file system skip work it would otherwise repeat, such as asking a remote store for the size of the file. A
- * single-file function that takes a VARCHAR parameter instead is still accepted, and only receives the path. Every
- * named parameter the single-file function declares is also a named parameter of the multi-file function, forwarded to
- * it as given. Everything that involves several files - globbing, lists of files, hive partitioning, the `filename`
- * column, `union_by_name` and the like - is provided by the multi-file function on top of it. The name is borrowed and
- * copied. A single-file function must be set before registration.
+ * with the file (`read_x([{'filename': 'f.x', 'file_size': 42}])`). Opening the file with those options lets the file
+ * system skip work it would otherwise repeat, such as asking a remote store for the size of the file. Set them on the
+ * metadata whose view is passed to `duckdb_v2_file_system_open()`: `type`, `file_size`, `last_modified` and `etag` with
+ * `duckdb_v2_file_metadata_set_type()`, `duckdb_v2_file_metadata_set_size()`,
+ * `duckdb_v2_file_metadata_set_last_modified()` and `duckdb_v2_file_metadata_set_version_tag()`, and any other option
+ * with `duckdb_v2_file_metadata_set_value()`. A single-file function that takes a VARCHAR parameter instead is still
+ * accepted, and only receives the path. Every named parameter the single-file function declares is also a named
+ * parameter of the multi-file function, forwarded to it as given. Everything that involves several files - globbing,
+ * lists of files, hive partitioning, the `filename` column, `union_by_name` and the like - is provided by the
+ * multi-file function on top of it. The name is borrowed and copied. A single-file function must be set before
+ * registration.
  *
  * history:
  * - unstable: v2.0.0
