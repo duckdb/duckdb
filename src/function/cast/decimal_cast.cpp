@@ -91,16 +91,13 @@ struct DecimalScaleUpCheckOperator {
 	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx,
 	                             DecimalScaleInput<INPUT_TYPE, RESULT_TYPE> &data) {
 		if (input >= data.limit || input <= -data.limit) {
-			auto *error_message = data.vector_cast_data.parameters.error_message;
-			if (error_message && !error_message->empty()) {
-				// Only the first error is kept: skip formatting once one is stored
-				return HandleVectorCastError::Operation<RESULT_TYPE>(*error_message, mask, idx, data.vector_cast_data);
-			}
-
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    [&]() {
+				    return StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
+				                              Decimal::ToString(input, data.source_width, data.source_scale),
+				                              data.result.GetType().ToString());
+			    },
+			    mask, idx, data.vector_cast_data);
 		}
 		return Cast::Operation<INPUT_TYPE, RESULT_TYPE>(input) * data.factor;
 	}
@@ -167,17 +164,13 @@ struct DecimalScaleDownCheckOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx, DecimalScaleInput<INPUT_TYPE> &data) {
 		if (!CanScaleDownDecimal(input, data)) {
-			auto *error_message = data.vector_cast_data.parameters.error_message;
-			if (error_message && !error_message->empty()) {
-				// Only the first error is kept: skip formatting once one is stored
-				return HandleVectorCastError::Operation<RESULT_TYPE>(*error_message, mask, idx, data.vector_cast_data);
-			}
-
-			
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    [&]() {
+				    return StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
+				                              Decimal::ToString(input, data.source_width, data.source_scale),
+				                              data.result.GetType().ToString());
+			    },
+			    mask, idx, data.vector_cast_data);
 		}
 		return DecimalScaleDownOperator::Operation<INPUT_TYPE, RESULT_TYPE>(input, mask, idx, data);
 	}
@@ -244,10 +237,11 @@ struct BignumDecimalScaleOperator {
 		auto rescaled =
 		    DecimalHelper<bignum_t>::Rescale(data.rescale_state, input, data.source_scale, data.target_scale);
 		if (data.check_width && !DecimalHelper<bignum_t>::FitsWidth(rescaled, data.target_width)) {
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>([&] {
+				StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
+				                                Decimal::ToString(input, data.source_width, data.source_scale),
+				                                data.result.GetType().ToString());
+			}, mask, idx, data.vector_cast_data);
 		}
 		if constexpr (std::is_same<RESULT_TYPE, bignum_t>::value) {
 			return bignum_t(StringVector::AddStringOrBlob(data.result, rescaled.data));
