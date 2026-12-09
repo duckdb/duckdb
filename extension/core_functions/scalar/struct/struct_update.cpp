@@ -60,8 +60,7 @@ struct StructUpdateBindData : public FunctionData {
 			auto &alias = children[arg_idx].get().GetAlias();
 			auto entry = result_fields.find(alias);
 			if (entry == result_fields.end()) {
-				throw SerializationException("struct_update argument \"%s\" does not name a field of the result",
-				                             alias.GetIdentifierName());
+				throw SerializationException("struct_update argument %s does not name a field of the result", alias);
 			}
 			field_indexes.push_back(entry->second);
 		}

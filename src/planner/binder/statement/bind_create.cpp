@@ -662,9 +662,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
 			for (const auto &type : function->types) {
-				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
 			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types", true);
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
@@ -1057,7 +1057,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base);
 			}
 			CheckTrampolineStorageVersion(schema.ParentCatalog(), base.temporary, *base.query->node, "view");
 		}

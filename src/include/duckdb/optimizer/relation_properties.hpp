@@ -30,6 +30,7 @@ class LogicalProjection;
 struct JoinCondition;
 
 //! One merge in a dependency-ordered sequence, with indices into the original requested columns.
+//! Each merge absorbs a live representative; an absorbed index never appears in a later merge.
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
@@ -47,7 +48,7 @@ enum class DistinctnessPropagation : uint8_t {
 	UNARY_OPERATORS_AND_JOINS
 };
 
-//! Structural keys and direct aliases within an operator's output row stream. Statistics never establish a proof.
+//! Structural keys and aliases within an operator's output row stream. Statistics never establish a proof.
 //! Unique sets have at most one row per value of a set of columns, where NULLs
 //! count as one value (like for DISTINCT and GROUP BY). This is the one place where unique sets are inferred.
 //! The sources are the groups of an aggregate with a single grouping set and the PRIMARY KEY / UNIQUE NOT NULL
@@ -78,6 +79,7 @@ public:
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
 	//! Proven alias merges in dependency order (see ColumnAlias).
+	//! Includes direct, value-identical columns equated by INNER joins.
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.

@@ -35,6 +35,12 @@ Or directly: `./scripts/capi_v1_regen.sh`. With uv instead of pip:
 Requires Python 3.12 or newer. CI fails when the committed headers do not
 match the spec, so regenerate before pushing.
 
+## Formatting
+
+`make format-fix` formats YAML under `api_spec/v2` and reflows its literal `description` and `return_description` blocks as Markdown. V1 specs are excluded. Separate prose paragraphs with blank lines. Use fenced code blocks (for example, with a `c` language tag) for examples whose line breaks and spacing must be preserved. List items are reflowed independently, preserving the list structure.
+
+Wrap API references (`[[name]]`), formulas (`W*64+N`) and comparisons (`<= 4`) in Markdown code spans. Capigen copies Markdown into generated comments, so code spans keep the formatter from adding visible escapes to these expressions.
+
 ## Adding a function
 
 Declare it in the module YAML with a `lifecycle` entry naming the DuckDB

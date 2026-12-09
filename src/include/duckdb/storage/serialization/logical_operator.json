@@ -23,6 +23,11 @@
     "finalize_deserialization": [
       "if (type == LogicalOperatorType::LOGICAL_UPDATE) {",
       "\tLogicalUpdate::RewriteInPlaceUpdates(*result);",
+      "} else if (type == LogicalOperatorType::LOGICAL_GET) {",
+      "\tauto &get = result->Cast<LogicalGet>();",
+      "\tif (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {",
+      "\t\tthrow SerializationException(\"Table function %s rejected a serialized multi-column row filter\", get.function.GetName());",
+      "\t}",
       "}"
     ]
   },
