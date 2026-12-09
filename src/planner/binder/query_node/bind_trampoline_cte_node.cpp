@@ -76,9 +76,6 @@ BoundStatement Binder::BindNode(TrampolineCTENode &statement) {
 	result.types = seed.types;
 	result.names = seed.names;
 	for (idx_t i = 0; i < statement.aliases.size() && i < result.names.size(); i++) {
-		if (statement.aliases[i].empty()) {
-			throw BinderException("column alias cannot be empty");
-		}
 		result.names[i] = statement.aliases[i];
 	}
 
