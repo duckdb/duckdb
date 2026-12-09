@@ -442,3 +442,48 @@ TEST_CASE("SQL maintenance scans allow checkpoints before failure or cancellatio
 	REQUIRE_NO_FAIL(observer.Query("CHECKPOINT"));
 	RequireScalar(observer, "SELECT count(*) FROM a", 10000);
 }
+
+TEST_CASE("ART scan skips an index dropped after taking the index list snapshot", "[api][storage][art]") {
+	GatedCheckpointDatabase database("art_scan_retired_index.db");
+	{
+		Connection con(*database.db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range AS id, range % 2 AS a, range % 100000 AS b "
+		                          "FROM range(200000)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE INDEX ia ON t(a)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	}
+	database.Reopen(true);
+	Connection reader(*database.db);
+	Connection writer(*database.db);
+	// Warm the table and build ib in memory so the first read from disk is the probe of ia.
+	REQUIRE_NO_FAIL(reader.Query("SELECT sum(a), sum(b) FROM t WHERE id >= 0"));
+	REQUIRE_NO_FAIL(writer.Query("CREATE INDEX ib ON t(b)"));
+	auto query = reader.Prepare("SELECT count(*) FROM t WHERE a = 1 AND b = 5");
+	REQUIRE(!query->HasError());
+
+	std::future<unique_ptr<QueryResult>> scan;
+	std::future<unique_ptr<QueryResult>> write;
+	CheckpointReleaseGuard release_guard {database};
+	database.gate->Arm(false, true);
+	scan = std::async(std::launch::async, [&]() { return query->Execute(); });
+	REQUIRE(database.gate->WaitUntilParked());
+
+	// Retire ib while the scan is probing ia and still holds both entries in its snapshot.
+	write = std::async(std::launch::async, [&]() { return writer.Query("DROP INDEX ib"); });
+	REQUIRE(write.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+	REQUIRE_NO_FAIL(write.get());
+
+	// The INSERT can finish while ia is being probed. Committing it also needs to update ia.
+	writer.BeginTransaction();
+	write = std::async(std::launch::async, [&]() { return writer.Query("INSERT INTO t VALUES (200005, 1, 5)"); });
+	REQUIRE(write.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+	REQUIRE_NO_FAIL(write.get());
+
+	// ia exceeds the scan threshold. The reader must skip the retired ib and find both committed rows.
+	database.gate->Release();
+	REQUIRE(scan.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+	auto result = scan.get();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	writer.Commit();
+	RequireScalar(writer, "SELECT count(*) FROM t WHERE a = 1 AND b = 5", 3);
+}
