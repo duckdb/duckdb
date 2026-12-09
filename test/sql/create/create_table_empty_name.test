@@ -24,7 +24,7 @@ CREATE TABLE "".t(i INTEGER);
 ----
 Empty schema name not supported
 
-# a table or view cannot be renamed to the empty name either
+# a table, view or sequence cannot be renamed to the empty name either
 
 statement ok
 CREATE TABLE tbl (x INTEGER, y AS (x + 1));
@@ -61,9 +61,22 @@ CREATE VIEW v1 AS SELECT 42 AS i;
 statement error
 ALTER VIEW v1 RENAME TO '';
 ----
-Empty table name not supported
+Empty view name not supported
 
 query I
 SELECT * FROM v1;
 ----
 42
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement error
+ALTER SEQUENCE seq RENAME TO '';
+----
+Empty sequence name not supported
+
+query I
+SELECT nextval('seq');
+----
+1
