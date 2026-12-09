@@ -72,11 +72,11 @@ foreach c -5000 0 5000
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_i WHERE {fn}(i, -2) {op} {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT i FROM edge_i OFFSET 0) WHERE {fn}(i, -2) {op} {c}
+  SELECT i FROM edge_i WHERE {fn}(i, -2) {op} {c}
+  EXCEPT ALL SELECT i FROM edge_i WHERE {fn}(CASE WHEN random() >= 0 THEN i END, -2) {op} {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT i FROM edge_i OFFSET 0) WHERE {fn}(i, -2) {op} {c}
-  EXCEPT ALL SELECT 1 FROM edge_i WHERE {fn}(i, -2) {op} {c}
+  SELECT i FROM edge_i WHERE {fn}(CASE WHEN random() >= 0 THEN i END, -2) {op} {c}
+  EXCEPT ALL SELECT i FROM edge_i WHERE {fn}(i, -2) {op} {c}
 );
 ----
 0
@@ -244,11 +244,11 @@ foreach c -1000 0 180
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_d WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT d FROM edge_d OFFSET 0) WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
+  SELECT d FROM edge_d WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
+  EXCEPT ALL SELECT d FROM edge_d WHERE date_diff('day', DATE '2020-01-01', CASE WHEN random() >= 0 THEN d END) {op} {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT d FROM edge_d OFFSET 0) WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
-  EXCEPT ALL SELECT 1 FROM edge_d WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
+  SELECT d FROM edge_d WHERE date_diff('day', DATE '2020-01-01', CASE WHEN random() >= 0 THEN d END) {op} {c}
+  EXCEPT ALL SELECT d FROM edge_d WHERE date_diff('day', DATE '2020-01-01', d) {op} {c}
 );
 ----
 0
@@ -256,11 +256,11 @@ SELECT count(*) FROM (
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_d WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT d FROM edge_d OFFSET 0) WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
+  SELECT d FROM edge_d WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
+  EXCEPT ALL SELECT d FROM edge_d WHERE date_diff('day', CASE WHEN random() >= 0 THEN d END, DATE '2020-01-01') {op} {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT d FROM edge_d OFFSET 0) WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
-  EXCEPT ALL SELECT 1 FROM edge_d WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
+  SELECT d FROM edge_d WHERE date_diff('day', CASE WHEN random() >= 0 THEN d END, DATE '2020-01-01') {op} {c}
+  EXCEPT ALL SELECT d FROM edge_d WHERE date_diff('day', d, DATE '2020-01-01') {op} {c}
 );
 ----
 0
@@ -354,17 +354,28 @@ SELECT
 ----
 4	5
 
+# >= -infinity keeps -infinity and +infinity while excluding INT64_MIN below -infinity
+query II
+EXPLAIN SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '-infinity';
+----
+logical_opt	<REGEX>:.*ts >= '-infinity'.*
+
+query I
+SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '-infinity';
+----
+9
+
 foreach op = < <= > >=
 
 foreach c '2020-01-01 00:00:00' '2020-06-01 00:00:00' '-infinity' 'infinity'
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT ts FROM edge_ts OFFSET 0) WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
+  SELECT ts FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
+  EXCEPT ALL SELECT ts FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', CASE WHEN random() >= 0 THEN ts END) {op} TIMESTAMP {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT ts FROM edge_ts OFFSET 0) WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
-  EXCEPT ALL SELECT 1 FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
+  SELECT ts FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', CASE WHEN random() >= 0 THEN ts END) {op} TIMESTAMP {c}
+  EXCEPT ALL SELECT ts FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c}
 );
 ----
 0
@@ -380,11 +391,11 @@ foreach c -100 0 100
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT ts FROM edge_ts OFFSET 0) WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
+  SELECT ts FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
+  EXCEPT ALL SELECT ts FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', CASE WHEN random() >= 0 THEN ts END) {op} {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT ts FROM edge_ts OFFSET 0) WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
-  EXCEPT ALL SELECT 1 FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
+  SELECT ts FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', CASE WHEN random() >= 0 THEN ts END) {op} {c}
+  EXCEPT ALL SELECT ts FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c}
 );
 ----
 0
@@ -410,6 +421,17 @@ query I
 SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d2) = 10;
 ----
 1
+
+# Same column appearing in multiple argument positions must not be rewritten
+query II
+EXPLAIN SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d1) = 0;
+----
+logical_opt	<REGEX>:.*date_diff.*
+
+query I
+SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d1) = 0;
+----
+2
 
 # Column in a non-monotone argument position must not be rewritten
 statement ok
