@@ -72,6 +72,15 @@ struct FilterEstimate {
 		supported &= other.supported;
 		proven_empty |= other.proven_empty;
 	}
+
+	CardinalityValue EstimatedRows(CardinalityValue input_cardinality) const {
+		if (supported) {
+			return cardinality;
+		}
+		// An unsupported conjunct retains its fallback even when another conjunct has a weaker estimate.
+		return MinValue(cardinality,
+		                input_cardinality * CardinalityValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY));
+	}
 };
 
 static CardinalityValue FilterFraction(CardinalityValue cardinality, double fraction) {
@@ -433,16 +442,11 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	return {cardinality, false};
 }
 
-static void ApplyFilterEstimate(RelationStats &stats, FilterEstimate estimate) {
+static void ApplyFilterEstimate(RelationStats &stats, const FilterEstimate &estimate) {
 	if (estimate.proven_empty) {
 		stats.max_cardinality = optional_idx(0);
 	}
-	if (!estimate.supported) {
-		// An unsupported conjunct retains its fallback even when another conjunct has a weaker estimate.
-		estimate.cardinality = MinValue(
-		    estimate.cardinality, FilterFraction(stats.cardinality, RelationStatisticsHelper::DEFAULT_SELECTIVITY));
-	}
-	RelationStatisticsHelper::ApplyCardinality(stats, estimate.cardinality);
+	RelationStatisticsHelper::ApplyCardinality(stats, estimate.EstimatedRows(stats.cardinality));
 }
 
 static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) {
@@ -601,6 +605,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context,
                                                         const NodeStatistics &source_stats) {
 	D_ASSERT(source_stats.has_estimated_cardinality);
+	get.estimated_rows_before_mapped_filters = optional_idx();
 	if (get.table_filters.HasFilters()) {
 		get.table_filters.Verify(get);
 	}
@@ -661,12 +666,52 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			estimate.Combine({range_cardinality, true, *fraction == 0});
 		}
 	}
+	auto apply_unary_domains = [&] {
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+				continue;
+			}
+			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
+			ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()),
+			                         scan_statistics[entry.GetIndex().GetIndex()]);
+		}
+	};
+	bool estimating_mapped_filters = false;
+	for (const auto &entry : get.table_filters.GetMultiColumnFilters()) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "ExtractGetStats");
+		if (ExpressionFilter::IsOptionalFilter(filter)) {
+			continue;
+		}
+		if (!estimating_mapped_filters) {
+			// Mapped row filters run after the unary filters. Use the same input estimate a residual filter would see.
+			estimate.proven_empty &= can_skip_evaluation;
+			ApplyFilterEstimate(result, estimate);
+			apply_unary_domains();
+			get.estimated_rows_before_mapped_filters = result.GetCardinalityForPlan();
+			estimate = {result.cardinality, true};
+			estimating_mapped_filters = true;
+		}
+		vector<ColumnBinding> bindings;
+		vector<optional_ptr<const BaseStatistics>> input_stats;
+		for (auto column : filter.GetColumnIndexes()) {
+			bindings.emplace_back(get.table_index, column);
+			input_stats.push_back(scan_statistics[column.GetIndex()]);
+		}
+		auto truth = filter.expr->CanThrow() ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+		                                     : ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
+		if (truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			continue;
+		}
+		if (truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			estimate.Combine({0, true, true});
+		} else {
+			estimate.Combine(EstimateFilterRows(result.cardinality, *filter.expr, columns, bindings));
+		}
+	}
 	if (get.table_filters.HasFilters()) {
 		// the scan skips the row groups whose zonemaps cannot satisfy the filters: their rows bound the estimate
-		auto current_estimate = estimate.cardinality;
-		if (!estimate.supported) {
-			current_estimate = MinValue(current_estimate, FilterFraction(base_table_cardinality, DEFAULT_SELECTIVITY));
-		}
+		auto current_estimate = estimate.EstimatedRows(result.cardinality);
 		// an estimate of at most one row cannot be improved
 		if (can_skip_evaluation && current_estimate > 1) {
 			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
@@ -677,13 +722,17 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	}
 	estimate.proven_empty &= can_skip_evaluation;
 	ApplyFilterEstimate(result, estimate);
-	for (auto &entry : get.table_filters.ColumnFilters()) {
-		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+	if (!estimating_mapped_filters) {
+		apply_unary_domains();
+	}
+	for (const auto &entry : get.table_filters.GetMultiColumnFilters()) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "ExtractGetStats");
+		if (ExpressionFilter::IsOptionalFilter(filter)) {
 			continue;
 		}
-		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
-		ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()),
-		                         scan_statistics[entry.GetIndex().GetIndex()]);
+		auto expression = filter.ToExpression(
+		    get, array_ptr<const ProjectionIndex>(filter.GetColumnIndexes().data(), filter.GetColumnIndexes().size()));
+		ApplyDirectFilterDomains(result, *expression);
 	}
 	vector<RelationColumnStats> output_columns;
 	for (auto binding : get.GetColumnBindings()) {

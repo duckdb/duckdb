@@ -2406,6 +2406,10 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		        'db_schema_tables': []
 		    },
 		    {
+		        'db_schema_name': compression,
+		        'db_schema_tables': []
+		    },
+		    {
 		        'db_schema_name': encodings,
 		        'db_schema_tables': []
 		    },
