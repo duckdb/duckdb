@@ -1933,7 +1933,8 @@ private:
 //
 // Branches in which an expression at or below the aggregate (its arguments and groups, a HAVING, the joins, filters
 // and table filters below it) can throw or is volatile are kept as they are, because the merged plan evaluates such
-// an expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). The
+// an expression for other rows, or another number of times, than the branches do (see CanThrowOrIsVolatile). So are
+// branches with an operator below the aggregate that can fail on its own, a SINGLE join of a scalar subquery. The
 // select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
 // as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
 // LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
@@ -2042,13 +2043,30 @@ private:
 		return aggregate.groups.empty();
 	}
 
+	//! Whether an operator fails on its own for some input: a SINGLE join, which a scalar subquery becomes, raises an
+	//! error where the subquery returns more than one row
+	static bool OperatorCanThrow(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_JOIN:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+			return op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
+		default:
+			return false;
+		}
+	}
+
 	//! Whether an expression of the operator or of an operator below it, the table filters of scans included, can
-	//! throw or is volatile. The merged plan evaluates such an expression for other rows, or another number of times,
-	//! than the branch does, so an error or a volatile call could appear or disappear. The scan returns the rows of
-	//! all branches, a branch that the statistics show to be empty is not computed on its own, an aggregate without
-	//! groups is dropped where nothing reads it, and what does not depend on the compared columns is evaluated once
+	//! throw or is volatile, or an operator among them can fail on its own. The merged plan evaluates such an
+	//! expression for other rows, or another number of times, than the branch does, so an error or a volatile call
+	//! could appear or disappear. The scan returns the rows of all branches, a branch that the statistics show to be
+	//! empty is not computed on its own, an aggregate without groups is dropped where nothing reads it, and what does
+	//! not depend on the compared columns is evaluated once
 	static bool CanThrowOrIsVolatile(LogicalOperator &op) {
-		bool result = false;
+		bool result = OperatorCanThrow(op);
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    op, [&](unique_ptr<Expression> *expr) { result = result || (*expr)->CanThrow() || (*expr)->IsVolatile(); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {

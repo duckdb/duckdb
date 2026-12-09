@@ -24,6 +24,15 @@ statement ok
 CREATE TABLE pairs AS SELECT (i % 12 + 1)::INTEGER AS month, ((i + 5) % 12 + 1)::INTEGER AS other, (i % 5)::INTEGER AS store, i::BIGINT AS amount FROM range(3000) r(i);
 
 statement ok
+CREATE TABLE ids AS SELECT range::INTEGER AS k FROM range(1000);
+
+statement ok
+CREATE TABLE parent AS SELECT 1 AS k;
+
+statement ok
+CREATE TABLE dup AS SELECT 1 AS k, range AS v FROM range(2);
+
+statement ok
 SET explain_output = 'physical_only';
 
 # at one thread the branches have nothing to run next to each other: the merged plan only has to read less
@@ -394,6 +403,14 @@ physical_plan	<REGEX>:.*Union.*
 
 query II
 EXPLAIN SELECT store, sum(100 // (amount - 5)) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT store, sum(100 // (amount - 5)) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
+# so are branches with a scalar subquery below the aggregate, whose join fails where the subquery returns more than
+# one row
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT max(s.v) FROM ids, (SELECT (SELECT dup.v FROM dup WHERE dup.k = parent.k) AS v FROM parent) s WHERE ids.k = 1 UNION ALL SELECT max(s.v) FROM ids, (SELECT (SELECT dup.v FROM dup WHERE dup.k = parent.k) AS v FROM parent) s WHERE ids.k = 2);
 ----
 physical_plan	<REGEX>:.*Union.*
 

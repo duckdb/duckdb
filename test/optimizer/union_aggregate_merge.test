@@ -26,6 +26,15 @@ CREATE TABLE big AS SELECT (i * 7 % 12 + 1)::INTEGER AS month, (i % 5)::INTEGER 
 statement ok
 CREATE TABLE pairs AS SELECT (i % 12 + 1)::INTEGER AS month, ((i + 5) % 12 + 1)::INTEGER AS other, (i % 5)::INTEGER AS store, i::BIGINT AS amount FROM range(3000) r(i);
 
+statement ok
+CREATE TABLE ids AS SELECT range::INTEGER AS k FROM range(1000);
+
+statement ok
+CREATE TABLE parent AS SELECT 1 AS k;
+
+statement ok
+CREATE TABLE dup AS SELECT 1 AS k, range AS v FROM range(2);
+
 foreach threads 1 4
 
 statement ok
@@ -472,6 +481,14 @@ statement error
 SELECT c FROM (SELECT count(*)::TINYINT AS c FROM sales WHERE month = 4 UNION ALL SELECT count(*)::TINYINT FROM sales WHERE month = 1) ORDER BY c LIMIT 1;
 ----
 <REGEX>:Conversion Error.*250.*out of range.*
+
+# a scalar subquery that returns more than one row fails at the join that computes it, below the aggregate: the
+# branches are kept, as the merged plan drops that join where nothing reads the aggregates
+
+statement error
+SELECT count(*) FROM (SELECT max(s.v) FROM ids, (SELECT (SELECT dup.v FROM dup WHERE dup.k = parent.k) AS v FROM parent) s WHERE ids.k = 1 UNION ALL SELECT max(s.v) FROM ids, (SELECT (SELECT dup.v FROM dup WHERE dup.k = parent.k) AS v FROM parent) s WHERE ids.k = 2);
+----
+<REGEX>:Invalid Input Error.*More than one row returned by a subquery used as an expression.*
 
 # first(x) and list(x) without ORDER BY read their rows in the order of the scan, which the merged plan changes: their
 # branches are kept, with and without groups
