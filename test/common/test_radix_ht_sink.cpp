@@ -5,7 +5,9 @@
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/execution/aggregate/aggregate_state_spilling.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/config.hpp"
 #include <chrono>
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/helper.hpp"
@@ -28,8 +30,9 @@ public:
 	RadixSinkFixture(const string &memory_limit, bool aggregate = false,
 	                 const LogicalType &group_type = LogicalType::VARCHAR, idx_t workers = 4,
 	                 const string &aggregate_expression = "string_agg(i::VARCHAR)",
-	                 std::function<void(BoundAggregateExpression &)> configure_aggregate = nullptr)
-	    : db(nullptr), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
+	                 std::function<void(BoundAggregateExpression &)> configure_aggregate = nullptr,
+	                 optional_ptr<DBConfig> config = nullptr)
+	    : db(nullptr, config.get()), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
 		REQUIRE_NO_FAIL(
 		    con.Query("SET threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
 		REQUIRE_NO_FAIL(
@@ -185,6 +188,22 @@ static void ExportTestData(RadixSinkFixture &fixture, idx_t worker, idx_t bits) 
 		}
 	}
 	local.ht->ReleaseAggregateAllocator();
+}
+
+TEST_CASE("A reused aggregate sink sizes its pointer table from the combined groups", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
+	for (const idx_t chunks : {4, 1}) {
+		const auto groups = chunks * STANDARD_VECTOR_SIZE;
+		for (idx_t offset = 0; offset < groups; offset += STANDARD_VECTOR_SIZE) {
+			fixture.Keys(offset, groups);
+			fixture.Sink();
+		}
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount() == groups);
+		fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 1);
+		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
+		REQUIRE(fixture.Local().ht->Capacity() == GroupedAggregateHashTable::GetCapacityForCount(groups));
+	}
 }
 
 TEST_CASE("Aggregate publication leaves earlier contributions at their physical width", "[radix_ht_sink]") {
@@ -656,7 +675,11 @@ TEST_CASE("Detached aggregate states survive later producer export", "[radix_ht_
 	fixture.SetPayload(first);
 	fixture.Sink();
 	auto detached = fixture.Local().ht->AcquireData();
-	fixture.Global().config.SetRadixBitsToExternal();
+	auto &global = fixture.Global();
+	global.config.SetRadixBitsToExternal();
+	// Limit the reservation to the current arena so the next payload forces export.
+	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
+	    fixture.con.context->GetContext(), fixture.Local().ht->GetAggregateAllocator()->AllocationSize());
 	fixture.SetPayload(second);
 	fixture.Sink();
 	REQUIRE(fixture.Local().data->exported_bytes > 0);
@@ -773,9 +796,11 @@ TEST_CASE("A sink can spill after an early combine before doubling its table pas
 	auto &global = fixture.Global();
 	REQUIRE_FALSE(global.external);
 	auto &local = fixture.Local(0);
-	constexpr idx_t group_count = 733 * STANDARD_VECTOR_SIZE;
-	for (idx_t offset = 0; offset < group_count; offset += STANDARD_VECTOR_SIZE) {
-		fixture.Keys(offset, group_count);
+	constexpr idx_t max_group_count = 1500000;
+	idx_t group_count = 0;
+	while (!global.external && group_count < max_group_count) {
+		fixture.Keys(group_count, NumericLimits<idx_t>::Maximum());
+		group_count += STANDARD_VECTOR_SIZE;
 		const auto capacity = local.ht ? local.ht->Capacity() : 0;
 		const auto doubled_size =
 		    local.ht ? local.ht->GetSizeInBytes() + local.ht->GetResizeCapacity() * sizeof(ht_entry_t) : 0;
@@ -1296,8 +1321,94 @@ TEST_CASE("Aggregate memory accounting tracks hits and replacement tuple storage
 	REQUIRE(ht.GetSizeInBytes() > empty_size);
 }
 
+struct AggregateAllocationFailure : PrivateAllocatorData {
+public:
+	static AggregateAllocationFailure &Install(DBConfig &config) {
+		auto state = make_uniq<AggregateAllocationFailure>();
+		auto &result = *state;
+		config.options.enable_block_allocator = false;
+		config.allocator = make_uniq<Allocator>(
+		    [](PrivateAllocatorData *data, idx_t size) {
+			    auto &failure = data->Cast<AggregateAllocationFailure>();
+			    if (size >= failure.minimum_size && failure.matches++ >= failure.allowed) {
+				    throw OutOfMemoryException("injected aggregate allocation failure");
+			    }
+			    return Allocator::DefaultAllocator().AllocateData(size);
+		    },
+		    [](PrivateAllocatorData *, data_ptr_t ptr, idx_t size) {
+			    Allocator::DefaultAllocator().FreeData(ptr, size);
+		    },
+		    [](PrivateAllocatorData *, data_ptr_t ptr, idx_t old_size, idx_t size) {
+			    return Allocator::DefaultAllocator().ReallocateData(ptr, old_size, size);
+		    },
+		    std::move(state));
+		return result;
+	}
+
+	void FailAfter(ClientContext &context, idx_t size, idx_t successful_allocations) {
+		// Cached blocks would bypass the test allocator.
+		BlockAllocator::Get(DatabaseInstance::GetDatabase(context)).FlushAll();
+		allowed = successful_allocations;
+		matches = 0;
+		minimum_size = size;
+	}
+	void Disable() {
+		minimum_size = NumericLimits<idx_t>::Maximum();
+	}
+
+public:
+	//! Number of matching allocation attempts.
+	atomic<idx_t> matches {0};
+
+private:
+	atomic<idx_t> minimum_size {NumericLimits<idx_t>::Maximum()};
+	idx_t allowed = 0;
+};
+
+TEST_CASE("Failed aggregate repartition leaves partially copied states owned by the source", "[radix_ht_sink]") {
+	DBConfig config;
+	auto &failure = AggregateAllocationFailure::Install(config);
+	auto counts = make_shared_ptr<AggregateDestructorCounts>();
+	{
+		RadixSinkFixture fixture(
+		    "128MB", true, LogicalType::BIGINT, 1, "count(*)",
+		    [&](BoundAggregateExpression &aggregate) { TrackAggregate(aggregate, counts); }, config);
+		const idx_t group_count = MaxValue<idx_t>(64, STANDARD_VECTOR_SIZE);
+		for (idx_t offset = 0; offset < group_count; offset += STANDARD_VECTOR_SIZE) {
+			fixture.chunk.Reset();
+			{
+				auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+				for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+					writer.WriteValue(NumericCast<int64_t>(offset + i));
+				}
+			}
+			fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+			fixture.Sink();
+		}
+		auto data = fixture.Local().ht->AcquireData();
+		REQUIRE(data.size() == 1);
+		auto &source = *data.front().data;
+		// Fixed-width children each need one row block. Allow the first child to receive its rows.
+		failure.FailAfter(*fixture.con.context, fixture.Global().block_alloc_size, 1);
+		REQUIRE_THROWS_MATCHES(
+		    source.Repartition(*fixture.con.context, 0, 0, 1), std::exception,
+		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("injected aggregate allocation failure")));
+		failure.Disable();
+		REQUIRE(source.Rows().Count() == group_count);
+		REQUIRE(counts->destructor_visits.load() == 0);
+		auto children = source.Repartition(*fixture.con.context, 0, 0, 1);
+		REQUIRE(children[0]->Rows().Count() > 0);
+		REQUIRE(children[1]->Rows().Count() > 0);
+		REQUIRE(children[0]->Rows().Count() + children[1]->Rows().Count() == group_count);
+	}
+	REQUIRE(counts->destructor_visits.load() == counts->initialized.load());
+	REQUIRE(counts->destroyed.load() == counts->initialized.load());
+}
+
 TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("512MB");
+	DBConfig config;
+	auto &failure = AggregateAllocationFailure::Install(config);
+	RadixSinkFixture fixture("512MB", false, LogicalType::VARCHAR, 4, "", nullptr, config);
 	fixture.Keys(0, 65536);
 	fixture.Sink();
 	auto &local = fixture.Local();
@@ -1317,17 +1428,16 @@ TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sin
 	REQUIRE(local.ht->GetAdaptivityState().HLLEnabled());
 	const auto old_capacity = local.ht->Capacity();
 	const auto old_materialized = local.ht->GetMaterializedCount();
-	auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
-	{
-		auto competing_allocation =
-		    manager.GetBufferAllocator().Allocate(manager.GetMaxMemory() - manager.GetUsedMemory() - 65536);
-		const auto result = local.adaptivity.HandleSinkBoundary(global, local, false);
-		REQUIRE(result != RadixHTAdaptivity::SinkResult::UNCHANGED);
-		REQUIRE(local.ht->Capacity() >= old_capacity);
-		REQUIRE(local.local_sink_capacity == local.ht->Capacity());
-		REQUIRE(local.ht->GetMaterializedCount() == old_materialized);
-		REQUIRE(local.ht->Count() == 0);
-	}
+	failure.FailAfter(*fixture.con.context, 2 * old_capacity * sizeof(ht_entry_t), 0);
+	const auto result = local.adaptivity.HandleSinkBoundary(global, local, false);
+	failure.Disable();
+	REQUIRE(failure.matches.load() > 0);
+	REQUIRE(result == RadixHTAdaptivity::SinkResult::ABANDONED);
+	REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
+	REQUIRE(local.ht->Capacity() == old_capacity);
+	REQUIRE(local.local_sink_capacity == old_capacity);
+	REQUIRE(local.ht->GetMaterializedCount() == old_materialized);
+	REQUIRE(local.ht->Count() == 0);
 	for (idx_t offset = 6 * 65536; offset < 7 * 65536; offset += STANDARD_VECTOR_SIZE) {
 		fixture.Keys(offset, 65536);
 		fixture.Sink();

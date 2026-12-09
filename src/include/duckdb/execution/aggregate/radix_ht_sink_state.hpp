@@ -109,9 +109,9 @@ public:
 	//! Config for partitioning
 	RadixHTConfig config;
 
-	//! Completed local contributions; Combine only publishes handles.
+	//! Contributions published by completed local sinks.
 	vector<unique_ptr<RadixHTData>> contributions;
-	//! Import-size target; earlier exported contributions can retain their original width.
+	//! Target radix width for importing exported states.
 	atomic<idx_t> exported_radix_bits {0};
 
 	//! Partitions that are finalized during GetData
@@ -131,7 +131,7 @@ public:
 	//! Cardinality observations merged from all local sinks.
 	HyperLogLogP<8> combined_hll DUCKDB_GUARDED_BY(lock);
 	bool combined_hll_complete DUCKDB_GUARDED_BY(lock) = true;
-	//! Immutable source sizing hint; unknown preserves the input-count sizing.
+	//! Estimated groups per partition, or INVALID_INDEX to size from the input count.
 	idx_t estimated_groups_per_partition = DConstants::INVALID_INDEX;
 };
 
@@ -157,6 +157,8 @@ public:
 	bool spilling = false;
 	//! Sink capacity for this thread
 	idx_t local_sink_capacity;
+	//! Groups in the pointer table at Combine, used to size the next recursive iteration.
+	idx_t combined_group_count = 0;
 	//! Spillable size of the HT after it was last abandoned
 	idx_t size_after_abandon = 0;
 

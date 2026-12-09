@@ -250,7 +250,7 @@ void GroupedAggregateHashTable::Abandon() {
 		unpartitioned_data->FlushAppendState(*state.unpartitioned_append_state);
 		unpartitioned_data->Unpin();
 	}
-	// Start over; a preceding spill boundary may already have cleared the table.
+	// A preceding spill boundary may already have cleared the table.
 	if (count) {
 		ClearPointerTable();
 		count = 0;
@@ -1511,12 +1511,10 @@ bool GroupedAggregateHashTable::Scan(AggregateHTScanState &scan_state, DataChunk
 	return true;
 }
 
-void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p) {
+void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p, idx_t combined_group_count) {
 	tuple_size_cache.count.SetInvalid();
-	// Save the previous iteration's group count before destroying aggregate states.
-	// This lets us size the pointer table based on actual prior data rather than the
-	// global sink capacity, which is typically much larger than recursive iteration sizes.
-	const auto prev_count = count;
+	// Combine may have already detached the previous iteration's groups.
+	const auto prev_count = MaxValue(count, combined_group_count);
 	Destroy();
 	if (aggregate_allocator.use_count() == 1) {
 		aggregate_allocator->Reset();

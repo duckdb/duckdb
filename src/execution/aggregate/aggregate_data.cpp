@@ -10,7 +10,7 @@ AggregateData::AggregateData(shared_ptr<Allocators> allocators_p) : allocators(s
 }
 
 AggregateData::~AggregateData() {
-	// Pinning spilled states can fail during OOM teardown; destruction must not throw.
+	// Pinning spilled states can fail while unwinding an out-of-memory error.
 	try {
 		Clear();
 	} catch (...) { // NOLINT

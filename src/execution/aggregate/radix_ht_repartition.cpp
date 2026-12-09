@@ -315,7 +315,7 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 		memory.SetMinimumReservation(retained + ((per_task + 7) / 8) * 10);
 		memory.SetRemainingSizeAndUpdateReservation(context.GetContext(),
 		                                            retained + desired_workers * ((per_task + 7) / 8) * 10);
-		// The reservation is a scheduling budget; the buffer manager enforces actual allocation limits.
+		// Use the reservation to bound concurrent repartition tasks.
 		const auto workers = MaxValue<idx_t>(1, MinValue<idx_t>(desired_workers, available() / per_task));
 		auto output = make_uniq<RadixHTData>();
 		for (auto &input : work) {

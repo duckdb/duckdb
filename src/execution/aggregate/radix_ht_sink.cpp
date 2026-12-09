@@ -201,7 +201,8 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 		return;
 	}
 
-	ht->ResetForNewIteration(gstate.config.GetRadixBits());
+	ht->ResetForNewIteration(gstate.config.GetRadixBits(), combined_group_count);
+	combined_group_count = 0;
 	local_sink_capacity = MaxValue(gstate.config.sink_capacity, ht->Capacity());
 	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		ht->EnableHLL(true);
@@ -282,7 +283,7 @@ static void AcquireHTData(RadixHTLocalSinkState &lstate) {
 
 static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
 	auto &data = *lstate.data;
-	// Coarse native partitions can hold large states: leave room for their columnar copy.
+	// Leave room for the columnar copy of large aggregate states.
 	const auto count = MaxValue<idx_t>(data.NativeCount(), 1);
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
 	const auto bytes_per_row = MaxValue<idx_t>(arena_size / count + (arena_size % count != 0), 1);
@@ -320,7 +321,7 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 		}
 		native.clear();
 	}
-	// Export at the actual width; completion refines all earlier and later contributions.
+	// Completion refines the exported partitions to the final width.
 	auto bits = gstate.exported_radix_bits.load();
 	auto target = bits;
 	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS &&
@@ -534,6 +535,7 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	UpdateSinkReservation(context.client, gstate, lstate, ht.GetSizeInBytes());
 	gstate.config.ObserveMaterializedRows(lstate.partitioning, ht);
 	gstate.config.AdaptToData(ht);
+	lstate.combined_group_count = ht.Count();
 	AcquireHTData(lstate);
 	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
 		gstate.config.SetRadixBitsToExternal();
@@ -562,7 +564,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	}
 	const auto single_ht = !gstate.external && gstate.active_threads == 1 && !gstate.any_abandoned && !has_exported;
 	if (single_ht) {
-		// Every group is unique: the original physical collections can be scanned directly.
+		// Scan the original collections directly when every group is unique.
 		for (auto &input : gstate.contributions) {
 			for (auto &partitions : input->native) {
 				for (auto &partition : partitions) {

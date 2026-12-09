@@ -180,7 +180,7 @@ public:
 
 	//! Start a new lookup cycle or a new execution while reusing allocations where possible.
 	void Abandon();
-	void ResetForNewIteration(idx_t radix_bits);
+	void ResetForNewIteration(idx_t radix_bits, idx_t combined_group_count = 0);
 	//! Resize an empty HT, or grow an HT with no abandoned groups.
 	void Resize(idx_t size);
 	//! Resets the pointer table of the HT to all 0's.
@@ -197,7 +197,7 @@ public:
 	//! Skip lookups until resuming at an empty pointer table.
 	void SkipLookups();
 	void ResumeLookups();
-	//! Enable/disable HLL; a fresh sketch must start before inserting groups.
+	//! Enable a fresh sketch before inserting groups, or disable the current sketch.
 	void EnableHLL(bool enable);
 
 private:
@@ -233,7 +233,7 @@ private:
 	                                 optional_ptr<TupleDataChunkState> source_rows = nullptr);
 	void InitializeLookupState(AggregateHTLookupState &lookup_state) const;
 
-	//! Verify the whole pointer table of the HT: a scan of every entry, so only run where the table is rebuilt
+	//! Verify every entry after rebuilding the pointer table.
 	void Verify();
 	//! Verify the entries of the rows of a chunk after FindOrCreateGroups
 	void VerifyEntries(const Vector &group_hashes, const Vector &addresses, idx_t count);
