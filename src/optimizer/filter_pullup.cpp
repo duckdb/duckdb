@@ -122,10 +122,6 @@ unique_ptr<LogicalOperator> FilterPullup::PullupInnerJoin(unique_ptr<LogicalOper
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		return op;
 	}
-	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN && op->Cast<LogicalAnyJoin>().condition->CanThrow()) {
-		// Keep arbitrary fallible ON conditions owned by the join.
-		return FinishPullup(std::move(op));
-	}
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 	         op->type == LogicalOperatorType::LOGICAL_ANY_JOIN);
 

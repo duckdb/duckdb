@@ -99,6 +99,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
 	// now check the set of filters
 	vector<unique_ptr<Filter>> remaining_filters;
 	for (idx_t i = 0; i < filters.size(); i++) {
+		if (filters[i]->filter->IsVolatile()) {
+			remaining_filters.push_back(std::move(filters[i]));
+			filters.erase_at(i--);
+			continue;
+		}
 		auto side = JoinSide::GetJoinSide(filters[i]->bindings, left_bindings, right_bindings);
 		if (side == JoinSide::LEFT) {
 			// bindings match left side

@@ -1,0 +1,63 @@
+# name: test/optimizer/pushdown/join_filter_evaluation_scope.test
+# description: Verify joined evaluation of fallible and volatile expressions
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a AS SELECT i::INTEGER AS i FROM range(1000) t(i);
+CREATE TABLE b(s VARCHAR);
+INSERT INTO b VALUES ('bad');
+
+query I
+SELECT count(*) FROM (SELECT i FROM a WHERE regexp_matches(i::VARCHAR, '[A-Z]')) q, b WHERE q.i = b.s::INTEGER;
+----
+0
+
+statement error
+SELECT count(*) FROM (SELECT i FROM a WHERE regexp_matches(i::VARCHAR, '[0-9]')) q, b WHERE q.i = b.s::INTEGER;
+----
+Could not convert string 'bad'
+
+statement ok
+CREATE TABLE d(n BIGINT);
+INSERT INTO d VALUES (2);
+CREATE SEQUENCE lat;
+
+query I
+SELECT count(*) FROM d, LATERAL range(d.n) r(i) WHERE nextval('lat') = d.n;
+----
+1
+
+query I
+SELECT nextval('lat');
+----
+3
+
+statement ok
+CREATE TABLE r(n BIGINT);
+INSERT INTO r VALUES (2), (2);
+CREATE SEQUENCE ordinary;
+
+query I
+SELECT count(*) FROM d LEFT JOIN r ON d.n = r.n WHERE nextval('ordinary') = d.n;
+----
+1
+
+query I
+SELECT nextval('ordinary');
+----
+3
+
+statement ok
+CREATE TABLE t(k INTEGER);
+INSERT INTO t VALUES (1), (2);
+CREATE SEQUENCE nested;
+
+query I
+SELECT k FROM (SELECT k FROM t WHERE nextval('nested')=k) q WHERE k=2;
+----
+2
+
+query I
+SELECT nextval('nested');
+----
+3

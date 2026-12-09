@@ -377,13 +377,13 @@ static bool OperatorNeedsRelation(LogicalOperatorType op_type) {
 static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
-		// Preserve the input rows on which volatile predicates are evaluated.
+		// Preserve the input rows on which observable predicates are evaluated.
 		for (auto &expression : op.expressions) {
-			if (expression->IsVolatile()) {
+			if (ExpressionBarrier::Required(*expression)) {
 				return true;
 			}
 		}
-		return op.Cast<LogicalFilter>().HasFalliblePredicate();
+		return false;
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:

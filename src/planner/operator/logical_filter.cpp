@@ -1,7 +1,5 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/planner/operator/logical_join.hpp"
 
 namespace duckdb {
 
@@ -19,40 +17,6 @@ void LogicalFilter::ResolveTypes() {
 
 vector<ColumnBinding> LogicalFilter::GetColumnBindings() {
 	return MapBindings(children[0]->GetColumnBindings(), projection_map);
-}
-
-bool LogicalFilter::HasFalliblePredicate() const {
-	for (auto &expression : expressions) {
-		if (IsFallibleFilter(*expression, *children[0])) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool LogicalFilter::IsFallibleFilter(const Expression &expression, const LogicalOperator &input) {
-	// Volatile predicates have their own placement rules.
-	if (!expression.CanThrow() || expression.IsVolatile()) {
-		return false;
-	}
-	if (input.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-	    !BoundComparisonExpression::IsComparison(expression)) {
-		return true;
-	}
-	// Comparisons between distinct inputs can supply join keys in a comma join.
-	auto &comparison = expression.Cast<BoundFunctionExpression>();
-	unordered_set<TableIndex> left_bindings, right_bindings;
-	LogicalJoin::GetExpressionBindings(BoundComparisonExpression::Left(comparison), left_bindings);
-	LogicalJoin::GetExpressionBindings(BoundComparisonExpression::Right(comparison), right_bindings);
-	if (left_bindings.empty() || right_bindings.empty()) {
-		return true;
-	}
-	for (auto &binding : left_bindings) {
-		if (right_bindings.count(binding)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 // Split the predicates separated by AND statements

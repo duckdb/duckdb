@@ -44,10 +44,10 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	}
 }
 
-vector<unique_ptr<Expression>> FilterPushdown::ExtractBarrierFilters() {
+vector<unique_ptr<Expression>> FilterPushdown::ExtractProtectedFilters(bool (*additional)(const Expression &)) {
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
-		if (!filters[i]->has_barrier) {
+		if (!filters[i]->has_barrier && (!additional || !additional(*filters[i]->filter))) {
 			continue;
 		}
 		result.push_back(std::move(filters[i]->filter));
@@ -61,7 +61,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	D_ASSERT(!combiner.HasFilters());
 	if (!BarrierCanPassThrough(op->type)) {
 		// this operator can remove rows - barred expressions must be evaluated on top of it instead of below it
-		auto barrier_expressions = ExtractBarrierFilters();
+		auto barrier_expressions = ExtractProtectedFilters();
 		if (!barrier_expressions.empty()) {
 			auto result = Rewrite(std::move(op));
 			return AddLogicalFilter(std::move(result), std::move(barrier_expressions));
@@ -115,23 +115,8 @@ unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperat
 	    op->Cast<LogicalJoin>().join_type == JoinType::OUTER) {
 		return PushdownJoin(std::move(op));
 	}
-	// A fallible predicate left above a cross product can guard a fallible computed join key.
-	const auto keep_fallible_keys = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
-	                                std::any_of(filters.begin(), filters.end(), [&](const unique_ptr<Filter> &f) {
-		                                return LogicalFilter::IsFallibleFilter(*f->filter, *op);
-	                                });
-	// Evaluate fallible filters only on rows emitted by this join.
-	vector<unique_ptr<Expression>> remaining;
-	for (idx_t i = 0; i < filters.size();) {
-		auto &expression = *filters[i]->filter;
-		if (keep_fallible_keys ? expression.CanThrow() && !expression.IsVolatile()
-		                       : LogicalFilter::IsFallibleFilter(expression, *op)) {
-			remaining.push_back(std::move(filters[i]->filter));
-			filters.erase_at(i);
-		} else {
-			i++;
-		}
-	}
+	auto remaining =
+	    ExtractProtectedFilters([](const Expression &expr) { return expr.CanThrow() && !expr.IsVolatile(); });
 	auto result = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? PushdownCrossProduct(std::move(op))
 	                                                                     : PushdownJoin(std::move(op));
 	return AddLogicalFilter(std::move(result), std::move(remaining));
@@ -258,6 +243,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushFinalFilters(unique_ptr<LogicalO
 unique_ptr<LogicalOperator> FilterPushdown::PushFiltersIntoDelimJoin(unique_ptr<LogicalOperator> op) {
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
+		if (f.filter->IsVolatile()) {
+			continue;
+		}
 		for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 			auto pushdown = CreateChildPushdown();
 

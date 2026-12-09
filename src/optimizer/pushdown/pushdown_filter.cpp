@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -10,21 +11,17 @@ using Filter = FilterPushdown::Filter;
 unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_FILTER);
 	auto &filter = op->Cast<LogicalFilter>();
-	if (!filters.empty() && filter.HasFalliblePredicate()) {
-		auto first_pushable = filters.end();
-		// A volatile inner predicate must still see the same rows.
-		if (std::none_of(filter.expressions.begin(), filter.expressions.end(),
-		                 [](const unique_ptr<Expression> &expr) { return expr->IsVolatile(); })) {
-			first_pushable = std::stable_partition(filters.begin(), filters.end(), [](const unique_ptr<Filter> &f) {
-				return f->has_barrier || f->filter->CanThrow() || f->filter->IsVolatile();
-			});
+	if (!filters.empty()) {
+		if (std::any_of(filter.expressions.begin(), filter.expressions.end(),
+		                [](const unique_ptr<Expression> &expr) { return expr->IsVolatile(); })) {
+			return FinishPushdown(std::move(op));
 		}
-		if (first_pushable != filters.begin()) {
-			auto pushdown = CreateChildPushdown();
-			pushdown.filters.insert(pushdown.filters.end(), std::make_move_iterator(first_pushable),
-			                        std::make_move_iterator(filters.end()));
-			filters.erase(first_pushable, filters.end());
-			return PushFinalFilters(pushdown.Rewrite(std::move(op)));
+		if (std::any_of(filter.expressions.begin(), filter.expressions.end(),
+		                [](const unique_ptr<Expression> &expr) { return ExpressionBarrier::Required(*expr); })) {
+			auto remaining = ExtractProtectedFilters(ExpressionBarrier::Required);
+			if (!remaining.empty()) {
+				return AddLogicalFilter(Rewrite(std::move(op)), std::move(remaining));
+			}
 		}
 	}
 	if (filter.HasProjectionMap()) {

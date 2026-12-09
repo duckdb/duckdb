@@ -450,7 +450,7 @@ static bool PushEligibleFilterExpressionsIntoDelimJoinInputs(ClientContext &cont
 			if (fold_constants && !ExpressionBarrier::Contains(*expr)) {
 				FoldFallibleConstants(context, expr);
 			}
-			if (!LogicalFilter::IsFallibleFilter(*expr, delim_join)) {
+			if (!ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
 				AddFilterToOperator(delim_join.children[0], std::move(expr));
 				changed = true;
 				continue;
