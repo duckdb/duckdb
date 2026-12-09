@@ -16,7 +16,7 @@ SELECT ts FROM (VALUES
     (TIMESTAMP '1970-01-01 00:30:00'),
     (TIMESTAMP '1970-01-01 01:30:00'),
     (NULL)
-) t(ts) CROSS JOIN range(2000);
+) t(ts) CROSS JOIN range(2000) r(i) ORDER BY i, ts;
 
 query II
 SELECT
@@ -46,6 +46,21 @@ FROM bucket_input GROUP BY b ORDER BY b NULLS LAST;
 1970-01-01 00:30:00	2000
 1970-01-01 01:30:00	2000
 NULL	2000
+
+# Switch between single-bucket, mixed and all-NULL chunks in one scan.
+statement ok
+CREATE TABLE bucket_chunks AS
+SELECT CASE WHEN i BETWEEN 4096 AND 8191 AND i % 2 = 1 THEN TIMESTAMP '1969-12-31 23:59:59'
+            WHEN i < 8192 THEN TIMESTAMP 'epoch' + (i % 60) * INTERVAL '1 second' END AS ts,
+       CASE WHEN i BETWEEN 4096 AND 8191 THEN 'DICTIONARY_VECTOR' ELSE 'CONSTANT_VECTOR' END AS expected
+FROM range(16384) t(i);
+
+query III
+SELECT NOT getvariable('check_dictionary') OR bool_and(vector_type(b) = expected),
+       count(*) FILTER (WHERE b = TIMESTAMP '1969-12-31 23:00:00'), count(b)
+FROM (SELECT time_bucket(INTERVAL '1 hour', ts) b, expected FROM bucket_chunks) t;
+----
+true	2048	8192
 
 # Adding the first NULL changes the dictionary layout without changing the timestamp bounds.
 statement ok

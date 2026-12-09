@@ -368,7 +368,7 @@ static unique_ptr<BaseStatistics> TimeBucketStatistics(ClientContext &context, F
 	return result;
 }
 
-bool TryUseTimeBucketDictionary(DataChunk &args, ExpressionState &state, Vector &result) {
+bool TryUseCompressedTimeBucket(DataChunk &args, ExpressionState &state, Vector &result) {
 	const auto &bind_info = state.expr.Cast<BoundFunctionExpression>().BindInfo();
 	if (!bind_info) {
 		return false;
@@ -376,21 +376,33 @@ bool TryUseTimeBucketDictionary(DataChunk &args, ExpressionState &state, Vector 
 	const auto &bind_data = bind_info->Cast<TimeBucketBindData>();
 	auto values = args.data[1].Values<timestamp_t>();
 	const auto can_have_null = values.CanHaveNull();
-	if (can_have_null && !bind_data.HasNullSlot()) {
+	if (values.size() == 0 || (can_have_null && !bind_data.HasNullSlot())) {
 		return false;
 	}
 
 	SelectionVector selection(values.size());
+	idx_t differences = 0;
+	auto set_index = [&](idx_t row, idx_t index) {
+		selection.set_index(row, index);
+		differences |= index ^ selection.get_index(0);
+	};
 	if (!can_have_null) {
 		for (auto value : values) {
-			selection.set_index(value.GetIndex(), bind_data.GetBucketIndex(value.GetValue()));
+			set_index(value.GetIndex(), bind_data.GetBucketIndex(value.GetValue()));
 		}
 	} else {
 		for (auto value : values) {
 			const auto index = value.IsValid() ? bind_data.GetBucketIndex(value.GetValue()) : bind_data.count;
-			selection.set_index(value.GetIndex(), index);
+			set_index(value.GetIndex(), index);
 		}
 	}
+
+	if (differences == 0) {
+		const auto &data = bind_data.entry->data;
+		ConstantVector::Reference(result, count_t(values.size()), data, selection.get_index(0), data.size());
+		return true;
+	}
+
 	result.Dictionary(bind_data.entry, selection, values.size());
 	return true;
 }
@@ -516,13 +528,13 @@ void TimeBucketOriginFunction(DataChunk &args, ExpressionState &state, Vector &r
 }
 
 void TimeBucketTimestampFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	if (!TryUseTimeBucketDictionary(args, state, result)) {
+	if (!TryUseCompressedTimeBucket(args, state, result)) {
 		TimeBucketFunction<timestamp_t>(args, state, result);
 	}
 }
 
 void TimeBucketTimestampOriginFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	if (!TryUseTimeBucketDictionary(args, state, result)) {
+	if (!TryUseCompressedTimeBucket(args, state, result)) {
 		TimeBucketOriginFunction<timestamp_t>(args, state, result);
 	}
 }
