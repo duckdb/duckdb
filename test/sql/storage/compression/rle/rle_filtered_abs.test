@@ -1,0 +1,36 @@
+# name: test/sql/storage/compression/rle/rle_filtered_abs.test
+# description: ABS must evaluate only selected RLE values when its statistics come from a filter
+# group: [rle]
+
+load {TEST_DIR}/rle_filtered_abs.db
+
+statement ok
+CREATE TABLE input(v INTEGER USING COMPRESSION RLE)
+
+statement ok
+INSERT INTO input SELECT -2147483648 FROM range(1000)
+
+statement ok
+INSERT INTO input SELECT -1 FROM range(1000)
+
+statement ok
+INSERT INTO input SELECT -2 FROM range(1000)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*), min(abs(v)), max(abs(v)) FROM input WHERE v >= -10
+----
+2000	1	2
+
+# A filter can narrow the selected values without narrowing the underlying dictionary.
+query I
+SELECT bool_and(vector_type(abs(v)) <> 'DICTIONARY_VECTOR') FROM input WHERE v >= -10
+----
+true
+
+statement error
+SELECT abs(v) FROM input WHERE v = -2147483648
+----
+Out of Range Error
