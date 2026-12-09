@@ -162,7 +162,6 @@ jobs:
           files_yaml: |
             tidy:
               - '**'
-              - '**/.*'
             github:
               - .github/**
             osx:
