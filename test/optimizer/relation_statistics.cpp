@@ -2775,6 +2775,32 @@ static unique_ptr<LogicalOperator> PlanStatisticsQuery(Connection &connection, c
 	return std::move(planner.plan);
 }
 
+TEST_CASE("Grouped CTE readers reuse materialized definition statistics", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "WITH c(k) AS MATERIALIZED (VALUES (1), (2), (2)) "
+	                                            "SELECT k FROM c GROUP BY k");
+	auto &cte = plan->Cast<LogicalMaterializedCTE>();
+	auto &definition = *cte.children[0];
+	auto &aggregate = cte.children[1]->children[0]->Cast<LogicalAggregate>();
+	JoinOrderOptimizer optimizer(*connection.context);
+	optimizer.AddMaterializedCTEStats(cte.table_index, CreateStats(definition.GetColumnBindings(), {2}, 3), definition);
+	RelationStatsExtractor extractor(
+	    *connection.context, optimizer.GetSourceStats(),
+	    [&](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); },
+	    [&](TableIndex index, const LogicalOperator &op) {
+		    return optimizer.GetMaterializedCTEDefinitionStats(index, op);
+	    });
+	auto stats = extractor.Extract(aggregate);
+	REQUIRE(stats);
+	REQUIRE(stats->MatchesBindings(aggregate.GetColumnBindings()));
+	REQUIRE(stats->cardinality == 2);
+	// Only the aggregate and its CTE reference need extraction.
+	REQUIRE(extractor.ExtractedOperatorCount() == 2);
+	connection.Rollback();
+}
+
 TEST_CASE("LEFT multiplicity capture uses normalized conditions", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
