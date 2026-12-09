@@ -2,6 +2,9 @@
 # description: CHECK constraints of a table in another database are bound in the database of the table
 # group: [check]
 
+# the test switches back to the default database by its in-memory name
+require noforcestorage
+
 statement ok
 ATTACH ':memory:' AS db1;
 
