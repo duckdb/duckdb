@@ -75,6 +75,25 @@ EXPLAIN (FORMAT JSON) SELECT 100+unnest(range((SELECT 20000)))%200 AS g;
 ----
 physical_plan	<REGEX>:.*"Projections":\s*"g",\s*"Estimated Cardinality":\s*"1".*
 
+# Use exact join enumeration for the non-scan build's filter assertion.
+statement ok
+SET VARIABLE saved_join_threshold = current_setting('approximate_join_order_threshold');
+
+statement ok
+SET approximate_join_order_threshold=12;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH p AS MATERIALIZED (SELECT d.g,sum(f.v) v FROM facts f JOIN dates d USING(k) GROUP BY d.g)
+SELECT sum(x.v),sum(y.v)
+FROM (SELECT p.* FROM p JOIN (SELECT 100+unnest(range((SELECT 20000)))%200 AS g) t USING(g)) x
+JOIN (SELECT p.* FROM p JOIN c USING(g)) y ON x.g=y.g-400;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]dates"[^}]*"Dynamic Filters": (?:"[^"]* OR [^"]*"|\[[^]]*"[^"]* OR [^"]*"[^]]*\])[^}]*},\s*"intermediate_rows": [4-9][0-9]{3},.*
+
+statement ok
+SET approximate_join_order_threshold=getvariable('saved_join_threshold');
+
 statement ok
 SET debug_force_external=true;
 
