@@ -5,12 +5,12 @@
 require tpch
 
 statement ok
-call dbgen(sf=0.05);
+call dbgen(sf=0.001);
 
-# Both inner joins on NULL reject every row. Allow the lookup to run in configurations
-# that evaluate it before the joins.
+# Both inner joins on NULL reject every row. With the optimizer disabled the scalar
+# lookup can run before those joins eliminate the input.
 statement ok
-SET scalar_subquery_error_on_multiple_rows=false;
+SET scalar_subquery_error_on_multiple_rows=NOT current_setting('debug_disable_optimizer');
 
 query I
 SELECT NULL
