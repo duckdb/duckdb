@@ -16,6 +16,7 @@ import argparse
 import shutil
 import traceback
 from python_helpers import open_utf8
+from format_dependencies import CLANG_FORMAT_VERSION
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from format_test_benchmark import format_file_content
@@ -37,15 +38,18 @@ except Exception as e:
 
 try:
     ver = subprocess.check_output(('clang-format', '--version'), text=True)
-    if '11.' not in ver:
-        print('you need to run `pip install clang_format==11.0.1 - `', ver)
+    match = re.search(r'\bversion\s+(\d+\.\d+\.\d+)\b', ver)
+    if match is None or match.group(1) != CLANG_FORMAT_VERSION:
+        print(f'you need to run `pip install clang_format=={CLANG_FORMAT_VERSION}`', ver)
         if 'DUCKDB_FORMAT_SKIP_VERSION_CHECKS' not in os.environ:
             exit(-1)
 except Exception as e:
-    print('you need to run `pip install clang_format==11.0.1 - `', e)
+    print(f'you need to run `pip install clang_format=={CLANG_FORMAT_VERSION}`', e)
     exit(-1)
 
 cpp_format_command = 'clang-format --sort-includes=0 -style=file'
+cpp_extensions = {'.cpp', '.ipp', '.c', '.hpp', '.h', '.hh', '.cc', '.java'}
+cpp_batch_size = 32
 cmake_format_command = 'cmake-format'
 
 try:
@@ -136,6 +140,7 @@ ignored_directories = [
     os.path.join('extension', 'icu', 'third_party'),
     os.path.join('extension', 'icu', 'datetime', 'generated'),
     os.path.join('tools', 'nodejs', 'src', 'duckdb'),
+    os.path.join('tools', 'swift', 'duckdb-swift', 'Sources', 'Cduckdb'),
 ]
 format_all = False
 check_only = True
@@ -179,7 +184,7 @@ parser.add_argument(
     '--jobs',
     type=int,
     default=int(os.environ.get('DUCKDB_FORMAT_JOBS', min(32, (os.cpu_count() or 1) + 4))),
-    help='Number of files to format concurrently',
+    help='Number of files or clang-format batches to format concurrently',
 )
 args = parser.parse_args()
 
@@ -372,7 +377,7 @@ format_commands = {
 }
 
 difference_files = []
-modified_files = []
+modified_files = set()
 failed_files = []
 
 header_top = "//===----------------------------------------------------------------------===//\n"
@@ -446,14 +451,17 @@ def get_formatted_text(f, full_path, directory, ext):
         stderr=subprocess.PIPE,
         stdin=open(full_path, encoding='utf8', errors='backslashreplace') if ext == '.py' else None,
     )
-    new_text = proc.stdout.read().decode('utf8', errors='backslashreplace')
-    stderr = proc.stderr.read().decode('utf8', errors='backslashreplace')
-    if len(stderr) > 0:
+    stdout, stderr = proc.communicate()
+    new_text = stdout.decode('utf8', errors='surrogateescape')
+    stderr = stderr.decode('utf8', errors='backslashreplace')
+    if proc.returncode != 0 or len(stderr) > 0:
         print(os.getcwd())
         print("Failed to format file " + full_path)
         print(' '.join(proc_command))
         print(stderr)
         exit(1)
+    if ext in cpp_extensions:
+        return new_text
     new_text = new_text.replace('\r', '')
     new_text = re.sub(r'\n*$', '', new_text)
     return new_text + '\n'
@@ -467,7 +475,7 @@ def file_is_generated(text):
 
 def format_file(f, full_path, directory, ext):
     global difference_files, modified_files
-    with open_utf8(full_path, 'r', errors='surrogateescape') as f:
+    with open_utf8(full_path, 'r', errors='surrogateescape', newline='' if ext in cpp_extensions else None) as f:
         old_text = f.read()
     # do not format auto-generated files
     if file_is_generated(old_text) and ext != '.py':
@@ -498,7 +506,7 @@ def format_file(f, full_path, directory, ext):
         with open_utf8(tmpfile, 'w+', newline='\n', errors='surrogateescape') as f:
             f.write(new_text)
         shutil.move(tmpfile, full_path)
-        modified_files.append(full_path)
+        modified_files.add(full_path)
 
 
 class ToFormatFile:
@@ -550,11 +558,75 @@ def process_file(f):
         failed_files.append(f.full_path)
 
 
-# Create thread for each file
+def process_cpp_batch(batch):
+    candidates = []
+    originals = {}
+    for f in batch:
+        if not silent:
+            print(f.full_path)
+        try:
+            with open(f.full_path, 'rb') as source:
+                content = source.read()
+            if file_is_generated(content.decode('utf8', errors='surrogateescape')):
+                continue
+            if not force and not can_format_file(f.full_path):
+                raise ValueError(
+                    f'File {f.full_path} is not normally formatted. Use --force if formatting is desirable'
+                )
+            candidates.append(f)
+            if args.modified_list and not check_only:
+                originals[f.full_path] = content
+        except Exception:
+            print(traceback.format_exc())
+            failed_files.append(f.full_path)
+    if not candidates:
+        return
+
+    command = cpp_format_command.split()
+    command += ['--dry-run', '--Werror', '--ferror-limit=1'] if check_only else ['-i']
+    command += [f.full_path for f in candidates]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            if check_only:
+                for f in candidates:
+                    process_file(f)
+            elif len(candidates) > 1:
+                # Identify failures after clang-format has processed the rest of the batch.
+                for f in candidates:
+                    process_cpp_batch([f])
+            else:
+                print(f'Failed to format {candidates[0].full_path}: clang-format exited with {result.returncode}')
+                print(result.stderr.decode('utf8', errors='backslashreplace'))
+                failed_files.append(candidates[0].full_path)
+    except Exception:
+        print(traceback.format_exc())
+        failed_files.extend(f.full_path for f in candidates)
+    finally:
+        for full_path, original in originals.items():
+            try:
+                with open(full_path, 'rb') as source:
+                    if source.read() != original:
+                        modified_files.add(full_path)
+            except OSError:
+                print(traceback.format_exc())
+                failed_files.append(full_path)
+
+
 with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as executor:
     try:
-        threads = [executor.submit(process_file, f) for f in files]
-        # Wait for all tasks to complete
+        threads = []
+        cpp_batch = []
+        for f in files:
+            if f.ext in cpp_extensions:
+                cpp_batch.append(f)
+                if len(cpp_batch) == cpp_batch_size:
+                    threads.append(executor.submit(process_cpp_batch, cpp_batch))
+                    cpp_batch = []
+            else:
+                threads.append(executor.submit(process_file, f))
+        if cpp_batch:
+            threads.append(executor.submit(process_cpp_batch, cpp_batch))
         concurrent.futures.wait(threads)
     except KeyboardInterrupt:
         executor.shutdown(wait=True, cancel_futures=True)
@@ -562,7 +634,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as executor:
 
 if args.modified_list:
     with open(args.modified_list, 'wb') as f:
-        for fname in modified_files:
+        for fname in sorted(modified_files):
             f.write(fname.encode('utf8', errors='surrogateescape') + b'\0')
 
 if failed_files:

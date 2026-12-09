@@ -8,7 +8,7 @@ dependencies = []
 [dependency-groups]
 format = [
     "black==24.*",
-    "clang_format==11.0.1",
+    "clang_format==23.1.5",
     "cmake-format",
     "ruamel.yaml==0.18.16",
     "mdformat==0.7.22",
