@@ -25,12 +25,12 @@ constexpr uint32_t CRC32IEEE_POLY = 0xEDB88320u;           // CRC-32/IEEE (gzip,
 constexpr uint32_t CRC32C_POLY = 0x82F63B78u;              // Castagnoli, reflected
 constexpr uint64_t CRC64NVME_POLY = 0x9A6C9329AC4BC9B5ull; // CRC-64/NVMe, reflected
 
-// Interleaved streams per CRC. Two streams win for the 32-bit registers; the
-// 64-bit register runs as a single stream (its tables are twice as large and
-// the interleaving does not pay off consistently across cores and compilers).
+// Interleaved streams per CRC. Two streams win for the 32-bit registers. The
+// 64-bit register runs as a single stream for simplicity: two lanes measured
+// 1.2x to 1.7x faster, but neither consumer is CRC-bound.
 constexpr int MULTI_LANES_32 = 2;
 constexpr int MULTI_LANES_64 = 1;
-constexpr size_t MULTI_THRESHOLD = 1024;
+constexpr idx_t MULTI_THRESHOLD = 1024;
 
 //! One CRC: a register type T (the width) and a reflected polynomial. All
 //! kernels work in the register domain (register = value ^ XOROUT at the
@@ -84,7 +84,7 @@ struct CrcEngine {
 	}
 
 	//! Single-stream slicing-by-16.
-	static T SlicedReg(T r, const_data_ptr_t p, size_t len) {
+	static T SlicedReg(T r, const_data_ptr_t p, idx_t len) {
 		while (len >= 16) {
 			r = Step16Reg(r, p);
 			p += 16;
@@ -140,7 +140,7 @@ struct CrcEngine {
 	}
 
 	//! CRC of concat(A, B) from finalized crc(A), crc(B) and |B|.
-	static T Combine(T crc_a, T crc_b, uint64_t len_b) {
+	static T Combine(T crc_a, T crc_b, idx_t len_b) {
 		return ZeroAdvance(crc_a, len_b) ^ crc_b;
 	}
 
@@ -148,24 +148,24 @@ struct CrcEngine {
 	//! contiguous blocks, merged with Combine. Only called with
 	//! len >= MULTI_THRESHOLD, so every block holds at least one 16-byte step.
 	template <int LANES>
-	static T MultiReg(T r, const_data_ptr_t p, size_t len) {
-		static_assert(LANES > 1 && MULTI_THRESHOLD >= LANES * size_t(16), "multi-stream needs a 16-byte step per lane");
-		size_t block = (len / (LANES * size_t(16))) * 16; // bytes per stream, 16-aligned
+	static T MultiReg(T r, const_data_ptr_t p, idx_t len) {
+		static_assert(LANES > 1 && MULTI_THRESHOLD >= LANES * idx_t(16), "multi-stream needs a 16-byte step per lane");
+		idx_t block = (len / (LANES * idx_t(16))) * 16; // bytes per stream, 16-aligned
 		T reg[LANES];
 		reg[0] = r;
 		for (int k = 1; k < LANES; k++) {
 			reg[k] = XOROUT; // a fresh stream: the register of value 0
 		}
-		for (size_t i = 0; i < block; i += 16) {
+		for (idx_t i = 0; i < block; i += 16) {
 			for (int k = 0; k < LANES; k++) {
-				reg[k] = Step16Reg(reg[k], p + size_t(k) * block + i);
+				reg[k] = Step16Reg(reg[k], p + idx_t(k) * block + i);
 			}
 		}
 		T v = RegOut(reg[0]);
 		for (int k = 1; k < LANES; k++) {
 			v = Combine(v, RegOut(reg[k]), block);
 		}
-		return SlicedReg(RegIn(v), p + size_t(LANES) * block, len - size_t(LANES) * block);
+		return SlicedReg(RegIn(v), p + idx_t(LANES) * block, len - idx_t(LANES) * block);
 	}
 };
 
@@ -177,7 +177,7 @@ using EngineCrc64Nvme = CrcEngine<uint64_t, CRC64NVME_POLY>;
 //! MULTI_THRESHOLD on when the CRC has more than one lane, single-stream
 //! otherwise.
 template <class ENGINE, int LANES, typename T>
-T PortableValue(T crc, const void *data, size_t len) {
+T PortableValue(T crc, const void *data, idx_t len) {
 	auto p = static_cast<const_data_ptr_t>(data);
 	T r = ENGINE::RegIn(crc);
 	if constexpr (LANES > 1) {
@@ -194,27 +194,27 @@ T PortableValue(T crc, const void *data, size_t len) {
 // Public entry points
 //===--------------------------------------------------------------------===//
 
-uint32_t Crc32Ieee(uint32_t crc, const void *data, size_t len) {
+uint32_t Crc32Ieee(uint32_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc32Ieee, MULTI_LANES_32>(crc, data, len);
 }
 
-uint32_t Crc32c(uint32_t crc, const void *data, size_t len) {
+uint32_t Crc32c(uint32_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc32c, MULTI_LANES_32>(crc, data, len);
 }
 
-uint64_t Crc64Nvme(uint64_t crc, const void *data, size_t len) {
+uint64_t Crc64Nvme(uint64_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc64Nvme, MULTI_LANES_64>(crc, data, len);
 }
 
-uint32_t Crc32IeeeCombine(uint32_t crc_a, uint32_t crc_b, uint64_t len_b) {
+uint32_t Crc32IeeeCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
 	return EngineCrc32Ieee::Combine(crc_a, crc_b, len_b);
 }
 
-uint32_t Crc32cCombine(uint32_t crc_a, uint32_t crc_b, uint64_t len_b) {
+uint32_t Crc32cCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
 	return EngineCrc32c::Combine(crc_a, crc_b, len_b);
 }
 
-uint64_t Crc64NvmeCombine(uint64_t crc_a, uint64_t crc_b, uint64_t len_b) {
+uint64_t Crc64NvmeCombine(uint64_t crc_a, uint64_t crc_b, idx_t len_b) {
 	return EngineCrc64Nvme::Combine(crc_a, crc_b, len_b);
 }
 
