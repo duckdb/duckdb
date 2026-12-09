@@ -75,7 +75,7 @@ TEST_CASE("HTTP POST transport errors preserve caller cancellation", "[http]") {
 				                         con.Interrupt();
 			                         }
 			                         auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			                         response->request_error = "Timeout";
+			                         response->request_error = {HTTPRequestErrorType::TIMEOUT, "Timeout"};
 			                         return response;
 		                         },
 		                         request, {}),
