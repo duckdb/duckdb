@@ -508,7 +508,7 @@ EXPLAIN SELECT x, z,
 FROM range(1000000) o(x), range(1000000) p(z)
 WHERE x < 10 AND z < 10;
 ----
-logical_opt	<!REGEX>:.*Join Type: RIGHT_SEMI.*Conditions: x = y,.*z = y.*
+logical_opt	<!REGEX>:.*Join Type: (RIGHT_)?SEMI.*Conditions: (x = y|y = x),.*(z = y|y = z).*
 
 # Simple filter markers remain subject to the single-equality guard
 query II
@@ -533,7 +533,7 @@ WHERE x < 10 AND z < 10
 		OR EXISTS (SELECT 1 FROM range(1000000000) c(y) WHERE y = o.x)
 	);
 ----
-logical_opt	<!REGEX>:.*Join Type: RIGHT_SEMI.*Conditions: x = y,.*z = y.*
+logical_opt	<!REGEX>:.*Join Type: (RIGHT_)?SEMI.*Conditions: (x = y|y = x),.*(z = y|y = z).*
 
 query I
 SELECT count(*)
