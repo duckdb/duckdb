@@ -4,7 +4,6 @@
 
 require no_extension_autoloading "FIXME: autocomplete is not included in auto loading tests"
 
-require autocomplete
 
 # Operators use longest-match tokenization
 query III

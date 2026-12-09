@@ -2,7 +2,6 @@
 # description: SQL formatting preserves literal and quoted identifier contents
 # group: [autocomplete]
 
-require autocomplete
 
 query I
 SELECT duckdb_format_sql($query$SELECT 'a

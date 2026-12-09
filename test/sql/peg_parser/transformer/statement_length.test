@@ -2,7 +2,6 @@
 # description: Test setting the statement length and offset
 # group: [transformer]
 
-require autocomplete
 
 statement ok
 SET allow_parser_override_extension = strict;

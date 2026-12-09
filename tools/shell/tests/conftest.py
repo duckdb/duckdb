@@ -242,9 +242,9 @@ def is_needle_in_haystack(needle, haystack) -> bool:
     if isinstance(haystack, str) and isinstance(needle, str):
         if needle in haystack:
             return True
-        if os.name == 'nt' and '\n' in needle:
+        if os.name == "nt" and "\n" in needle:
             # try with windows-style newlines
-            return needle.replace('\n', '\r\n') in haystack
+            return needle.replace("\n", "\r\n") in haystack
         return False
     elif isinstance(haystack, bytes) and isinstance(needle, bytes):
         return needle in haystack
@@ -258,11 +258,6 @@ def assert_loaded(shell, extension: str):
     if not is_needle_in_haystack("true", out):
         pytest.skip(reason=f"'{extension}' extension is not loaded!")
     return
-
-
-@pytest.fixture()
-def autocomplete_extension(shell):
-    assert_loaded(shell, "autocomplete")
 
 
 @pytest.fixture()

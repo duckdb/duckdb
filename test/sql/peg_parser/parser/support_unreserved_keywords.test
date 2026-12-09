@@ -2,7 +2,6 @@
 # description: Test supporting different categories of keywords in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$CREATE OR REPLACE TABLE 'everflow_daily' AS SELECT *$TEST_PEG_PARSER$);

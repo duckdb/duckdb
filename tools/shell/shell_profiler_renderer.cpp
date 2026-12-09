@@ -221,8 +221,8 @@ static string WriteProfileAndOpen(ShellState &state, const string &html) {
 	return path;
 }
 
-//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql. This requires the autocomplete extension (and
-//! a catalog query), so it lives in the CLI rather than in core's HTMLTreeRenderer.
+//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql. This needs a catalog query, so it lives in
+//! the CLI rather than in core's HTMLTreeRenderer.
 class ShellHTMLTreeRenderer : public duckdb::HTMLTreeRenderer {
 protected:
 	duckdb::string FormatSQL(const duckdb::string &sql) override {
@@ -231,9 +231,8 @@ protected:
 			return sql;
 		}
 		auto &context = *state.conn->context;
-		// only format if the autocomplete extension is already loaded (never autoload)
 		try {
-			if (!context.db || !context.db->ExtensionIsLoaded("autocomplete")) {
+			if (!context.db) {
 				return sql;
 			}
 			duckdb::Connection con(*context.db);

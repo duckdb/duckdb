@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -18,7 +17,7 @@ class ExtensionLinkageTest(unittest.TestCase):
             build = Path(directory)
             archives = build / "prebuilt"
             archives.mkdir()
-            names = ["core_functions", "icu", "json", "parquet", "autocomplete", "tpcds", "tpch"]
+            names = ["core_functions", "icu", "json", "parquet", "tpcds", "tpch"]
             core_archive = archives / ("duckdb_static.lib" if sys.platform == "win32" else "libduckdb_static.a")
             core_archive.touch()
             for name in names:

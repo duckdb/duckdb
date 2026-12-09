@@ -2,7 +2,6 @@
 # description: Test copy expression syntax in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$COPY (SELECT * FROM foo) TO ('foo') WITH (HEADER)$TEST_PEG_PARSER$);

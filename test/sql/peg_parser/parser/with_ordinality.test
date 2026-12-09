@@ -2,7 +2,6 @@
 # description: Test with ordinality syntax in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$FROM foo() WITH ORDINALITY AS _(ordinality);$TEST_PEG_PARSER$);

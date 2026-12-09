@@ -8,7 +8,6 @@
 */examples/*
 */third_party/*
 */test/*
-*/extension/autocomplete/*
 */extension/fts/*
 */extension/icu/*
 */extension/jemalloc/*

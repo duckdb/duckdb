@@ -2,7 +2,6 @@
 # description: Test scientific notation in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$select +1234.56789e-1$TEST_PEG_PARSER$);

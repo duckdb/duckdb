@@ -2,7 +2,6 @@
 # description: Test update statement in peg parser
 # group: [parser]
 
-require autocomplete
 
 
 statement ok

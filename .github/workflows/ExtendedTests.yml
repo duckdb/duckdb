@@ -50,7 +50,7 @@ jobs:
       id: build
       shell: bash
       env:
-        CORE_EXTENSIONS: "json;parquet;icu;tpch;tpcds;autocomplete"
+        CORE_EXTENSIONS: "json;parquet;icu;tpch;tpcds"
         GEN: ninja
       run: make reldebug
 

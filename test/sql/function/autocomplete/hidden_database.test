@@ -2,7 +2,6 @@
 # description: Test that sql_auto_complete does not suggest a hidden database
 # group: [autocomplete]
 
-require autocomplete
 
 statement ok
 ATTACH ':memory:' AS hidden_db (HIDDEN true);

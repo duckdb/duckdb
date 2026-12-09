@@ -2,7 +2,6 @@
 # description: Test UPDATE EXTENSIONS statement parsing in peg parser
 # group: [transformer]
 
-require autocomplete
 
 # Bare UPDATE EXTENSIONS (update all)
 statement ok

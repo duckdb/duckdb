@@ -72,7 +72,6 @@ static const DefaultExtension internal_extensions[] = {
     {"tpcds", "Adds TPC-DS data generation and query support"},
     {"httpfs", "Adds support for reading and writing files over a HTTP(S) connection"},
     {"json", "Adds support for JSON operations"},
-    {"autocomplete", "Adds support for autocomplete in the shell"},
     {"motherduck", "Enables motherduck integration with the system"},
     {"mysql_scanner", "Adds support for connecting to a MySQL database"},
     {"odbc_scanner", "Adds support for connecting to remote databases over ODBC"},

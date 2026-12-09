@@ -2,7 +2,6 @@
 # description: sql_auto_complete on unbalanced parentheses does not backtrack exponentially
 # group: [autocomplete]
 
-require autocomplete
 
 statement ok
 SET max_execution_time=20000;

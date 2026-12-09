@@ -2,7 +2,6 @@
 # description: SQL explain remains formatted with autocomplete loaded
 # group: [autocomplete]
 
-require autocomplete
 
 query TT
 EXPLAIN (SQL) SELECT sum(i) AS total FROM range(5) t(i) WHERE i > 1;

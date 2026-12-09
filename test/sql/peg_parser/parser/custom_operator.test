@@ -2,7 +2,6 @@
 # description: Test custom operators in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$SELECT i FROM tbl WHERE i >>= '127.0.0.1/8';$TEST_PEG_PARSER$);

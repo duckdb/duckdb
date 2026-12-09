@@ -2,7 +2,6 @@
 # description: Test sql_auto_complete for SHOW / DESCRIBE
 # group: [autocomplete]
 
-require autocomplete
 
 query II
 SELECT suggestion, suggestion_start FROM sql_auto_complete('DESCR') LIMIT 1;

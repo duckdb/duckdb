@@ -31,8 +31,8 @@ from duckdb_sqllogictest.statement.query import SortStyle
 from utils.query_exclusions import format_exclusion_tags
 from utils.logger import make_logger
 
-BWC_TAG_PREFIX = '-- bwc_tag:'
-BWC_OUTPUT_DIR_NAME = 'output'
+BWC_TAG_PREFIX = "-- bwc_tag:"
+BWC_OUTPUT_DIR_NAME = "output"
 
 logger = make_logger(__name__)
 
@@ -41,7 +41,7 @@ def make_tag(tag_key: str, tag_value: int | str | list | set) -> str:
     if isinstance(tag_value, list) or isinstance(tag_value, set):
         if len(tag_value) == 0:
             raise ValueError("Tag value list/set cannot be empty")
-        tag_value = ';'.join(str(x) for x in tag_value)
+        tag_value = ";".join(str(x) for x in tag_value)
     elif not isinstance(tag_value, str):
         tag_value = str(tag_value)
     if len(tag_value) > 0:
@@ -56,7 +56,7 @@ def parse_excluded_tests(path):
     with open(path) as f:
         for line in f:
             stripped = line.strip()
-            if len(stripped) > 0 and stripped[0] != '#':
+            if len(stripped) > 0 and stripped[0] != "#":
                 exclusion_list[stripped] = True
     return exclusion_list
 
@@ -67,13 +67,13 @@ def find_tests_recursive(dir):
         path = os.path.join(dir, f)
         if os.path.isdir(path):
             test_list += find_tests_recursive(path)
-        elif path.endswith('.test'):
+        elif path.endswith(".test"):
             test_list.append(path)
     return test_list
 
 
 def list_test_files(root_dir: str, test_pattern: str = None) -> List[str]:
-    test_dir = os.path.join(root_dir, 'test', 'sql')
+    test_dir = os.path.join(root_dir, "test", "sql")
     files = find_tests_recursive(test_dir)
     files.sort()
     files = files if test_pattern is None else [x for x in files if test_pattern in x]
@@ -101,7 +101,7 @@ class SerializedTest:
 
         self.test_specs_base_dir = f"{duckdb_bwc_base_dir}/specs/{duckdb_version}"
 
-        is_spec_file = test_filename.startswith('test/sql/')
+        is_spec_file = test_filename.startswith("test/sql/")
         if is_spec_file:
             self.test_absolute_filename = f"{duckdb_bwc_base_dir}/specs/{duckdb_version}/{test_filename}"
             self.test_runtime_directory = f"{duckdb_bwc_base_dir}/runtime/{duckdb_version}/{dirname(test_filename)}/{test_basename.replace('.test', '')}"
@@ -150,7 +150,7 @@ class SerializedTest:
         )
 
     def steps_str(self):
-        return '\n- '.join([f"{step.step_type}: {step.step_data}" for step in self.steps])
+        return "\n- ".join([f"{step.step_type}: {step.step_data}" for step in self.steps])
 
     def create_runtime_directories(self):
         # Create runtime directory (base + output since they are nested)
@@ -179,7 +179,7 @@ class SerializedTest:
                 continue
 
             # Only move the top level folder
-            f = output_file.split('/')[0] if '/' in output_file else output_file
+            f = output_file.split("/")[0] if "/" in output_file else output_file
             files_to_move.add(f)
 
         # Ensure output directory exists
@@ -214,24 +214,24 @@ class SerializedTest:
         logger.debug(
             f"Reloading test '{self.test_absolute_filename}' from cached queries file '{absolute_queries_file}'"
         )
-        with open(absolute_queries_file, 'r') as f:
+        with open(absolute_queries_file, "r") as f:
             for full_line in f.readlines():
                 line = full_line.strip()
                 if not line.startswith(BWC_TAG_PREFIX):
                     continue
 
-                [tag_key, _, tag_value] = line[len(BWC_TAG_PREFIX) :].partition('=')
-                if tag_key == 'skip_reasons':
-                    reasons = tag_value.split(';')
+                [tag_key, _, tag_value] = line[len(BWC_TAG_PREFIX) :].partition("=")
+                if tag_key == "skip_reasons":
+                    reasons = tag_value.split(";")
                     self.skip_reasons.extend(reasons)
                     break  # No need to parse further
-                elif tag_key == 'needed_extensions':
-                    extensions = tag_value.split(';')
+                elif tag_key == "needed_extensions":
+                    extensions = tag_value.split(";")
                     self.needed_extensions.update(extensions)
-                elif tag_key == 'nb_steps':
+                elif tag_key == "nb_steps":
                     self.nb_steps = int(tag_value)
-                elif tag_key == 'fixtures':
-                    self.fixtures = set(tag_value.split(';'))
+                elif tag_key == "fixtures":
+                    self.fixtures = set(tag_value.split(";"))
 
         self.loaded_from_disk = True
         self.has_cached_serialized_plans = self.exists_in_runtime_dir(
@@ -256,7 +256,7 @@ class SerializedTest:
             for filename in filenames:
                 f = os.path.relpath(os.path.join(root, filename), folder)
                 if not allow_nested_path:
-                    assert '/' not in f, f"Nested output files are not supported for now: {f}"
+                    assert "/" not in f, f"Nested output files are not supported for now: {f}"
                 files.append(f)
 
         return files
@@ -274,13 +274,13 @@ class SerializedTest:
             for gen_file in gen_files:
                 shutil.copy2(f"{self.test_output_directory}/{gen_file}", f"{self.test_runtime_directory}/fixtures/")
 
-        with open(f"{self.test_runtime_directory}/{self.queries_file_name}", 'w') as f:
+        with open(f"{self.test_runtime_directory}/{self.queries_file_name}", "w") as f:
             if len(self.skip_reasons) > 0:
                 f.write(make_tag("skip_reasons", self.skip_reasons))
                 return
 
             if len(gen_files) > 0:
-                f.write(make_tag("fixtures", ';'.join(gen_files)))
+                f.write(make_tag("fixtures", ";".join(gen_files)))
 
             if len(self.needed_extensions) > 0:
                 f.write(make_tag("needed_extensions", self.needed_extensions))
@@ -312,7 +312,7 @@ class SerializerSQLLogicContext(SQLLogicContext):
             else:
                 raise ValueError(f"Unknown expected result type: {statement.expected_result.type}")
 
-        sql_query = '\n'.join(statement.lines)
+        sql_query = "\n".join(statement.lines)
         sql_query = self.replace_keywords(sql_query)
         return sql_query if not tags else f"{tags}\n{sql_query}"
 
@@ -323,7 +323,7 @@ class SerializerSQLLogicContext(SQLLogicContext):
 
         sql_query = self._normalize_query(statement)
         sql_query_lc = sql_query.lower()
-        if 'set enable_external_access=false' in sql_query_lc:
+        if "set enable_external_access=false" in sql_query_lc:
             # Tester uses DuckDB API to write files...
             self.skiptest("Can't disable external access for now")
             return
@@ -361,7 +361,7 @@ class SerializerSQLLogicContext(SQLLogicContext):
         if exclusion_tags:
             query = f"{exclusion_tags}\n{query}"
 
-        self.current_test.add('query', f"{query}\n{make_tag('end_query', '')}\n")
+        self.current_test.add("query", f"{query}\n{make_tag('end_query', '')}\n")
 
     def execute_load(self, load: Load):
         options = []
@@ -371,13 +371,13 @@ class SerializerSQLLogicContext(SQLLogicContext):
             return
 
         dbpath = self.replace_keywords(load.header.parameters[0])
-        db_name = basename(dbpath).split('.')[0]
+        db_name = basename(dbpath).split(".")[0]
         if load.readonly:
-            options.append('READ_ONLY')
+            options.append("READ_ONLY")
         if load.version:
             options.append(f"STORAGE_VERSION {load.version}")
 
-        opt_str = f" ({', '.join(options)})" if options and len(options) > 1 else ''
+        opt_str = f" ({', '.join(options)})" if options and len(options) > 1 else ""
         self.add_query(f"{make_tag('load_db', db_name)}\nATTACH '{dbpath}' AS {db_name}{opt_str};")
 
     def execute_restart(self, statement: Restart):
@@ -389,9 +389,9 @@ class SerializerSQLLogicContext(SQLLogicContext):
 
     def execute_set(self, statement: Set):
         option = statement.header.parameters[0]
-        if option == 'ignore_error_messages':
+        if option == "ignore_error_messages":
             self.current_test.ignore_error_messages = True
-        elif option == 'seed':
+        elif option == "seed":
             self.add_query(f"SELECT SETSEED({statement.header.parameters[1]});")
             # TODO - self.runner.skip_reload = True
         else:
@@ -512,19 +512,18 @@ class SQLLogicTestSerializer(SQLLogicRunner):
             "icu",
             "tpcds",
             "sqlite_scanner",
-            "autocomplete",
             "inet",
         ]
         self.original_sqlite_test = self.test.is_sqlite_test()
 
         # Top level keywords
         keywords = {
-            '__TEST_DIR__': BWC_OUTPUT_DIR_NAME,
-            '__WORKING_DIRECTORY__': '.',
-            '{WORKING_DIRECTORY}': '.',
-            '{DATA_DIR}': 'data',
-            '{TEMP_DIR}': BWC_OUTPUT_DIR_NAME,
-            '{TEST_DIR}': BWC_OUTPUT_DIR_NAME,
+            "__TEST_DIR__": BWC_OUTPUT_DIR_NAME,
+            "__WORKING_DIRECTORY__": ".",
+            "{WORKING_DIRECTORY}": ".",
+            "{DATA_DIR}": "data",
+            "{TEMP_DIR}": BWC_OUTPUT_DIR_NAME,
+            "{TEST_DIR}": BWC_OUTPUT_DIR_NAME,
         }
 
         def update_value(_: SQLLogicContext) -> Generator[Any, Any, Any]:
@@ -554,12 +553,12 @@ def load_skipped_tests_from_file(json_file: str) -> set[str]:
     if not os.path.exists(json_file):
         return set()
 
-    with open(json_file, 'r') as f:
+    with open(json_file, "r") as f:
         data = json.load(f)
 
     skipped_tests = set()
-    for entry in data.get('skip_tests', []):
-        skipped_tests.update(entry.get('paths', []))
+    for entry in data.get("skip_tests", []):
+        skipped_tests.update(entry.get("paths", []))
 
     return skipped_tests
 
@@ -678,4 +677,4 @@ def load_test_files(
 
     loading_stats.log_stats()
 
-    return {'tests': loaded_tests, 'needed_extensions': needed_extensions}
+    return {"tests": loaded_tests, "needed_extensions": needed_extensions}

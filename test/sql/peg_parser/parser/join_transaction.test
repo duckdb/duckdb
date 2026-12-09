@@ -2,7 +2,6 @@
 # description: Test the JOIN TRANSACTION statement in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$JOIN TRANSACTION 'a1b2c3d4';$TEST_PEG_PARSER$);

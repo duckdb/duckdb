@@ -4,7 +4,6 @@
 
 require no_extension_autoloading "FIXME: autocomplete is not included in auto loading tests"
 
-require autocomplete
 
 query III
 select start, token_type, word from sql_tokenize($$select a$$);

@@ -1036,7 +1036,6 @@ static constexpr ExtensionEntry EXTENSION_LOG_TYPES[] = {
 }; // END_OF_EXTENSION_LOG_TYPES
 
 static constexpr const char *AUTOLOADABLE_EXTENSIONS[] = {
-    "autocomplete",
     "avro",
     "aws",
     "azure",

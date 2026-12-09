@@ -2,7 +2,6 @@
 # description: Test lambda syntax in peg parser
 # group: [parser]
 
-require autocomplete
 
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$select histogram(g)     from hist_data     group by g%2==0 ORDER BY g%2==0$TEST_PEG_PARSER$);

@@ -2,7 +2,6 @@
 # description: Test duckdb_format_sql pretty-printer
 # group: [autocomplete]
 
-require autocomplete
 
 # Parameter names retain their spelling, including keyword names and numeric positions.
 query I

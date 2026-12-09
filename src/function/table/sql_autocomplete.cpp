@@ -1,4 +1,4 @@
-#include "duckdb/parser/peg/autocomplete_extension.hpp"
+#include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/peg/sql_formatter.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -9,7 +9,6 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
@@ -670,7 +669,7 @@ static void FormatSQLExecute(DataChunk &args, ExpressionState &state, Vector &re
 	});
 }
 
-static void LoadInternal(ExtensionLoader &loader) {
+void BuiltinFunctions::RegisterAutocompleteFunctions() {
 	TableFunction auto_complete_fun("sql_auto_complete",
 	                                FunctionSignature().AddPositionalOnly("sql", LogicalType::VARCHAR),
 	                                SQLAutoCompleteFunction, SQLAutoCompleteBind, SQLAutoCompleteInit);
@@ -681,17 +680,17 @@ static void LoadInternal(ExtensionLoader &loader) {
 	});
 	// the bind captures a filesystem and catalog suggestion snapshot that the call arguments do not identify
 	auto_complete_fun.stability = FunctionStability::VOLATILE;
-	loader.RegisterFunction(auto_complete_fun);
+	AddFunction(auto_complete_fun);
 
 	TableFunction check_peg_parser_fun("check_peg_parser",
 	                                   FunctionSignature().AddPositionalOnly("sql", LogicalType::VARCHAR),
 	                                   CheckPEGParserFunction, CheckPEGParserBind, nullptr);
-	loader.RegisterFunction(check_peg_parser_fun);
+	AddFunction(check_peg_parser_fun);
 
 	TableFunction tokenize_fun("sql_tokenize", FunctionSignature().AddPositionalOnly("sql", LogicalType::VARCHAR),
 	                           SQLTokenizeFunction, SQLTokenizeBind, SQLTokenizeInit);
 
-	loader.RegisterFunction(tokenize_fun);
+	AddFunction(tokenize_fun);
 
 	const auto map_config_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 	ScalarFunctionSet format_sql_set("duckdb_format_sql");
@@ -703,27 +702,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ScalarFunction format_sql_binary({}, LogicalType::VARCHAR, FormatSQLExecute, FormatSQLBind);
 	format_sql_binary.GetSignature().AddParameter("sql", LogicalType::VARCHAR).AddParameter("config", map_config_type);
 	format_sql_set.AddFunction(format_sql_binary);
-	loader.RegisterFunction(format_sql_set);
+	AddFunction(format_sql_set);
 }
-
-// LCOV_EXCL_START
-void AutocompleteExtension::Load(ExtensionLoader &loader) {
-	LoadInternal(loader);
-}
-
-std::string AutocompleteExtension::Name() {
-	return "autocomplete";
-}
-
-std::string AutocompleteExtension::Version() const {
-	return DefaultVersion();
-}
-// LCOV_EXCL_STOP
 
 } // namespace duckdb
-extern "C" {
-
-DUCKDB_CPP_EXTENSION_ENTRY(autocomplete, loader) {
-	LoadInternal(loader);
-}
-}

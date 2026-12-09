@@ -17,8 +17,6 @@ def run_format(shell, path):
     return result, result.stdout
 
 
-# All format tests require the autocomplete extension (duckdb_format_sql lives there).
-pytestmark = pytest.mark.usefixtures("autocomplete_extension")
 
 
 def test_format_basic_select(shell, tmp_path):
