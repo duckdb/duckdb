@@ -10,7 +10,7 @@ require notwindows
 statement ok
 COPY (SELECT 2 AS rid, 'zz' AS p0, 1 AS k) TO '{TEST_DIR}/issue_27455' (FORMAT PARQUET, PARTITION_BY (p0, k));
 
-# creates issue_27455/p0=a\b/k=1/data_0.parquet: the directory name keeps its literal backslash, as Polars writes it
+# creates issue_27455/p0=a\b/k=1/data_0.parquet with a literal backslash in the directory name, as Polars writes it
 statement ok
 COPY (SELECT 1 AS rid, 1 AS k) TO '{TEST_DIR}/issue_27455/p0=a\b' (FORMAT PARQUET, PARTITION_BY (k));
 
@@ -43,3 +43,26 @@ query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/issue_27455/p0=a\b/*/*.parquet');
 ----
 1
+
+# EXPORT DATABASE keeps the backslash of the directory name in load.sql
+statement ok
+CREATE TABLE exported AS SELECT 42 AS id;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/issue_27455_export\dir' (FORMAT PARQUET);
+
+query I
+SELECT contains(content, 'issue_27455_export\dir/exported.parquet') FROM read_text('{TEST_DIR}/issue_27455_export\dir/load.sql');
+----
+true
+
+statement ok
+DROP TABLE exported;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/issue_27455_export\dir';
+
+query I
+SELECT id FROM exported;
+----
+42

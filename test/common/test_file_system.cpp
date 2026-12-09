@@ -1178,7 +1178,7 @@ TEST_CASE("Path::FromString/ToString round-trips", "[file_system]") {
 #if defined(_WIN32)
 	SECTION("local files (windows backslash)") {
 		std::tie(return_exp, input, output_exp) = GENERATE(table<ResultType, std::string, std::string>({
-		    // backslash is a separator on Windows; confirm output sep = first sep in input
+		    // backslash is a separator on Windows, confirm output sep = first sep in input
 		    make_tuple(OK_, R"(a\b)",             "a/b"),
 		    make_tuple(OK_, R"(/a\b\c)",          "/a/b/c"),
 		    make_tuple(OK_, R"(/data\csv\*.csv)", "/data/csv/*.csv"),

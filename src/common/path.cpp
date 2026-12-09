@@ -6,15 +6,6 @@
 
 namespace duckdb {
 
-// '\' separates paths only on Windows; elsewhere it is an ordinary file name character
-static inline bool IsPathSeparator(char c) {
-#if defined(_WIN32)
-	return c == '/' || c == '\\';
-#else
-	return c == '/';
-#endif
-}
-
 // Appends "normal" segments, ignores ".", and consumes trailing segment via "..", popping "<segment>/.."
 static void MaybeAppendSegment(vector<string> &segments, string::const_iterator begin, string::const_iterator end) {
 	if (end == begin || (end == begin + 1 && *begin == '.')) {
@@ -32,7 +23,7 @@ static void SegmentAndNormalizePath(string::const_iterator begin, string::const_
                                     vector<string> &segments) {
 	auto prev_pos = begin;
 	for (auto pos = prev_pos; pos != end; pos++) {
-		if (IsPathSeparator(*pos)) {
+		if (Path::IsSeparator(*pos)) {
 			MaybeAppendSegment(segments, prev_pos, pos);
 			prev_pos = pos + 1;
 		}
@@ -74,7 +65,7 @@ Path Path::FromString(const string &raw) {
 		path_offset = ParseFilePathTail(raw, 0, parsed);
 	}
 	parsed.NormalizeSegments(raw, path_offset);
-	if (!raw.empty() && IsPathSeparator(raw.back())) {
+	if (!raw.empty() && Path::IsSeparator(raw.back())) {
 		parsed.has_trailing_separator = true;
 	}
 	D_ASSERT(parsed.HasScheme() || !parsed.HasAuthority());
@@ -126,7 +117,7 @@ char Path::GetDriveChar() const {
 	D_ASSERT(size <= 4);
 	// must be one of {"C:", "C:\" or "\C:", "\C:\"}; switch on size & ':'
 	if (size <= 1) {
-		D_ASSERT(size == 0 || IsPathSeparator(anchor[0]));
+		D_ASSERT(size == 0 || Path::IsSeparator(anchor[0]));
 		return 0;
 	} else if (size == 2) {
 		return anchor[0];
@@ -204,20 +195,20 @@ Path Path::Parent(int n) const {
 
 void Path::NormalizeSegments(const string &raw, size_t path_offset) {
 	// normalize URI schemes to lowercase; UNC prefixes (\\, \\?, \\?\UNC\) are not URI schemes
-	if (!scheme.empty() && !IsPathSeparator(scheme[0])) {
+	if (!scheme.empty() && !Path::IsSeparator(scheme[0])) {
 		scheme = StringUtil::Lower(scheme);
 	}
 
 	if (HasAnchor()) {
 		string normal;
-		if (IsPathSeparator(anchor[0])) {
+		if (Path::IsSeparator(anchor[0])) {
 			normal.append(1, separator);
 		}
-		auto drive_char = std::find_if_not(anchor.begin(), anchor.end(), IsPathSeparator);
+		auto drive_char = std::find_if_not(anchor.begin(), anchor.end(), Path::IsSeparator);
 		if (drive_char != anchor.end()) {
 			normal.append(1, StringUtil::CharacterToUpper(*drive_char));
 			normal.append(1, ':');
-			if (IsPathSeparator(anchor.back())) {
+			if (Path::IsSeparator(anchor.back())) {
 				normal.append(1, separator);
 			}
 		}
@@ -266,7 +257,7 @@ size_t Path::ParseFilePathTail(const string &input, size_t start, Path &parsed) 
 	}
 #endif
 
-	if (input.size() > pos && IsPathSeparator(input[pos])) {
+	if (input.size() > pos && Path::IsSeparator(input[pos])) {
 		parsed.anchor.append(1, parsed.separator);
 		parsed.is_absolute = true;
 		pos += 1;
