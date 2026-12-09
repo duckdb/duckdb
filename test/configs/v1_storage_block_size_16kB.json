@@ -102,7 +102,7 @@
       ]
     },
     {
-      "reason": "Trampoline CTEs require storage version v2.0.0 or higher.",
+      "reason": "Stored USING TRAMPOLINE CTEs require storage version v2.1.0 or higher.",
       "paths": [
         "test/sql/cte/trampoline/trampoline_view_catalog.test"
       ]
