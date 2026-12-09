@@ -1062,3 +1062,45 @@ TEST_CASE("GetTableNames follows MERGE and ON CONFLICT actions", "[api]") {
 	auto upserted = con.Query("SELECT a FROM conflict_dst ORDER BY id");
 	REQUIRE(CHECK_COLUMN(upserted, 0, {7}));
 }
+
+TEST_CASE("GetTableNames discovers dependencies in DML clauses with execution restrictions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE policy_target(id INTEGER PRIMARY KEY, a INTEGER); INSERT INTO policy_target VALUES (1, 0); "
+	    "CREATE TABLE policy_src(a INTEGER); INSERT INTO policy_src VALUES (4); "
+	    "CREATE MACRO policy_value() AS (SELECT max(a) FROM policy_src)"));
+	const char *returning_subquery = "UPDATE policy_target SET a = a RETURNING a + (SELECT max(a) FROM policy_src)";
+	const char *returning_aggregate = "UPDATE policy_target SET a = a RETURNING count(a)";
+	const char *returning_window = "UPDATE policy_target SET a = a RETURNING row_number() OVER ()";
+	const char *upsert_subquery = "INSERT INTO policy_target VALUES (1, 0) ON CONFLICT (id) "
+	                              "DO UPDATE SET a = (SELECT max(a) FROM policy_src)";
+	const char *upsert_macro = "INSERT INTO policy_target VALUES (1, 0) ON CONFLICT (id) "
+	                           "DO UPDATE SET a = policy_value()";
+	const unordered_set<string> only_target {"policy_target"};
+	const unordered_set<string> with_source {"policy_src", "policy_target"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(returning_subquery, qualified) == with_source);
+		CHECK(con.GetTableNames(returning_aggregate, qualified) == only_target);
+		CHECK(con.GetTableNames(returning_window, qualified) == only_target);
+		CHECK(con.GetTableNames(upsert_subquery, qualified) == with_source);
+		CHECK(con.GetTableNames(upsert_macro, qualified) == with_source);
+	}
+
+	auto subquery = con.Query(returning_subquery);
+	REQUIRE_FAIL(subquery);
+	CHECK_THAT(subquery->GetError(), Catch::Contains("SUBQUERY is not supported in returning statements"));
+	auto aggregate = con.Query(returning_aggregate);
+	REQUIRE_FAIL(aggregate);
+	CHECK_THAT(aggregate->GetError(), Catch::Contains("Aggregate functions are not supported here"));
+	auto window = con.Query(returning_window);
+	REQUIRE_FAIL(window);
+	CHECK_THAT(window->GetError(), Catch::Contains("Window functions are not supported here"));
+	auto upsert = con.Query(upsert_subquery);
+	REQUIRE_FAIL(upsert);
+	CHECK_THAT(upsert->GetError(), Catch::Contains("DO UPDATE SET clause cannot contain a subquery"));
+
+	REQUIRE_NO_FAIL(con.Query(upsert_macro));
+	auto upserted = con.Query("SELECT a FROM policy_target");
+	REQUIRE(CHECK_COLUMN(upserted, 0, {4}));
+}
