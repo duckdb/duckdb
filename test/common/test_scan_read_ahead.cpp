@@ -238,12 +238,14 @@ TEST_CASE("Read-ahead job teardown does not spin while I/O is running", "[scan_r
 	ScanReadAhead read_ahead(*con.context, ScanReadAheadPolicy::ORDERED, 1, nullptr);
 	struct JobState {};
 	bool produced = false;
-	auto produce = [&](vector<unique_ptr<AsyncTask>> &io_tasks) -> unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> unique_ptr<ScanReadAheadJob> {
 		if (produced) {
 			return nullptr;
 		}
 		produced = true;
+		vector<unique_ptr<AsyncTask>> io_tasks;
 		io_tasks.push_back(make_uniq<CompletionTestRead>(read_started, release_read, read_destroyed));
+		io = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 		return make_uniq<ScanReadAheadJobWrapper<JobState>>();
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
