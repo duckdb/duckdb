@@ -142,6 +142,67 @@ SELECT count(*) FROM effects WHERE top_val > 999 OR CAST(payload AS INTEGER) = 1
 ----
 Conversion Error: Could not convert string 'invalid' to INT32
 
+statement ok
+CREATE TABLE preserved AS SELECT i::INTEGER AS id, (i % 10)::INTEGER AS y FROM range(100) r(i);
+
+statement ok
+CREATE TABLE measured AS SELECT i::INTEGER AS id, (i % 10 - 5)::INTEGER AS v FROM range(0, 100, 2) r(i);
+
+statement ok
+CHECKPOINT;
+
+# The nullable side's abs(v) cannot reach 200. Only the preserved-side equality can pass.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id)
+WHERE abs(s.v) > 200 OR a.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.preserved"[^}]*"Filters": "\(y = 1\)".*
+
+# Multiplication's statistics callback can also prove that its checked operands cannot overflow.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id)
+WHERE s.v * s.v > 200 OR a.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.preserved"[^}]*"Filters": "\(y = 1\)".*
+
+# A singleton range must reach the same proof even when the function result can be inferred as a constant.
+statement ok
+CREATE TABLE singleton AS SELECT (-5)::INTEGER AS v, (i % 10)::INTEGER AS y FROM range(100) r(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM singleton WHERE abs(v) > 200 OR y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.singleton"[^}]*"Filters": "\(y = 1\)".*
+
+query I
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 200 OR a.y = 1;
+----
+10
+
+# A live disjunct still participates, and an unmatched outer row retains its NULL in projection.
+query I
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 3 OR a.y = 1;
+----
+20
+
+query II
+SELECT count(*) FILTER (WHERE (abs(s.v) > 200) IS NULL), count(*) FILTER (WHERE NOT (abs(s.v) > 200))
+FROM preserved a LEFT JOIN measured s USING (id);
+----
+50	50
+
+# A reachable minimum signed integer still needs the checked implementation.
+statement ok
+UPDATE measured SET v = -2147483648 WHERE id = 0;
+
+statement error
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 200 OR a.y = 1;
+----
+Overflow on abs(-2147483648)
+
 # A filter must stay above a seeded sample, even after the OR simplifies.
 statement ok
 SET threads = 1;

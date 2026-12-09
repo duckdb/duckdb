@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
@@ -280,8 +281,52 @@ FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
+void StatisticsPropagator::SimplifyFallibleComparison(unique_ptr<Expression> &condition) {
+	if (!BoundComparisonExpression::IsComparison(*condition) || !condition->CanThrow() || condition->IsVolatile() ||
+	    ExpressionBarrier::Contains(*condition)) {
+		return;
+	}
+	// Statistics callbacks can replace a checked function with an unchecked one. Such a replacement
+	// is valid here, but a surviving operand can still move to an input with different bounds.
+	auto get_stats = [&](const Expression &operand) -> unique_ptr<BaseStatistics> {
+		auto copy = operand.Copy();
+		unique_ptr<BaseStatistics> stats;
+		if (operand.CanThrow()) {
+			if (operand.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+			    !operand.Cast<BoundFunctionExpression>().Function().HasStatisticsCallback()) {
+				return nullptr;
+			}
+			stats = PropagateExpression(copy->Cast<BoundFunctionExpression>(), copy, true);
+		} else {
+			stats = PropagateExpression(copy);
+		}
+		if (!IsRemovable(*copy)) {
+			return nullptr;
+		}
+		return stats;
+	};
+	auto &comparison = condition->Cast<BoundFunctionExpression>();
+	auto left = get_stats(BoundComparisonExpression::Left(comparison));
+	if (!left) {
+		return;
+	}
+	auto right = get_stats(BoundComparisonExpression::Right(comparison));
+	if (!right) {
+		return;
+	}
+	auto result = PropagateComparison(*left, *right, comparison.GetExpressionType());
+	if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	} else if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	           result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		// FALSE and NULL both reject a row in filter context.
+		condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	}
+}
+
 void StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 	if (condition->GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION) {
+		SimplifyFallibleComparison(condition);
 		return;
 	}
 	auto &conjunction = condition->Cast<BoundConjunctionExpression>();

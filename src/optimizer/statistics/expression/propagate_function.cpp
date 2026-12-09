@@ -243,14 +243,15 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(C
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFunctionExpression &func,
-                                                                     unique_ptr<Expression> &expr_ptr) {
+                                                                     unique_ptr<Expression> &expr_ptr,
+                                                                     bool probe_fallible) {
 	if (func.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
 		return PropagateBetween(func, expr_ptr);
 	}
 	if (BoundComparisonExpression::IsComparison(func)) {
 		return PropagateComparison(func, expr_ptr);
 	}
-	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && func.CanThrow()) {
+	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && !probe_fallible && func.CanThrow()) {
 		// Keep fallible functions checked while later optimizers can still move expressions.
 		return nullptr;
 	}
@@ -289,9 +290,12 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 		removed_expressions = true;
 		return PropagateExpression(expr_ptr);
 	}
-	auto constant_stats = PropagateConstantInputs(context, func, stats);
-	if (constant_stats) {
-		return constant_stats;
+	// A fallibility probe needs the callback's error mode as well as its result bounds.
+	if (!probe_fallible) {
+		auto constant_stats = PropagateConstantInputs(context, func, stats);
+		if (constant_stats) {
+			return constant_stats;
+		}
 	}
 	if (func.Function().HasStatisticsCallback()) {
 		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr);
