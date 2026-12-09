@@ -372,19 +372,22 @@ RegisteredLoggingContext LogManager::RegisterLoggingContextInternal(const Loggin
 }
 
 //! The number of LogManager::SuppressLogEntries alive on this thread
-static thread_local idx_t suppressed_log_entries = 0;
+static idx_t &SuppressedLogEntries() {
+	static thread_local idx_t suppressed_log_entries = 0;
+	return suppressed_log_entries;
+}
 
 LogManager::SuppressLogEntries::SuppressLogEntries() {
-	suppressed_log_entries++;
+	SuppressedLogEntries()++;
 }
 
 LogManager::SuppressLogEntries::~SuppressLogEntries() {
-	suppressed_log_entries--;
+	SuppressedLogEntries()--;
 }
 
 void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogLevel log_level, const char *log_message,
                                const RegisteredLoggingContext &context) {
-	if (suppressed_log_entries > 0) {
+	if (SuppressedLogEntries() > 0) {
 		return;
 	}
 	// a warning that a sink accepts is an error instead
