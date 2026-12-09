@@ -64,19 +64,19 @@ SELECT count(*), sum(id) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0
 ----
 50	37300
 
-# Simplifying one disjunct can expose multiple scan predicates.
+# The scan applies the conjunction exposed by simplification.
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
 WHERE top_val > 999 OR (score = 1.0 AND id > 500);
 ----
-physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*(?:\(id > 500\)[^}]*\(score = 1\.0\)|\(score = 1\.0\)[^}]*\(id > 500\)).*
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\((?:\(id > 500\) AND \(score = 1\.0\)|\(score = 1\.0\) AND \(id > 500\))\)".*
 
 query II
 SELECT count(*), sum(id) FROM t WHERE top_val > 999 OR (score = 1.0 AND id > 500);
 ----
 50	37300
 
-# Retry pushdown for each rewritten residual predicate.
+# Simplify two disjunctions to separate scan predicates.
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
 WHERE (top_val > 999 OR score = 1.0) AND (top_val < -1 OR id > 500);
