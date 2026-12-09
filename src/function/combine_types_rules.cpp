@@ -3,6 +3,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,11 @@ static bool CombineNoAliasTypes(LogicalTypeResolver &logical_type_resolver, cons
 	// a plain value cannot implicitly become an aggregate state
 	if (left.IsAggregateState() != right.IsAggregateState()) {
 		return false;
+	}
+	// unequal states are cast to the left one, which rejects states of a different aggregate
+	if (left.IsAggregateState() && left == right) {
+		result = ExportAggregateFunction::GetCombinedStateType(left, right);
+		return true;
 	}
 	// we always prefer aliased types
 	if (!left.GetAlias().empty()) {

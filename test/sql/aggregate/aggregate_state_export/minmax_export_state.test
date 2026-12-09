@@ -278,6 +278,32 @@ SELECT finalize(combine(a.st_n, b.st_n)) FROM saved_default a, saved_explicit b;
 ----
 [D, c]
 
+# mixed default and explicit states finalize to the collated type in either order
+query II
+SELECT finalize(combine(a.st, b.st)) = 'd', finalize(combine(b.st, a.st)) = 'd' FROM saved_default a, saved_explicit b;
+----
+true	true
+
+query I
+SELECT finalize(st) = 'B' FROM (SELECT st FROM saved_default UNION ALL SELECT st FROM saved_explicit) ORDER BY ALL;
+----
+false
+true
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_struct AS SELECT max({'a': s, 'b': s}) EXPORT_STATE st, max({'a': s COLLATE nocase, 'b': s}) EXPORT_STATE st_explicit FROM (VALUES ('A')) t(s);
+
+statement ok
+RESET default_collation;
+
+query I
+SELECT finalize(combine(st, st_explicit)) = {'a': 'a', 'b': 'a'} FROM saved_struct;
+----
+true
+
 # finalize of a state built under the default collation keeps the result type of the direct aggregate
 statement ok
 SET default_collation = 'nocase';

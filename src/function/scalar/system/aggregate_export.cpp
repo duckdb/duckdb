@@ -351,6 +351,16 @@ void ParseStateParameters(const Value &parameters, vector<LogicalType> &argument
 	}
 }
 
+// the result type recorded by states whose signature does not derive it
+optional_ptr<const Value> GetRecordedReturnType(const LogicalType &state_type) {
+	auto ext_info = state_type.GetExtensionInfo();
+	if (!ext_info) {
+		return nullptr;
+	}
+	auto entry = ext_info->properties.find("return_type");
+	return entry == ext_info->properties.end() ? nullptr : &entry->second;
+}
+
 // parses an ORDER BY spec (a list of {column, order} structs) - shared by the re-bind path and to_aggregate_state
 void ParseOrderBys(const Value &order_value, idx_t column_count, vector<SortedAggregateStateOrder> &orders);
 
@@ -415,17 +425,26 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 
 // the result type the state records, or the one of the rebound aggregate if the signature derives it
 LogicalType GetFinalizeType(const LogicalType &state_type, const LogicalType &rebound_type) {
-	auto &properties = state_type.GetExtensionInfo()->properties;
-	auto entry = properties.find("return_type");
-	if (entry == properties.end()) {
+	auto recorded = GetRecordedReturnType(state_type);
+	if (!recorded) {
 		return rebound_type;
 	}
-	if (entry->second.IsNull() || entry->second.type().id() != LogicalTypeId::TYPE ||
-	    TypeValue::GetType(entry->second) != rebound_type) {
+	if (recorded->IsNull() || recorded->type().id() != LogicalTypeId::TYPE ||
+	    TypeValue::GetType(*recorded) != rebound_type) {
 		throw BinderException("Type mismatch for the result of exported aggregate: recorded %s, bound %s",
-		                      entry->second.ToString(), rebound_type.ToString());
+		                      recorded->ToString(), rebound_type.ToString());
 	}
-	return TypeValue::GetType(entry->second);
+	return TypeValue::GetType(*recorded);
+}
+
+// the state type without the recorded result type, which does not change what the state holds
+LogicalType GetStateContentType(const LogicalType &state_type) {
+	if (!GetRecordedReturnType(state_type)) {
+		return state_type;
+	}
+	auto ext_info = make_uniq<ExtensionTypeInfo>(*state_type.GetExtensionInfo());
+	ext_info->properties.erase("return_type");
+	return state_type.WithExtensionInfo(std::move(ext_info));
 }
 
 unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
@@ -436,10 +455,10 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 
 	// combine - both arguments must be aggregate states of the same function with the same signature
 	// the states hold collated values, so states built under different collations cannot be combined
-	if (arguments.size() == 2 &&
-	    !arguments[0]->GetReturnType().EqualsIncludingCollation(arguments[1]->GetReturnType())) {
-		auto &left_type = arguments[0]->GetReturnType();
-		auto &right_type = arguments[1]->GetReturnType();
+	if (arguments.size() == 2 && !GetStateContentType(arguments[0]->GetReturnType())
+	                                  .EqualsIncludingCollation(GetStateContentType(arguments[1]->GetReturnType()))) {
+		auto left_type = GetStateContentType(arguments[0]->GetReturnType());
+		auto right_type = GetStateContentType(arguments[1]->GetReturnType());
 		if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
 			// both are aggregate states but they are not equal - if the function and signature match, the states
 			// were bound with different constant parameters (e.g. string_agg states with different separators)
@@ -471,7 +490,8 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 		bound_function.SetReturnType(GetFinalizeType(arguments[0]->GetReturnType(), bind_data->aggr.GetReturnType()));
 	} else {
 		D_ASSERT(bound_function.GetName() == "combine");
-		bound_function.SetReturnType(arguments[0]->GetReturnType());
+		bound_function.SetReturnType(ExportAggregateFunction::GetCombinedStateType(arguments[0]->GetReturnType(),
+		                                                                           arguments[1]->GetReturnType()));
 	}
 	// these run the finalize/combine of the underlying aggregate, which can throw, e.g. skewness of a large sum
 	bound_function.SetFallible();
@@ -911,7 +931,8 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 	    name != info->properties.end() && !name->second.IsNull() && name->second.type().id() == LogicalTypeId::VARCHAR;
 	const bool has_parameters = parameters != info->properties.end() && !parameters->second.IsNull() &&
 	                            parameters->second.type().id() == LogicalTypeId::LIST;
-	if (!has_function_name || !has_parameters) {
+	// to_aggregate_state derives the result type from the signature, so it cannot restore a recorded one
+	if (!has_function_name || !has_parameters || GetRecordedReturnType(type)) {
 		return nullptr;
 	}
 	vector<LogicalType> types;
@@ -955,6 +976,18 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 		arguments.push_back(ConstantExpression::FromValue(orders->second));
 	}
 	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "to_aggregate_state"), std::move(arguments));
+}
+
+LogicalType ExportAggregateFunction::GetCombinedStateType(const LogicalType &left, const LogicalType &right) {
+	auto left_recorded = GetRecordedReturnType(left);
+	auto right_recorded = GetRecordedReturnType(right);
+	if (left_recorded && right_recorded &&
+	    TypeValue::GetType(*left_recorded).EqualsIncludingCollation(TypeValue::GetType(*right_recorded))) {
+		return left;
+	}
+	auto content_type = GetStateContentType(left);
+	// mixed result types finalize to the signature type, which holds the collations the keys were built with
+	return content_type.EqualsIncludingCollation(GetStateContentType(right)) ? content_type : left;
 }
 
 void ExportAggregateFunction::GetSortedStateOrders(const LogicalType &state_type,
@@ -1007,7 +1040,8 @@ static bool SignatureStatesOtherCollations(const BoundAggregateExpression &aggre
 	auto &argument_types = aggregate.Function().GetArguments();
 	auto &children = aggregate.GetChildren();
 	for (idx_t i = 0; i < argument_types.size() && i < children.size(); i++) {
-		if (!argument_types[i].EqualsIncludingCollation(children[i]->GetReturnType())) {
+		auto &child_type = children[i]->GetReturnType();
+		if (argument_types[i] == child_type && !argument_types[i].EqualsIncludingCollation(child_type)) {
 			return true;
 		}
 	}

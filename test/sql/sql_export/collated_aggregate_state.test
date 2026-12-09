@@ -151,3 +151,18 @@ reset label ordered_collated_constant
 
 statement ok
 RESET debug_verify_statement;
+
+# to_aggregate_state cannot restore the result type of a state built under the default collation
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+SET VARIABLE default_max_state = (SELECT max(s) EXPORT_STATE FROM collated_state_input);
+
+statement ok
+RESET default_collation;
+
+statement error
+CREATE MACRO saved_default_state(x := getvariable('default_max_state')) AS x;
+----
+Aggregate state SQL parameters are not representable
