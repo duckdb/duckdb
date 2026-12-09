@@ -1,0 +1,49 @@
+# name: test/sql/json/test_json_arrow_aggregate_macro.test
+# description: JSON arrows in aggregate macros substitute their operands and modifiers
+# group: [json]
+
+require json
+
+statement ok
+CREATE MACRO collect_field(x JSON) AS list(x -> 'k');
+
+# A same-named caller column must not capture the macro parameter.
+query T
+SELECT collect_field(j) OVER ()
+FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+[1]
+
+query T
+SELECT collect_field(j)
+FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON)) t(j, x);
+----
+[1]
+
+query T
+SELECT collect_field(j) OVER () FROM (VALUES ('{"k":1}'::JSON)) t(j);
+----
+[1]
+
+query T
+SELECT collect_field(j) FROM (VALUES ('{"k":1}'::JSON)) t(j);
+----
+[1]
+
+statement ok
+CREATE MACRO collect_filtered(x JSON, keep BOOLEAN) AS list(x -> 'k') FILTER (WHERE keep);
+
+query T
+SELECT collect_filtered(j, true) OVER ()
+FROM (VALUES ('{"k":1}'::JSON, '{"k":9}'::JSON, false)) t(j, x, keep);
+----
+[1]
+
+statement ok
+CREATE MACRO collect_ordered(x JSON, sort_key BIGINT) AS list(x -> 'k' ORDER BY sort_key);
+
+query T
+SELECT DISTINCT to_json(collect_ordered(j, n) OVER ())
+FROM (VALUES (1, '{"k":2}'::JSON), (2, NULL::JSON), (3, '{"other":4}'::JSON), (0, '{"k":1}'::JSON)) t(n, j);
+----
+[1,2,null,null]

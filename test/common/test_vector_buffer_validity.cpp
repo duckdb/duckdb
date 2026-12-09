@@ -1,8 +1,12 @@
 #include "catch.hpp"
+#include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -76,5 +80,108 @@ TEST_CASE("Constant slices keep a single physical validity entry", "[vector_buff
 			REQUIRE(mask.GetAllocationSize() == 0);
 			REQUIRE(sliced.GetValue(count - 1) == value);
 		}
+	}
+}
+
+TEST_CASE("Buffer slices retain their payload after the source is destroyed", "[vector_buffer][buffer_ptr]") {
+	const duckdb::vector<Value> values {
+	    Value::BIGINT(42), Value("a sliced string longer than the inline representation"),
+	    Value::LIST(LogicalType::VARCHAR,
+	                {Value("a nested string longer than the inline representation"), Value(LogicalType::VARCHAR)})};
+	for (auto &value : values) {
+		for (idx_t mode = 0; mode < 4; mode++) {
+			INFO(value.type().ToString());
+			INFO(mode);
+			Vector result(value.type());
+			duckdb::shared_ptr<bool> destroyed;
+			{
+				Vector source(value.type(), 3);
+				source.Append(Value(value.type()));
+				source.Append(value);
+				source.Append(value);
+				if (mode == 0) {
+					source.Reference(value, count_t(1));
+				}
+				destroyed = ObserveVectorBufferDestruction(source);
+				if (mode == 0) {
+					result.Slice(source, 0, 7);
+				} else if (mode == 1) {
+					result.Slice(source, 1, 3);
+				} else {
+					SelectionVector selection(3);
+					selection.set_index(0, 2);
+					selection.set_index(1, 0);
+					selection.set_index(2, 1);
+					Vector dictionary(source, selection, 3);
+					if (mode == 2) {
+						result.Reference(dictionary);
+					} else {
+						result.Slice(dictionary, 1, 3);
+					}
+				}
+			}
+			REQUIRE_FALSE(*destroyed);
+			REQUIRE(result.size() == (mode == 0 ? 7 : mode == 2 ? 3 : 2));
+			for (idx_t row = 0; row < result.size(); row++) {
+				const bool is_null = (mode == 2 && row == 1) || (mode == 3 && row == 0);
+				REQUIRE(Value::NotDistinctFrom(result.GetValue(row), is_null ? Value(value.type()) : value));
+			}
+			Vector empty(value.type());
+			result.Reference(empty);
+			REQUIRE(*destroyed);
+		}
+	}
+}
+
+TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vector_buffer]") {
+	auto has_mask = [](const Vector &vector) {
+		return FlatVector::Validity(vector).CanHaveNull();
+	};
+
+	SECTION("flat vectors, including a ragged capacity") {
+		for (idx_t capacity : {idx_t(STANDARD_VECTOR_SIZE), idx_t(100)}) {
+			INFO(capacity);
+			Vector all_valid(LogicalType::BIGINT, capacity);
+			FlatVector::ValidityMutable(all_valid).EnsureWritable();
+			FlatVector::DropAllValidMasks(all_valid);
+			REQUIRE_FALSE(has_mask(all_valid));
+
+			Vector last_null(LogicalType::BIGINT, capacity);
+			FlatVector::ValidityMutable(last_null).SetInvalid(capacity - 1);
+			FlatVector::DropAllValidMasks(last_null);
+			REQUIRE(has_mask(last_null));
+			REQUIRE_FALSE(FlatVector::Validity(last_null).RowIsValid(capacity - 1));
+		}
+	}
+	SECTION("nested children") {
+		Vector structs(LogicalType::STRUCT({{"a", LogicalType::BIGINT}, {"b", LogicalType::VARCHAR}}));
+		FlatVector::ValidityMutable(structs).EnsureWritable();
+		auto &children = StructVector::GetEntries(structs);
+		FlatVector::ValidityMutable(children[0]).EnsureWritable();
+		FlatVector::ValidityMutable(children[1]).SetInvalid(0);
+		FlatVector::DropAllValidMasks(structs);
+		REQUIRE_FALSE(has_mask(structs));
+		REQUIRE_FALSE(has_mask(children[0]));
+		REQUIRE(has_mask(children[1]));
+
+		Vector lists(LogicalType::LIST(LogicalType::BIGINT));
+		FlatVector::ValidityMutable(ListVector::GetChildMutable(lists)).EnsureWritable();
+		FlatVector::DropAllValidMasks(lists);
+		REQUIRE_FALSE(has_mask(ListVector::GetChild(lists)));
+
+		Vector arrays(LogicalType::ARRAY(LogicalType::BIGINT, 2));
+		FlatVector::ValidityMutable(ArrayVector::GetChildMutable(arrays)).EnsureWritable();
+		FlatVector::DropAllValidMasks(arrays);
+		REQUIRE_FALSE(has_mask(ArrayVector::GetChild(arrays)));
+	}
+	SECTION("non-flat vectors are left alone") {
+		Vector source(LogicalType::BIGINT);
+		FlatVector::ValidityMutable(source).EnsureWritable();
+		SelectionVector selection(1);
+		selection.set_index(0, 0);
+		Vector dictionary(source, selection, 1);
+		REQUIRE(dictionary.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		FlatVector::DropAllValidMasks(dictionary);
+		REQUIRE(has_mask(source));
 	}
 }

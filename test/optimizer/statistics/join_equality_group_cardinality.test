@@ -1,0 +1,314 @@
+# name: test/optimizer/statistics/join_equality_group_cardinality.test
+# description: Equal join keys contribute one grouping domain
+# group: [statistics]
+
+statement ok
+CREATE TABLE a AS SELECT (i % 4)::INTEGER k, ((i // 4) % 4)::INTEGER m FROM range(256) t(i);
+
+statement ok
+CREATE TABLE b AS SELECT * FROM a;
+
+statement ok
+ANALYZE a;
+
+statement ok
+ANALYZE b;
+
+# Single-key control.
+query I
+SELECT count(*) FROM (SELECT a.k, count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k, count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# equal
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# reversed
+query I
+SELECT count(*) FROM (SELECT b.k,a.k,count(*) FROM a JOIN b ON a.k=b.k GROUP BY b.k,a.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT b.k,a.k,count(*) FROM a JOIN b ON a.k=b.k GROUP BY b.k,a.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# distinct
+query I
+SELECT count(*) FROM (SELECT DISTINCT a.k,b.k FROM a JOIN b ON a.k=b.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT DISTINCT a.k,b.k FROM a JOIN b ON a.k=b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# cte
+query I
+SELECT count(*) FROM (WITH c AS MATERIALIZED (SELECT a.k x,b.k y FROM a JOIN b ON a.k=b.k) SELECT x,y,count(*) FROM c GROUP BY x,y);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT a.k x,b.k y FROM a JOIN b ON a.k=b.k) SELECT x,y,count(*) FROM c GROUP BY x,y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# independent
+query I
+SELECT count(*) FROM (SELECT a.k,b.m,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.m);
+----
+16
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.m,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.m;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# partial
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,b.m,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.k,b.m);
+----
+16
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,b.m,count(*) FROM a JOIN b ON a.k=b.k GROUP BY a.k,b.k,b.m;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# nullsafe
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k IS NOT DISTINCT FROM b.k GROUP BY a.k,b.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k IS NOT DISTINCT FROM b.k GROUP BY a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# cte aliases
+query I
+SELECT count(*) FROM (WITH c AS MATERIALIZED (SELECT a.k x,a.k xx,b.k y,b.k yy FROM a JOIN b ON a.k=b.k) SELECT xx,y,x,yy,count(*) FROM c GROUP BY xx,y,x,yy);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT a.k x,a.k xx,b.k y,b.k yy FROM a JOIN b ON a.k=b.k) SELECT xx,y,x,yy,count(*) FROM c GROUP BY xx,y,x,yy;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+
+statement ok
+CREATE TABLE c AS SELECT (i % 4)::INTEGER k FROM range(16) t(i);
+
+statement ok
+CREATE TABLE n AS SELECT CASE WHEN i % 4 = 3 THEN NULL ELSE (i % 4)::INTEGER END k FROM range(64) t(i);
+
+statement ok
+CREATE TABLE shifted AS SELECT (k + 2)::INTEGER k FROM b;
+
+statement ok
+CREATE TABLE floats AS SELECT k::DOUBLE k FROM b;
+
+statement ok
+ANALYZE c;
+
+statement ok
+ANALYZE n;
+
+statement ok
+ANALYZE shifted;
+
+statement ok
+ANALYZE floats;
+
+# Partial aggregation uses the same alias proof for its lower grouping estimate.
+query II
+EXPLAIN (FORMAT JSON)
+WITH ab AS MATERIALIZED (SELECT a.k x,b.k y,a.m v FROM a JOIN b ON a.k=b.k)
+SELECT ab.x,ab.y,sum(ab.v),sum(c.k) FROM ab JOIN c ON ab.x=c.k GROUP BY ab.x,ab.y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[\s*"#0",\s*"#1"\s*\][^}]*EXPORT_STATE[^}]*"Estimated Cardinality": "4".*
+
+query IIII rowsort
+WITH ab AS MATERIALIZED (SELECT a.k x,b.k y,a.m v FROM a JOIN b ON a.k=b.k)
+SELECT ab.x,ab.y,sum(ab.v),sum(c.k) FROM ab JOIN c ON ab.x=c.k GROUP BY ab.x,ab.y;
+----
+0	0	24576	0
+1	1	24576	16384
+2	2	24576	32768
+3	3	24576	49152
+
+# Combine join equalities with alias proofs found independently in both CTE inputs.
+query I
+SELECT count(*) FROM (WITH l AS MATERIALIZED (SELECT k x,k y FROM a), r AS MATERIALIZED (SELECT k x,k y FROM b) SELECT r.y,l.x,r.x,l.y,count(*) FROM l JOIN r ON l.x=r.x GROUP BY r.y,l.x,r.x,l.y);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) WITH l AS MATERIALIZED (SELECT k x,k y FROM a), r AS MATERIALIZED (SELECT k x,k y FROM b) SELECT r.y,l.x,r.x,l.y,count(*) FROM l JOIN r ON l.x=r.x GROUP BY r.y,l.x,r.x,l.y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# Follow an equality chain across nested joins, regardless of grouping order.
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,c.k,count(*) FROM a JOIN b ON a.k=b.k JOIN c ON b.k=c.k GROUP BY c.k,a.k,b.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,c.k,count(*) FROM a JOIN b ON a.k=b.k JOIN c ON b.k=c.k GROUP BY c.k,a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+# Ordinary equality removes NULL keys; both columns retain one grouping domain.
+query I
+SELECT count(*) FROM (SELECT a.k,n.k,count(*) FROM a JOIN n ON a.k=n.k GROUP BY a.k,n.k);
+----
+3
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,n.k,count(*) FROM a JOIN n ON a.k=n.k GROUP BY a.k,n.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "3".*
+
+# NULL-safe equality also proves aliases. Retain the existing scalar NDV estimate, which excludes NULL.
+query I
+SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM n l JOIN n r ON l.k IS NOT DISTINCT FROM r.k GROUP BY l.k,r.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM n l JOIN n r ON l.k IS NOT DISTINCT FROM r.k GROUP BY l.k,r.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "3".*
+
+# Cross-product columns remain independent.
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,count(*) FROM a CROSS JOIN b GROUP BY a.k,b.k);
+----
+16
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,count(*) FROM a CROSS JOIN b GROUP BY a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# Unmatched rows prevent cross-input alias proofs on an outer join.
+query I
+SELECT count(*) FROM (SELECT a.k,s.k,count(*) FROM a LEFT JOIN shifted s ON a.k=s.k GROUP BY a.k,s.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,s.k,count(*) FROM a LEFT JOIN shifted s ON a.k=s.k GROUP BY a.k,s.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# FULL joins can introduce unmatched keys from either input.
+query I
+SELECT count(*) FROM (SELECT a.k,s.k,count(*) FROM a FULL JOIN shifted s ON a.k=s.k GROUP BY a.k,s.k);
+----
+6
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,s.k,count(*) FROM a FULL JOIN shifted s ON a.k=s.k GROUP BY a.k,s.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# Floating-point equality does not prove value identity, for example +0 and -0.
+query I
+SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM floats l JOIN floats r ON l.k=r.k GROUP BY l.k,r.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM floats l JOIN floats r ON l.k=r.k GROUP BY l.k,r.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# A computed comparison operand is not a direct column alias.
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k=b.k%2 GROUP BY a.k,b.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k=b.k%2 GROUP BY a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# Join equalities and aliases from both inputs can prove the same class more than once.
+query I
+SELECT count(*) FROM (WITH l AS MATERIALIZED (SELECT k x,k y FROM a), r AS MATERIALIZED (SELECT k x,k y FROM b) SELECT r.y,l.x,r.x,l.y,count(*) FROM l JOIN r ON l.x=r.x AND l.y=r.y GROUP BY r.y,l.x,r.x,l.y);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) WITH l AS MATERIALIZED (SELECT k x,k y FROM a), r AS MATERIALIZED (SELECT k x,k y FROM b) SELECT r.y,l.x,r.x,l.y,count(*) FROM l JOIN r ON l.x=r.x AND l.y=r.y GROUP BY r.y,l.x,r.x,l.y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "4".*
+
+statement ok
+CREATE TABLE bigs AS SELECT k::BIGINT k FROM b;
+
+statement ok
+CREATE TABLE strings(k VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO strings SELECT k::VARCHAR FROM b;
+
+statement ok
+ANALYZE bigs;
+
+statement ok
+ANALYZE strings;
+
+# Non-equality conditions do not establish aliases.
+query I
+SELECT count(*) FROM (SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k<=b.k GROUP BY a.k,b.k);
+----
+10
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,b.k,count(*) FROM a JOIN b ON a.k<=b.k GROUP BY a.k,b.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# Casted equality operands do not establish direct aliases.
+query I
+SELECT count(*) FROM (SELECT a.k,bigs.k,count(*) FROM a JOIN bigs ON a.k=bigs.k GROUP BY a.k,bigs.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k,bigs.k,count(*) FROM a JOIN bigs ON a.k=bigs.k GROUP BY a.k,bigs.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
+
+# Collated comparisons do not establish value identity.
+query I
+SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "8192".*

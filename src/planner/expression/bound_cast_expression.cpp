@@ -292,9 +292,14 @@ static bool IsLosslessExactNumericToFloatingCast(const LogicalType &source_type,
 	}
 }
 
-bool BoundCastExpression::IsLosslessIntegralToFloatingCast(const LogicalType &source_type,
-                                                           const LogicalType &target_type) {
-	return source_type.IsIntegral() && IsLosslessExactNumericToFloatingCast(source_type, target_type);
+bool BoundCastExpression::CastIsOrderPreserving(const LogicalType &source_type, const LogicalType &target_type) {
+	if (IsExactNumeric(source_type) && IsExactNumeric(target_type)) {
+		return CastIsInvertible(source_type, target_type);
+	}
+	if (IsLosslessExactNumericToFloatingCast(source_type, target_type)) {
+		return true;
+	}
+	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
 }
 
 //! Whether every value of the type has a unique VARCHAR representation that casts back to the same value
@@ -321,34 +326,32 @@ static bool HasCanonicalVarcharRepresentation(const LogicalType &type) {
 	}
 }
 
+bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
+                                                      const LogicalType &target_type) {
+	if (!CastIsInvertibleForEquality(source_type, target_type)) {
+		return false;
+	}
+	return !casts.CanOverrideDefaultCast(source_type, target_type);
+}
+
 bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
 	if (target_type.id() == LogicalTypeId::VARCHAR) {
 		// a collation can make distinct strings equal
 		return HasCanonicalVarcharRepresentation(source_type) && StringType::GetCollation(target_type).empty();
 	}
-	if (IsExactNumeric(source_type) && IsExactNumeric(target_type)) {
-		return CastIsInvertible(source_type, target_type);
-	}
-	if (IsLosslessExactNumericToFloatingCast(source_type, target_type)) {
+	if (CastIsOrderPreserving(source_type, target_type)) {
 		return true;
 	}
-	switch (source_type.id()) {
-	case LogicalTypeId::BOOLEAN:
-		return target_type.IsIntegral();
-	case LogicalTypeId::FLOAT:
-		return target_type.id() == LogicalTypeId::DOUBLE;
-	default:
-		return false;
-	}
+	return source_type.id() == LogicalTypeId::BOOLEAN && target_type.IsIntegral();
 }
 
-optional<Value> BoundCastExpression::TryInvertConstant(ClientContext &context, const BoundFunctionExpression &cast_expr,
+optional<Value> BoundCastExpression::TryInvertConstant(const LogicalType &source_type, const LogicalType &target_type,
                                                        const Value &constant) {
-	auto source_constant = constant.TryCastAs(context, SourceType(cast_expr), nullptr, true);
+	auto source_constant = constant.DefaultTryCastAs(source_type, nullptr, true);
 	if (!source_constant) {
 		return nullopt;
 	}
-	auto roundtrip = source_constant->TryCastAs(context, TargetType(cast_expr), nullptr, true);
+	auto roundtrip = source_constant->DefaultTryCastAs(target_type, nullptr, true);
 	if (!roundtrip || !Value::NotDistinctFrom(*roundtrip, constant)) {
 		return nullopt;
 	}

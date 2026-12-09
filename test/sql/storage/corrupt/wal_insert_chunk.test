@@ -1,0 +1,21 @@
+# name: test/sql/storage/corrupt/wal_insert_chunk.test
+# description: Reject a WAL insert entry whose chunk does not have the column types of the table
+# group: [corrupt]
+
+require vector_size 2048
+
+# the table is t0(a INTEGER, b VARCHAR), the chunk of the INSERT in the WAL is (DATE, VARCHAR)
+unzip data/storage/corrupt/wal_insert_chunk.db.gz {TEST_DIR}/wal_insert_chunk_type_mismatch.db
+
+unzip data/storage/corrupt/wal_insert_chunk_type_mismatch.db.wal.gz {TEST_DIR}/wal_insert_chunk_type_mismatch.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_insert_chunk_type_mismatch.db' AS corrupt_db
+----
+Corrupt WAL: insert chunk does not match the columns of the table
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

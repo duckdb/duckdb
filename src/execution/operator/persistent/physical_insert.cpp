@@ -85,13 +85,9 @@ InsertGlobalState::InsertGlobalState(ClientContext &context, const vector<Logica
 	table.GetStorage().BindIndexes(context);
 }
 
-InsertLocalState::InsertLocalState(ClientContext &context, const vector<LogicalType> &types,
-                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+InsertLocalState::InsertLocalState(ClientContext &context, const vector<unique_ptr<BoundConstraint>> &bound_constraints,
                                    OnConflictAction action_type)
     : collection_index(DConstants::INVALID_INDEX), bound_constraints(bound_constraints) {
-	auto &allocator = Allocator::Get(context);
-	update_chunk.Initialize(allocator, types);
-	append_chunk.Initialize(allocator, types);
 	if (action_type == OnConflictAction::UPDATE) {
 		updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 	}
@@ -118,7 +114,12 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		// CREATE TABLE AS
 		D_ASSERT(!insert_table);
 		auto &catalog = schema->catalog;
-		table = &catalog.CreateTable(catalog.GetCatalogTransaction(context), *schema, *info)->Cast<DuckTableEntry>();
+		auto created_table = catalog.CreateTable(catalog.GetCatalogTransaction(context), *schema, *info);
+		if (!created_table) {
+			// a connection that shares the transaction created the table after the statement was bound
+			throw TransactionException("Catalog write-write conflict on create with %s", info->Base().GetTableName());
+		}
+		table = &created_table->Cast<DuckTableEntry>();
 	} else {
 		D_ASSERT(insert_table);
 		D_ASSERT(insert_table->IsDuckTable());
@@ -129,7 +130,7 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalInsert::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<InsertLocalState>(context.client, insert_types, bound_constraints, action_type);
+	return make_uniq<InsertLocalState>(context.client, bound_constraints, action_type);
 }
 
 bool AllConflictsMeetCondition(DataChunk &result) {
@@ -258,6 +259,9 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 
 	// Arrange the columns in the standard table order.
 	DataChunk &append_chunk = lstate.append_chunk;
+	if (append_chunk.ColumnCount() == 0) {
+		append_chunk.InitializeEmpty(op.insert_types);
+	}
 	for (idx_t i = 0; i < append_chunk.ColumnCount(); i++) {
 		append_chunk.data[i].Reference(chunk.data[i]);
 	}
@@ -418,7 +422,7 @@ static void VerifyOnConflictCondition(ExecutionContext &context, DataChunk &comb
 
 	auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
 	auto storage = local_storage.GetStorage(data_table);
-	indexes.VerifyUniqueIndexes(storage ? &storage->delete_indexes : nullptr, tuples, nullptr);
+	indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, nullptr);
 	throw InternalException("VerifyUniqueIndexes was expected to throw but didn't");
 }
 
@@ -440,7 +444,7 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, storage, &conflict_manager);
 	} else {
 		auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-		indexes.VerifyUniqueIndexes(storage ? &storage->delete_indexes : nullptr, tuples, &conflict_manager);
+		indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, &conflict_manager);
 	}
 
 	if (!conflict_manager.HasConflicts()) {
@@ -467,7 +471,7 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 		// We scan the existing table for the conflicting tuples, if we
 		// need them for the conditions, or SET expressions.
 		scan_chunk.Initialize(context.client, types_to_fetch);
-		fetch_state = make_uniq<ColumnFetchState>();
+		fetch_state = make_uniq<ColumnFetchState>(context.client);
 
 		if (GLOBAL) {
 			auto &transaction = DuckTransaction::Get(context.client, table.catalog);
@@ -579,6 +583,9 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 				last_occurrences_count++;
 			}
 
+			if (lstate.update_chunk.ColumnCount() == 0) {
+				lstate.update_chunk.InitializeEmpty(insert_types);
+			}
 			lstate.update_chunk.Reference(insert_chunk);
 			lstate.update_chunk.Slice(last_occurrences, last_occurrences_count);
 		}

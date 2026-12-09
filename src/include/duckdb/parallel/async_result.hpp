@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
@@ -16,11 +15,16 @@
 
 namespace duckdb {
 
+enum class PhysicalTableScanExecutionStrategy : uint8_t;
+
 class ClientContext;
 class DataChunk;
 class InterruptState;
 class TaskExecutor;
 class Executor;
+class ExecutionContext;
+class StateWithBlockableTasks;
+struct OperatorSourceInput;
 
 enum class AsyncResultsExecutionMode : uint8_t {
 	SYNCHRONOUS,  //! BLOCKED should not bubble up, and they should be executed synchronously
@@ -60,11 +64,17 @@ public:
 	//! Execute tasks synchronously at callsite, side by side on the result's pool: the calling thread works on them
 	//! too and returns when all of them are done. Same preconditions and result as the overload above.
 	void ExecuteTasksSynchronously(ClientContext &context);
+	//! For a source operator: schedules the tasks and returns BLOCKED when the pipeline can block (it can call back
+	//! and the state allows blocking), otherwise runs them synchronously, side by side, and returns HAVE_MORE_OUTPUT.
+	//! Needs to be called with non-empty async_tasks and from BLOCKED state; takes the state's lock.
+	SourceResultType ScheduleOrExecute(ExecutionContext &context, OperatorSourceInput &input,
+	                                   StateWithBlockableTasks &state);
 
 	static AsyncResultType GetAsyncResultType(SourceResultType s);
-	//! Wraps tasks into a BLOCKED result, or HAVE_MORE_OUTPUT when there are none
+	//! Wraps tasks into a BLOCKED result, or HAVE_MORE_OUTPUT when there are none.
+	//! prepared_io_size accounts for bytes already prepared without tasks, e.g. pinned resident reads.
 	static AsyncResult FromTasks(vector<unique_ptr<AsyncTask>> &&tasks,
-	                             TaskSchedulerType pool_type = TaskSchedulerType::REGULAR);
+	                             TaskSchedulerType pool_type = TaskSchedulerType::REGULAR, idx_t prepared_io_size = 0);
 	//! FINISHED when the chunk is empty, HAVE_MORE_OUTPUT otherwise
 	static AsyncResult FromChunk(const DataChunk &chunk);
 	//! Maps a non-BLOCKED result to a SourceResultType, IMPLICIT resolves through the chunk size
@@ -73,6 +83,11 @@ public:
 	//! Check whether there are tasks associated
 	bool HasTasks() const;
 	AsyncResultType GetResultType() const;
+	//! Bytes prepared outside the tasks, to retain their read-ahead charge. Read before extracting the tasks.
+	idx_t GetPreparedIOSize() const {
+		D_ASSERT(result_type != AsyncResultType::INVALID);
+		return prepared_io_size;
+	}
 	//! Extract associated tasks, moving them away, will empty async_tasks and transform to INVALID
 	vector<unique_ptr<AsyncTask>> &&ExtractAsyncTasks();
 
@@ -89,5 +104,6 @@ private:
 	vector<unique_ptr<AsyncTask>> async_tasks {};
 	//! The thread pool that the async_tasks are scheduled onto when BLOCKED
 	TaskSchedulerType pool_type {TaskSchedulerType::REGULAR};
+	idx_t prepared_io_size = 0;
 };
 } // namespace duckdb

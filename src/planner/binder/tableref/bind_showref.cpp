@@ -120,11 +120,6 @@ BaseTableColumnInfo FindBaseTableColumn(LogicalOperator &op, ColumnBinding bindi
 	return result;
 }
 
-BaseTableColumnInfo FindBaseTableColumn(LogicalOperator &op, idx_t column_index) {
-	auto bindings = op.GetColumnBindings();
-	return FindBaseTableColumn(op, bindings[column_index]);
-}
-
 BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 	// bind the child plan of the DESCRIBE statement
 	auto child_binder = Binder::CreateBinder(context, this);
@@ -140,9 +135,10 @@ BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 	auto collection = make_uniq<ColumnDataCollection>(context, return_types);
 	ColumnDataAppendState append_state;
 	collection->InitializeAppend(append_state);
+	auto bindings = plan.plan->GetColumnBindings();
 	for (idx_t column_idx = 0; column_idx < plan.types.size(); column_idx++) {
 		// check if we can trace the column to a base table so that we can figure out constraint information
-		auto result = FindBaseTableColumn(*plan.plan, column_idx);
+		auto result = FindBaseTableColumn(*plan.plan, bindings[column_idx]);
 		idx_t row_index = output.size();
 		auto &alias = plan.names[column_idx];
 		if (result.table) {
@@ -181,10 +177,10 @@ BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 	auto table_index = GenerateTableIndex();
 
 	BoundStatement result;
-	result.names = return_names;
+	result.names = std::move(return_names);
 	result.types = return_types;
-	result.plan = make_uniq<LogicalColumnDataGet>(table_index, return_types, std::move(collection));
-	bind_context.AddGenericBinding(table_index, "__show_select", return_names, return_types);
+	result.plan = make_uniq<LogicalColumnDataGet>(table_index, std::move(return_types), std::move(collection));
+	bind_context.AddGenericBinding(table_index, "__show_select", result.names, result.types);
 	return result;
 }
 
@@ -309,10 +305,10 @@ bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {
 	collection->Append(output);
 
 	auto table_index = GenerateTableIndex();
-	result.names = names;
+	result.names = std::move(names);
 	result.types = types;
-	result.plan = make_uniq<LogicalColumnDataGet>(table_index, types, std::move(collection));
-	bind_context.AddGenericBinding(table_index, "__show_setting", names, types);
+	result.plan = make_uniq<LogicalColumnDataGet>(table_index, std::move(types), std::move(collection));
+	bind_context.AddGenericBinding(table_index, "__show_setting", result.names, result.types);
 	return true;
 }
 

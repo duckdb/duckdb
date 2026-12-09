@@ -152,8 +152,7 @@ typedef void (*compression_compress_finalize_t)(CompressionState &state);
 // Uncompress / Scan
 //===--------------------------------------------------------------------===//
 typedef void (*compression_init_prefetch_t)(ColumnSegment &segment, PrefetchState &prefetch_state);
-typedef unique_ptr<SegmentScanState> (*compression_init_segment_scan_t)(const QueryContext &context,
-                                                                        ColumnSegment &segment);
+typedef unique_ptr<SegmentScanState> (*compression_init_segment_scan_t)(Context &context, ColumnSegment &segment);
 
 //! Function prototype used for reading an entire vector (STANDARD_VECTOR_SIZE)
 typedef void (*compression_scan_vector_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
@@ -161,6 +160,13 @@ typedef void (*compression_scan_vector_t)(ColumnSegment &segment, ColumnScanStat
 //! Function prototype used for reading an arbitrary ('scan_count') number of values
 typedef void (*compression_scan_partial_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
                                            Vector &result, idx_t result_offset);
+//! Validity codecs decode into a mask; the column layer handles the result vector's representation.
+//! Partial scans preserve existing invalid bits and bits outside the requested range.
+typedef void (*compression_scan_validity_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
+                                            ValidityMask &result, idx_t result_offset, ScanVectorType scan_type);
+typedef void (*compression_select_validity_t)(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                              ValidityMask &result, const SelectionVector &sel, idx_t sel_count,
+                                              idx_t result_offset);
 //! Function prototype used for reading a subset of the values of a vector indicated by a selection vector
 //! The selected values are written to 'result' starting at 'result_offset'. Emitting a compressed vector (e.g. a
 //! constant vector) is only allowed if 'scan_type' is SCAN_ENTIRE_VECTOR
@@ -200,8 +206,7 @@ typedef void (*compression_visit_block_ids_t)(const ColumnSegment &segment, Bloc
 // GetSegmentInfo (optional)
 //===--------------------------------------------------------------------===//
 //! Function prototype for retrieving segment information straight from the column segment
-typedef InsertionOrderPreservingMap<string> (*compression_get_segment_info_t)(QueryContext context,
-                                                                              ColumnSegment &segment);
+typedef InsertionOrderPreservingMap<string> (*compression_get_segment_info_t)(Context &context, ColumnSegment &segment);
 
 enum class CompressionValidity : uint8_t { REQUIRES_VALIDITY, NO_VALIDITY_REQUIRED };
 
@@ -265,6 +270,9 @@ public:
 	//! this can request > vector_size as well
 	//! this is used if a vector crosses segment boundaries, or for child columns of lists
 	compression_scan_partial_t scan_partial;
+	//! Mask-only callbacks used by the shared validity column scan adapters
+	compression_scan_validity_t scan_validity = nullptr;
+	compression_select_validity_t select_validity = nullptr;
 	//! scan a subset of a vector
 	compression_select_t select;
 	//! Scan and apply a filter to a vector while scanning
