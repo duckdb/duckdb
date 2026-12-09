@@ -1,0 +1,299 @@
+# name: test/sql/parser/syntax_error_repairs.test
+# description: Syntax error hints from token-level repairs: misplaced clauses, keywords used as names, wrong keywords
+# group: [parser]
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER, "order" INTEGER, "group" INTEGER);
+
+statement ok
+CREATE TABLE t2(a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE "order"(a INTEGER);
+
+# a clause that is valid in the statement, but not at this position
+statement error
+SELECT a FROM t ORDER BY a WHERE b > 1
+----
+WHERE must come before ORDER BY
+
+statement error
+SELECT a FROM t LIMIT 10 ORDER BY a
+----
+ORDER BY must come before LIMIT
+
+statement error
+SELECT a, count(*) FROM t HAVING count(*) > 1 GROUP BY a
+----
+GROUP BY must come before HAVING
+
+statement error
+SELECT a FROM t WHERE b > 1 JOIN t2 ON t.a = t2.a
+----
+JOIN must come before WHERE
+
+statement error
+SELECT a WHERE b > 1 FROM t
+----
+FROM must come before WHERE
+
+statement error
+SELECT * FROM c WITH c AS (SELECT 1)
+----
+WITH must come before SELECT
+
+statement error
+UPDATE t WHERE a = 1 SET b = 2
+----
+Expected one of: ".", "AS", an identifier
+
+# the clause is moved within its own subquery
+statement error
+SELECT * FROM (SELECT a FROM t ORDER BY a WHERE b > 1) x
+----
+WHERE must come before ORDER BY
+
+# no move makes this parse: it is two statements, which a recovery rule says
+statement error
+SELECT 1 SELECT 2
+----
+<REGEX>:(?s).*syntax error at or near "SELECT"\ntwo statements must be separated by a semicolon \(;\)\n\nLINE \d+:.*
+
+# the keyword a clause would be moved in front of has to stay a keyword: here OVER would become an alias
+statement error
+SELECT count(*) OVER FROM t
+----
+Expected one of: "(", an identifier
+
+# A keyword that the statement parses with as a quoted name. Whether a name is meant is not for the parser to say:
+# quoting is named as what to do if one is, for the keyword the parser failed at, and no statement is suggested
+statement error
+SELECT a FROM t WHERE order = 1
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t ORDER BY order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+DELETE FROM t WHERE order = 1
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+SELECT a FROM order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+CREATE TABLE table(a INTEGER)
+----
+TABLE is a keyword; if it is meant as a name here, quote it: "table"
+
+# also where the statement defines the name: a column of a new table, a column that is inserted into, an alias, a CTE
+statement error
+CREATE TABLE t3(order INTEGER, b VARCHAR)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+INSERT INTO t (order, a) VALUES (1, 2)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+SELECT a AS b FROM t2 AS order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+statement error
+WITH order AS (SELECT 1) SELECT * FROM order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# The parser read the keyword as one and failed on the token behind it: the statement goes on as the keyword expects
+# up to there, so what the keyword expects is named along with the quoting
+statement error
+SELECT order, "group" FROM t
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword \(expected after it: "BY"\); if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+
+statement error
+SELECT * FROM (SELECT order FROM t) x
+----
+ORDER is a keyword (expected after it: "BY"); if it is meant as a name here, quote it: "order"
+
+statement error
+EXPLAIN SELECT order FROM t
+----
+ORDER is a keyword (expected after it: "BY"); if it is meant as a name here, quote it: "order"
+
+statement error
+SELECT max(order) FROM t WHERE a = 1
+----
+ORDER is a keyword (expected after it: "BY"); if it is meant as a name here, quote it: "order"
+
+# a keyword that starts a constraint where a column can be defined: the constraint may be what was meant
+statement error
+CREATE TABLE t7 ("integer" INTEGER, UNIQUE INTEGER)
+----
+UNIQUE is a keyword (expected after it: "("); if it is meant as a name here, quote it: "UNIQUE"
+
+statement error
+CREATE TABLE t7 (a INTEGER, PRIMARY INTEGER)
+----
+PRIMARY is a keyword (expected after it: "KEY"); if it is meant as a name here, quote it: "PRIMARY"
+
+# The hint names the one keyword the parser failed at. The statement has to parse with every keyword that is meant as
+# a name quoted, but the hint says nothing about the others: not about another keyword ...
+statement error
+SELECT order, group FROM t
+----
+<REGEX>:(?s).*\nORDER is a keyword \(expected after it: "BY"\); if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+
+statement error
+CREATE TABLE t3(order INTEGER, group VARCHAR)
+----
+<REGEX>:(?s).*\nORDER is a keyword; if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+
+# ... and about the same word only that it is quoted wherever else it is a name, not where that is (array[1] is a list, or the first element of a column) ...
+statement error
+WITH q(order, "array") AS (VALUES (1, [9])) SELECT order, array[1] FROM q
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if it is meant as a name here, quote it: "order" \(and wherever else it is used as a name\)\n\nLINE 1:.*
+
+statement error
+WITH q(array) AS (VALUES ([9])) SELECT len(array), CAST(NULL AS INTEGER ARRAY), array[1] FROM q
+----
+<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array" \(and wherever else it is used as a name\)\n\nLINE 1:.*
+
+# ... however often it occurs ...
+statement error
+WITH q(array) AS (VALUES ([9])) SELECT len(array), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), array[1] FROM q
+----
+<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array" \(and wherever else it is used as a name\)\n\nLINE 1:.*
+
+# ... and no more about a name that is declared in another scope: the first keyword is named, the DESC of the ORDER BY is
+# an error of its own once that one is quoted
+statement error
+WITH q(desc) AS (VALUES (0)) SELECT x FROM (VALUES (1), (2)) AS t(x) ORDER BY DESC
+----
+<REGEX>:(?s).*syntax error at or near "desc"\nDESC is a keyword; if it is meant as a name here, quote it: "desc" \(and wherever else it is used as a name\)\n\nLINE 1:.*
+
+statement error
+WITH q("desc") AS (VALUES (0)) SELECT x FROM (VALUES (1), (2)) AS t(x) ORDER BY DESC
+----
+Expected one of: "ALL", an expression
+
+# what follows the failing statement in the query text has no say in the hint
+statement error
+CREATE TABLE t6 (order INTEGER); SELECT 1 ORDER BY 1;
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+
+# The keyword is one, and an operand is missing: the statement parses with a name in front of the failing token
+statement error
+SELECT a FROM t2 ORDER BY DESC
+----
+Expected one of: "ALL", an expression
+
+statement error
+SELECT a:: FROM t
+----
+Expected a type
+
+statement error
+SELECT a FROM t WHERE NOT ORDER BY a
+----
+Expected one of: "NOT", an expression
+
+statement error
+SELECT a FROM t GROUP BY ORDER BY a
+----
+Expected one of: "(", "ALL", "CUBE", "GROUPING", "ROLLUP", an expression
+
+# the statement ends after the keyword: it is incomplete
+statement error
+SELECT a FROM t ORDER
+----
+The statement is incomplete. Expected "BY"
+
+# the keyword would only be an alias: the clause it starts is incomplete instead
+statement error
+SELECT * FROM t WHERE
+----
+Expected an expression
+
+# a keyword of another word class does not turn into a keyword by spelling alone
+statement error
+SELECT a end FROM t
+----
+<REGEX>:(?s).*syntax error at or near "end"\n\nLINE \d+:.*
+
+# A keyword is a word that was written on purpose: it is not replaced by the keyword the grammar accepts in its
+# place. What the grammar expects is listed.
+statement error
+SELECT a FROM t GROUP WITH a
+----
+<REGEX>:(?s).*syntax error at or near "WITH"\nExpected "BY"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t ORDER WITH a
+----
+<REGEX>:(?s).*syntax error at or near "WITH"\nExpected "BY"\n\nLINE 1:.*
+
+statement error
+CREATE TABLE t3(a INTEGER PRIMARY INDEX)
+----
+<REGEX>:(?s).*syntax error at or near "INDEX"\nExpected "KEY"\n\nLINE 1:.*
+
+statement error
+SELECT sum(a) OVER (PARTITION ON b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "ON"\nExpected one of: "\)", "BY", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS"\n\nLINE 1:.*
+
+statement error
+ALTER TABLE t RENAME COLUMN a AS z
+----
+<REGEX>:(?s).*syntax error at or near "AS"\nExpected one of: "\.", "TO"\n\nLINE 1:.*
+
+# several keywords fit: none is suggested
+statement error
+SELECT a FROM t ORDER BY a NULLS END
+----
+Expected one of: "FIRST", "LAST"
+
+# two words run together
+statement error
+SELECT a, count(*) FROM t GROUPBY a
+----
+Did you mean "GROUP BY"?
+
+statement error
+SELECT * FROM t LEFTJOIN t2 ON t.a = t2.a
+----
+Did you mean "LEFT JOIN"?
+
+statement error
+SELECT a FROM t UNIONALL SELECT a FROM t2
+----
+Did you mean "UNION ALL"?
+
+# one operator written as two
+statement error
+SELECT a FROM t WHERE a > = 1
+----
+Did you mean ">="?
+
+statement error
+SELECT a FROM t WHERE a < > 1
+----
+Did you mean "<>"?
+
+# the same operator twice may be one operator written apart or one typed once too often
+statement error
+SELECT a : : INTEGER FROM t
+----
+":" is written twice: once too often, or "::" written apart

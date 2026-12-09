@@ -23,7 +23,6 @@
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/result_modifier.hpp"
-#include "duckdb/parser/tableref/delimgetref.hpp"
 #include "duckdb/parser/tokens.hpp"
 #include "duckdb/planner/bind_context.hpp"
 #include "duckdb/planner/bound_statement.hpp"
@@ -69,6 +68,7 @@ class TableFunction;
 class BoundTableFunction;
 class TableStorageInfo;
 class BoundConstraint;
+class ForeignKeyConstraint;
 class AtClause;
 class BoundAtClause;
 
@@ -273,8 +273,6 @@ public:
 public:
 	//! Whether the expression is COUNT(tbl.*)
 	static bool IsQualifiedCountStar(const ParsedExpression &expr);
-	//! Rewrites COUNT(tbl.*) into a COUNT that skips the rows NULL-extended by an outer join, or returns nullptr
-	unique_ptr<ParsedExpression> TryRewriteQualifiedCountStar(const ParsedExpression &expr);
 
 public:
 	DUCKDB_API BoundStatement Bind(SQLStatement &statement);
@@ -308,6 +306,13 @@ public:
 	                                                       const Identifier &table_name, const ColumnList &columns);
 	unique_ptr<BoundConstraint> BindConstraint(const Constraint &constraint, const Identifier &table,
 	                                           const ColumnList &columns);
+	//! Resolves the keys of a foreign key of a table with `columns` against the table it references, throwing as
+	//! CREATE TABLE does when that table lacks the referenced columns or a PRIMARY KEY or UNIQUE on them
+	static void BindForeignKeyReference(const ColumnList &columns, const ColumnList &pk_columns,
+	                                    const vector<unique_ptr<Constraint>> &pk_constraints, ForeignKeyConstraint &fk);
+	//! Throws unless the CREATE TABLE statements EXPORT DATABASE and COPY FROM DATABASE write for `entries` are
+	//! accepted, for the tables of catalogs whose constraints did not go through CREATE TABLE
+	static void VerifyExportedTables(ClientContext &context, const vector<reference<CatalogEntry>> &entries);
 	unique_ptr<BoundConstraint> BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
 	                                                 const ColumnList &columns);
 	static void VerifyConstraintCheckModeStorageVersion(const Constraint &constraint, Catalog &catalog, bool temporary);
@@ -315,7 +320,7 @@ public:
 	BoundStatement BindAlterAddIndex(BoundStatement &result, CatalogEntry &entry, unique_ptr<AlterInfo> alter_info);
 
 	void SetCatalogLookupCallback(catalog_entry_callback_t callback);
-	void BindCreateViewInfo(CreateViewInfo &base);
+	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base);
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
@@ -501,6 +506,8 @@ private:
 	CatalogEntryRetriever entry_retriever;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
+	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
+	idx_t from_clause_lateral_scopes = 0;
 	//! Binder depth
 	idx_t depth;
 
@@ -538,7 +545,6 @@ private:
 	BoundStatement Bind(PragmaStatement &stmt);
 	BoundStatement Bind(ExplainStatement &stmt);
 	BoundStatement Bind(VacuumStatement &stmt);
-	BoundStatement Bind(RelationStatement &stmt);
 	BoundStatement Bind(CallStatement &stmt);
 	BoundStatement Bind(ExportStatement &stmt);
 	BoundStatement Bind(ExtensionStatement &stmt);
@@ -642,10 +648,11 @@ private:
 	BoundStatement Bind(MatchRecognizeRef &ref);
 	//! Rewrites a NEAREST BY join into a lateral join over a top-k subquery and binds the result
 	BoundStatement BindNearestJoin(JoinRef &ref);
+	//! Warns or throws when a subquery written without LATERAL references an earlier item of its FROM clause
+	void CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &subquery_binder);
 	BoundStatement Bind(SubqueryRef &ref);
 	BoundStatement Bind(TableFunctionRef &ref);
 	BoundStatement Bind(EmptyTableRef &ref);
-	BoundStatement Bind(DelimGetRef &ref);
 	BoundStatement Bind(ExpressionListRef &ref);
 	BoundStatement Bind(ColumnDataRef &ref);
 	BoundStatement Bind(PivotRef &expr);

@@ -6,6 +6,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
@@ -25,6 +26,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -354,7 +356,7 @@ private:
 //===--------------------------------------------------------------------===//
 struct WriteAheadLogReplayer {
 public:
-	WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager, const string &wal_path);
+	WriteAheadLogReplayer(Context &context, StorageManager &storage_manager, const string &wal_path);
 
 	unique_ptr<WriteAheadLog> Replay();
 
@@ -367,20 +369,20 @@ private:
 	                          const string &recovery_path, unique_ptr<FileHandle> checkpoint_handle);
 
 private:
-	QueryContext context;
+	Context &context;
 	StorageManager &storage_manager;
 	AttachedDatabase &database;
 	const string &main_wal_path;
 	FileSystem &fs;
 };
 
-unique_ptr<WriteAheadLog> WriteAheadLog::Replay(QueryContext context, StorageManager &storage_manager,
+unique_ptr<WriteAheadLog> WriteAheadLog::Replay(Context &context, StorageManager &storage_manager,
                                                 const string &main_wal_path) {
 	WriteAheadLogReplayer wal_replay(context, storage_manager, main_wal_path);
 	return wal_replay.Replay();
 }
 
-WriteAheadLogReplayer::WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager,
+WriteAheadLogReplayer::WriteAheadLogReplayer(Context &context, StorageManager &storage_manager,
                                              const string &main_wal_path)
     : context(context), storage_manager(storage_manager), database(storage_manager.GetAttached()),
       main_wal_path(main_wal_path), fs(FileSystem::Get(storage_manager.GetAttached())) {
@@ -412,7 +414,7 @@ void WriteAheadLogReplayer::CopyOverWAL(BufferedFileReader &reader, FileHandle &
 		if (read_count == 0) {
 			break;
 		}
-		reader.ReadData(context, buffer, read_count);
+		reader.ReadData(buffer, read_count);
 
 		target.Write(buffer, read_count);
 	}
@@ -520,7 +522,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				}
 			}
 		}
-		auto profiler = Context::TryGetQueryProfiler(context.GetContext());
+		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
 			profiler->AddToMetricCounter(MetricStorageWALReplayEntryCount::Name, replay_entry_count);
 		}
@@ -579,6 +581,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// the main WAL is no longer needed, we only need to replay the checkpoint WAL
 				// if this is a read-only connection then replay the checkpoint WAL directly
 				if (storage_manager.GetAttached().IsReadOnly()) {
+					// End the scan transaction: replayed commits must not see it as a concurrent transaction
+					con.Rollback();
 					return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 				}
 				// if this is not a read-only connection we need to finish the checkpoint
@@ -593,6 +597,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// now open the handle again and replay the checkpoint WAL
 				checkpoint_handle =
 				    fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+				con.Rollback();
 				return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 			// the checkpoint was unsuccessful
@@ -606,6 +611,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 
 				// replay the (combined) recovery WAL
 				auto main_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ);
+				con.Rollback();
 				return ReplayLog(std::move(main_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 		}
@@ -989,6 +995,19 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 				throw DataCorruptionException("Corrupt WAL file: add constraint entry is missing its constraint");
 			}
 		}
+		// the table is altered without binding the entry, so the type of a new column or field is not checked later
+		if (table_info.alter_table_type == AlterTableType::ADD_COLUMN &&
+		    !table_info.Cast<AddColumnInfo>().new_column.Type().HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: add column entry with a type that no column can have");
+		}
+		if (table_info.alter_table_type == AlterTableType::ADD_FIELD &&
+		    !table_info.Cast<AddFieldInfo>().new_field.Type().HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: add field entry with a type that no column can have");
+		}
+		if (table_info.alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
+		}
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
@@ -1008,45 +1027,10 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto table_name = ReplayQualifiedName(catalog, table_info.GetQualifiedName(), table_info.GetQualifiedName().Name());
 	auto &table = catalog.GetEntry<TableCatalogEntry>(context, table_name).Cast<DuckTableEntry>();
 	auto &column_list = table.GetColumns();
-
-	// Add the table to the bind context to bind the parsed expressions.
-	auto binder = Binder::CreateBinder(context);
-	vector<LogicalType> column_types;
-	vector<string> column_names;
-	for (auto &col : column_list.Logical()) {
-		column_types.push_back(col.Type());
-		column_names.emplace_back(col.Name());
-	}
-
-	// Create a binder to bind the parsed expressions.
-	vector<ColumnIndex> column_indexes;
-	binder->bind_context.AddBaseTable(TableIndex(0), Identifier(), StringsToIdentifiers(column_names), column_types,
-	                                  column_indexes, table);
-	IndexBinder idx_binder(*binder, context);
-
-	// Bind the parsed expressions to create unbound expressions.
-	vector<unique_ptr<Expression>> unbound_expressions;
-	auto logical_indexes = unique_info.GetLogicalIndexes(column_list);
-	for (const auto &logical_index : logical_indexes) {
-		auto &col = column_list.GetColumn(logical_index);
-		unique_ptr<ParsedExpression> parsed =
-		    make_uniq<ColumnRefExpression>(col.GetName(), table_info.GetQualifiedName().Name());
-		unbound_expressions.push_back(idx_binder.Bind(parsed));
-	}
-
-	vector<column_t> column_ids;
-	column_ids.reserve(logical_indexes.size());
-	for (const auto &logical_index : logical_indexes) {
-		column_ids.push_back(column_list.LogicalToPhysical(logical_index).index);
-	}
-
 	auto &storage = table.GetStorage();
-	CreateIndexInput input(context, TableIOManager::Get(storage), storage.db, unique_info.GetIndexConstraintType(),
-	                       index_storage_info.name, column_ids, unbound_expressions, index_storage_info,
-	                       index_storage_info.options);
-
-	auto index_type = context.db->config.GetIndexTypes().FindByName(ART::TYPE_NAME);
-	auto index_instance = index_type->create_instance(input);
+	auto index_instance =
+	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
+	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	auto index_oid = DatabaseManager::Get(context).NextOid();
@@ -1171,8 +1155,7 @@ void WriteAheadLogDeserializer::ReplayDropTrigger() {
 		return;
 	}
 	if (table_name.empty()) {
-		throw InternalException("WAL replay: DROP TRIGGER entry has an empty table name for trigger %s",
-		                        info.GetQualifiedName().Name());
+		throw DataCorruptionException("Corrupt WAL file: drop trigger entry is missing its base table");
 	}
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &table =
@@ -1353,6 +1336,9 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	// Append to the current table without constraint verification.
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
+	if (chunk.GetTypes() != storage.GetTypes()) {
+		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
+	}
 	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
 }
 
@@ -1429,7 +1415,12 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 		}
 	}
 	TableDeleteState delete_state;
-	storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	try {
+		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	} catch (TransactionException &) {
+		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
+		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
+	}
 }
 
 void WriteAheadLogDeserializer::ReplayUpdate() {

@@ -1,0 +1,217 @@
+# name: test/optimizer/filter_pushdown/multi_column_native.test
+# description: Exact multi-column filtering in native scans
+# group: [filter_pushdown]
+
+statement ok
+SET explain_output='physical_only';
+
+statement ok
+CREATE TABLE mapped_rows AS SELECT i AS id,
+    CASE WHEN i%23=0 THEN NULL ELSE (i%19)::INTEGER END AS a,
+    CASE WHEN i%29=0 THEN NULL ELSE (i%19 + CASE WHEN i<4096 THEN -1 ELSE 1 END)::INTEGER END AS b,
+    (i%17)::INTEGER AS c,
+    'payload-' || i::VARCHAR AS payload
+FROM range(65539) r(i);
+
+statement ok
+CHECKPOINT;
+
+# Neither column's global statistics prove this comparison. The scan owns it.
+query II
+EXPLAIN (FORMAT JSON) SELECT payload FROM mapped_rows WHERE a<b;
+----
+physical_plan	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters":[^}]*a < b.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT payload FROM mapped_rows WHERE a<b;
+----
+physical_plan	<!REGEX>:(?s).*"name": "FILTER".*
+
+# Reject two entire early vectors; later vectors and the partial last vector survive.
+query III
+SELECT count(*), sum(id), sum(length(payload)) FROM mapped_rows WHERE a<b;
+----
+56746	1975735868	732245
+
+# The unary filter and mapped comparison share an input, with a hidden payload projection.
+query III
+SELECT count(*), sum(id), sum(length(payload)) FROM mapped_rows WHERE a<10 AND a<b;
+----
+29869	1040096940	385427
+
+# This comparison cannot use the multi-column min/max pruning checker.
+query III
+SELECT count(*), sum(id), sum(length(payload)) FROM mapped_rows WHERE a IS DISTINCT FROM b;
+----
+65440	2144411874	839629
+
+# STRUCT extraction can turn a single scan-column predicate into two scan inputs.
+statement ok
+CREATE TABLE mapped_struct AS SELECT id, {'left': a, 'right': b, 'unused': payload} AS s FROM mapped_rows;
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), sum(id) FROM mapped_struct WHERE s.left<s.right;
+----
+56746	1975735868
+
+# Reordered projections retain the original inputs.
+query III
+SELECT count(*), sum(id), sum(length(payload))
+FROM (SELECT b AS first, payload, id, a AS last FROM mapped_rows) q
+WHERE last<first AND id%17=3;
+----
+3337	116196511	43061
+
+# Both predicates require multiple scan columns.
+query II
+EXPLAIN (FORMAT JSON) SELECT payload FROM mapped_rows WHERE a<b AND c<a;
+----
+physical_plan	<!REGEX>:(?s).*"name": "FILTER".*
+
+query III
+SELECT count(*), sum(id), sum(length(payload))
+FROM (SELECT b AS first, payload, id, a AS last, c FROM mapped_rows) q
+WHERE last<first AND c<last;
+----
+29869	1039818290	385417
+
+statement ok
+PREPARE selected_rows AS SELECT count(*), sum(id) FROM mapped_rows WHERE a<b AND id>$1;
+
+query II
+EXECUTE selected_rows(60000);
+----
+5115	321068530
+
+query II
+EXECUTE selected_rows(65000);
+----
+498	32504294
+
+# A sequential query with no surviving rows still exhausts its storage normally.
+query I
+SELECT count(*) FROM mapped_rows WHERE a>b AND id>=4096;
+----
+0
+
+# A large IN inside a multi-column disjunction still belongs to the IN rewriter.
+statement ok
+CREATE TABLE membership AS SELECT i AS a, i % 7 AS b FROM range(40) r(i);
+
+query II
+EXPLAIN SELECT a FROM membership WHERE a IN (2, 5, 8, 11, 14, 17) OR b = 1;
+----
+physical_plan	<REGEX>:.*Join Type: MARK.*
+
+query II
+SELECT count(*), sum(a) FROM membership WHERE a IN (2, 5, 8, 11, 14, 17) OR b = 1;
+----
+11	160
+
+# Failed scan predicates retain the query location and source column names.
+# The caret refers to the original query text.
+statement ok
+SET debug_verify_statement='none';
+
+statement ok
+CREATE TABLE scan_errors(a INTEGER, b INTEGER, d VARCHAR);
+
+statement ok
+INSERT INTO scan_errors VALUES (0, 1, 'bad'), (128, 0, '12');
+
+statement error
+SELECT count(*) FROM scan_errors WHERE (a * 2)::TINYINT > 5;
+----
+<REGEX>:Conversion Error:.*LINE 1:.*TINYINT.*\^.*
+
+statement error
+SELECT count(*) FROM scan_errors WHERE d::INTEGER > 0;
+----
+<REGEX>:Conversion Error:.*when casting from source column d.*LINE 1:.*\^.*
+
+statement error
+SELECT count(*) FROM scan_errors WHERE a // b > 1;
+----
+Division by zero in expression (a // b)
+
+# A mapped predicate may guard a later throwing unary predicate.
+statement ok
+CREATE TABLE guarded_cast(a BOOLEAN, b BOOLEAN, txt VARCHAR);
+
+statement ok
+INSERT INTO guarded_cast VALUES (false, false, 'bad'), (true, true, '1');
+
+query T
+SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE false END AND CAST(txt AS INTEGER)>0;
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON) SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE false END AND CAST(txt AS INTEGER)>0;
+----
+physical_plan	<REGEX>:(?s).*"name": "FILTER".*"name": "SEQ_SCAN".*CASE.*CAST.*
+
+# The optimizer moves the guard ahead of the throwing cast even when the cast is written first.
+statement ok con1
+SET debug_disable_optimizer=false;
+
+query T con1
+SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
+----
+1
+
+statement ok con1
+SET debug_disable_optimizer=true;
+
+statement ok con1
+SET debug_verify_statement='none';
+
+statement error con1
+SELECT txt FROM guarded_cast WHERE CAST(txt AS INTEGER)>0 AND CASE WHEN a THEN b ELSE false END;
+----
+Could not convert string 'bad' to INT32
+
+# atan2 preserves the sign of zero even though the two constants compare equal.
+statement ok
+CREATE TABLE signed_zeros(a DOUBLE, b DOUBLE);
+
+statement ok
+INSERT INTO signed_zeros VALUES (1, NULL), (NULL, 2);
+
+query I
+SELECT count(*) FROM signed_zeros
+WHERE signbit(atan2('-0.0'::DOUBLE, coalesce(a, b))) AND signbit(atan2('0.0'::DOUBLE, coalesce(a, b)));
+----
+0
+
+query I
+SELECT count(*) FROM signed_zeros
+WHERE signbit(atan2('0.0'::DOUBLE, coalesce(a, b))) AND signbit(atan2('-0.0'::DOUBLE, coalesce(a, b)));
+----
+0
+
+# A field extracted from VARIANT can participate in a required predicate with a second scan column.
+statement ok
+CREATE TABLE mapped_variant(id INTEGER, v VARIANT, cutoff INTEGER);
+
+statement ok
+INSERT INTO mapped_variant VALUES (1, {'x': 3}, 4), (2, {'x': 7}, 4), (3, {'y': 1}, 4),
+                                  (4, {'x': NULL::INTEGER}, 4), (5, {'x': 2}, NULL);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM mapped_variant WHERE v.x::INTEGER<cutoff;
+----
+physical_plan	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters":[^}]*cutoff.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM mapped_variant WHERE v.x::INTEGER<cutoff;
+----
+physical_plan	<!REGEX>:(?s).*"name": "FILTER".*
+
+query I
+SELECT id FROM mapped_variant WHERE v.x::INTEGER<cutoff ORDER BY id;
+----
+1

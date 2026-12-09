@@ -55,15 +55,6 @@ public:
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr);
 	//! Delete the child at byte.
 	static void DeleteChild(ART &art, NodePtr &node_ptr, const uint8_t byte);
-	//! Replace the child at byte.
-	void ReplaceChild(const uint8_t byte, const NodePtr child_ptr) {
-		D_ASSERT(count > SHRINK_THRESHOLD);
-		auto status = children[byte].GetGateStatus();
-		children[byte] = child_ptr;
-		if (status == GateStatus::GATE_SET && child_ptr.HasMetadata()) {
-			children[byte].SetGateStatus(status);
-		}
-	}
 
 public:
 	template <class F, class NODE>
@@ -106,21 +97,10 @@ public:
 		return nullptr;
 	}
 
-	template <class NODE>
-	static unsafe_optional_ptr<NodePtr> GetNextChild(NODE &n, uint8_t &byte) {
-		for (idx_t i = byte; i < CAPACITY; i++) {
-			if (n.children[i].HasMetadata()) {
-				byte = UnsafeNumericCast<uint8_t>(i);
-				return &n.children[i];
-			}
-		}
-		return nullptr;
-	}
-
 	//! Extracts the bytes and their respective children.
 	//! The return value is valid as long as the arena is valid.
 	//! The node must be freed after calling into this function.
-	NodeChildren ExtractChildren(ArenaAllocator &arena) {
+	NodeChildren ExtractChildren(ArenaAllocator &arena) const {
 		auto mem_bytes = arena.AllocateAligned(sizeof(uint8_t) * count);
 		array_ptr<uint8_t> bytes(mem_bytes, count);
 		auto mem_children = arena.AllocateAligned(sizeof(NodePtr) * count);
