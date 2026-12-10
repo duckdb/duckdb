@@ -55,7 +55,8 @@ struct QueryTableFunction {
 	static void RegisterFunction(BuiltinFunctions &set);
 	//! Whether the table function is query()
 	static bool IsQueryFunction(const TableFunction &function);
-	//! Parse a query() argument into the subquery that replaces the call, or nullptr if the binder would reject it
+	//! Parse a query() argument into the subquery that replaces the call, or nullptr if it is not a single SELECT
+	//! statement
 	static unique_ptr<SubqueryRef> TryParseQuery(ClientContext &context, const string &query);
 };
 

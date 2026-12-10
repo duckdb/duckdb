@@ -122,6 +122,10 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	// nested query() calls
 	RequirePushed(con, "FROM query('FROM query(''SELECT count(*) FROM s.tbl'')')");
 
+	// a call that references an earlier FROM item keeps LATERAL in the pushed SQL
+	RequirePushed(con, "SELECT q.i FROM s.tbl AS t, LATERAL query('SELECT t.i') AS q");
+	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("LATERAL (SELECT t.i)"));
+
 	// a query() over local tables, or mixing local and remote tables, stays local
 	RequireNotPushed(con, "FROM query('SELECT count(*) FROM local_tbl')", {5});
 	RequireNotPushed(con, "SELECT count(*) FROM local_tbl, query('SELECT i FROM s.tbl')", {25});
@@ -169,5 +173,22 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO query(x) AS TABLE SELECT 'macro' AS v"));
 	RequireNotPushed(con, "FROM query('SELECT count(*) FROM s.tbl')", {"macro"});
 	REQUIRE_NO_FAIL(con.Query("DROP MACRO TABLE query"));
+	RequirePushed(con, "FROM query('SELECT count(*) FROM s.tbl')");
+
+	// a string that expands to itself reports the depth error instead of inlining without bound
+	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth = 50"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q = 'FROM query(getvariable(''q''))'"));
+	RequireErrorNotPushed(con, "FROM query(getvariable('q'))", "Max expression depth limit of 50 exceeded");
+	REQUIRE_NO_FAIL(con.Query("RESET max_expression_depth"));
+
+	// a table macro named query in a remote catalog in the search path shadows the built-in function
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.query(x) AS TABLE SELECT 'remote macro' AS v"));
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+	RequireNotPushed(con, "FROM query('SELECT 42 AS v')", {"remote macro"});
+	RequireNotPushed(con, "FROM query('SELECT count(*) AS v FROM tbl')", {"remote macro"});
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main'"));
+	RequireNotPushed(con, "FROM query('SELECT count(*) AS v FROM tbl')", {"remote macro"});
+	REQUIRE_NO_FAIL(con.Query("RESET search_path"));
 	RequirePushed(con, "FROM query('SELECT count(*) FROM s.tbl')");
 }

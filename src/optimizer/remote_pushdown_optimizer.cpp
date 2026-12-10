@@ -8,6 +8,7 @@
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -81,7 +82,7 @@ RemotePushdownOptimizer::RemotePushdownOptimizer(Binder &binder)
 }
 
 RemotePushdownOptimizer::RemotePushdownOptimizer(optional_ptr<RemotePushdownOptimizer> parent_p)
-    : binder(parent_p->binder), parent(parent_p), pushdown_state(parent->pushdown_state) {
+    : binder(parent_p->binder), parent(parent_p), depth(parent_p->depth + 1), pushdown_state(parent->pushdown_state) {
 	// inherit table / column names from parent (for correlated subquery detection)
 	local_table_names = parent->local_table_names;
 }
@@ -815,15 +816,19 @@ void RemotePushdownOptimizer::TrackLocalTable(const TableRef &ref) {
 }
 
 bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &func_expr) {
+	// spare other functions a catalog lookup, which may reach a remote catalog
+	if (func_expr.FunctionName() != "query") {
+		return false;
+	}
 	Identifier catalog_name;
 	vector<Identifier> schema_path;
 	if (!ResolveQualification(func_expr.GetQualifiedName(), catalog_name, schema_path)) {
 		return false;
 	}
-	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
-	// without a catalog the first match in the search path wins, so a user-defined "query" shadows the built-in one
-	auto entry = catalog_name.empty() ? LookupEntryInLocalCatalogs(func_lookup, schema_path)
-	                                  : LookupEntry(catalog_name, func_lookup, schema_path);
+	// look the name up like the binder does, so a "query" earlier in the search path (remote catalogs included)
+	// shadows the built-in one
+	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, func_expr.GetQualifiedName());
+	auto entry = Catalog::GetEntry(binder.context, func_lookup, OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
 		return false;
 	}
@@ -841,6 +846,10 @@ bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &
 
 void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) {
 	auto &table_function = ref->Cast<TableFunctionRef>();
+	// a string that expands to itself would be inlined forever, so past the depth limit the binder reports the error
+	if (depth > Settings::Get<MaxExpressionDepthSetting>(binder.context)) {
+		return;
+	}
 	// the binder ignores WITH ORDINALITY on a call that is replaced, but a subquery cannot carry it
 	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 		return;
@@ -878,6 +887,9 @@ void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) 
 		subquery->column_name_alias = std::move(table_function.column_name_alias);
 	}
 	subquery->sample = std::move(table_function.sample);
+	// the call may reference earlier FROM items, so the exported SQL must keep LATERAL. Binding treats an explicit
+	// LATERAL like a generated subquery
+	subquery->lateral = SubqueryLateralType::EXPLICIT;
 	ref = std::move(subquery);
 }
 
