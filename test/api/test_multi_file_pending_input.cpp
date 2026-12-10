@@ -1412,6 +1412,37 @@ TEST_CASE("A scan of a compressed CSV file decodes the buffers before the one it
 	con.Rollback();
 }
 
+TEST_CASE("The buffers a scan of a compressed CSV file decodes for the scans behind it can be spilled", "[api][csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("pending_input_decode_spill.csv.gz");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(240000)) TO '" + path +
+	                          "' (COMPRESSION gzip)"));
+	REQUIRE_NO_FAIL(con.Query("SET temp_directory='" + TestCreatePath("pending_input_decode_spill_tmp") + "'"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='10MB'"));
+	con.BeginTransaction();
+	{
+		CSVReaderOptions options;
+		// 25 MB of CSV in buffers of 512 KB, one gzip member
+		options.buffer_size_option = 512 * 1024;
+		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
+		buffer_manager->StartScan(false);
+		// 20 MB are decoded before the buffer the scan needs. Nothing pins them until their scans ask for them
+		auto signal = make_shared_ptr<InterruptDoneSignalState>();
+		InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
+		REQUIRE(buffer_manager->TryLoadBuffer(40, interrupt_state));
+		idx_t actual_size;
+		bool is_last;
+		REQUIRE(buffer_manager->TryGetBufferInfo(0, actual_size, is_last));
+		REQUIRE(buffer_manager->TryGetBufferInfo(39, actual_size, is_last));
+		// a buffer that was spilled is there for its scan
+		auto first = buffer_manager->GetBuffer(0);
+		REQUIRE(first);
+		REQUIRE(string(first->Ptr(), 4) == "i,s\n");
+	}
+	con.Rollback();
+}
+
 TEST_CASE("A compressed CSV file that is decoded in order tells its listener and stays within its window",
           "[api][csv]") {
 	DuckDB db(nullptr);
