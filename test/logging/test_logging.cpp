@@ -1696,3 +1696,62 @@ TEST_CASE("Test a file sink probes its files without logging them", "[logging]")
 	auto result = con.Query("SELECT count(*) FROM duckdb_logs('normalized') WHERE message = 'after'");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
+
+//! In-memory files under memlog://, whose Stats() writes a log entry
+class LoggingStatsFileSystem : public BaseFileSystem {
+public:
+	explicit LoggingStatsFileSystem(DatabaseInstance &db) : db(db) {
+	}
+	struct Handle : FileHandle {
+		Handle(BaseFileSystem &fs, const string &path, FileOpenFlags flags) : FileHandle(fs, path, flags) {
+		}
+		void Close() override {
+		}
+		int64_t size = 0;
+	};
+	string GetName() const override {
+		return "LoggingStatsFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "memlog://");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	unique_ptr<FileHandle> OpenFile(Context &, const string &path, FileOpenFlags flags) override {
+		return make_uniq<Handle>(*this, path, flags);
+	}
+	int64_t Write(FileHandle &handle, void *, int64_t nr_bytes) override {
+		handle.Cast<Handle>().size += nr_bytes;
+		return nr_bytes;
+	}
+	int64_t GetFileSize(FileHandle &handle) override {
+		return handle.Cast<Handle>().size;
+	}
+	FileMetadata Stats(FileHandle &handle) override {
+		DUCKDB_LOG_INFO(db, "stats");
+		return FileMetadata();
+	}
+	void FileSync(FileHandle &) override {
+	}
+	bool FileExists(Context &, const string &) override {
+		return false;
+	}
+	bool DirectoryExists(Context &, const string &) override {
+		return true;
+	}
+	DatabaseInstance &db;
+};
+
+TEST_CASE("Test a file sink closes its files without logging their stats", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	VirtualFileSystem::Get(*db.instance).RegisterSubSystem(make_uniq<LoggingStatsFileSystem>(*db.instance));
+	// closing a normalized sink records the version of its contexts file while the LogManager is locked
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('probe', type := 'file', config := {path: 'memlog://logs'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('entry')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('probe')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: 'memlog://default_logs'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('entry')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_logging()"));
+}

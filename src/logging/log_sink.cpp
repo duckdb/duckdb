@@ -623,6 +623,7 @@ void FileLogSink::CloseFilesInternal() {
 	if (contexts.file_writer && !LoggingContextsForgottenInternal()) {
 		// the contexts in the file are the ones the sink registered, as long as the file stays this version
 		try {
+			LogManager::SuppressLogEntries suppress;
 			contexts.file_writer->Flush();
 			db.GetLogManager().SetWrittenLoggingContextsVersion(contexts.file_identity,
 			                                                    contexts.file_writer->handle->Stats().version_tag);
