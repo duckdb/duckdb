@@ -116,8 +116,14 @@ struct WindowRowNumberExecutor {
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
+
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
@@ -137,6 +143,7 @@ WindowFunction RowNumberFun::GetFunction() {
 	    WindowRowNumberLocalState::Sinker, WindowRowNumberLocalState::Finalizer, WindowRowNumberExecutor::GetData);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRowNumberExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRowNumberExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRowNumberExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRowNumberExecutor::StreamData);
 
