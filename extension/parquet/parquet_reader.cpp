@@ -1,5 +1,4 @@
 #include "parquet_reader.hpp"
-#include "parquet_statement_files.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include <string.h>
@@ -259,11 +258,15 @@ CreateThriftFileProtocol(Context &context, CachingFileHandle &file_handle, bool 
 	                                                                                          container_limit);
 }
 
-static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
+static bool ParquetPrefetchEnabled(ClientContext &context) {
 	bool disable_prefetch = false;
 	context.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
+	return !disable_prefetch;
+}
+
+static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
 	// local files also prefetch by default, the async I/O overlaps with decoding
-	return file_handle.CanSeek() && !disable_prefetch;
+	return file_handle.CanSeek() && ParquetPrefetchEnabled(context);
 }
 
 //! Coalescing gap for the scan's prefetch I/O, either pinned through a setting or chosen by the cost model
@@ -967,7 +970,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 					    BoundCastExpression::AddCastToType(context, std::move(input), child.GetType());
 					auto expr_schema = make_uniq<ParquetColumnSchema>(
 					    ParquetColumnSchema::FromParentSchema(column_reader->Schema(), cast_expression->GetReturnType(),
-						                                      ParquetColumnSchemaType::EXPRESSION));
+					                                          ParquetColumnSchemaType::EXPRESSION));
 
 					vector<unique_ptr<ColumnReader>> expression_children;
 					expression_children.push_back(std::move(column_reader));
@@ -1534,14 +1537,13 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetRequestSizing(RequestSizing::BY_READER);
-	if (FileSystem::IsRemoteFile(file.path)) {
-		bool disable_prefetch = false;
-		context_p.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
-		if (!disable_prefetch) {
+	if (ParquetPrefetchEnabled(context_p)) {
+		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+		if (FileSystem::IsRemoteFile(file.path)) {
 			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
 		}
 	}
-	file_handle = ParquetStatementFiles::Get(context_p)->Open(context_p, fs, file, flags);
+	file_handle = fs.OpenFile(context_p, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
 		    "Reading parquet files from a FIFO stream is not supported and cannot be efficiently supported since "
@@ -2557,8 +2559,10 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.filter_count = 0;
 	state.group_index = group_to_read;
 	state.sel.Initialize(STANDARD_VECTOR_SIZE);
-	state.file_handle = file_handle;
-	state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
+	if (state.file_handle != file_handle) {
+		state.file_handle = file_handle;
+		state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
+	}
 	state.scan_filters.clear();
 	state.use_page_index = true;
 	context.TryGetCurrentSetting("parquet_use_page_index", state.use_page_index);
@@ -3067,8 +3071,6 @@ void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanStat
 	trans.ClearPrefetch();
 	// InitializeScan rebuilds the readers, drop them so a finished scan state does not keep their page buffers
 	state.column_readers.clear();
-	state.thrift_file_proto.reset();
-	state.file_handle.reset();
 }
 
 idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,

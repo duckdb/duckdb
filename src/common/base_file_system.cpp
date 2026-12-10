@@ -475,11 +475,7 @@ unique_ptr<FileHandle> BaseFileSystem::OpenFile(Context &context, const OpenFile
 	if (SupportsOpenFileExtended()) {
 		return OpenFileExtended(context, file, flags);
 	} else {
-		auto open_flags = flags;
-		if (file.from_local_glob) {
-			open_flags |= FileOpenFlags::FILE_FLAGS_LOCAL_GLOB;
-		}
-		return OpenFile(context, file.path, std::move(open_flags));
+		return OpenFile(context, file.path, flags);
 	}
 }
 

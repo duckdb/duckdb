@@ -454,10 +454,6 @@ public:
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
 
-	void ReleaseFileHandle() {
-		file_handle.reset();
-	}
-
 	CachingFileHandle &GetHandle() {
 		return *file_handle;
 	}

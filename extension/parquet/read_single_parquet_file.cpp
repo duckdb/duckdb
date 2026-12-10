@@ -3,9 +3,7 @@
 #include "parquet_multi_file_info.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "parquet_reader.hpp"
-#include "parquet_statement_files.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/main/client_context.hpp"
 #include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -51,7 +49,7 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		// A plan copy can claim the bind reader once. Each additional scan gets an independent reader.
+		// the copy does not take over the reader the bind opened - its scans open the file themselves
 		auto result = make_uniq<ReadSingleParquetFileData>();
 		result->file = file;
 		result->options = options;
@@ -61,15 +59,19 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 		result->metadata = metadata;
 		result->cardinality = cardinality;
 		result->projection_expressions = projection_expressions;
-		result->reservation = reservation;
 		return std::move(result);
 	}
 
-	//! Claim the reader once across copies of the plan.
+	//! The reader the bind opened for this file, handed to the first scan of this bind data so that the file does
+	//! not have to be opened again. Only set when the bind data is used to read the file
 	shared_ptr<ParquetReader> TakeBindReader() const {
-		return reservation ? reservation->Take() : nullptr;
+		lock_guard<mutex> guard(bind_reader_lock);
+		return std::move(bind_reader);
 	}
-	shared_ptr<ParquetBindReader> reservation;
+	void SetBindReader(shared_ptr<ParquetReader> reader) {
+		lock_guard<mutex> guard(bind_reader_lock);
+		bind_reader = std::move(reader);
+	}
 	//! A reader over the metadata of the file, created on first use. The row groups it describes refer to the schema
 	//! it holds, so it is kept for as long as this bind data is
 	ParquetReader &GetMetadataReader(ClientContext &context) const {
@@ -79,6 +81,9 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	}
 
 private:
+	//! Guards the transfer of the bind reader
+	mutable mutex bind_reader_lock;
+	mutable shared_ptr<ParquetReader> bind_reader;
 	mutable OnceFlag metadata_reader_initialized;
 	mutable shared_ptr<ParquetReader> metadata_reader;
 };
@@ -99,8 +104,6 @@ public:
 	//! Handing out the next row group is done single-threadedly
 	mutex lock;
 	idx_t max_threads = 1;
-	//! Includes unclaimed and in-flight row groups. The last completion releases the reader's handle.
-	atomic<idx_t> remaining_groups {0};
 };
 
 struct ReadSingleParquetFileLocalState : public LocalTableFunctionState {
@@ -136,13 +139,10 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 	// read the metadata of the file to determine its schema - when this file was bound before, to determine the
 	// schema of the scan it is part of, its metadata is taken from that bind instead of being read again
 	shared_ptr<ParquetFileMetadataCache> known_metadata;
-	// Keep the old handle live until the new reader has adopted it with this bind's options.
-	shared_ptr<ParquetReader> previous_reader;
 	if (file_input.file_bind_data) {
 		auto &previous = file_input.file_bind_data->Cast<ReadSingleParquetFileData>();
 		if (previous.file.path == result->file.path) {
 			known_metadata = previous.metadata;
-			previous_reader = previous.TakeBindReader();
 		}
 	}
 	auto reader = make_shared_ptr<ParquetReader>(context, result->file, result->options, std::move(known_metadata));
@@ -167,12 +167,9 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 			}
 		}
 	}
-	if (file_input.schema_only || !input.multi_file_input) {
-		result->reservation = ParquetStatementFiles::Get(context)->Reserve(std::move(reader));
-	} else {
-		// The executor is opening this file for immediate use, within its existing file-open budget.
-		result->reservation = make_shared_ptr<ParquetBindReader>();
-		result->reservation->reader = std::move(reader);
+	if (!file_input.schema_only) {
+		// this file is read with this bind data - keep the reader so the scan does not open the file a second time
+		result->SetBindReader(std::move(reader));
 	}
 	return std::move(result);
 }
@@ -264,12 +261,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
-	auto groups = reader.NumRowGroups();
-	result->remaining_groups = groups;
-	result->max_threads = MaxValue<idx_t>(groups, 1);
-	if (!groups) {
-		reader.ReleaseFileHandle();
-	}
+	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
 	return std::move(result);
 }
 
@@ -385,9 +377,6 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 			}
 			return;
 		case AsyncResultType::FINISHED:
-			if (gstate.remaining_groups.fetch_sub(1) == 1) {
-				gstate.reader->ReleaseFileHandle();
-			}
 			// this row group is done - the next one is claimed above
 			lstate.has_row_group = false;
 			if (output.size() != 0) {
