@@ -137,8 +137,8 @@ TEST_CASE("RuntimeFilterUsesTryCast inspects nested casts", "[api][runtime_filte
 	Connection con(db);
 
 	SECTION("Inner narrowing cast wrapped in widening cast") {
-		auto ref = make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-		                                               ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(0), ProjectionIndex(0)));
 		auto inner = BoundCastExpression::AddCastToType(*con.context, std::move(ref), LogicalType::INTEGER, false);
 		auto outer = BoundCastExpression::AddCastToType(*con.context, std::move(inner), LogicalType::BIGINT, false);
 		JoinFilterPushdownColumn column;
@@ -148,8 +148,8 @@ TEST_CASE("RuntimeFilterUsesTryCast inspects nested casts", "[api][runtime_filte
 	}
 
 	SECTION("Inner TRY_CAST wrapped in widening cast") {
-		auto ref = make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-		                                               ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(0), ProjectionIndex(0)));
 		auto inner = BoundCastExpression::AddCastToType(*con.context, std::move(ref), LogicalType::INTEGER, true);
 		auto outer = BoundCastExpression::AddCastToType(*con.context, std::move(inner), LogicalType::BIGINT, false);
 		JoinFilterPushdownColumn column;
