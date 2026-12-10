@@ -2202,9 +2202,7 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
 	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
-	if (value.IsNull()) {
-		return true;
-	}
+	D_ASSERT(!value.IsNull());
 	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
 	if (value.type().IsSigned() && value.GetValue<hugeint_t>() < hugeint_t(0)) {
 		return Value::MinimumValue(target).GetValue<hugeint_t>() <= value.GetValue<hugeint_t>();
