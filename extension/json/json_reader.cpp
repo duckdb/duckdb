@@ -380,7 +380,8 @@ void JSONReader::OpenJSONFile() {
 		if (!codec.empty()) {
 			// a compressed file that can be read at any offset is decoded in blocks, in parallel where the format
 			// allows it. A block is what a parallel scan reads at once
-			FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | FileCompressionType::UNCOMPRESSED;
+			FileOpenFlags flags =
+			    FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS | FileCompressionType::UNCOMPRESSED;
 			flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
 			auto raw_handle = fs.OpenFile(file, flags);
 			if (raw_handle->CanSeek()) {
