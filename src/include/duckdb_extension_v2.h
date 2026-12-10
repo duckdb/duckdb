@@ -2255,11 +2255,51 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_index_type)
 	(duckdb_v2_extension_handle extension, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_index_name)
+	(duckdb_v2_index_info_handle info, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_key_count)
+	(duckdb_v2_index_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_key_type)
+	(duckdb_v2_index_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_count)
+	(duckdb_v2_index_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_name)
+	(duckdb_v2_index_info_handle info, idx_t index, const char **name, idx_t *name_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_value)
+	(duckdb_v2_index_info_handle info, idx_t index, duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_state)
+	(duckdb_v2_index_info_handle info, void **state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_user_data)
+	(duckdb_v2_index_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_set_state)
+	(duckdb_v2_index_info_handle info, void *state, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_type_create)
 	(duckdb_v2_factory_handle factory, duckdb_v2_index_type_handle *type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_index_type_destroy)(duckdb_v2_index_type_handle *type);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_append_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_append_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_clear_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_clear_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_create_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_create_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_delete_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_delete_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_destroy_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_destroy_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_name)
 	(duckdb_v2_index_type_handle type, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_size_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_size_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_user_data)
+	(duckdb_v2_index_type_handle type, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_index_type)
 	(duckdb_v2_instance_handle instance, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
 #endif
@@ -5125,13 +5165,61 @@ typedef struct {
 #define duckdb_v2_extension_register_index_type duckdb_ext_api.duckdb_v2_extension_register_index_type
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_index_name duckdb_ext_api.duckdb_v2_index_info_get_index_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_key_count duckdb_ext_api.duckdb_v2_index_info_get_key_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_key_type duckdb_ext_api.duckdb_v2_index_info_get_key_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_count duckdb_ext_api.duckdb_v2_index_info_get_option_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_name duckdb_ext_api.duckdb_v2_index_info_get_option_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_value duckdb_ext_api.duckdb_v2_index_info_get_option_value
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_state duckdb_ext_api.duckdb_v2_index_info_get_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_user_data duckdb_ext_api.duckdb_v2_index_info_get_user_data
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_set_state duckdb_ext_api.duckdb_v2_index_info_set_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_type_create duckdb_ext_api.duckdb_v2_index_type_create
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_type_destroy duckdb_ext_api.duckdb_v2_index_type_destroy
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_append_callback duckdb_ext_api.duckdb_v2_index_type_set_append_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_clear_callback duckdb_ext_api.duckdb_v2_index_type_set_clear_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_create_callback duckdb_ext_api.duckdb_v2_index_type_set_create_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_delete_callback duckdb_ext_api.duckdb_v2_index_type_set_delete_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_destroy_callback duckdb_ext_api.duckdb_v2_index_type_set_destroy_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_type_set_name duckdb_ext_api.duckdb_v2_index_type_set_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_size_callback duckdb_ext_api.duckdb_v2_index_type_set_size_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_user_data duckdb_ext_api.duckdb_v2_index_type_set_user_data
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_instance_register_index_type duckdb_ext_api.duckdb_v2_instance_register_index_type

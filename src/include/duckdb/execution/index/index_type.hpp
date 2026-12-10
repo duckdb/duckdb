@@ -11,6 +11,8 @@
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -30,26 +32,6 @@ class AttachedDatabase;
 struct IndexStorageInfo;
 class ClientContext;
 
-struct CreateIndexInput {
-	ClientContext &context;
-	TableIOManager &table_io_manager;
-	AttachedDatabase &db;
-	IndexConstraintType constraint_type;
-	const Identifier &name;
-	const vector<column_t> &column_ids;
-	const vector<unique_ptr<Expression>> &unbound_expressions;
-	const IndexStorageInfo &storage_info;
-	const case_insensitive_map_t<Value> &options;
-
-	CreateIndexInput(ClientContext &context, TableIOManager &table_io_manager, AttachedDatabase &db,
-	                 IndexConstraintType constraint_type, const Identifier &name, const vector<column_t> &column_ids,
-	                 const vector<unique_ptr<Expression>> &unbound_expressions, const IndexStorageInfo &storage_info,
-	                 const case_insensitive_map_t<Value> &options)
-	    : context(context), table_io_manager(table_io_manager), db(db), constraint_type(constraint_type), name(name),
-	      column_ids(column_ids), unbound_expressions(unbound_expressions), storage_info(storage_info),
-	      options(options) {};
-};
-
 struct IndexTypeInfo {
 	DUCKDB_API virtual ~IndexTypeInfo() = default;
 
@@ -63,6 +45,28 @@ struct IndexTypeInfo {
 		DynamicCastCheck<TARGET>(this);
 		return reinterpret_cast<const TARGET &>(*this);
 	}
+};
+
+struct CreateIndexInput {
+	ClientContext &context;
+	TableIOManager &table_io_manager;
+	AttachedDatabase &db;
+	IndexConstraintType constraint_type;
+	const Identifier &name;
+	const vector<column_t> &column_ids;
+	const vector<unique_ptr<Expression>> &unbound_expressions;
+	const IndexStorageInfo &storage_info;
+	const case_insensitive_map_t<Value> &options;
+	//! Extra information of the index type, if any
+	shared_ptr<IndexTypeInfo> index_info;
+
+	CreateIndexInput(ClientContext &context, TableIOManager &table_io_manager, AttachedDatabase &db,
+	                 IndexConstraintType constraint_type, const Identifier &name, const vector<column_t> &column_ids,
+	                 const vector<unique_ptr<Expression>> &unbound_expressions, const IndexStorageInfo &storage_info,
+	                 const case_insensitive_map_t<Value> &options, shared_ptr<IndexTypeInfo> index_info_p = nullptr)
+	    : context(context), table_io_manager(table_io_manager), db(db), constraint_type(constraint_type), name(name),
+	      column_ids(column_ids), unbound_expressions(unbound_expressions), storage_info(storage_info),
+	      options(options), index_info(std::move(index_info_p)) {};
 };
 
 struct IndexBuildBindData {
@@ -119,6 +123,8 @@ struct IndexBuildInitLocalStateInput {
 	CreateIndexInfo &info;
 	const vector<unique_ptr<Expression>> &expressions;
 	const vector<column_t> storage_ids;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildInitGlobalStateInput {
@@ -128,6 +134,8 @@ struct IndexBuildInitGlobalStateInput {
 	CreateIndexInfo &info;
 	const vector<unique_ptr<Expression>> &expressions;
 	const vector<column_t> storage_ids;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildBindInput {
@@ -135,10 +143,14 @@ struct IndexBuildBindInput {
 	DuckTableEntry &table;
 	CreateIndexInfo &info;
 	const vector<unique_ptr<Expression>> &expressions;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildSortInput {
 	optional_ptr<IndexBuildBindData> bind_data;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildCombineInput {
@@ -147,6 +159,8 @@ struct IndexBuildCombineInput {
 	IndexBuildLocalState &local_state;
 	DuckTableEntry &table;
 	CreateIndexInfo &info;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildSinkInput {
@@ -155,10 +169,14 @@ struct IndexBuildSinkInput {
 	IndexBuildLocalState &local_state;
 	DuckTableEntry &table;
 	CreateIndexInfo &info;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 struct IndexBuildFinalizeInput {
 	IndexBuildGlobalState &global_state;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
 };
 
 typedef unique_ptr<IndexBuildBindData> (*index_build_bind_t)(IndexBuildBindInput &input);

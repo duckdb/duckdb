@@ -1,5 +1,6 @@
 #include "test_capi_v2.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 // ---------------------------------------------------------------------------
@@ -196,6 +197,480 @@ TEST_CASE("V2 index type: null arguments and destroy null-safety", "[capi_v2][in
 	// Destroy is null-safe on both the pointer and the handle behind it.
 	REQUIRE(duckdb_v2_index_type_destroy(&type) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_index_type_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
+}
+
+// ---------------------------------------------------------------------------
+// An index type with callbacks: a test index records the rows it is given.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using IndexRow = std::pair<int32_t, int64_t>;
+
+// What the callbacks of the recording index type saw. It is the user data of the index type.
+struct IndexRecord {
+	idx_t creates = 0;
+	idx_t destroys = 0;
+	idx_t clears = 0;
+	idx_t size_calls = 0;
+	idx_t user_data_destroys = 0;
+	std::vector<IndexRow> appended;
+	std::vector<IndexRow> deleted;
+	std::string index_name;
+	std::vector<std::string> key_types;
+	std::vector<std::string> options;
+	DUCKDB_V2_ERROR set_state_in_append = DUCKDB_V2_ERROR_NONE;
+	bool fail_create = false;
+	bool fail_create_after_state = false;
+	bool create_without_state = false;
+	idx_t destroys_without_state = 0;
+	bool fail_clear = false;
+	bool fail_append = false;
+	bool fail_delete = false;
+};
+
+// The state of one index of the recording index type.
+struct IndexRecordState {
+	IndexRecord *record;
+	idx_t row_count = 0;
+};
+
+IndexRecord &RecordOf(duckdb_v2_index_info_handle info) {
+	void *data = nullptr;
+	duckdb_v2_index_info_get_user_data(info, &data, nullptr);
+	return *static_cast<IndexRecord *>(data);
+}
+
+IndexRecordState *RecordStateOf(duckdb_v2_index_info_handle info) {
+	void *state = nullptr;
+	duckdb_v2_index_info_get_state(info, &state, nullptr);
+	return static_cast<IndexRecordState *>(state);
+}
+
+void FailIndexCallback(duckdb_v2_error_info_handle *err, const char *text) {
+	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_error_info_set_text(*err, text, strlen(text));
+}
+
+void DestroyIndexRecord(void *data) {
+	static_cast<IndexRecord *>(data)->user_data_destroys++;
+}
+
+void RecordCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *err) {
+	auto &record = RecordOf(info);
+	if (record.fail_create) {
+		FailIndexCallback(err, "the index refuses to be created");
+		return;
+	}
+	record.creates++;
+
+	const char *name = nullptr;
+	idx_t name_length = 0;
+	duckdb_v2_index_info_get_index_name(info, &name, &name_length, nullptr);
+	record.index_name = std::string(name, name_length);
+
+	idx_t key_count = 0;
+	duckdb_v2_index_info_get_key_count(info, &key_count, nullptr);
+	record.key_types.clear();
+	for (idx_t i = 0; i < key_count; i++) {
+		duckdb_v2_logical_type_handle type = nullptr;
+		duckdb_v2_index_info_get_key_type(info, i, &type, nullptr);
+		record.key_types.push_back(Render(type));
+		duckdb_v2_logical_type_destroy(&type);
+	}
+
+	idx_t option_count = 0;
+	duckdb_v2_index_info_get_option_count(info, &option_count, nullptr);
+	record.options.clear();
+	for (idx_t i = 0; i < option_count; i++) {
+		duckdb_v2_index_info_get_option_name(info, i, &name, &name_length, nullptr);
+		duckdb_v2_value_handle value = nullptr;
+		duckdb_v2_index_info_get_option_value(info, i, &value, nullptr);
+		record.options.push_back(std::string(name, name_length) + "=" + Render(value));
+		duckdb_v2_value_destroy(&value);
+	}
+
+	if (record.create_without_state) {
+		return;
+	}
+	auto state = new IndexRecordState();
+	state->record = &record;
+	duckdb_v2_index_info_set_state(info, state, nullptr);
+	if (record.fail_create_after_state) {
+		FailIndexCallback(err, "the index gives up after setting its state");
+	}
+}
+
+void RecordDestroy(duckdb_v2_index_info_handle info) {
+	auto &record = RecordOf(info);
+	record.destroys++;
+	auto state = RecordStateOf(info);
+	if (!state) {
+		record.destroys_without_state++;
+	}
+	delete state;
+}
+
+// Reads the rows of an INTEGER key and their row ids.
+std::vector<IndexRow> ReadIndexRows(duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids) {
+	idx_t count = 0;
+	duckdb_v2_data_chunk_get_size(keys, &count, nullptr);
+	duckdb_v2_vector_handle key = nullptr;
+	duckdb_v2_data_chunk_get_vector(keys, 0, &key, nullptr);
+	duckdb_v2_vector_view key_view {};
+	duckdb_v2_vector_get_view(key, &key_view, nullptr);
+	duckdb_v2_vector_view row_id_view {};
+	duckdb_v2_vector_get_view(row_ids, &row_id_view, nullptr);
+
+	std::vector<IndexRow> rows;
+	for (idx_t i = 0; i < count; i++) {
+		rows.emplace_back(static_cast<const int32_t *>(key_view.data)[SelAt(key_view.sel, i)],
+		                  static_cast<const int64_t *>(row_id_view.data)[SelAt(row_id_view.sel, i)]);
+	}
+	return rows;
+}
+
+void RecordAppend(duckdb_v2_index_info_handle info, duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids,
+                  duckdb_v2_error_info_handle *err) {
+	auto state = RecordStateOf(info);
+	auto &record = *state->record;
+	record.set_state_in_append = duckdb_v2_index_info_set_state(info, state, nullptr);
+	if (record.fail_append) {
+		FailIndexCallback(err, "the index refuses the rows");
+		return;
+	}
+	for (auto &row : ReadIndexRows(keys, row_ids)) {
+		record.appended.push_back(row);
+		state->row_count++;
+	}
+}
+
+void RecordDelete(duckdb_v2_index_info_handle info, duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids,
+                  duckdb_v2_error_info_handle *err) {
+	auto state = RecordStateOf(info);
+	auto &record = *state->record;
+	if (record.fail_delete) {
+		FailIndexCallback(err, "the index keeps the rows");
+		return;
+	}
+	for (auto &row : ReadIndexRows(keys, row_ids)) {
+		record.deleted.push_back(row);
+		state->row_count--;
+	}
+}
+
+void RecordClear(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *err) {
+	auto &record = RecordOf(info);
+	record.clears++;
+	auto state = RecordStateOf(info);
+	if (state) {
+		state->row_count = 0;
+	}
+	if (record.fail_clear) {
+		FailIndexCallback(err, "the index cannot be cleared");
+	}
+}
+
+void RecordSize(duckdb_v2_index_info_handle info, idx_t *size, duckdb_v2_error_info_handle *) {
+	RecordOf(info).size_calls++;
+	auto state = RecordStateOf(info);
+	*size = state ? state->row_count * sizeof(IndexRow) : 0;
+}
+
+// Registers the recording index type under `name`, with `record` as its user data.
+void RegisterRecordingIndexType(EnvFixture &fx, const char *name, IndexRecord &record) {
+	auto type = MakeIndexType(fx.factory, name);
+	duckdb_v2_opaque user_data {&record, DestroyIndexRecord, nullptr};
+	REQUIRE(duckdb_v2_index_type_set_user_data(type, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_create_callback(type, RecordCreate, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_destroy_callback(type, RecordDestroy, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_append_callback(type, RecordAppend, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_delete_callback(type, RecordDelete, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_clear_callback(type, RecordClear, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_size_callback(type, RecordSize, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&type);
+}
+
+// Runs a statement to completion, returning the code it failed with and the text of its error.
+DUCKDB_V2_ERROR RunIndexSql(duckdb_v2_connection_handle conn, std::string_view sql, std::string &error_text) {
+	duckdb_v2_result_handle result = nullptr;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = Query(conn, sql, &result, &err);
+	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+	while (rc == DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_data_chunk_handle chunk = nullptr;
+		rc = duckdb_v2_result_step(result, &chunk, &status, &err);
+		if (chunk) {
+			duckdb_v2_data_chunk_destroy(&chunk);
+		}
+		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
+		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
+			break;
+		}
+		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
+			rc = duckdb_v2_result_wait(result, &err);
+		}
+	}
+	duckdb_v2_result_destroy(&result);
+	error_text = rc == DUCKDB_V2_ERROR_NONE ? std::string() : ConsumeIndexTypeError(err);
+	return rc;
+}
+
+std::vector<IndexRow> Sorted(std::vector<IndexRow> rows) {
+	std::sort(rows.begin(), rows.end());
+	return rows;
+}
+
+} // namespace
+
+TEST_CASE("V2 index type: callbacks follow the rows of the table", "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		RegisterRecordingIndexType(fx, "recording", record);
+
+		ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER, v VARCHAR)");
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (1, 'a'), (2, 'b'), (NULL, 'c'), (3, 'd')");
+		ExecSQL(fx.conn, "CREATE INDEX rec_idx ON tbl USING recording (i) WITH (width = 4, label = 'x')");
+
+		// The create callback saw the statement.
+		REQUIRE(record.creates == 1);
+		REQUIRE(record.index_name == "rec_idx");
+		REQUIRE(record.key_types == std::vector<std::string> {"INTEGER"});
+		REQUIRE(record.options == std::vector<std::string> {"label=x", "width=4"});
+		// The rows the table held were appended, the NULL key left out.
+		REQUIRE(Sorted(record.appended) == std::vector<IndexRow> {{1, 0}, {2, 1}, {3, 3}});
+		REQUIRE(record.size_calls > 0);
+		// The state is set by the create callback only.
+		REQUIRE(record.set_state_in_append == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+		// Rows committed afterwards are appended too.
+		record.appended.clear();
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (10, 'e'), (NULL, 'f'), (11, 'g')");
+		REQUIRE(Sorted(record.appended) == std::vector<IndexRow> {{10, 4}, {11, 6}});
+
+		// A delete passes the keys and row ids the rows were appended with.
+		ExecSQL(fx.conn, "DELETE FROM tbl WHERE i IN (2, 10)");
+		REQUIRE(Sorted(record.deleted) == std::vector<IndexRow> {{2, 1}, {10, 4}});
+
+		// A key expression is evaluated by DuckDB.
+		record.appended.clear();
+		ExecSQL(fx.conn, "CREATE INDEX rec_expr_idx ON tbl USING recording ((i * 2))");
+		REQUIRE(Sorted(record.appended) == std::vector<IndexRow> {{2, 0}, {6, 3}, {22, 6}});
+
+		// A checkpoint of an in-memory database leaves the index alone.
+		ExecSQL(fx.conn, "CHECKPOINT");
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT i FROM tbl") == 5);
+	}
+	REQUIRE(record.creates == 2);
+	REQUIRE(record.destroys == 2);
+}
+
+TEST_CASE("V2 index type: state and user data are released", "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		RegisterRecordingIndexType(fx, "recording", record);
+		// The registered index type still holds the user data of the destroyed handle.
+		REQUIRE(record.user_data_destroys == 0);
+
+		ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER)");
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (1), (2)");
+		ExecSQL(fx.conn, "CREATE INDEX dropped_idx ON tbl USING recording (i)");
+		ExecSQL(fx.conn, "CREATE INDEX kept_idx ON tbl USING recording (i)");
+		REQUIRE(record.creates == 2);
+		REQUIRE(record.destroys == 0);
+
+		ExecSQL(fx.conn, "DROP INDEX dropped_idx");
+		REQUIRE(record.clears == 1);
+		REQUIRE(record.destroys == 1);
+
+		// The dropped index no longer follows the table.
+		record.appended.clear();
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (3)");
+		REQUIRE(record.appended == std::vector<IndexRow> {{3, 2}});
+	}
+	// Closing the database destroys the remaining index, and then the index type.
+	REQUIRE(record.destroys == 2);
+	REQUIRE(record.user_data_destroys == 1);
+}
+
+TEST_CASE("V2 index type: user data of an unregistered index type is released", "[capi_v2][index_type]") {
+	IndexRecord record;
+	EnvFixture fx;
+	auto type = MakeIndexType(fx.factory, "never_registered");
+	duckdb_v2_opaque user_data {&record, DestroyIndexRecord, nullptr};
+	REQUIRE(duckdb_v2_index_type_set_user_data(type, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&type);
+	REQUIRE(record.user_data_destroys == 1);
+}
+
+TEST_CASE("V2 index type: callback errors fail the statement", "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		RegisterRecordingIndexType(fx, "recording", record);
+		ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER)");
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (1), (2)");
+		const char *create_index = "CREATE INDEX rec_idx ON tbl USING recording (i)";
+
+		// The create callback.
+		record.fail_create = true;
+		std::string error_text;
+		REQUIRE(RunIndexSql(fx.conn, create_index, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(error_text.find("the index refuses to be created") != std::string::npos);
+		REQUIRE(record.creates == 0);
+		record.fail_create = false;
+
+		// The append callback, while the index is created: the index is destroyed again.
+		record.fail_append = true;
+		REQUIRE(RunSql(fx.conn, create_index) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(record.creates == 1);
+		REQUIRE(record.destroys == 1);
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT 1 FROM duckdb_indexes()") == 0);
+		record.fail_append = false;
+
+		// The append callback, on an insert: the rows are not added to the table.
+		REQUIRE(RunSql(fx.conn, create_index) == DUCKDB_V2_ERROR_NONE);
+		record.fail_append = true;
+		// The rows reach the index when the insert commits, so the failure is one of the commit.
+		REQUIRE(RunIndexSql(fx.conn, "INSERT INTO tbl VALUES (3)", error_text) == DUCKDB_V2_ERROR_DATABASE_TRANSACTION);
+		REQUIRE(error_text.find("the index refuses the rows") != std::string::npos);
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT i FROM tbl") == 2);
+		record.fail_append = false;
+
+		// The index and the table still work.
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (4)");
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT i FROM tbl") == 3);
+
+		// The delete callback: the removal happens when the delete commits and cannot be undone, so it is fatal.
+		record.fail_delete = true;
+		REQUIRE(RunIndexSql(fx.conn, "DELETE FROM tbl WHERE i = 1", error_text) == DUCKDB_V2_ERROR_RUNTIME_FATAL);
+		REQUIRE(error_text.find("the index keeps the rows") != std::string::npos);
+	}
+	REQUIRE(record.destroys == record.creates);
+}
+
+TEST_CASE("V2 index type: a state that was set is destroyed once", "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		RegisterRecordingIndexType(fx, "recording", record);
+		ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER)");
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (1), (2)");
+		const char *create_index = "CREATE INDEX rec_idx ON tbl USING recording (i)";
+
+		// The create callback fails before setting a state: there is nothing to destroy.
+		record.fail_create = true;
+		REQUIRE(RunSql(fx.conn, create_index) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(record.destroys == 0);
+		record.fail_create = false;
+
+		// The create callback fails after setting its state: the state is destroyed.
+		record.fail_create_after_state = true;
+		std::string error_text;
+		REQUIRE(RunIndexSql(fx.conn, create_index, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(error_text.find("the index gives up after setting its state") != std::string::npos);
+		REQUIRE(record.creates == 1);
+		REQUIRE(record.destroys == 1);
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT 1 FROM duckdb_indexes()") == 0);
+		record.fail_create_after_state = false;
+
+		// A later step of CREATE INDEX fails: the state is destroyed too.
+		record.fail_append = true;
+		REQUIRE(RunSql(fx.conn, create_index) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(record.creates == 2);
+		REQUIRE(record.destroys == 2);
+		record.fail_append = false;
+
+		// An index that is created and dropped.
+		ExecSQL(fx.conn, create_index);
+		ExecSQL(fx.conn, "DROP INDEX rec_idx");
+		REQUIRE(record.creates == 3);
+		REQUIRE(record.destroys == 3);
+		REQUIRE(record.destroys_without_state == 0);
+
+		// An index whose create callback set no state is destroyed too, with a null state.
+		record.create_without_state = true;
+		ExecSQL(fx.conn, "CREATE TABLE empty_tbl (i INTEGER)");
+		ExecSQL(fx.conn, "CREATE INDEX stateless_idx ON empty_tbl USING recording (i)");
+		REQUIRE(record.creates == 4);
+		REQUIRE(record.destroys == 3);
+		ExecSQL(fx.conn, "DROP INDEX stateless_idx");
+		REQUIRE(record.destroys == 4);
+		REQUIRE(record.destroys_without_state == 1);
+	}
+	REQUIRE(record.destroys == 4);
+}
+
+TEST_CASE("V2 index type: an error of the clear callback is ignored", "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		RegisterRecordingIndexType(fx, "recording", record);
+		record.fail_clear = true;
+		ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER)");
+		ExecSQL(fx.conn, "CREATE INDEX dropped_idx ON tbl USING recording (i)");
+		ExecSQL(fx.conn, "CREATE INDEX kept_idx ON tbl USING recording (i)");
+
+		// The drop succeeds, and the state is destroyed all the same.
+		ExecSQL(fx.conn, "DROP INDEX dropped_idx");
+		REQUIRE(record.clears == 1);
+		REQUIRE(record.destroys == 1);
+		REQUIRE(IndexTypeRowCount(fx.conn, "SELECT 1 FROM duckdb_indexes()") == 1);
+		ExecSQL(fx.conn, "INSERT INTO tbl VALUES (1)");
+	}
+	// So does closing the database.
+	REQUIRE(record.clears == 2);
+	REQUIRE(record.destroys == 2);
+	REQUIRE(record.user_data_destroys == 1);
+}
+
+TEST_CASE("V2 index type: what an index type with callbacks refuses", "[capi_v2][index_type]") {
+	IndexRecord record;
+	EnvFixture fx;
+
+	// A create callback needs the callbacks that maintain the index.
+	{
+		auto type = MakeIndexType(fx.factory, "create_only");
+		REQUIRE(duckdb_v2_index_type_set_create_callback(type, RecordCreate, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_index_type_destroy(&type);
+	}
+	// And they need a create callback.
+	{
+		auto type = MakeIndexType(fx.factory, "append_only");
+		REQUIRE(duckdb_v2_index_type_set_append_callback(type, RecordAppend, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_index_type_destroy(&type);
+	}
+	REQUIRE(duckdb_v2_index_type_set_user_data(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_type_set_create_callback(nullptr, RecordCreate, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_info_get_state(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	RegisterRecordingIndexType(fx, "recording", record);
+	ExecSQL(fx.conn, "CREATE TABLE tbl (i INTEGER)");
+
+	// A constraint.
+	REQUIRE(RunSql(fx.conn, "CREATE UNIQUE INDEX unique_idx ON tbl USING recording (i)") ==
+	        DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
+
+	// A table of a database that is stored in a file.
+	auto path = duckdb::TestCreatePath("v2_index_type_stored.db");
+	ExecSQL(fx.conn, "ATTACH '" + path + "' AS stored");
+	ExecSQL(fx.conn, "CREATE TABLE stored.tbl (i INTEGER)");
+	std::string error_text;
+	const char *create_stored = "CREATE INDEX stored_idx ON stored.tbl USING recording (i)";
+	REQUIRE(RunIndexSql(fx.conn, create_stored, error_text) == DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
+	REQUIRE(error_text.find("cannot be stored yet") != std::string::npos);
+	ExecSQL(fx.conn, "DETACH stored");
+	REQUIRE(record.creates == 0);
+
+	// A temporary table is not stored.
+	ExecSQL(fx.conn, "CREATE TEMPORARY TABLE temp_tbl (i INTEGER)");
+	ExecSQL(fx.conn, "CREATE INDEX temp_idx ON temp_tbl USING recording (i)");
+	REQUIRE(record.creates == 1);
 }
 
 } // namespace test_capi_v2
