@@ -2,6 +2,8 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_reader.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 
@@ -16,6 +18,20 @@ CSVFileHandle::CSVFileHandle(ClientContext &context_p, unique_ptr<FileHandle> fi
 	file_size = file_handle->GetFileSize();
 	is_pipe = file_handle->IsPipe(context);
 	compression_type = file_handle->GetFileCompressionType();
+}
+
+CSVFileHandle::CSVFileHandle(ClientContext &context_p, shared_ptr<CompressedFileReader> compressed_reader_p,
+                             const OpenFileInfo &file_p, const CSVReaderOptions &options)
+    : compression_type(compressed_reader_p->GetCompressionType()), context(context_p),
+      compressed_reader(std::move(compressed_reader_p)),
+      encoder(context_p, options.encoding, options.buffer_size_option.GetValue()), file(file_p) {
+	can_seek = false;
+	on_disk_file = compressed_reader->OnDiskFile();
+	file_size = compressed_reader->CompressedSize();
+	is_pipe = false;
+}
+
+CSVFileHandle::~CSVFileHandle() {
 }
 
 unique_ptr<FileHandle> CSVFileHandle::OpenFileHandle(FileSystem &fs, Allocator &allocator, const OpenFileInfo &file,
@@ -33,11 +49,28 @@ unique_ptr<CSVFileHandle> CSVFileHandle::OpenFile(ClientContext &context, const 
                                                   const CSVReaderOptions &options) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto &allocator = BufferAllocator::Get(context);
+	string codec;
+	if (StringUtil::Lower(options.encoding) == "utf-8" && !fs.IsPipe(file.path)) {
+		codec = FileCompressionFunction::FindCodec(context, options.compression, file.path);
+	}
+	if (!codec.empty()) {
+		// a compressed file that can be read at any offset is read in blocks of decompressed data, decoded by the
+		// scan (in parallel where the format allows it)
+		auto file_handle = OpenFileHandle(fs, allocator, file, FileCompressionType::UNCOMPRESSED);
+		if (file_handle->CanSeek()) {
+			auto reader = make_shared_ptr<CompressedFileReader>(context, std::move(file_handle), codec,
+			                                                    options.buffer_size_option.GetValue());
+			return make_uniq<CSVFileHandle>(context, std::move(reader), file, options);
+		}
+	}
 	auto file_handle = OpenFileHandle(fs, allocator, file, options.compression);
 	return make_uniq<CSVFileHandle>(context, std::move(file_handle), file, options);
 }
 
 double CSVFileHandle::GetProgress() const {
+	if (compressed_reader) {
+		return static_cast<double>(compressed_reader->GetProgress());
+	}
 	return static_cast<double>(file_handle->GetProgress());
 }
 
@@ -60,7 +93,11 @@ bool CSVFileHandle::OnDiskFile() const {
 }
 
 void CSVFileHandle::Reset() {
-	file_handle->Reset();
+	if (compressed_reader) {
+		compressed_reader->Reset();
+	} else {
+		file_handle->Reset();
+	}
 	stored_bytes_untaken = 0;
 	stored_bytes_counted = 0;
 	encoder.Reset();
@@ -86,6 +123,9 @@ bool CSVFileHandle::FinishedReading() const {
 }
 
 idx_t CSVFileHandle::Read(void *buffer, idx_t nr_bytes) {
+	if (compressed_reader) {
+		throw InternalException("CSVFileHandle::Read: a compressed file read in blocks is decoded by its reader");
+	}
 	// We avoid reading past the original size of the file for uncompressed files in utf-8 encoding. This avoids reading
 	// the data that is written after opening the file. This can be useful, for example when reading a duckdb log file
 	// in csv format while logging is enabled
@@ -127,7 +167,7 @@ idx_t CSVFileHandle::Read(void *buffer, idx_t nr_bytes) {
 }
 
 void CSVFileHandle::ReadAt(void *buffer, idx_t nr_bytes, idx_t position) {
-	D_ASSERT(HasKnownBufferRanges());
+	D_ASSERT(HasKnownBufferRanges() && !compressed_reader);
 	D_ASSERT(position + nr_bytes <= file_size);
 	file_handle->Read(context, buffer, nr_bytes, position);
 }

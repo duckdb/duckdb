@@ -206,8 +206,8 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
-	result.types = child.types;
-	result.names = child.names;
+	result.types = std::move(child.types);
+	result.names = std::move(child.names);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

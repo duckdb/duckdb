@@ -2213,7 +2213,7 @@ functions:
     return_type: ERROR
   value_variant_to_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Returns the value that a VARIANT value holds, as a value of its own type.
 

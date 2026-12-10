@@ -1170,7 +1170,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(parquet_key_fun);
 
 	auto &config = DBConfig::GetConfig(db_instance);
-	config.replacement_scans.emplace_back(ParquetScanReplacement);
+	loader.RegisterReplacementScan(ReplacementScan("read_parquet", ParquetScanReplacement));
 	config.AddExtensionOption("binary_as_string", "In Parquet files, interpret binary data as a string.",
 	                          LogicalType::BOOLEAN, Value(false));
 	config.AddExtensionOption("parquet_can_have_nan",
