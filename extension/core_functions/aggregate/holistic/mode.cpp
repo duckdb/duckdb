@@ -7,9 +7,14 @@
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/owning_string_map.hpp"
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/sql_value_map.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/function/aggregate/sort_key_helpers.hpp"
 #include "duckdb/function/create_sort_key.hpp"
@@ -728,12 +733,67 @@ AggregateFunction GetTypedEntropyFunction(const LogicalType &type) {
 	return func;
 }
 
+//! Normalizes the intervals in a vector the aggregate owns, so that equal intervals have one sort key
+static void NormalizeIntervals(Vector &vec, idx_t count) {
+	auto &type = vec.GetType();
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL: {
+		vec.Flatten();
+		auto data = FlatVector::GetDataMutable<interval_t>(vec);
+		auto &validity = FlatVector::Validity(vec);
+		for (idx_t i = 0; i < count; i++) {
+			if (validity.RowIsValid(i)) {
+				data[i] = data[i].Normalize();
+			}
+		}
+		break;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		NormalizeIntervals(ListVector::GetChildMutable(vec), ListVector::GetListSize(vec));
+		break;
+	case LogicalTypeId::ARRAY:
+		NormalizeIntervals(ArrayVector::GetChildMutable(vec), count * ArrayType::GetSize(type));
+		break;
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION: {
+		vec.Flatten();
+		auto &validity = FlatVector::Validity(vec);
+		for (auto &child : StructVector::GetEntries(vec)) {
+			// the children of a NULL row hold no value
+			child.Flatten();
+			FlatVector::ValidityMutable(child).Combine(validity, count);
+			NormalizeIntervals(child, count);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+//! The update over a nested type that holds intervals: the sort key of an interval follows its stored form, so the
+//! intervals are normalized first and equal intervals share a bucket, as they do in the comparison operators
+template <class STATE, class OP>
+static void NormalizedIntervalUpdate(Vector inputs[], AggregateInputData &input_data, idx_t input_count,
+                                     Vector &state_vector, idx_t count) {
+	D_ASSERT(input_count == 1);
+	Vector normalized(inputs[0].GetType(), count);
+	VectorOperations::Copy(inputs[0], normalized, count, 0, 0);
+	FlatVector::SetSize(normalized, count);
+	NormalizeIntervals(normalized, count);
+	AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>(&normalized, input_data, 1, state_vector, count);
+}
+
 AggregateFunction GetFallbackEntropyFunction(const LogicalType &type) {
 	using STATE = ModeState<string_t, ModeString>;
 	using OP = EntropyFallbackFunction<ModeString>;
+	auto update = TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)
+	                  ? NormalizedIntervalUpdate<STATE, OP>
+	                  : AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>;
 	AggregateFunction func({type}, LogicalType::DOUBLE, AggregateFunction::StateSize<STATE>,
-	                       AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
-	                       AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>, AggregateFunction::StateCombine<STATE, OP>,
+	                       AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>, update,
+	                       AggregateFunction::StateCombine<STATE, OP>,
 	                       AggregateFunction::StateFinalize<STATE, double, OP>,
 	                       FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate());
 	func.SetStateDestructorCallback(AggregateFunction::StateDestroy<STATE, OP>);

@@ -211,3 +211,19 @@ query RRR
 SELECT entropy(i), list_entropy(list(i)), any_value(w) FROM (SELECT i, entropy(i) OVER () w FROM (VALUES (INTERVAL '1 month'), (INTERVAL '32 days'), (INTERVAL '1 month 1 day'), (INTERVAL '2 months')) t(i))
 ----
 2.0	2.0	2.0
+
+# nested intervals: the list and window forms bucket by the normalized interval as well
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES ([INTERVAL '1 month']), ([INTERVAL '30 days'])) t(v))
+----
+0.0	0.0	0.0
+
+query RRR
+SELECT round(entropy(v), 6), round(list_entropy(list(v)), 6), round(any_value(w), 6) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES ({'i': INTERVAL '1 month', 'k': 1}), ({'i': INTERVAL '30 days', 'k': 1}), ({'i': INTERVAL '2 months', 'k': 1})) t(v))
+----
+0.918296	0.918296	0.918296
+
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES ([[INTERVAL '720 hours']]), ([[INTERVAL '30 days']]), ([[INTERVAL '1 month']])) t(v))
+----
+0.0	0.0	0.0
