@@ -440,6 +440,15 @@ public:
 	//! The number of active local states
 	atomic<idx_t> active_local_states;
 
+	void UpdateInMemoryBuildSize(idx_t size) {
+		total_size = size;
+		temporary_memory_state->SetMinimumReservation(size);
+		temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), size);
+		DUCKDB_LOG(
+		    context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "BuildReservation",
+		    {{"build_size", to_string(size)}, {"reservation", to_string(temporary_memory_state->GetReservation())}});
+	}
+
 	//! The memory available to the hash table: the reservation minus what partitioning the probe side requires
 	idx_t GetMaxExternalHTSize() const {
 		const auto reservation = temporary_memory_state->GetReservation();
@@ -1195,17 +1204,11 @@ private:
 			}
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-		if (!sink.external) {
-			auto &ht = *sink.hash_table;
-			const auto bitmap_size = ht.TryEnableExactMembershipLookup();
-			if (bitmap_size.IsValid()) {
-				const auto bucket_size = ht.PointerTableSize(ht.Count());
-				D_ASSERT(bucket_size <= sink.total_size);
-				sink.total_size = sink.total_size - bucket_size + bitmap_size.GetIndex();
-				sink.temporary_memory_state->SetMinimumReservation(sink.total_size);
-				sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(sink.context.GetContext(),
-				                                                                  sink.total_size);
-			}
+		auto &ht = *sink.hash_table;
+		if (!sink.external && ht.TryEnableExactMembershipLookup()) {
+			const auto bucket_size = ht.PointerTableSize(ht.Count());
+			D_ASSERT(bucket_size <= sink.total_size);
+			sink.UpdateInMemoryBuildSize(sink.total_size - bucket_size);
 		}
 
 		// Both finalize paths finish writing the chains before reaching here,
@@ -1508,6 +1511,10 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	}
 	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
 		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
+	}
+	if (ht.ShouldBuildPrefixRangeFilter()) {
+		// Finalize merges the build lanes into one retained bitmap per filtered key.
+		sink.UpdateInMemoryBuildSize(sink.total_size + ht.GetPrefixRangeBuildStateSize());
 	}
 	sink.ScheduleFinalize(pipeline, event);
 	sink.finalized = true;

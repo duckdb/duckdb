@@ -388,8 +388,8 @@ public:
 	              optional_ptr<PrefixRangeBuildStates> prefix_range_states = nullptr,
 	              bool prefix_range_parallel = false);
 	//! Select exact membership after all in-memory finalize tasks and filter merges have completed.
-	//! If exact membership takes over, release the buckets and report the size of the surviving bitmap.
-	optional_idx TryEnableExactMembershipLookup();
+	//! Returns true if exact membership took over and released the buckets.
+	bool TryEnableExactMembershipLookup();
 	//! Probe the HT with the given input chunk, resulting in the given result
 	void Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state, ProbeState &probe_state,
 	           optional_ptr<Vector> precomputed_hashes = nullptr);

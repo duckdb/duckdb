@@ -1362,7 +1362,7 @@ void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, c
 
 void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
 	GetPrefixRangeFilter(key_idx)->MarkPublished();
-	// The scan now applies this optional filter. Exact membership still verifies every row at the join.
+	// The scan now applies this optional filter. The join still verifies every row it receives.
 	if (key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
 		probe_filter_type = ProbeFilterType::NONE;
 	}
@@ -1428,13 +1428,19 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
 	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
-		InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
-		probe_filter_type = ProbeFilterType::PRF;
-	} else {
-		probe_bloom_filter = make_uniq<BloomFilter>();
-		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
-		probe_filter_type = ProbeFilterType::BF;
+		const auto domain = span.lower + 1;
+		const auto values_per_bit = MaxValue<idx_t>(1, NextPowerOfTwo(domain) / MAX_PROBE_PRF_BITS);
+		const auto bit_count = span.lower / values_per_bit + 1;
+		// A lossy bitmap that can be more than half full may pass most in-range probes, even for sparse keys.
+		if (values_per_bit == 1 || Count() <= bit_count / 2) {
+			InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
+			probe_filter_type = ProbeFilterType::PRF;
+			return;
+		}
 	}
+	probe_bloom_filter = make_uniq<BloomFilter>();
+	probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+	probe_filter_type = ProbeFilterType::BF;
 }
 
 void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget) {
@@ -1582,7 +1588,10 @@ void JoinHashTable::AllocatePointerTable(bool use_radix_layout) {
 	const auto lookup_size = perfect_hash_table ? perfect_hash_table->SizeInBytes() : capacity * sizeof(uint64_t);
 	DUCKDB_LOG(context, PhysicalOperatorLogType, op, "JoinHashTable", "Build",
 	           {{"rows", to_string(data_collection->Count())},
-	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)}});
+	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)},
+	            {"probe_filter", probe_filter_type == ProbeFilterType::BF    ? "BLOOM_FILTER"
+	                             : probe_filter_type == ProbeFilterType::PRF ? "PREFIX_RANGE"
+	                                                                         : "NONE"}});
 }
 
 void JoinHashTable::AllocateHashMap(bool use_radix_layout) {
@@ -1772,19 +1781,19 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 	return false;
 }
 
-optional_idx JoinHashTable::TryEnableExactMembershipLookup() {
+bool JoinHashTable::TryEnableExactMembershipLookup() {
 	if (membership_lookup != MembershipLookup::CANDIDATE) {
-		return optional_idx();
+		return false;
 	}
 	membership_lookup = MembershipLookup::DISABLED;
 	if (perfect_hash_table || join_type != JoinType::INNER || conditions.size() != 1 ||
 	    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL || residual_predicate ||
 	    chains_longer_than_one.load(std::memory_order_relaxed)) {
-		return optional_idx();
+		return false;
 	}
 	for (auto column : output_columns) {
 		if (column != 0) {
-			return optional_idx();
+			return false;
 		}
 	}
 	auto filter = GetPrefixRangeFilter(0);
@@ -1793,9 +1802,9 @@ optional_idx JoinHashTable::TryEnableExactMembershipLookup() {
 		membership_lookup = MembershipLookup::ENABLED;
 		hash_map.Reset();
 		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Lookup", {{"backend", "membership"}});
-		return filter->GetBuildStateSize();
+		return true;
 	}
-	return optional_idx();
+	return false;
 }
 
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
