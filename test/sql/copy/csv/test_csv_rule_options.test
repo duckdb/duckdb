@@ -482,6 +482,19 @@ SELECT count(*), max(length(v)) FROM read_csv('{TEST_DIR}/rule_buffer_start_row.
 ----
 <REGEX>:.*Maximum line size.*
 
+# compressed reads record the buffer ends the rules with escapes outside quotes read on from
+statement ok
+COPY (SELECT (i % 100)::VARCHAR AS a, 'v' || i AS b FROM range(10000) t(i)) TO '{TEST_DIR}/rule_compressed.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
+
+foreach escape_mode anywhere quotes_only
+
+query II
+SELECT count(*), sum(length(b)) > 0 FROM read_csv('{TEST_DIR}/rule_compressed.csv.gz', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='{escape_mode}', buffer_size=8192);
+----
+10000	true
+
+endloop
+
 # padding reads stay parallel when a listed break ends a record inside quotes
 statement ok
 COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b,c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_pad.csv' (FORMAT BLOB);

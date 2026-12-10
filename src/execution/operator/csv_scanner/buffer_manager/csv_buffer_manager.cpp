@@ -87,6 +87,11 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 
 void CSVBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, const idx_t range_size_p,
                                       const idx_t scan_start_buffer_p, const idx_t scan_start_pos_p) {
+	if (HasPredictableBufferRanges()) {
+		// parts are handed out before the file is read, so the ends cannot be read ahead of the decode; the rules
+		// that need exact ends read such files single threaded instead
+		return;
+	}
 	{
 		lock_guard<mutex> parallel_lock(main_mutex);
 		if (buffer_end_state_machine &&

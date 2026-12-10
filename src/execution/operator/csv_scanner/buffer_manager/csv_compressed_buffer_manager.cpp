@@ -84,18 +84,12 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	if (!reader.TryDecode(buffer_idx, decode_pin->handle.GetDataMutable(), interrupt_state, size)) {
 		return false;
 	}
-	{
-		lock_guard<mutex> guard(main_mutex);
-		if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
-			FinishBuffer(buffer_idx, std::move(buffer), size);
-		}
-		if (!TryPinDecoded(buffer_idx, result)) {
-			throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
-		}
+	lock_guard<mutex> guard(main_mutex);
+	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
+		FinishBuffer(buffer_idx, std::move(buffer), size);
 	}
-	if (result) {
-		// the boundary search reads on from recorded buffer ends when the escape works outside quotes
-		RememberBufferEnd(buffer_idx, *result);
+	if (!TryPinDecoded(buffer_idx, result)) {
+		throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
 	}
 	return true;
 }
