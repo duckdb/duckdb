@@ -64,7 +64,7 @@ callbacks:
 functions:
   instance_get_object_cache:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Borrows the object cache of an instance.
 
@@ -89,7 +89,7 @@ functions:
 
   context_get_object_cache:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Borrows the object cache of the instance a context belongs to.
 
@@ -112,7 +112,7 @@ functions:
 
   object_cache_put:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Puts an entry into the cache, replacing the entry of the same type and key, if any.
 
@@ -169,7 +169,7 @@ functions:
 
   object_cache_get:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Looks an entry up, marking it as recently used.
 
@@ -215,7 +215,7 @@ functions:
 
   object_cache_get_or_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Looks an entry up, creating it first with the create callback if there is none.
 
@@ -271,7 +271,7 @@ functions:
 
   object_cache_delete:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Deletes an entry from the cache. Deleting an entry that is not there is not an error.
 
@@ -312,7 +312,7 @@ functions:
 
   object_cache_entry_get_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Retrieves the data pointer of an entry, valid for as long as the entry handle is.
     role: getter
@@ -335,7 +335,7 @@ functions:
 
   object_cache_entry_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Destroys the entry handle, releasing its hold on the data. Always succeeds. On success the handle is set to null.
       Safe to call on an already-null slot.
