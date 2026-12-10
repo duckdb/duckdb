@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/types.hpp"
@@ -24,26 +23,26 @@ struct TemplatedValidityData {
 	static constexpr const V MAX_ENTRY = V(~V(0));
 
 public:
-	inline explicit TemplatedValidityData(idx_t count) : owned_data(Allocate(count)) {
-		memset(owned_data.get(), 0xff, EntryCount(count) * sizeof(V));
+	inline explicit TemplatedValidityData(idx_t count)
+	    : entry_count(EntryCount(count)), owned_data(make_unsafe_uniq_array_uninitialized<V>(entry_count)) {
+		memset(owned_data.get(), 0xff, GetSize());
 	}
-	inline TemplatedValidityData(const V *validity_mask, idx_t count) : owned_data(Allocate(count)) {
+	inline TemplatedValidityData(const V *validity_mask, idx_t count)
+	    : entry_count(EntryCount(count)), owned_data(make_unsafe_uniq_array_uninitialized<V>(entry_count)) {
 		D_ASSERT(validity_mask);
-		memcpy(owned_data.get(), validity_mask, EntryCount(count) * sizeof(V));
+		memcpy(owned_data.get(), validity_mask, GetSize());
 	}
 
 	V *GetData() {
-		return reinterpret_cast<V *>(owned_data.get());
+		return owned_data.get();
 	}
 	idx_t GetSize() const {
-		return owned_data.GetSize();
+		return entry_count * sizeof(V);
 	}
 
 private:
-	static AllocatedData Allocate(idx_t count) {
-		return Allocator::DefaultAllocator().Allocate(MaxValue<idx_t>(EntryCount(count), 1) * sizeof(V));
-	}
-	AllocatedData owned_data;
+	idx_t entry_count;
+	unsafe_unique_array<V> owned_data;
 
 public:
 	static inline idx_t EntryCount(idx_t count) {
