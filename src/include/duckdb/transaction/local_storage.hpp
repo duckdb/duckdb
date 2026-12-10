@@ -111,8 +111,6 @@ public:
 	//! full row group and there are no deletes. Only depends on transaction-local state, i.e. this
 	//! can be decided before taking any locks.
 	bool IsBulkAppend() const;
-	//! Whether the table was dropped in the transaction: the storage is discarded at commit
-	bool IsDropped(transaction_t transaction_id) const;
 	//! Whether the optimistic writer of this storage writes to disk (not temporary / in-memory / read-only)
 	bool WritesToDisk() const;
 	//! Whether this storage holds optimistically written (flushed) row groups
@@ -169,12 +167,16 @@ public:
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	//! Marks the table as dropped in this transaction, so its storage, now or created later, is discarded at commit
+	void MarkDropped(const DataTable &table);
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	//! The tables dropped in this transaction
+	reference_set_t<const DataTable> dropped_tables;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet

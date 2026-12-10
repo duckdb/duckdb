@@ -364,6 +364,8 @@ TEST_CASE("Rows written to a table that another connection of the transaction dr
 	string table;
 	vector<string> drop;
 	bool replaced = false;
+	// the new name of a table the second connection renames instead of dropping
+	string renamed;
 	SECTION("CREATE TABLE AS, DROP TABLE") {
 		write = "CREATE TABLE r AS SELECT i AS a FROM range(1000) t(i)";
 		table = "r";
@@ -390,6 +392,12 @@ TEST_CASE("Rows written to a table that another connection of the transaction dr
 		table = "t";
 		drop = {"COMMENT ON TABLE t IS 'c'", "DROP TABLE t"};
 	}
+	SECTION("INSERT, RENAME") {
+		write = "INSERT INTO t SELECT i FROM range(1000) t(i)";
+		table = "t";
+		drop = {"ALTER TABLE t RENAME TO t2"};
+		renamed = "t2";
+	}
 	auto statement = con1.Submit(write);
 	REQUIRE_NO_FAIL(*statement);
 	// the drop comes after the statement bound its table and before it wrote its rows
@@ -402,6 +410,14 @@ TEST_CASE("Rows written to a table that another connection of the transaction dr
 	statement->Complete();
 	REQUIRE_NO_FAIL(*statement);
 	REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+	if (!renamed.empty()) {
+		// a rename is not a drop: the commit may fail, but it must not discard the rows
+		auto commit = con1.Query("COMMIT");
+		if (!commit->HasError()) {
+			RequireValue(con1, "SELECT count(*) FROM " + renamed, 1001);
+		}
+		return;
+	}
 	REQUIRE_NO_FAIL(con1.Query("COMMIT"));
 	if (replaced) {
 		RequireValue(con1, "SELECT count(*) FROM " + table, 1);

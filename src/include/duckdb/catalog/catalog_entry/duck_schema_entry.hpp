@@ -82,11 +82,12 @@ public:
 
 	//! Get the catalog set for the specified type
 	CatalogSet &GetCatalogSet(CatalogType type);
+	//! Discards the transaction-local appends to a dropped table
+	void OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry);
 
 private:
 	//! Drop an entry and remove the foreign key references to it from its referenced tables
 	bool DropEntryInternal(CatalogTransaction transaction, CatalogEntry &entry, const Identifier &name, bool cascade,
 	                       bool allow_drop_internal);
-	void OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry);
 };
 } // namespace duckdb
