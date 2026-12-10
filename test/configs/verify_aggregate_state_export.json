@@ -122,6 +122,7 @@
         "test/sql/aggregate/aggregates/histogram_exact.test",
         "test/sql/aggregate/aggregates/histogram_table_function.test",
         "test/optimizer/group_by_top_key_throwing_histogram.test",
+        "test/optimizer/group_by_top_key_histogram_cancellation.test",
         "test/sql/catalog/function/default_table_macro_shadowing.test",
         "test/sql/aggregate/aggregates/mode_rewrite.test",
         "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
