@@ -26,6 +26,8 @@ struct AggregatePartition;
 struct RadixHTLiveMemory {
 	atomic<idx_t> tables {0};
 	atomic<idx_t> bytes {0};
+	//! Live arena bytes that survive abandoning the lookup tables.
+	atomic<idx_t> unspillable_bytes {0};
 };
 
 class RadixHTGlobalSinkState : public GlobalSinkState {
@@ -167,9 +169,10 @@ public:
 	unique_ptr<RadixHTContribution> contribution;
 
 private:
-	idx_t UpdateLiveMemory(idx_t size);
+	idx_t UpdateLiveMemory(idx_t size, idx_t unspillable_bytes);
 	shared_ptr<RadixHTLiveMemory> live_memory;
 	idx_t live_memory_bytes = 0;
+	idx_t live_unspillable_bytes = 0;
 	optional_idx spill_capacity;
 
 	//! Native rows detached during in-memory partition growth.

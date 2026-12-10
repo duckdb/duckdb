@@ -125,7 +125,7 @@ bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
 	if (mode == RadixHTSinkMode::NATIVE) {
 		return true;
 	}
-	UpdateLiveMemory(0);
+	UpdateLiveMemory(0, 0);
 	if (live_memory->tables > gstate.number_of_threads) {
 		auto expected = RadixHTSinkMode::EXTERNAL;
 		gstate.sink_mode.compare_exchange_strong(expected, RadixHTSinkMode::COMPACT_EXTERNAL);
@@ -134,7 +134,13 @@ bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
 	return false;
 }
 
-idx_t RadixHTLocalSinkState::UpdateLiveMemory(idx_t size) {
+idx_t RadixHTLocalSinkState::UpdateLiveMemory(idx_t size, idx_t unspillable_bytes) {
+	if (unspillable_bytes > live_unspillable_bytes) {
+		live_memory->unspillable_bytes.fetch_add(unspillable_bytes - live_unspillable_bytes);
+	} else if (unspillable_bytes < live_unspillable_bytes) {
+		live_memory->unspillable_bytes.fetch_sub(live_unspillable_bytes - unspillable_bytes);
+	}
+	live_unspillable_bytes = unspillable_bytes;
 	const auto previous = live_memory_bytes;
 	live_memory_bytes = size;
 	if (size >= previous) {
@@ -147,7 +153,9 @@ idx_t RadixHTLocalSinkState::UpdateLiveMemory(idx_t size) {
 
 void RadixHTLocalSinkState::PublishLiveMemory(const RadixHTGlobalSinkState &gstate) {
 	if (live_memory) {
-		UpdateLiveMemory(gstate.IsExternal() ? 0 : GetSizeInBytes());
+		const auto total = gstate.IsExternal() ? 0 : GetSizeInBytes();
+		const auto unspillable = total && !gstate.spill_plan ? total - gstate.SpillableSize(*this) : 0;
+		UpdateLiveMemory(total, unspillable);
 	}
 }
 
@@ -163,7 +171,7 @@ bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gsta
 		const auto usable = (grant - MinValue(grant, retained)) / 10 * 8;
 		return live_memory->tables > gstate.number_of_threads && demand > usable;
 	};
-	if (!under_pressure(UpdateLiveMemory(live_memory_bytes + additional_bytes))) {
+	if (!under_pressure(UpdateLiveMemory(live_memory_bytes + additional_bytes, live_unspillable_bytes))) {
 		return false;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
@@ -174,19 +182,21 @@ bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gsta
 
 	const auto retained = gstate.retained_arena_size.load();
 	const auto available = gstate.memory_limit - MinValue(gstate.memory_limit, retained);
-	if (demand > available / 10 * 8) {
-		return true;
+	if (demand <= available / 10 * 8) {
+		const auto required = (demand + 7) / 8 * 10;
+		const auto request = retained + required + MinValue(required, available - required);
+		memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
+		                                            MaxValue(request, memory.GetRemainingSize()));
 	}
-	const auto required = (demand + 7) / 8 * 10;
-	const auto request = retained + required + MinValue(required, available - required);
-	memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
-	                                            MaxValue(request, memory.GetRemainingSize()));
-	return under_pressure(live_memory->bytes.load());
+	// Keep arenas charged above. Abandoning lookups cannot reclaim these bytes.
+	const auto charged = live_memory->bytes.load();
+	const auto unspillable = live_memory->unspillable_bytes.load();
+	return under_pressure(charged - MinValue(charged, unspillable));
 }
 
 void RadixHTLocalSinkState::ReleaseLiveMemory() {
 	if (live_memory) {
-		UpdateLiveMemory(0);
+		UpdateLiveMemory(0, 0);
 		live_memory->tables--;
 		live_memory.reset();
 	}
