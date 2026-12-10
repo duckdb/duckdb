@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -184,6 +185,17 @@ static bool ReferencesMacroParameter(const ParsedExpression &expr, const identif
 	return false;
 }
 
+static bool MayExpandProjection(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		const auto &name = expr.Cast<FunctionExpression>().FunctionName();
+		if (name == "unnest" || name == "unlist") {
+			return true;
+		}
+	}
+	return ContainsInScope(
+	    expr, [](const ParsedExpression &child) { return child.GetExpressionClass() == ExpressionClass::STAR; });
+}
+
 bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
 	bool found = false;
 	vector<identifier_set_t> lambda_parameters;
@@ -203,10 +215,8 @@ bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_se
 	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](const SelectNode &select, idx_t aliased_columns) {
 		for (idx_t i = 0; i < select.select_list.size() && !found; i++) {
 			auto &expr = select.select_list[i];
-			// After star expansion we cannot match parsed projections to an enclosing alias list by position.
-			if (i < aliased_columns && ContainsInScope(*expr, [](const ParsedExpression &child) {
-				    return child.GetExpressionClass() == ExpressionClass::STAR;
-			    })) {
+			// Expansion can shift the positions covered by the enclosing alias list.
+			if (i < aliased_columns && MayExpandProjection(*expr)) {
 				aliased_columns = 0;
 			}
 			if (i < aliased_columns || expr->HasAlias() || !ContainsListQuantifier(*expr)) {

@@ -45,6 +45,8 @@ TEST_CASE("Fixed table macro names in the v2.0 body", "[serialization]") {
 	                      "5 = ANY(xs) AS answer";
 	const string derived = "CREATE MACRO m(xs) AS TABLE SELECT * FROM (SELECT 5 = ANY(xs)) AS t(answer)";
 	const string cte = "CREATE MACRO m(xs) AS TABLE WITH t(answer) AS (SELECT 5 = ANY(xs)) SELECT * FROM t";
+	const string struct_alias = "CREATE MACRO m(xs) AS TABLE "
+	                            "SELECT * FROM (SELECT unnest({'a': 1, 'b': 2}), 5 = ANY(xs) AS answer) AS t(a, b)";
 	const string setop = "CREATE MACRO m(xs) AS TABLE SELECT TRUE AS answer UNION ALL SELECT 5 = ANY(xs)";
 	const string setop_order = setop + " ORDER BY 1";
 	for (auto &test : vector<pair<string, string>> {{shadowed, "SELECT * FROM m(42)"},
@@ -55,6 +57,7 @@ TEST_CASE("Fixed table macro names in the v2.0 body", "[serialization]") {
 	                                                {exists, "SELECT * FROM m(NULL::INT[])"},
 	                                                {derived, "SELECT * FROM m(NULL::INT[])"},
 	                                                {cte, "SELECT * FROM m(NULL::INT[])"},
+	                                                {struct_alias, "SELECT answer FROM m(NULL::INT[])"},
 	                                                {setop, "SELECT * FROM m(NULL::INT[])"},
 	                                                {setop_order, "SELECT * FROM m(NULL::INT[])"}}) {
 		CAPTURE(test.first);
@@ -69,6 +72,23 @@ TEST_CASE("Fixed table macro names in the v2.0 body", "[serialization]") {
 		expected->ThrowIfError();
 		old_body->ThrowIfError();
 		CHECK(old_body->Equals(*expected));
+	}
+}
+
+TEST_CASE("Struct expansion keeps inferred table macro names in the v2.0 body", "[serialization]") {
+	const string derived = "SELECT * FROM (SELECT unnest(payload), 5 = ANY(xs)) AS named(a, b)";
+	const string cte = "WITH named(a, b) AS (SELECT unlist(payload), 5 = ANY(xs)) SELECT * FROM named";
+	for (const auto &body : {derived, cte}) {
+		CAPTURE(body);
+		DuckDB db(nullptr);
+		Connection connection(db);
+		CreateTableMacroWithoutCatalogTags(connection, "CREATE MACRO m(payload, xs) AS TABLE " + body);
+		auto result = connection.Query("SELECT \"(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))\" "
+		                               "FROM m({'a': 1, 'b': 2}, NULL::INT[])");
+		result->ThrowIfError();
+		auto chunk = result->Fetch();
+		REQUIRE(chunk->size() == 1);
+		CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(false));
 	}
 }
 
