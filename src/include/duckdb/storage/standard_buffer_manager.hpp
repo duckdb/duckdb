@@ -116,8 +116,7 @@ public:
 	bool HasFilesInTemporaryDirectory() const final;
 
 protected:
-	//! Helper
-	//! Formats OutOfMemoryException as "<error_prefix> of size <memory_delta> (<used>/<max> used)"
+	//! Evicts blocks to fit memory_delta, or throws "<error_prefix> of size <memory_delta> (<used>/<max> used)"
 	TempBufferPoolReservation EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
 	                                             unique_ptr<FileBuffer> *buffer, const char *error_prefix);
 
