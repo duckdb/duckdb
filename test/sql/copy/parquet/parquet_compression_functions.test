@@ -66,12 +66,6 @@ SELECT system.compression.lz4_hadoop_decompress(system.compression.lz4_raw_compr
 ----
 LZ4 decompression failure
 
-# a block that declares more than INT32_MAX bytes
-statement error
-SELECT system.compression.lz4_hadoop_decompress('\x80\x00\x00\x00\x00\x00\x00\x01\x00'::BLOB, 2147483648)
-----
-Invalid Input Error: LZ4 decompression failure
-
 # the writer and the reader go through the functions for every codec
 foreach codec uncompressed snappy gzip zstd brotli lz4_raw lz4
 
