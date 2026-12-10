@@ -272,15 +272,14 @@ bool TryGetGroupKeyDistinctUpperBound(const Expression &group, optional_ptr<Base
 	}
 }
 
-bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefinitionScope> cte_scope,
+bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefinitionScope> cte_scope, hugeint_t ceiling,
                             hugeint_t &bound) {
 	if (aggr.groups.size() == 1) {
 		return TryGetGroupKeyDistinctUpperBound(*aggr.groups[0], aggr.group_stats[0].get(), bound);
 	}
 	vector<hugeint_t> bounds;
 	bounds.reserve(aggr.groups.size());
-	const hugeint_t current(0, aggr.has_estimated_cardinality ? aggr.estimated_cardinality
-	                                                          : NumericLimits<idx_t>::Maximum());
+	idx_t column_refs = 0;
 	bool can_tighten = false;
 	for (idx_t i = 0; i < aggr.groups.size(); i++) {
 		hugeint_t key_bound;
@@ -288,10 +287,11 @@ bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefini
 			return false;
 		}
 		bounds.push_back(key_bound);
-		can_tighten |= key_bound < current;
+		column_refs += aggr.groups[i]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		can_tighten |= key_bound < ceiling;
 	}
 	// Even if every key is an alias, the domain product cannot be smaller than the smallest bound.
-	if (can_tighten) {
+	if (can_tighten && column_refs >= 2) {
 		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, nullptr, cte_scope);
 		for (auto merge : properties.GetDirectColumnAliases(*aggr.children[0], aggr.groups)) {
 			bounds[merge.representative] = MinValue(bounds[merge.representative], bounds[merge.alias]);
@@ -299,7 +299,6 @@ bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefini
 		}
 	}
 
-	const hugeint_t ceiling(0, NumericLimits<idx_t>::Maximum());
 	bound = 1;
 	for (auto &key_bound : bounds) {
 		if (!Hugeint::TryMultiply(bound, key_bound, bound) || bound >= ceiling) {
@@ -316,21 +315,17 @@ void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_
 	if (aggr.groups.empty() || aggr.grouping_sets.size() > 1 || aggr.group_stats.size() != aggr.groups.size()) {
 		return;
 	}
-	hugeint_t domain_bound;
-	if (!TryGetGroupDomainBound(aggr, cte_scope, domain_bound)) {
-		return;
-	}
-	idx_t bound;
-	if (!Hugeint::TryCast<idx_t>(domain_bound, bound)) {
-		bound = NumericLimits<idx_t>::Maximum();
-	}
-	// the result of an aggregate can never have more rows than its input: clamp with the input's maximum
-	// cardinality, not its estimate - an estimate is not an upper bound (a cross product is estimated as the
-	// larger of its inputs, not their product)
+	// An input maximum caps the number of groups. Its estimated row count need not be an upper bound.
+	idx_t bound = aggr.has_estimated_cardinality ? aggr.estimated_cardinality : NumericLimits<idx_t>::Maximum();
 	if (input_stats && input_stats->has_max_cardinality) {
 		bound = MinValue<idx_t>(bound, input_stats->max_cardinality);
 	}
-	// only ever tighten the estimate
+	const hugeint_t ceiling(0, bound);
+	hugeint_t domain_bound;
+	if (!TryGetGroupDomainBound(aggr, cte_scope, ceiling, domain_bound)) {
+		return;
+	}
+	bound = Hugeint::Cast<idx_t>(MinValue(domain_bound, ceiling));
 	if (!aggr.has_estimated_cardinality || bound < aggr.estimated_cardinality) {
 		aggr.SetEstimatedCardinality(bound);
 	}
