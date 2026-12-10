@@ -134,6 +134,19 @@ EXPLAIN SELECT 'a', sum(f.amount), count(*) FROM facts f JOIN dates d ON f.date_
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# an outer join is not traversed: the rows of a without a match have NULL in b.month, and a group on that column
+# would put them into a NULL group that nothing reads. The same shape with an inner join is merged
+
+query II
+EXPLAIN SELECT count(*) FROM pairs a LEFT JOIN pairs b ON a.amount = b.amount AND b.month = 1 UNION ALL SELECT count(*) FROM pairs a LEFT JOIN pairs b ON a.amount = b.amount AND b.month = 2;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT count(*) FROM pairs a JOIN pairs b ON a.amount = b.amount AND b.month = 1 UNION ALL SELECT count(*) FROM pairs a JOIN pairs b ON a.amount = b.amount AND b.month = 2;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # a predicate that all branches share stays
 
 query II

@@ -217,6 +217,21 @@ a	2676	112
 b	NULL	0
 c	2789	111
 
+# an outer join is not traversed: the rows of a without a match have NULL in b.month, and a group on that column
+# would put them into a NULL group that nothing reads
+
+query I
+SELECT count(*) FROM pairs a LEFT JOIN pairs b ON a.amount = b.amount AND b.month = 1 UNION ALL SELECT count(*) FROM pairs a LEFT JOIN pairs b ON a.amount = b.amount AND b.month = 2;
+----
+3000
+3000
+
+query I
+SELECT count(*) FROM pairs a JOIN pairs b ON a.amount = b.amount AND b.month = 1 UNION ALL SELECT count(*) FROM pairs a JOIN pairs b ON a.amount = b.amount AND b.month = 2;
+----
+250
+250
+
 # a predicate that all branches share stays
 
 query II
