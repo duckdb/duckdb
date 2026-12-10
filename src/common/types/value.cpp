@@ -847,9 +847,7 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 
 	auto &key_type = StructType::GetChildType(child_type, 0);
 	auto &value_type = StructType::GetChildType(child_type, 1);
-	// The casts below compare the type of every key and of every value with the key and the value type, in this
-	// order, unless that type is ANY. The type of the entry itself is not compared: it need not describe the key and
-	// the value it holds.
+	// keep the entries when every key and value already has the map's types
 	bool keep_entries = true;
 	for (auto &val : values) {
 		auto &children = StructValue::GetChildren(val);
@@ -859,8 +857,7 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 		}
 	}
 	if (!keep_entries) {
-		// A key or a value of another type: the keys and the values are cast. The keys are checked, MapInternal
-		// checks the cast keys from the first key of another type on.
+		// a key or a value of another type - cast them and check the keys from the first key of another type on
 		vector<Value> map_keys;
 		vector<Value> map_values;
 		for (auto &val : values) {
@@ -871,14 +868,13 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 		return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
 	}
 
-	// The casts return every key and every value as it is, as for the entries read out of a MAP vector. The keys
-	// checked above are the keys of the MAP, and the entries are kept instead of being built again.
+	// nothing is cast, so the keys checked above are the keys of the map
 	Value result;
 	result.type_ = LogicalType::MAP(key_type, value_type);
 	result.is_null = false;
 	auto &entry_type = ListType::GetChildType(result.type_);
 	for (auto &val : values) {
-		// The type an entry built from its key and its value has: fields "key" and "value", no alias.
+		// the type a rebuilt entry has, with fields "key" and "value" and no alias
 		val.type_ = entry_type;
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
@@ -2237,7 +2233,7 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
 	if (type_ == target_type) {
-		// nothing to cast: return the copy TryCastAs returns, without building a set of cast functions for it
+		// nothing to cast - return the copy TryCastAs returns without building a CastFunctionSet
 		return Copy();
 	}
 	CastFunctionSet set;
@@ -2270,8 +2266,7 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
 	if (ChildTypeMatches(*this, target_type)) {
-		// nothing to cast: return the copy CastAs returns, without building a set of cast functions for it.
-		// As in CastAs, the types are not compared for a cast to ANY.
+		// nothing to cast - return the copy CastAs returns without building a CastFunctionSet
 		return Copy();
 	}
 	CastFunctionSet set;

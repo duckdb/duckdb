@@ -4,9 +4,7 @@
 
 using namespace duckdb;
 
-// SQL cannot hand Value::MAP an entry whose key or value type differs from the key or value type of the MAP in a way
-// that shows in a result: the entries it passes are read out of a MAP vector or built with the types of the MAP.
-// Only a caller of the constructor separates entries that are kept from entries that are cast.
+// SQL only passes entries read out of a MAP vector or built with the map's types, so this calls the constructor
 TEST_CASE("Value::MAP over entries keeps the entries whose key and value have its types", "[value]") {
 	auto entry_at = [](const Value &map, idx_t index) {
 		return MapValue::GetChildren(map)[index];
@@ -18,8 +16,7 @@ TEST_CASE("Value::MAP over entries keeps the entries whose key and value have it
 		return StructValue::GetChildren(entry_at(map, index))[1];
 	};
 
-	// every key and value has the type of the MAP: the entries are kept, with the entry type of the MAP in place of
-	// their own, which differs from it in the field names and the alias
+	// entries with the map's key and value types are kept and get its entry type in place of their names and alias
 	auto named_type =
 	    LogicalType::STRUCT({{"k", LogicalType::INTEGER}, {"v", LogicalType::VARCHAR}}).WithAlias("entry");
 	auto map = Value::MAP(named_type, {Value::STRUCT(named_type, {Value::INTEGER(1), Value("a")}),
@@ -32,14 +29,14 @@ TEST_CASE("Value::MAP over entries keeps the entries whose key and value have it
 		REQUIRE(!entry_at(map, i).type().HasAlias());
 	}
 
-	// a value of another type in the second entry: the keys and the values are cast
+	// a value of another type in the second entry casts the keys and the values
 	auto child_type = LogicalType::STRUCT({{"key", LogicalType::INTEGER}, {"value", LogicalType::INTEGER}});
 	map = Value::MAP(child_type, {Value::STRUCT({{"key", Value::INTEGER(1)}, {"value", Value::INTEGER(2)}}),
 	                              Value::STRUCT({{"key", Value::INTEGER(3)}, {"value", Value("4")}})});
 	REQUIRE(value_at(map, 1).type() == LogicalType::INTEGER);
 	REQUIRE(value_at(map, 1) == Value::INTEGER(4));
 
-	// a key of another type in an entry whose own type is the entry type: the key decides, not the type of the entry
+	// the type of the key decides, not the type of the entry, so a VARCHAR key in a retyped entry is cast
 	auto retyped = Value::STRUCT({{"key", Value("1")}, {"value", Value::INTEGER(2)}}).WithType(child_type);
 	map = Value::MAP(child_type, {retyped});
 	REQUIRE(key_at(map, 0).type() == LogicalType::INTEGER);
