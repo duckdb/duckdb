@@ -35,6 +35,8 @@ TEST_CASE("V2 error: a reported IO error is rethrown as an IOException", "[capi_
 	};
 	REQUIRE(caught_as_io(DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND) == duckdb::ExceptionType::FILE_NOT_FOUND);
 	REQUIRE(caught_as_io(DUCKDB_V2_ERROR_IO_GENERAL) == duckdb::ExceptionType::IO);
+	REQUIRE(caught_as_io(DUCKDB_V2_ERROR_IO_READ_FAILURE) == duckdb::ExceptionType::IO);
+	REQUIRE(caught_as_io(DUCKDB_V2_ERROR_IO_EOF) == duckdb::ExceptionType::IO);
 	REQUIRE(caught_as_io(DUCKDB_V2_ERROR_INPUT_INVALID) == duckdb::ExceptionType::INVALID);
 }
 

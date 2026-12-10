@@ -127,6 +127,8 @@ auto TryGetExceptionTypeFromErrorCode(DUCKDB_V2_ERROR code) -> optional<Exceptio
 		return ExceptionType::OBJECT_SIZE;
 	// IO
 	case DUCKDB_V2_ERROR_IO_GENERAL:
+	case DUCKDB_V2_ERROR_IO_READ_FAILURE:
+	case DUCKDB_V2_ERROR_IO_EOF:
 		return ExceptionType::IO;
 	case DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND:
 		return ExceptionType::FILE_NOT_FOUND;
