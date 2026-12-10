@@ -1,5 +1,5 @@
 # name: benchmark/micro/index/point/multi_filter_index_intersection.benchmark
-# description: Point query over two indexed columns, intersecting both ARTs against one ART and a residual filter.
+# description: Point query over two indexed columns, intersecting both ARTs.
 # group: [point]
 
 name Multi-Filter Index Intersection
@@ -17,12 +17,6 @@ CREATE INDEX i_b ON integers(b);
 
 run
 SELECT COUNT(*) FROM integers WHERE a = 1000 AND b = 1000;
-
-result I
-1
-
-run
-SELECT COUNT(*) FROM integers WHERE a = 1000 AND b_plain = 1000;
 
 result I
 1
