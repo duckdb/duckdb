@@ -192,3 +192,26 @@ statement error
 SELECT CAST(k AS TINYINT) AS x FROM tint ORDER BY x NULLS LAST LIMIT 5;
 ----
 <REGEX>:.*Conversion Error.*out of range for the destination type INT8.*
+
+# negative: an inner TRY_CAST or throwing cast wrapped in a widening cast is still not order-preserving
+query II
+EXPLAIN SELECT CAST(TRY_CAST(k AS TINYINT) AS BIGINT) AS x FROM tint ORDER BY x LIMIT 5;
+----
+physical_plan	<!REGEX>:(?s).*Dynamic Filter.*
+
+query I
+SELECT CAST(TRY_CAST(k AS TINYINT) AS BIGINT) AS x FROM ttry ORDER BY x NULLS FIRST LIMIT 3;
+----
+NULL
+NULL
+NULL
+
+query II
+EXPLAIN SELECT CAST(CAST(k AS TINYINT) AS BIGINT) AS x FROM tint ORDER BY x NULLS LAST LIMIT 5;
+----
+physical_plan	<!REGEX>:(?s).*Dynamic Filter.*
+
+statement error
+SELECT CAST(CAST(k AS TINYINT) AS BIGINT) AS x FROM tint ORDER BY x NULLS LAST LIMIT 5;
+----
+<REGEX>:.*Conversion Error.*out of range for the destination type INT8.*

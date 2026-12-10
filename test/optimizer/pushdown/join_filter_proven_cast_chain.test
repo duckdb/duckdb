@@ -82,6 +82,21 @@ statement ok
 ROLLBACK;
 
 statement ok
+BEGIN;
+
+statement ok
+INSERT INTO probe VALUES (1099511627776,0);
+
+# An unproven cast chain must not collapse and hide the narrowing-cast error.
+statement error
+SELECT count(*) FROM probe p JOIN keys b ON p.k::INTEGER::BIGINT=b.k::BIGINT AND p.m::INTEGER::BIGINT=b.m::BIGINT;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement ok
+ROLLBACK;
+
+statement ok
 RESET disabled_optimizers;
 
 statement ok
