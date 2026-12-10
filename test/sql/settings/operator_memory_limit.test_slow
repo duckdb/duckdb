@@ -1,0 +1,188 @@
+# name: test/sql/settings/operator_memory_limit.test_slow
+# description: Stress operator_memory_limit with large inputs and multiple worker counts
+# group: [settings]
+
+# verify default is NULL (unset)
+query I
+SELECT current_setting('operator_memory_limit')
+----
+NULL
+
+# set and verify
+statement ok
+SET operator_memory_limit='256MB'
+
+query I
+SELECT current_setting('operator_memory_limit')
+----
+244.1 MiB
+
+# reset and verify
+statement ok
+RESET operator_memory_limit
+
+query I
+SELECT current_setting('operator_memory_limit')
+----
+NULL
+
+# NULL assignment resets
+statement ok
+SET operator_memory_limit='128MB'
+
+statement ok
+SET operator_memory_limit=NULL
+
+query I
+SELECT current_setting('operator_memory_limit')
+----
+NULL
+
+# appears in duckdb_settings()
+query III
+SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'operator_memory_limit'
+----
+operator_memory_limit	NULL	VARCHAR
+
+# A low operator budget triggers external processing; the zero temp quota prevents offload.
+# Keep a separate hard memory cap for the remaining allocations.
+statement ok
+SET memory_limit='100MB'
+
+statement ok
+SET temp_directory='{TEST_DIR}/operator_memory_limit.tmp'
+
+statement ok
+SET max_temp_directory_size='0B'
+
+statement ok
+SET operator_memory_limit='1MB'
+
+# ORDER BY - requires sort buffers that check memory budget
+statement error
+SELECT * FROM range(10000000) ORDER BY random();
+----
+Out of Memory
+
+# GROUP BY with many groups - builds hash table
+statement error
+SELECT i % 1000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
+----
+Out of Memory
+
+# DISTINCT with many values - builds hash table
+statement error
+SELECT DISTINCT i FROM range(10000000) t(i);
+----
+Out of Memory
+
+# window function with PARTITION BY - builds hash table for partitions
+statement error
+SELECT i, SUM(i) OVER (PARTITION BY i % 100000 ORDER BY i) FROM range(5000000) t(i);
+----
+Out of Memory
+
+# Use one worker for the low-memory success cases.
+statement ok
+SET threads=1
+
+# streaming operations succeed - they dont check GetOperatorMemoryLimit()
+# this same query fails with memory_limit='1MB' but succeeds here
+statement ok
+CREATE TABLE t1 AS SELECT * FROM range(1000000)
+
+query I
+SELECT COUNT(*) FROM t1
+----
+1000000
+
+# simple aggregation without GROUP BY - just accumulator variables
+query I
+SELECT SUM(i) FROM range(1000000) t(i)
+----
+499999500000
+
+# small GROUP BY - hash table fits in budget
+# Exercise both sink strategies and the initial partition counts.
+foreach operator_limit 1MB 6MB
+
+statement ok
+SET operator_memory_limit='{operator_limit}'
+
+foreach threads 1 2 3 4 8
+
+statement ok
+SET threads={threads}
+
+query II
+SELECT i % 10 as g, COUNT(*) FROM range(1000000) t(i) GROUP BY 1 ORDER BY 1
+----
+0	100000
+1	100000
+2	100000
+3	100000
+4	100000
+5	100000
+6	100000
+7	100000
+8	100000
+9	100000
+
+endloop
+
+endloop
+
+statement ok
+RESET max_temp_directory_size
+
+foreach operator_limit 1MB 6MB
+
+statement ok
+SET operator_memory_limit='{operator_limit}'
+
+foreach threads 1 2 3 4 8
+
+statement ok
+SET threads={threads}
+
+# Preserve the minimum working set after the table fills and starts spilling.
+# Keep tuple metadata below the memory limit with small vectors.
+query III
+SELECT COUNT(*), MIN(n), MAX(n)
+FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(100000) t(i) GROUP BY g)
+----
+20000	5	5
+
+endloop
+
+endloop
+
+statement ok
+SET operator_memory_limit='1MB'
+
+statement ok
+RESET threads
+
+# small ORDER BY - fits in budget
+query I
+SELECT COUNT(*) FROM (SELECT * FROM range(1000) ORDER BY random())
+----
+1000
+
+# string_agg bypasses operator_memory_limit - accumulates without budget check
+query I
+SELECT LENGTH(string_agg(i::VARCHAR, ',')) > 0 FROM range(100000) t(i)
+----
+true
+
+# list() bypasses operator_memory_limit
+query I
+SELECT LENGTH(list(i)::VARCHAR) > 0 FROM range(50000) t(i)
+----
+true
+
+# cross join bypasses operator_memory_limit - uses ColumnDataCollection
+query I
+SELECT COUNT(*) FROM range(100) a, range(100) b
+----
+10000
