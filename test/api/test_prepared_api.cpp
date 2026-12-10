@@ -4,6 +4,7 @@
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 
 using namespace duckdb;
 
@@ -813,4 +814,44 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 		REQUIRE(CHECK_COLUMN(result, 0, {base + 20}));
 		REQUIRE(post_binds == 0);
 	}
+
+	// a binding that reads a table has no plan to keep, but going back to s1 reuses a plan again
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 3 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s3"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s3.v AS SELECT i FROM main.t"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's3'"));
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {13}));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {11}));
+	post_binds = 0;
+	result = prepared->Execute(20);
+	REQUIRE(CHECK_COLUMN(result, 0, {21}));
+	REQUIRE(post_binds == 0);
+}
+
+static void WrapPrepare(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return;
+	}
+	auto wrapper = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(1), BoundLimitNode());
+	wrapper->children.push_back(std::move(statement.plan));
+	statement.plan = std::move(wrapper);
+}
+
+TEST_CASE("EXECUTE after a search path change finds a PREPARE wrapped by a planner extension", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = WrapPrepare;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA other"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW other.v AS SELECT 2 AS i"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT i FROM v"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'other'"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }

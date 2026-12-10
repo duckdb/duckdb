@@ -335,22 +335,45 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	return explain.explain_type == ExplainType::EXPLAIN_ANALYZE;
 }
 
+static optional_ptr<LogicalPrepare> FindPrepare(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		return op.Cast<LogicalPrepare>();
+	}
+	for (auto &child : op.children) {
+		auto prepare = FindPrepare(*child);
+		if (prepare) {
+			return prepare;
+		}
+	}
+	return nullptr;
+}
+
 //! After a search path change, prepare the statement of an EXECUTE again, so that later executions reuse the new plan
 static void RefreshPreparedStatement(ClientContext &context, ExecuteStatement &execute) {
 	auto &prepared_statements = ClientData::Get(context).prepared_statements;
 	auto entry = prepared_statements.find(execute.name);
-	if (entry == prepared_statements.end() || !entry->second->physical_plan ||
-	    !entry->second->SearchPathChanged(context)) {
+	if (entry == prepared_statements.end() || !entry->second->SearchPathChanged(context)) {
 		return;
 	}
 	auto prepare = make_uniq<PrepareStatement>();
 	prepare->name = execute.name;
 	prepare->statement = entry->second->unbound_statement->Copy();
+	auto &profiler = QueryProfiler::Get(context);
 	Planner planner(context);
-	planner.CreatePlan(std::move(prepare));
+	{
+		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
+		planner.CreatePlan(std::move(prepare));
+	}
 	planner.Optimize();
-	auto prepared = planner.plan->Cast<LogicalPrepare>().prepared;
-	PhysicalPlanGenerator(context).Plan(std::move(planner.plan));
+	auto logical_prepare = FindPrepare(*planner.plan);
+	if (!logical_prepare) {
+		return;
+	}
+	auto prepared = logical_prepare->prepared;
+	{
+		auto physical_timer = profiler.StartTimer<MetricPhysicalPlannerTotalTime>();
+		PhysicalPlanGenerator(context).Plan(std::move(planner.plan));
+	}
 	prepared_statements[execute.name] = std::move(prepared);
 }
 
@@ -370,11 +393,11 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		}
 	}
 
+	if (statement->type == StatementType::EXECUTE_STATEMENT) {
+		RefreshPreparedStatement(*this, statement->Cast<ExecuteStatement>());
+	}
 	{
 		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
-		if (statement->type == StatementType::EXECUTE_STATEMENT) {
-			RefreshPreparedStatement(*this, statement->Cast<ExecuteStatement>());
-		}
 		logical_planner.reuse_prepared_plans = true;
 		logical_planner.CreatePlan(std::move(statement));
 		D_ASSERT(logical_planner.plan || logical_planner.reused_statement ||

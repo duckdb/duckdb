@@ -124,6 +124,14 @@ EXECUTE q_abs;
 42
 
 statement ok
+SET schema = 'main';
+
+statement error
+EXECUTE q_path;
+----
+Catalog Error: Table with name path_v does not exist
+
+statement ok
 ATTACH ':memory:' AS db1;
 
 statement ok
