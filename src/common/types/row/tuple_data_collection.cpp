@@ -411,8 +411,10 @@ void TupleDataCollection::AppendUnified(TupleDataPinState &pin_state, TupleDataC
 	Scatter(chunk_state, new_chunk, append_sel, actual_append_count);
 }
 
-static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const Vector &vector, bool narrow_keys) {
-	if (!narrow_keys || !ForVector::TryToUnifiedFormat(vector, format.unified)) {
+//! Returns whether a format reads a FOR vector narrow
+static inline bool ToUnifiedFormatInternal(TupleDataVectorFormat &format, const Vector &vector, bool narrow_keys) {
+	bool narrow = narrow_keys && ForVector::TryToUnifiedFormat(vector, format.unified);
+	if (!narrow) {
 		vector.ToUnifiedFormat(format.unified);
 	}
 	format.original_sel = format.unified.sel;
@@ -422,13 +424,13 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 		auto &entries = StructVector::GetEntries(vector);
 		D_ASSERT(format.children.size() == entries.size());
 		for (idx_t struct_col_idx = 0; struct_col_idx < entries.size(); struct_col_idx++) {
-			ToUnifiedFormatInternal(format.children[struct_col_idx], entries[struct_col_idx], narrow_keys);
+			narrow |= ToUnifiedFormatInternal(format.children[struct_col_idx], entries[struct_col_idx], narrow_keys);
 		}
 		break;
 	}
 	case PhysicalType::LIST:
 		D_ASSERT(format.children.size() == 1);
-		ToUnifiedFormatInternal(format.children[0], ListVector::GetChild(vector), narrow_keys);
+		narrow |= ToUnifiedFormatInternal(format.children[0], ListVector::GetChild(vector), narrow_keys);
 		break;
 	case PhysicalType::ARRAY: {
 		D_ASSERT(format.children.size() == 1);
@@ -451,18 +453,21 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 		}
 		format.unified.data = reinterpret_cast<data_ptr_t>(format.array_list_entries.get());
 
-		ToUnifiedFormatInternal(format.children[0], ArrayVector::GetChild(vector), narrow_keys);
+		narrow |= ToUnifiedFormatInternal(format.children[0], ArrayVector::GetChild(vector), narrow_keys);
 		break;
 	}
 	default:
 		break;
 	}
+	return narrow;
 }
 
 void TupleDataCollection::ToUnifiedFormat(TupleDataChunkState &chunk_state, DataChunk &new_chunk, bool narrow_keys) {
 	D_ASSERT(chunk_state.vector_data.size() >= chunk_state.column_ids.size()); // Needs InitializeAppend
+	chunk_state.narrow_formats = false;
 	for (const auto &col_idx : chunk_state.column_ids) {
-		ToUnifiedFormatInternal(chunk_state.vector_data[col_idx], new_chunk.data[col_idx], narrow_keys);
+		chunk_state.narrow_formats |=
+		    ToUnifiedFormatInternal(chunk_state.vector_data[col_idx], new_chunk.data[col_idx], narrow_keys);
 	}
 }
 
