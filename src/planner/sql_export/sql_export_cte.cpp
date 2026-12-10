@@ -335,7 +335,10 @@ static void DetectExportedFrontierReference(QueryNode &node, const Identifier &n
 	auto ref_cb = [&](TableRef &ref) {
 		if (ref.type == TableReferenceType::BASE_TABLE) {
 			auto &base = ref.Cast<BaseTableRef>();
-			if (base.GetQualifiedName().Schema() == Identifier("frontier") && base.Table() == name) {
+			// the binder resolves only the exact two-part form to the frontier
+			auto &qualified_name = base.GetQualifiedName();
+			if (qualified_name.Path().size() <= 2 && qualified_name.Schema() == Identifier("frontier") &&
+			    base.Table() == name) {
 				found = true;
 			}
 		}
