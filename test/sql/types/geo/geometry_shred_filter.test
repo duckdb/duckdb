@@ -1,0 +1,80 @@
+# name: test/sql/types/geo/geometry_shred_filter.test
+# description: Filter CRS-typed geometries stored in shredded list segments
+# group: [geo]
+
+load {TEST_DIR}/geometry_shred_filter.db readwrite v1.5.0
+
+statement ok
+SET geometry_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE geoms (g GEOMETRY('OGC:CRS84'));
+
+statement ok
+INSERT INTO geoms VALUES (NULL), ('MULTIPOINT (1 2, 3 4)');
+
+statement ok
+CREATE TABLE polygons (i INTEGER, g GEOMETRY('OGC:CRS84'));
+
+statement ok
+INSERT INTO polygons
+SELECT i, CASE WHEN i % 100 = 0
+    THEN 'POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,3 2,3 3,2 3,2 2))'
+    ELSE 'POLYGON((0 0,1 0,1 1,0 1,0 0))' END
+FROM range(2200) r(i);
+
+statement ok
+CHECKPOINT;
+
+query T
+SELECT segment_type FROM pragma_storage_info('geoms') WHERE column_path = '[0]';
+----
+STRUCT(x DOUBLE, y DOUBLE)[]
+
+query I
+SELECT rowid FROM geoms WHERE g IS NULL;
+----
+0
+
+query I
+SELECT rowid FROM geoms WHERE g IS NOT NULL;
+----
+1
+
+query I
+SELECT rowid FROM geoms WHERE ST_AsText(g) <> '';
+----
+1
+
+restart
+
+query T
+SELECT DISTINCT segment_type FROM pragma_storage_info('polygons') WHERE column_path = '[1]';
+----
+STRUCT(x DOUBLE, y DOUBLE)[][]
+
+query I
+SELECT i FROM polygons WHERE contains(ST_AsText(CAST(g AS GEOMETRY)), '2 2') ORDER BY i;
+----
+0
+100
+200
+300
+400
+500
+600
+700
+800
+900
+1000
+1100
+1200
+1300
+1400
+1500
+1600
+1700
+1800
+1900
+2000
+2100
