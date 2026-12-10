@@ -831,10 +831,9 @@ void MapKeyCheck(value_set_t &unique_keys, const Value &key) {
 	unique_keys.insert(key);
 }
 
-//! Whether a default cast to the type returns the value as it is: the value has the type, or the type is ANY, for
-//! which the cast does not compare the types.
-static bool DefaultCastKeepsValue(const Value &value, const LogicalType &type) {
-	return type.id() == LogicalTypeId::ANY || value.type() == type;
+//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
+static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
+	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
 }
 
 Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
@@ -854,7 +853,7 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 	bool keep_entries = true;
 	for (auto &val : values) {
 		auto &children = StructValue::GetChildren(val);
-		if (!DefaultCastKeepsValue(children[0], key_type) || !DefaultCastKeepsValue(children[1], value_type)) {
+		if (!ChildTypeMatches(children[0], key_type) || !ChildTypeMatches(children[1], value_type)) {
 			keep_entries = false;
 			break;
 		}
@@ -2270,7 +2269,7 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 }
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
-	if (target_type.id() == LogicalTypeId::ANY || type_ == target_type) {
+	if (ChildTypeMatches(*this, target_type)) {
 		// nothing to cast: return the copy CastAs returns, without building a set of cast functions for it.
 		// As in CastAs, the types are not compared for a cast to ANY.
 		return Copy();
@@ -2433,11 +2432,6 @@ void Value::Serialize(Serializer &serializer) const {
 }
 
 //! Whether the value (excluding its children) is within the domain of its type
-//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
-static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
-	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
-}
-
 static bool ValueIsValidShallow(const Value &value) {
 	if (value.IsNull()) {
 		return true;
