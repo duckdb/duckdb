@@ -471,7 +471,9 @@ static unique_ptr<ParsedExpression> GetGroupedStructCountStarArgument(BindContex
 	}
 	vector<unique_ptr<ParsedExpression>> children;
 	children.push_back(std::move(marker));
-	return make_uniq<FunctionExpression>(Identifier(MaxFun::Name), std::move(children));
+	// the built-in aggregate, not a function of the search path with the same name
+	QualifiedName max_name(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier(MaxFun::Name));
+	return make_uniq<FunctionExpression>(max_name, std::move(children));
 }
 
 //! COUNT(tbl.*) counts every row of tbl, except for the rows that an outer join NULL-extended

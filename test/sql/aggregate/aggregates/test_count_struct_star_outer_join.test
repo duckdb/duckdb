@@ -422,3 +422,21 @@ query I
 SELECT DISTINCT count(s.*) OVER () FROM a LEFT JOIN b USING (id)
 ----
 2
+
+# a macro named like the aggregate the grouped window rewrite uses does not change the count
+statement ok
+CREATE TABLE sm(i INTEGER, s STRUCT(x INTEGER));
+
+statement ok
+INSERT INTO sm VALUES (1, {'x': 1});
+
+statement ok
+CREATE MACRO max(arg) AS NULL::BIGINT;
+
+query I
+SELECT count(s.*) OVER () FROM (VALUES (1)) AS a(i) LEFT JOIN sm USING (i) GROUP BY s, sm.rowid
+----
+1
+
+statement ok
+DROP MACRO max;
