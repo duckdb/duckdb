@@ -1,0 +1,66 @@
+# name: test/optimizer/pushdown/statistics_membership_filter_effects.test
+# description: Keep effectful filters above membership joins during the statistics pushdown retry
+# group: [pushdown]
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE a(k INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO a VALUES (1, 1), (2, 2), (3, 3);
+
+statement ok
+CREATE TABLE odd_keys(k INTEGER);
+
+statement ok
+INSERT INTO odd_keys VALUES (1), (3);
+
+statement ok
+CREATE TABLE even_keys(k INTEGER);
+
+statement ok
+INSERT INTO even_keys VALUES (2);
+
+# Each membership shape keeps rows 1 and 3. Only those rows consume random draws.
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT a.k, a.x FROM a SEMI JOIN odd_keys USING (k)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT a.k, a.x FROM a ANTI JOIN even_keys USING (k)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT k, x FROM a WHERE k IN (SELECT k FROM odd_keys)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+CREATE SEQUENCE calls;
+
+query I
+SELECT count(*) FROM a
+WHERE x > 1000 OR (k IN (SELECT k FROM odd_keys) AND nextval('calls') <= k + 100);
+----
+2
+
+query I
+SELECT currval('calls');
+----
+2
