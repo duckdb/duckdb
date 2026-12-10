@@ -121,7 +121,8 @@ public:
 	//! Returns true if all pushed down filters were executed during data fetching
 	void Scan(DuckTransaction &transaction, DataChunk &result, TableScanState &state);
 
-	//! Fetch data from the specific row identifiers from the base table
+	//! Fetch data from the specific row identifiers from the base table.
+	//! A short fetch only returns visible rows in no particular order. Include the row id column to map rows back.
 	void Fetch(DuckTransaction &transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_ids, idx_t fetch_count, ColumnFetchState &state);
 	void FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
