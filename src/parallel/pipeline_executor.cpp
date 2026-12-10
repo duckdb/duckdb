@@ -768,7 +768,8 @@ OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result
 	if (current_idx == initial_idx) {
 		current_idx++;
 	}
-	// Release the previous output before upstream work. When starting at the last operator, the loop resets it.
+	// Release the previous output before upstream work so the sink sees an empty chunk if no new rows reach it.
+	// When starting at the last operator, the loop resets the output.
 	if (current_idx != pipeline.operators.size()) {
 		result.Reset();
 	}
