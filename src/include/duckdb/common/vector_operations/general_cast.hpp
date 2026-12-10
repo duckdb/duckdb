@@ -27,13 +27,25 @@ struct HandleVectorCastError {
 	static RESULT_TYPE Operation(const string &error_message, MASK_TYPE &mask, idx_t idx,
 	                             VectorTryCastData &cast_data) {
 		HandleCastError::AssignError(error_message, cast_data.parameters);
-		return Operation<RESULT_TYPE>(mask, idx, cast_data);
+		return Invalidate<RESULT_TYPE>(mask, idx, cast_data);
 	}
 
-	//! Marks row idx as failed without a message: for a cast that already recorded its error (see
-	//! CastParameters::NeedsErrorMessage) the message would be discarded, so callers skip building it
+	//! Like Operation, but builds the message only while it is still needed: thrown by CAST, or recorded as the
+	//! first error of a TRY_CAST. Later TRY_CAST errors are discarded (see HandleCastError::AssignError), so
+	//! build_message is not called for them. Keeps the calling operator small enough to stay inlined in the cast loop
+	template <class RESULT_TYPE, class MASK_TYPE, class BUILD_MESSAGE>
+	static RESULT_TYPE OperationLazy(MASK_TYPE &mask, idx_t idx, VectorTryCastData &cast_data,
+	                                 BUILD_MESSAGE &&build_message) {
+		if (cast_data.parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(build_message(), cast_data.parameters);
+		}
+		return Invalidate<RESULT_TYPE>(mask, idx, cast_data);
+	}
+
+private:
+	//! Marks row idx as failed; only valid after the error has been thrown or recorded
 	template <class RESULT_TYPE, class MASK_TYPE>
-	static RESULT_TYPE Operation(MASK_TYPE &mask, idx_t idx, VectorTryCastData &cast_data) {
+	static RESULT_TYPE Invalidate(MASK_TYPE &mask, idx_t idx, VectorTryCastData &cast_data) {
 		cast_data.all_converted = false;
 		mask.SetInvalid(idx);
 		return NullValue<RESULT_TYPE>();

@@ -34,11 +34,8 @@ struct VectorTryCastOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output))) {
 			return output;
 		}
-		if (!data.parameters.NeedsErrorMessage()) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>(mask, idx, data);
-		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -50,11 +47,8 @@ struct VectorTryCastStrictOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters.strict))) {
 			return output;
 		}
-		if (!data.parameters.NeedsErrorMessage()) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>(mask, idx, data);
-		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -66,12 +60,9 @@ struct VectorTryCastErrorOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters))) {
 			return output;
 		}
-		if (!data.parameters.NeedsErrorMessage()) {
-			// the operation recorded its own message, or an earlier row did
-			return HandleVectorCastError::Operation<RESULT_TYPE>(mask, idx, data);
-		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		// the operation may have recorded its own message, in which case the generic one is not built
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -84,11 +75,8 @@ struct VectorTryCastStringOperator {
 		        OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.result, data.parameters))) {
 			return output;
 		}
-		if (!data.parameters.NeedsErrorMessage()) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>(mask, idx, data);
-		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.result.GetType()), mask, idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE>(input, data.result.GetType()); });
 	}
 };
 

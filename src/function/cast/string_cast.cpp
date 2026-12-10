@@ -27,13 +27,12 @@ static bool StringEnumCastLoop(const VectorIterator<string_t> &source_data, Vect
 		}
 		auto &source_val = source_entry.GetValue();
 		auto pos = EnumType::GetPos(result_type, source_val);
-		if (pos != -1) {
-			result_data[i] = UnsafeNumericCast<T>(pos);
-		} else if (!vector_cast_data.parameters.NeedsErrorMessage()) {
-			result_data[i] = HandleVectorCastError::Operation<T>(result_data, i, vector_cast_data);
+		if (pos == -1) {
+			result_data[i] = HandleVectorCastError::OperationLazy<T>(result_data, i, vector_cast_data, [&]() {
+				return CastExceptionText<string_t>(source_val, result_type);
+			});
 		} else {
-			result_data[i] = HandleVectorCastError::Operation<T>(CastExceptionText<string_t>(source_val, result_type),
-			                                                     result_data, i, vector_cast_data);
+			result_data[i] = UnsafeNumericCast<T>(pos);
 		}
 	}
 	return vector_cast_data.all_converted;
