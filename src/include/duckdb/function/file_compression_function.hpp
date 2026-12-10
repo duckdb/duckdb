@@ -190,6 +190,9 @@ private:
 	unique_ptr<ExpressionExecutor> executor;
 	DataChunk input;
 	DataChunk output;
+	//! Set if the function is a C++ codec, which then decompresses into out directly
+	file_decompress_sized_t decompress_sized = nullptr;
+	create_file_decoder_t create_decoder = nullptr;
 };
 
 //! Compresses complete streams by running the compress function of a codec

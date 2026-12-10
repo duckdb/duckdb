@@ -425,6 +425,20 @@ void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
+//! The C++ codec of a function that FileCompressionCodecFunctions created with the given callback, nullptr otherwise
+optional_ptr<const FileCompressionFunctionInfo>
+GetCodecInfo(const ScalarFunction &function, void (*callback)(DataChunk &, ExpressionState &, Vector &)) {
+	if (!function.HasExtraFunctionInfo()) {
+		return nullptr;
+	}
+	auto function_callback = function.GetFunctionCallback();
+	auto target = function_callback.target<void (*)(DataChunk &, ExpressionState &, Vector &)>();
+	if (!target || *target != callback) {
+		return nullptr;
+	}
+	return &function.GetExtraFunctionInfo().Cast<FileCompressionFunctionInfo>();
+}
+
 } // namespace
 
 FileDecoder::~FileDecoder() {
@@ -654,6 +668,12 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 BlockDecompressionExecutor::BlockDecompressionExecutor(ClientContext &context, const ScalarFunction &function) {
 	const auto arguments = FileCompressionFunction::SizedDecompressArguments();
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
+	auto info = GetCodecInfo(function, DecompressSized);
+	if (info) {
+		decompress_sized = info->decompress_sized;
+		create_decoder = info->create_decoder;
+		return;
+	}
 	executor = make_uniq<ExpressionExecutor>(context, *expression);
 	input.Initialize(context, arguments, 1);
 	output.Initialize(context, {LogicalType::BLOB}, 1);
@@ -663,6 +683,14 @@ BlockDecompressionExecutor::~BlockDecompressionExecutor() {
 }
 
 void BlockDecompressionExecutor::Decompress(const_data_ptr_t in, idx_t in_size, data_ptr_t out, idx_t out_size) {
+	if (decompress_sized) {
+		decompress_sized(in, in_size, out, out_size);
+		return;
+	}
+	if (create_decoder) {
+		DecompressSizedWithDecoder(create_decoder, in, in_size, out, out_size);
+		return;
+	}
 	input.Reset();
 	FlatVector::Writer<string_t>(input.data[0], 1)
 	    .WriteStringRef(string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(in_size)));
