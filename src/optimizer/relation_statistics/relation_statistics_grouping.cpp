@@ -66,17 +66,24 @@ static vector<ColumnAlias> CommonGroupingAliases(idx_t count, const vector<Colum
 	return common;
 }
 
-static CardinalityValue EstimateGroupsWithAliases(LogicalOperator &input, const RelationStats &input_stats,
-                                                  vector<idx_t> groups, const vector<ColumnAlias> &aliases,
-                                                  RelationStatsExtractor &extractor) {
-	vector<DistinctCount> counts;
-	counts.reserve(groups.size());
+static vector<DistinctCount> CurrentGroupDomains(const RelationStats &input_stats, const vector<idx_t> &groups) {
+	vector<DistinctCount> domains;
+	domains.reserve(groups.size());
 	for (auto index : groups) {
-		auto count = input_stats.columns[index].current_domain;
+		domains.push_back(input_stats.columns[index].current_domain);
+	}
+	return domains;
+}
+
+static CardinalityValue EstimateGroupsWithAliases(LogicalOperator &input, const RelationStats &input_stats,
+                                                  vector<idx_t> groups, vector<DistinctCount> counts,
+                                                  const vector<ColumnAlias> &aliases,
+                                                  RelationStatsExtractor &extractor) {
+	D_ASSERT(groups.size() == counts.size());
+	for (auto &count : counts) {
 		if (count.distinct_count.IsZero()) {
 			count.distinct_count = CardinalityValue(1);
 		}
-		counts.push_back(count);
 	}
 	DeduplicateGroupingDomains(groups, counts, aliases);
 	auto estimate = RelationStatisticsHelper::EstimateDistinctCardinality(counts, input_stats.cardinality);
@@ -97,13 +104,21 @@ CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOpera
                                                                     const RelationStats &input_stats,
                                                                     vector<idx_t> groups,
                                                                     RelationStatsExtractor &extractor) {
+	auto domains = CurrentGroupDomains(input_stats, groups);
+	return EstimateGroupCardinality(input, input_stats, std::move(groups), std::move(domains), extractor);
+}
+
+CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOperator &input,
+                                                                    const RelationStats &input_stats,
+                                                                    vector<idx_t> groups, vector<DistinctCount> domains,
+                                                                    RelationStatsExtractor &extractor) {
 	vector<ColumnAlias> aliases;
 	if (groups.size() > 1) {
 		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
 		                              &extractor.GetCTEScope());
 		aliases = properties.GetColumnAliases(input, groups);
 	}
-	return EstimateGroupsWithAliases(input, input_stats, std::move(groups), aliases, extractor);
+	return EstimateGroupsWithAliases(input, input_stats, std::move(groups), std::move(domains), aliases, extractor);
 }
 
 optional<TupleDomainRestrictionEstimate>
@@ -145,9 +160,10 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	                              &extractor.GetCTEScope());
 	auto input_aliases = properties.GetColumnAliases(*restriction.children[0], input_columns);
 	auto key_aliases = properties.GetColumnAliases(*restriction.children[1], key_columns);
-	auto input_groups =
-	    EstimateGroupsWithAliases(*restriction.children[0], input, input_columns, input_aliases, extractor);
-	auto key_groups = EstimateGroupsWithAliases(*restriction.children[1], keys, key_columns, key_aliases, extractor);
+	auto input_groups = EstimateGroupsWithAliases(*restriction.children[0], input, input_columns,
+	                                              CurrentGroupDomains(input, input_columns), input_aliases, extractor);
+	auto key_groups = EstimateGroupsWithAliases(*restriction.children[1], keys, key_columns,
+	                                            CurrentGroupDomains(keys, key_columns), key_aliases, extractor);
 	// The total tuple domain predates filters; only current tuple counts are capped by current rows.
 	auto source_rows = MaxValue(input.cardinality / input.row_retention, keys.cardinality / keys.row_retention);
 	// Remove a total comparison dimension only when both inputs prove it redundant. A diagonal

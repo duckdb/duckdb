@@ -276,14 +276,12 @@ static bool IsMultiColumnExpression(const Expression &expression) {
 	return bindings.size() > 1;
 }
 
-//! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
-static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
-                                           ClientContext &context) {
-	if (!SupportsNumericStatsDistinctCount(expression.GetReturnType().InternalType())) {
-		return optional_idx();
-	}
+//! Statistics of a key computed from base columns, derived from the columns' statistics
+static unique_ptr<BaseStatistics> DeriveExpressionStats(const Expression &expression,
+                                                        const RelationColumnStatsLookup &child_columns,
+                                                        ClientContext &context) {
 	if (expression.IsVolatile()) {
-		return optional_idx();
+		return nullptr;
 	}
 	auto expr_copy = expression.Copy();
 	vector<BaseStatistics> input_stats;
@@ -316,43 +314,56 @@ static optional_idx DeriveExpressionDomain(const Expression &expression, const R
 	};
 	ExpressionIterator::EnumerateChildren(*expr_copy, rewrite);
 	if (!usable || input_stats.empty()) {
-		return optional_idx();
+		return nullptr;
 	}
-	auto derived = ExpressionFilter::TryGetExpressionStatistics(
+	return ExpressionFilter::TryGetExpressionStatistics(
 	    context, *expr_copy, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
-	if (!derived) {
-		return optional_idx();
-	}
-	return RelationStatisticsHelper::NumericStatsDistinctCount(*derived);
 }
 
 optional_idx RelationStatisticsHelper::FiniteTypeDomainSize(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
-		return optional_idx(2 + 1);
+		return optional_idx(2);
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::UTINYINT:
-		return optional_idx(256 + 1);
+		return optional_idx(256);
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::USMALLINT:
-		return optional_idx(65536 + 1);
+		return optional_idx(65536);
 	case LogicalTypeId::ENUM:
-		return optional_idx(EnumType::GetSize(type) + 1);
+		return optional_idx(EnumType::GetSize(type));
 	default:
 		return optional_idx();
 	}
 }
 
-optional_idx RelationStatisticsHelper::DeriveExpressionDistinctBound(const Expression &expression,
-                                                                     const RelationColumnStatsLookup &child_columns,
-                                                                     ClientContext &context) {
-	auto range = DeriveExpressionDomain(expression, child_columns, context);
-	// narrow types bound the key even without usable statistics
-	auto type_domain = FiniteTypeDomainSize(expression.GetReturnType());
-	if (type_domain.IsValid() && (!range.IsValid() || type_domain.GetIndex() < range.GetIndex())) {
-		return type_domain;
+DistinctCount RelationStatisticsHelper::WithNullGroup(DistinctCount domain, const RelationColumnStats &column) {
+	if (!column.base_stats || column.base_stats->CanHaveNull()) {
+		domain.distinct_count += CardinalityValue(1);
 	}
-	return range;
+	return domain;
+}
+
+//! Upper bound on the groups of a computed key, from its derived range or its type's finite domain
+static optional_idx DeriveExpressionDistinctBound(const Expression &expression,
+                                                  const RelationColumnStatsLookup &child_columns,
+                                                  ClientContext &context) {
+	auto &type = expression.GetReturnType();
+	// narrow types bound the key even without usable statistics
+	auto bound = RelationStatisticsHelper::FiniteTypeDomainSize(type);
+	if (!bound.IsValid() && !SupportsNumericStatsDistinctCount(type.InternalType())) {
+		return optional_idx();
+	}
+	auto stats = DeriveExpressionStats(expression, child_columns, context);
+	auto range = stats ? RelationStatisticsHelper::NumericStatsDistinctCount(*stats) : optional_idx();
+	if (range.IsValid() && (!bound.IsValid() || range.GetIndex() < bound.GetIndex())) {
+		bound = range;
+	}
+	if (!bound.IsValid() || (stats && !stats->CanHaveNull())) {
+		return bound;
+	}
+	// a NULL key forms its own group
+	return optional_idx(bound.GetIndex() + 1);
 }
 
 static bool TypeIsResolved(const LogicalType &type) {
@@ -438,6 +449,11 @@ RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, Column
 				has_known_domain = false;
 				distinct_count = DistinctCount(cardinality, DistinctCountSource::CARDINALITY);
 				current_domain = distinct_count;
+			} else {
+				// a computed key can map NULL to a value of its own
+				distinct_count = WithNullGroup(distinct_count, *child_column);
+				current_domain = WithNullGroup(current_domain, *child_column);
+				current_domain.distinct_count = MinValue(current_domain.distinct_count, cardinality);
 			}
 			// cap a derived key (cast or function) by its range or its type's finite domain
 			auto bound = DeriveExpressionDistinctBound(expression, child_columns, context);

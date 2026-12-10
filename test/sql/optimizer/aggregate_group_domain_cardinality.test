@@ -2,12 +2,14 @@
 # description: A GROUP BY's estimated cardinality is capped by the group-key domain (min/max range and narrow type domains)
 # group: [optimizer]
 
+# Exact plan estimates depend on sampled distinct counts
+require vector_size 2048
+
 statement ok
 CREATE TYPE mood AS ENUM ('happy', 'sad', 'ok', 'meh');
 
-# 200K rows. For a group key that is an expression (not a direct base-table column reference) the join-order
-# optimizer cannot use the table's min/max and falls back to an input-proportional estimate (here input / 2 =
-# 100000). The group-key domain cap tightens that to an upper bound on the distinct group-key combinations.
+# 200K rows. The join-order optimizer bounds an expression key by its input column, its derived range or its type.
+# The group-key domain cap then tightens the estimate to an upper bound on the distinct group-key combinations.
 statement ok
 CREATE TABLE t AS SELECT (range % 500)::INTEGER AS k, range AS id FROM range(200000);
 
@@ -128,6 +130,13 @@ statement ok
 CREATE TABLE big AS SELECT range % 1000 AS k FROM range(100000);
 
 statement ok
+CREATE TABLE flags AS SELECT CASE WHEN (range & 1) = 0 THEN true END AS a, CASE WHEN (range & 2) = 0 THEN true END AS b,
+    CASE WHEN (range & 4) = 0 THEN true END AS c FROM range(800);
+
+statement ok
+CREATE TABLE nullable_keys AS SELECT CASE WHEN i % 3 = 0 THEN NULL ELSE i END AS k FROM range(6000) t(i);
+
+statement ok
 ANALYZE;
 
 # a BOOLEAN key without statistics is bounded by its type domain, keeping the build on the aggregate
@@ -153,6 +162,14 @@ FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY ALL;
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1500\).*
 
+# a constant key adds no groups and keeps the cap
+query II
+EXPLAIN (FORMAT compact)
+SELECT c_custkey, upper(c_name) AS n, 'x' AS tag, sum(o_totalprice) AS s
+FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY c_custkey, upper(c_name), 'x';
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1500\).*
+
 # a redundant key over the same source column must not shrink the estimate below the plain form
 query II
 EXPLAIN (FORMAT compact)
@@ -160,3 +177,21 @@ SELECT count(*) FROM big JOIN (SELECT f1.k, hash(f1.k) AS h, count(*) AS c FROM 
                                WHERE f1.z = 3 AND f2.z = 4 GROUP BY ALL) g USING (k);
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=10\).*
+
+# a computed key over a nullable column can map NULL to a value of its own, 8 real groups
+query II
+EXPLAIN (FORMAT compact) SELECT coalesce(a, false), coalesce(b, false), coalesce(c, false), count(*) FROM flags GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=7\).*
+
+# the same column as a plain and a computed key, 2 real groups
+query II
+EXPLAIN (FORMAT compact) SELECT a, coalesce(a, false), count(*) FROM flags GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=2\).*
+
+# a nullable key's range counts the NULL group, 3 real groups
+query II
+EXPLAIN (FORMAT compact) SELECT k % 2, count(*) FROM nullable_keys GROUP BY k % 2;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3\).*

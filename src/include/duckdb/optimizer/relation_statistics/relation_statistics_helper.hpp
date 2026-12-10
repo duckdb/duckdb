@@ -123,6 +123,10 @@ public:
 	//! The snapshot and group indices use the input operator's output binding order.
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
+	//! Same, with the caller's domain for each group column instead of its current domain
+	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
+	                                                 vector<idx_t> groups, vector<DistinctCount> domains,
+	                                                 RelationStatsExtractor &extractor);
 	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave
 	//! UNKNOWN types in a plan, which the statistics callbacks' input contract does not cover. Such plans are
 	//! re-optimized once the parameters are bound.
@@ -169,12 +173,10 @@ public:
 	                                               idx_t maximum_domain);
 	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
 	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
-	//! Upper bound on the distinct values of a computed group key, from its derived range or its type's finite domain
-	static optional_idx DeriveExpressionDistinctBound(const Expression &expression,
-	                                                  const RelationColumnStatsLookup &child_columns,
-	                                                  ClientContext &context);
-	//! Finite type domain for narrow types (no statistics required), the conservative +1 covers a NULL group
+	//! Number of non-NULL values of narrow types (no statistics required)
 	static optional_idx FiniteTypeDomainSize(const LogicalType &type);
+	//! The domain with one more value when the column can be NULL, as a computed key can map NULL to a value
+	static DistinctCount WithNullGroup(DistinctCount domain, const RelationColumnStats &column);
 
 private:
 	template <class GET_BINDINGS>

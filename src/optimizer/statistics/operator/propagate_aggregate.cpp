@@ -256,7 +256,7 @@ bool TryGetGroupKeyDistinctUpperBound(const Expression &group, optional_ptr<Base
 	if (!type_domain.IsValid()) {
 		return false;
 	}
-	result = hugeint_t(NumericCast<int64_t>(type_domain.GetIndex()));
+	result = hugeint_t(NumericCast<int64_t>(type_domain.GetIndex())) + 1;
 	return true;
 }
 
