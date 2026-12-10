@@ -86,6 +86,8 @@ public:
 	//! Includes direct, value-identical columns equated by INNER joins and aliases shared by all UNION ALL arms.
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
+	//! Indices refer to the requested expressions. Only direct column references can participate in a merge.
+	vector<ColumnAlias> GetDirectColumnAliases(LogicalOperator &op, const vector<unique_ptr<Expression>> &expressions);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
 	void Invalidate(LogicalOperator &op);
 	//! Each comparison operand belongs to its corresponding input, as in a normalized comparison join.
