@@ -803,8 +803,8 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 	if (size == 0) {
 		return;
 	}
-	auto reservation = EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr,
-	                                      "failed to reserve memory data");
+	auto reservation =
+	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr, "failed to reserve memory data");
 	reservation.size = 0;
 }
 
