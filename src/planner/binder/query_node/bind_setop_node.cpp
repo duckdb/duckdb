@@ -225,7 +225,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 				result_type = ExpressionBinder::ExchangeNullType(result_type);
 			}
 		}
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 	}
 
 	if (!need_reorder) {
@@ -435,7 +435,7 @@ bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
 		if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
 			type = ExpressionBinder::ExchangeNullType(type);
 		}
-		result.types.push_back(type);
+		result.types.push_back(std::move(type));
 	}
 	return !known_width_child.IsValid();
 }

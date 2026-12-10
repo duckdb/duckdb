@@ -138,7 +138,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   stats_get_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-04"]
+      - ["unstable", "v2.1.0", "2026-11-04"]
     description: |
       Returns the statistics as a STRUCT value with one field per known statistic, the shape the SQL function `stats()`
       shows for the same statistics: `stats(42)` for example gives
@@ -201,7 +201,7 @@ functions:
 
   stats_set_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-04"]
+      - ["unstable", "v2.1.0", "2026-11-04"]
     description: |
       Sets the statistics from a STRUCT value in the shape `[[stats_get_value]]` returns: every field whose value is not
       NULL replaces that statistic, a NULL field or an absent one leaves it unchanged. The result statistics of a stats
@@ -252,7 +252,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   stats_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-30"]
+      - ["unstable", "v2.1.0", "2026-10-30"]
     description: |
       Creates the statistics of a column of the given type through a factory.
 
@@ -283,7 +283,7 @@ functions:
 
   stats_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-30"]
+      - ["unstable", "v2.1.0", "2026-10-30"]
     description: |
       Destroys statistics created with `[[stats_create]]`, releasing their resources.
 
@@ -305,7 +305,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   stats_merge:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-30"]
+      - ["unstable", "v2.1.0", "2026-10-30"]
     description: |
       Merges the statistics of another part of the column into these: afterwards the statistics hold for the values of
       both parts together (the bounds widen, NULLs can occur when they can in either, the children are merged, a VARIANT
@@ -329,7 +329,7 @@ functions:
 
   stats_assign:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-03"]
+      - ["unstable", "v2.1.0", "2026-11-03"]
     description: |
       Replaces the statistics with a copy of `other`: afterwards they claim exactly what `other` claims, nothing that
       was set before remains. This is how a stats callback hands the engine statistics the function built with

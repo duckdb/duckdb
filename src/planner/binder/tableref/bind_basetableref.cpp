@@ -194,9 +194,10 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		} else {
 			result.unknown_column_name_positions = BindContext::UnaliasedUnknownColumns(
 			    ctebinding->unknown_column_name_positions, ref.column_name_alias.size());
-			result.names = BindContext::AliasColumnNames(alias, cte_names, ref.column_name_alias);
+			auto names = BindContext::AliasColumnNames(alias, cte_names, ref.column_name_alias);
+			result.names = names;
 			result.plan =
-			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, result.names, is_recurring);
+			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
 		}
 		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count,
 		                               result.unknown_column_name_positions, result.fixed_column_ranges);
@@ -332,8 +333,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
 		}
 		BoundStatement result;
-		result.types = table_types;
-		result.names = table_names;
+		result.types = std::move(table_types);
+		result.names = std::move(table_names);
 		result.plan = std::move(logical_get);
 		return result;
 	}

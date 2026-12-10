@@ -272,8 +272,8 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
-	result.types = child.types;
-	result.names = child.names;
+	result.types = std::move(child.types);
+	result.names = std::move(child.names);
 	result.has_unknown_column_count = child.has_unknown_column_count;
 	result.fixed_column_ranges = child.fixed_column_ranges;
 	result.unknown_column_name_positions = std::move(child.unknown_column_name_positions);

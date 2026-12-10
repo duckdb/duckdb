@@ -68,6 +68,7 @@ class TableFunction;
 class BoundTableFunction;
 class TableStorageInfo;
 class BoundConstraint;
+class ForeignKeyConstraint;
 class AtClause;
 class BoundAtClause;
 
@@ -305,6 +306,13 @@ public:
 	                                                       const Identifier &table_name, const ColumnList &columns);
 	unique_ptr<BoundConstraint> BindConstraint(const Constraint &constraint, const Identifier &table,
 	                                           const ColumnList &columns);
+	//! Resolves the keys of a foreign key of a table with `columns` against the table it references, throwing as
+	//! CREATE TABLE does when that table lacks the referenced columns or a PRIMARY KEY or UNIQUE on them
+	static void BindForeignKeyReference(const ColumnList &columns, const ColumnList &pk_columns,
+	                                    const vector<unique_ptr<Constraint>> &pk_constraints, ForeignKeyConstraint &fk);
+	//! Throws unless the CREATE TABLE statements EXPORT DATABASE and COPY FROM DATABASE write for `entries` are
+	//! accepted, for the tables of catalogs whose constraints did not go through CREATE TABLE
+	static void VerifyExportedTables(ClientContext &context, const vector<reference<CatalogEntry>> &entries);
 	unique_ptr<BoundConstraint> BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
 	                                                 const ColumnList &columns);
 	static void VerifyConstraintCheckModeStorageVersion(const Constraint &constraint, Catalog &catalog, bool temporary);
