@@ -108,15 +108,9 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Count how many recently committed transactions can be swept below `bound`. Caller holds the transaction lock
-	idx_t CountSweepableTransactions(VisibilityBound bound) const noexcept;
 	//! Remove the given transaction from the list of active transactions and return any cleanup work.
 	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
-	//! Allocation-free second half of RemoveTransaction, after all required capacity has been reserved.
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction, idx_t t_index,
-	                                              VisibilityBound new_lowest_visibility_bound,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
 	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;

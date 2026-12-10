@@ -685,7 +685,8 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	}
 }
 
-idx_t DuckTransactionManager::CountSweepableTransactions(VisibilityBound bound) const noexcept {
+static idx_t CountSweepableTransactions(const vector<unique_ptr<DuckTransaction>> &recently_committed_transactions,
+                                        VisibilityBound bound) noexcept {
 	if (recently_committed_transactions.empty() || recently_committed_transactions.front()->commit_id >= bound) {
 		return 0;
 	}
@@ -715,7 +716,7 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 	D_ASSERT(t_index != active_transactions.size());
 
 	bool store_committed = store_transaction && transaction.commit_id != 0;
-	idx_t cleanup_count = CountSweepableTransactions(new_lowest_visibility_bound);
+	idx_t cleanup_count = CountSweepableTransactions(recently_committed_transactions, new_lowest_visibility_bound);
 	if (store_committed) {
 		if (transaction.commit_id < new_lowest_visibility_bound) {
 			cleanup_count++;
@@ -735,43 +736,32 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 		cleanup_info->transactions.reserve(cleanup_count);
 	}
 
-	return RemoveTransaction(transaction, store_transaction, t_index, new_lowest_visibility_bound,
-	                         std::move(cleanup_info));
-}
-
-unique_ptr<DuckCleanupInfo>
-DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool store_transaction, idx_t t_index,
-                                          VisibilityBound new_lowest_visibility_bound,
-                                          unique_ptr<DuckCleanupInfo> cleanup_info) noexcept {
-	// Nothing here may allocate: all required capacity has been reserved above.
+	// Nothing below this point may allocate: all required capacity has been reserved above.
 	lowest_visibility_bound = new_lowest_visibility_bound;
 
 	// Decide if we need to store the transaction, or if we can schedule it for cleanup.
 	auto current_transaction = std::move(active_transactions[t_index]);
-	if (store_transaction) {
-		// If the transaction made any changes, we need to keep it around.
-		if (transaction.commit_id != 0) {
-			// The transaction was committed.
-			// We add it to the list of recently committed transactions, which is ordered on commit_id.
-			// Commits that awaited a WAL sync leave the active set in the order their threads wake up, so
-			// the position is not necessarily the end.
-			D_ASSERT(recently_committed_transactions.size() < recently_committed_transactions.capacity());
-			if (recently_committed_transactions.empty() ||
-			    recently_committed_transactions.back()->commit_id < transaction.commit_id) {
-				recently_committed_transactions.push_back(std::move(current_transaction));
-			} else {
-				auto position = std::upper_bound(recently_committed_transactions.begin(),
-				                                 recently_committed_transactions.end(), transaction.commit_id,
-				                                 [](transaction_t commit_id, const unique_ptr<DuckTransaction> &entry) {
-					                                 return commit_id < entry->commit_id;
-				                                 });
-				recently_committed_transactions.insert(position, std::move(current_transaction));
-			}
+	if (store_committed) {
+		// The transaction was committed and made changes we need to keep around.
+		// Add it to recently_committed_transactions, which is ordered on commit_id.
+		// Commits that awaited a WAL sync leave the active set in the order their threads wake up, so
+		// the position is not necessarily the end.
+		D_ASSERT(recently_committed_transactions.size() < recently_committed_transactions.capacity());
+		if (recently_committed_transactions.empty() ||
+		    recently_committed_transactions.back()->commit_id < transaction.commit_id) {
+			recently_committed_transactions.push_back(std::move(current_transaction));
 		} else {
-			// The transaction was aborted.
-			D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
-			cleanup_info->transactions.push_back(std::move(current_transaction));
+			auto position = std::upper_bound(recently_committed_transactions.begin(),
+			                                 recently_committed_transactions.end(), transaction.commit_id,
+			                                 [](transaction_t commit_id, const unique_ptr<DuckTransaction> &entry) {
+				                                 return commit_id < entry->commit_id;
+			                                 });
+			recently_committed_transactions.insert(position, std::move(current_transaction));
 		}
+	} else if (store_transaction) {
+		// The transaction was aborted.
+		D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
+		cleanup_info->transactions.push_back(std::move(current_transaction));
 	} else if (transaction.ChangesMade()) {
 		// We do not need to store the transaction, directly schedule it for cleanup.
 		D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
@@ -786,7 +776,8 @@ DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool sto
 	if (cleanup_info) {
 		SweepCommittedTransactions(*cleanup_info);
 	} else {
-		D_ASSERT(CountSweepableTransactions(new_lowest_visibility_bound) == 0);
+		D_ASSERT(recently_committed_transactions.empty() ||
+		         recently_committed_transactions.front()->commit_id >= new_lowest_visibility_bound);
 	}
 
 	return cleanup_info;
