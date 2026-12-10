@@ -22,3 +22,21 @@ statement error
 SELECT * FROM read_json('{TEST_DIR}/array_buffer_delimiter_eof.json', format = 'array', columns = {id: 'INTEGER'});
 ----
 Malformed JSON
+
+statement ok
+COPY (SELECT '[1' || repeat(' ', 32 * 1024 * 1024) || ',2' || repeat(' ', 32 * 1024 * 1024) || ']')
+TO '{TEST_DIR}/scalar_array_buffer_delimiter.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query II
+SELECT count(*), sum(n)
+FROM read_json('{TEST_DIR}/scalar_array_buffer_delimiter.json', format = 'array', records = false, columns = {n: 'INTEGER'});
+----
+2	3
+
+statement ok
+COPY (SELECT '[1 2]') TO '{TEST_DIR}/scalar_array_missing_comma.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/scalar_array_missing_comma.json', format = 'array', records = false, columns = {n: 'INTEGER'});
+----
+Malformed JSON

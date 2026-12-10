@@ -523,7 +523,7 @@ static inline const char *NextJSONDefault(const char *ptr, const char *const end
 	return ptr;
 }
 
-static inline const char *NextJSON(const char *ptr, const idx_t size) {
+static inline const char *NextJSON(const char *ptr, const idx_t size, const bool is_array) {
 	D_ASSERT(!StringUtil::CharacterIsSpace(*ptr)); // Should be handled before
 
 	const char *const end = ptr + size;
@@ -534,17 +534,13 @@ static inline const char *NextJSON(const char *ptr, const idx_t size) {
 		ptr = NextJSONDefault(ptr, end);
 		break;
 	default:
-		// Special case: JSON array containing JSON without clear "parents", i.e., not obj/arr/str
+		// In arrays, whitespace ends a scalar token and the delimiter is checked separately.
 		while (ptr != end) {
-			switch (*ptr++) {
-			case ',':
-			case ']':
-				ptr--;
+			const auto c = *ptr;
+			if (c == ',' || c == ']' || (is_array && StringUtil::CharacterIsSpace(c))) {
 				break;
-			default:
-				continue;
 			}
-			break;
+			ptr++;
 		}
 	}
 
@@ -1025,8 +1021,9 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 		auto json_start = buffer_ptr + buffer_offset;
 		idx_t remaining = buffer_size - buffer_offset;
 		D_ASSERT(format != JSONFormat::AUTO_DETECT);
-		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(json_start, remaining)
-		                                                               : NextJSON(json_start, remaining);
+		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED
+		                           ? NextNewline(json_start, remaining)
+		                           : NextJSON(json_start, remaining, format == JSONFormat::ARRAY);
 		if (json_end == nullptr) {
 			if (remaining > options.maximum_object_size) {
 				ThrowObjectSizeError(remaining);
