@@ -4,6 +4,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -415,6 +416,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	unordered_set<const Expression *> rewritten_null_checks;
 	for (idx_t i = 0; i < filter.expressions.size(); i++) {
 		auto &condition = filter.expressions[i];
+		const bool was_and = condition->GetExpressionType() == ExpressionType::CONJUNCTION_AND;
 		unique_ptr<Expression> original;
 		if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && !rewrote_filter) {
 			original = condition->Copy();
@@ -443,7 +445,13 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 			ReplaceWithEmptyResult(node_ptr);
 			return make_uniq<NodeStatistics>(0U, 0U);
 		}
-		if (original && !original->Equals(*condition)) {
+		if (!was_and && condition->GetExpressionType() == ExpressionType::CONJUNCTION_AND && !IsRemovable(*condition)) {
+			// Keep the conjuncts together and evaluate them with filter short-circuiting.
+			auto predicate = make_uniq<BoundCaseExpression>(std::move(condition),
+			                                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			                                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+			condition = ExpressionBarrier::Wrap(std::move(predicate));
+		} else if (original && !original->Equals(*condition)) {
 			if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
 				// A later conjunct can make this NULL check redundant.
 				rewritten_null_checks.insert(condition.get());
