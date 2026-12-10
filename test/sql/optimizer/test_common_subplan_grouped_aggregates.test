@@ -458,6 +458,23 @@ SELECT signbit(x.label), x.s, signbit(y.label), y.s FROM
 ----
 false	30	true	2
 
+# Input projections that differ only in the sign of zero keep their own aggregate when the aggregates differ too.
+statement ok
+CREATE TABLE grouped_signs(k INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO grouped_signs VALUES (1, 10), (2, 20);
+
+query IIII
+SELECT x.k, signbit(x.m), signbit(y.m), y.n
+FROM (SELECT k, max(c) m FROM (SELECT k, CASE WHEN a < 0 THEN 1 ELSE '0'::DOUBLE END AS c FROM grouped_signs) GROUP BY k) x
+JOIN (SELECT k, max(c) m, count(*) n FROM (SELECT k, CASE WHEN a < 0 THEN 1 ELSE '-0'::DOUBLE END AS c FROM grouped_signs) GROUP BY k) y
+  ON x.k = y.k
+ORDER BY ALL;
+----
+1	false	true	1
+2	false	true	1
+
 # Stacked projections between the join and the readers.
 query III
 SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)
