@@ -149,9 +149,10 @@ statement ok con1
 SET profiling_output = '{TEST_DIR}/multi_filter_snapshot.json'
 
 query III con1
-SELECT a, b, c FROM mv WHERE a = 5 AND b = 3
+SELECT a, b, c FROM mv WHERE a BETWEEN 4 AND 8 AND b = 3 ORDER BY a
 ----
 5	3	103
+7	3	153
 
 statement ok con1
 RESET enable_profiling
@@ -167,7 +168,7 @@ COMMIT
 query I
 SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_snapshot.json'
 ----
-1
+2
 
 query I
 SELECT count(*) FROM mv WHERE a = 5 AND b = 3
