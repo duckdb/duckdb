@@ -131,7 +131,8 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const ValidityMask &order_mask);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
@@ -161,6 +162,11 @@ struct WindowRankExecutor : public WindowPeerExecutor {
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
+
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
 
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
@@ -198,6 +204,7 @@ WindowFunction RankFun::GetFunction() {
 	                   WindowRankExecutor::GetData);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRankExecutor::StreamData);
 	return fun;
@@ -254,6 +261,11 @@ struct WindowDenseRankExecutor : public WindowPeerExecutor {
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
 
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
+
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
@@ -283,6 +295,7 @@ WindowFunction DenseRankFun::GetFunction() {
 	fun.SetCanOrderBy(false);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowDenseRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowDenseRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowDenseRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowDenseRankExecutor::StreamData);
 	return fun;

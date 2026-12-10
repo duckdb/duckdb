@@ -51,6 +51,7 @@ idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, Sel
 	if (!chunk_info) {
 		return max_count;
 	}
+	D_ASSERT(sel_vector.sel_data().use_count() == 1);
 	return chunk_info->GetSelVector(options, sel_vector, max_count);
 }
 
