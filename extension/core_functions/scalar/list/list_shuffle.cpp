@@ -1,6 +1,7 @@
 #include "core_functions/scalar/list_functions.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/random_engine.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
