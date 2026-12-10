@@ -690,9 +690,6 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 	if (export_state != other_p.export_state) {
 		return false;
 	}
-	if (positional_lambda_arguments != other_p.positional_lambda_arguments) {
-		return false;
-	}
 	if (arguments.size() != other_p.arguments.size()) {
 		return false;
 	}
@@ -700,6 +697,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 		if (!arguments[i].Equals(other_p.arguments[i])) {
 			return false;
 		}
+	}
+	if (positional_lambda_arguments != other_p.positional_lambda_arguments) {
+		return false;
 	}
 	return true;
 }
@@ -716,7 +716,6 @@ hash_t FunctionExpression::Hash() const {
 unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
-	copy->positional_lambda_arguments = positional_lambda_arguments;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;
@@ -726,6 +725,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}
+	copy->positional_lambda_arguments = positional_lambda_arguments;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
