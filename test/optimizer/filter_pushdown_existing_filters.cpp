@@ -619,9 +619,9 @@ TEST_CASE("Scanned chunks retain their row selections across the next vector",
 	                          to_string(row_count) + ") r(i)"));
 	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	if (!sampled) {
-		// Delete different offsets in the two vectors so reusing the offsets changes the first chunk.
-		REQUIRE_NO_FAIL(
-		    con.Query("DELETE FROM retained_sample WHERE i IN (1, " + to_string(STANDARD_VECTOR_SIZE + 3) + ")"));
+		// Each vector deletes a different offset, so overwriting a shared buffer changes the retained rows.
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM retained_sample WHERE i IN (1, " + to_string(STANDARD_VECTOR_SIZE + 3) +
+		                          ", " + to_string(2 * STANDARD_VECTOR_SIZE + 2) + ")"));
 	}
 	con.BeginTransaction();
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("retained_sample"));
@@ -659,6 +659,15 @@ TEST_CASE("Scanned chunks retain their row selections across the next vector",
 		REQUIRE(retained[1] == 2);
 		REQUIRE(second.size() == STANDARD_VECTOR_SIZE - 1);
 		REQUIRE(second.GetValue(0, 1).GetValue<int64_t>() == STANDARD_VECTOR_SIZE + 1);
+		DataChunk third;
+		third.Initialize(*con.context, first.GetTypes());
+		REQUIRE(reader.table_state.Scan(third, TableScanType::TABLE_SCAN_COMMITTED_ROWS));
+		REQUIRE(third.size() == STANDARD_VECTOR_SIZE - 1);
+		REQUIRE(third.GetValue(0, 2).GetValue<int64_t>() == 2 * STANDARD_VECTOR_SIZE + 3);
+		for (idx_t row = 0; row < second.size(); row++) {
+			auto expected = STANDARD_VECTOR_SIZE + row + (row >= 3 ? 1 : 0);
+			REQUIRE(second.GetValue(0, row).GetValue<int64_t>() == NumericCast<int64_t>(expected));
+		}
 	}
 	for (idx_t row = 0; row < first.size(); row++) {
 		REQUIRE(first.GetValue(0, row).GetValue<int64_t>() == retained[row]);
