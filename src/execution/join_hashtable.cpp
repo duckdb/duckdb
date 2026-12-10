@@ -1336,6 +1336,38 @@ void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_st
 	}
 }
 
+void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max) {
+	// Limit construction cost per build row and the working set for scattered probes.
+	static constexpr idx_t MAX_BYTES_PER_BUILD_ROW = 6;
+	static constexpr idx_t MAX_EXACT_BITMAP_BYTES = 512ULL << 20;
+	const auto build_count = Count();
+	if (conditions.size() != 1 || conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    !min.type().IsIntegral() || !PrefixRangeFilter::SupportedType(min.type()) || min.IsNull() || max.IsNull() ||
+	    !JoinFilterPushdownUtil::CanBuildProbeFilter(build_count, estimated_probe_count)) {
+		return;
+	}
+	uhugeint_t span;
+	if (!PrefixRangeFilter::TryComputeSpan(min, max, span) || span == 0) {
+		return;
+	}
+	const auto bytes = PrefixRangeFilter::ExactBitmapSize(span);
+	const auto max_bytes = MinValue(JoinFilterPushdownInfo::GetMemoryBudget(context), MAX_EXACT_BITMAP_BYTES);
+	if (bytes == 0 || bytes > max_bytes ||
+	    (bytes + MAX_BYTES_PER_BUILD_ROW - 1) / MAX_BYTES_PER_BUILD_ROW > build_count) {
+		return;
+	}
+	InitializePrefixRangeFilter(0, min, max, span.lower + 1);
+	probe_filter_type = ProbeFilterType::PRF;
+}
+
+void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
+	GetPrefixRangeFilter(key_idx)->MarkPublished();
+	// The scan now applies this optional filter. The join still verifies every row it receives.
+	if (key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
+		probe_filter_type = ProbeFilterType::NONE;
+	}
+}
+
 void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits) {
 	D_ASSERT(key_idx < equality_predicate_columns.size());
 	const auto &key_type = conditions[key_idx].GetLHS().GetReturnType();
@@ -1383,7 +1415,8 @@ void JoinHashTable::SetBuildBloomFilter(idx_t key_idx) {
 
 void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max) {
 	D_ASSERT(!perfect_hash_table);
-	if (!JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
+	if (probe_filter_type != ProbeFilterType::NONE ||
+	    !JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
 		return;
 	}
 	const auto &condition = conditions[0];
@@ -1395,13 +1428,19 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
 	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
-		InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
-		probe_filter_type = ProbeFilterType::PRF;
-	} else {
-		probe_bloom_filter = make_uniq<BloomFilter>();
-		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
-		probe_filter_type = ProbeFilterType::BF;
+		const auto domain = span.lower + 1;
+		const auto values_per_bit = MaxValue<idx_t>(1, NextPowerOfTwo(domain) / MAX_PROBE_PRF_BITS);
+		const auto bit_count = span.lower / values_per_bit + 1;
+		// A lossy bitmap that can be more than half full may pass most in-range probes, even for sparse keys.
+		if (values_per_bit == 1 || Count() <= bit_count / 2) {
+			InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
+			probe_filter_type = ProbeFilterType::PRF;
+			return;
+		}
 	}
+	probe_bloom_filter = make_uniq<BloomFilter>();
+	probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+	probe_filter_type = ProbeFilterType::BF;
 }
 
 void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget) {
@@ -1549,7 +1588,10 @@ void JoinHashTable::AllocatePointerTable(bool use_radix_layout) {
 	const auto lookup_size = perfect_hash_table ? perfect_hash_table->SizeInBytes() : capacity * sizeof(uint64_t);
 	DUCKDB_LOG(context, PhysicalOperatorLogType, op, "JoinHashTable", "Build",
 	           {{"rows", to_string(data_collection->Count())},
-	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)}});
+	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)},
+	            {"probe_filter", probe_filter_type == ProbeFilterType::BF    ? "BLOOM_FILTER"
+	                             : probe_filter_type == ProbeFilterType::PRF ? "PREFIX_RANGE"
+	                                                                         : "NONE"}});
 }
 
 void JoinHashTable::AllocateHashMap(bool use_radix_layout) {
@@ -1739,27 +1781,30 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 	return false;
 }
 
-void JoinHashTable::TryEnableExactMembershipLookup() {
+bool JoinHashTable::TryEnableExactMembershipLookup() {
 	if (membership_lookup != MembershipLookup::CANDIDATE) {
-		return;
+		return false;
 	}
 	membership_lookup = MembershipLookup::DISABLED;
 	if (perfect_hash_table || join_type != JoinType::INNER || conditions.size() != 1 ||
 	    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL || residual_predicate ||
 	    chains_longer_than_one.load(std::memory_order_relaxed)) {
-		return;
+		return false;
 	}
 	for (auto column : output_columns) {
 		if (column != 0) {
-			return;
+			return false;
 		}
 	}
 	auto filter = GetPrefixRangeFilter(0);
 	if (filter && filter->IsInitialized()) {
 		// Unique build keys contribute at most one result, so exact membership suffices without reading a row.
 		membership_lookup = MembershipLookup::ENABLED;
+		hash_map.Reset();
 		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Lookup", {{"backend", "membership"}});
+		return true;
 	}
+	return false;
 }
 
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,

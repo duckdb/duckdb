@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
@@ -59,14 +60,17 @@ static LogicalOperatorRepeatability ClassifyOperatorType(LogicalOperator &op) {
 		return LogicalOperatorRepeatability::REPEATABLE;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op.Cast<LogicalGet>();
-		if (!SampleIsRepeatable(get.extra_info.sample_options.get()) || get.dynamic_filters) {
+		if (get.function.stability == FunctionStability::VOLATILE ||
+		    !SampleIsRepeatable(get.extra_info.sample_options.get()) || get.dynamic_filters) {
 			return LogicalOperatorRepeatability::NON_REPEATABLE;
 		}
-		if (get.GetTable()) {
-			return LogicalOperatorRepeatability::REPEATABLE;
+		for (auto filter : get.table_filters.GetFilters()) {
+			if (filter->filter_type != TableFilterType::EXPRESSION_FILTER ||
+			    filter->Cast<ExpressionFilter>().expr->IsVolatile()) {
+				return LogicalOperatorRepeatability::NON_REPEATABLE;
+			}
 		}
-		return get.function.stability == FunctionStability::VOLATILE ? LogicalOperatorRepeatability::NON_REPEATABLE
-		                                                             : LogicalOperatorRepeatability::REPEATABLE;
+		return LogicalOperatorRepeatability::REPEATABLE;
 	}
 	case LogicalOperatorType::LOGICAL_SAMPLE: {
 		auto &sample = op.Cast<LogicalSample>();
