@@ -41,15 +41,13 @@ runs:
          mkdir -p "$shim_dir"
          cat > "$shim_dir/unzip" <<'EOF'
          #!/bin/sh
-         # Supports the `unzip ARCHIVE -d DIR` form used by ccache-action.
          set -e
-         archive="$1"
-         dest=.
-         if [ "${2:-}" = "-d" ]; then
-           dest="$3"
+         if [ "$#" -ne 3 ] || [ "$2" != "-d" ]; then
+           echo "unzip shim: only 'unzip ARCHIVE -d DIR' is supported, got: $*" >&2
+           exit 2
          fi
-         mkdir -p "$dest"
-         exec "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe" -xf "$archive" -C "$dest"
+         mkdir -p "$3"
+         exec "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe" -xf "$1" -C "$3"
          EOF
          chmod +x "$shim_dir/unzip"
          echo "$shim_dir" >> "$GITHUB_PATH"
