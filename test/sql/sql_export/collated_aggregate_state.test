@@ -163,7 +163,7 @@ statement ok
 RESET default_collation;
 
 statement ok
-CREATE MACRO saved_default_states(x := getvariable('default_states')) AS x;
+CREATE TEMP MACRO saved_default_states(x := getvariable('default_states')) AS x;
 
 query TII
 SELECT finalize(combine(saved_default_states().m, getvariable('default_states').m)), finalize(combine(saved_default_states().f, getvariable('default_states').f)), finalize(combine(saved_default_states().a, getvariable('default_states').a));
