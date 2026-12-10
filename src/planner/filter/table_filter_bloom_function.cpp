@@ -538,11 +538,18 @@ struct BloomKeyRange {
 	template <class VISITOR>
 	bool AnyHash(VISITOR matches) const {
 		return WithMinimum([&](auto value) {
-			for (idx_t i = 0; i < width; i++) {
+			if (matches(Hash(value))) {
+				return true;
+			}
+			// Try both ends first. A match at the upper bound can keep the group without probing its interior.
+			if (width > 1 && matches(Hash(static_cast<decltype(value)>(value + static_cast<int32_t>(width - 1))))) {
+				return true;
+			}
+			for (idx_t i = 1; i + 1 < width; i++) {
+				value += 1;
 				if (matches(Hash(value))) {
 					return true;
 				}
-				value += i + 1 < width;
 			}
 			return false;
 		});
@@ -554,9 +561,10 @@ struct BloomKeyCursor : BloomKeyRange {
 	hash_t hash;
 
 	void UpdateHash() {
-		// Add in at least 32 bits so a TINYINT range can span all 256 values.
+		// Visit the lower bound, the upper bound, then the interior in ascending order.
+		const auto value_offset = offset == 0 ? 0 : (offset == 1 ? width - 1 : offset - 1);
 		hash = WithMinimum(
-		    [&](auto first) { return Hash(static_cast<decltype(first)>(first + static_cast<int32_t>(offset))); });
+		    [&](auto first) { return Hash(static_cast<decltype(first)>(first + static_cast<int32_t>(value_offset))); });
 	}
 
 	bool Advance() {
