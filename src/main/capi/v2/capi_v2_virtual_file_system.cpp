@@ -522,10 +522,20 @@ public:
 	//===--------------------------------------------------------------------===//
 	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
 		if (!config.callbacks.stat_path) {
-			// The engine's own way: open the file and ask it.
-			return BaseFileSystem::GetStatsIfExists(context, file);
+			return StatByOpening(context, file);
 		}
 		return StatPath(context, file.path);
+	}
+
+	// Open the file and ask it. This stands in for a stat, so it does not log: the log sink checks its own file.
+	optional<FileMetadata> StatByOpening(Context &context, const OpenFileInfo &file) {
+		auto handle = OpenFile(context, file,
+		                       FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS |
+		                           FileFlags::FILE_FLAGS_DISABLE_LOGGING);
+		if (!handle) {
+			return nullopt;
+		}
+		return Stats(*handle);
 	}
 
 	bool FileExists(Context &context, const string &filename) override {
@@ -534,7 +544,7 @@ public:
 			if (!config.CanRead()) {
 				return false;
 			}
-			auto stats = BaseFileSystem::GetStatsIfExists(context, OpenFileInfo(filename));
+			auto stats = StatByOpening(context, OpenFileInfo(filename));
 			return stats && stats->file_type == FileType::FILE_TYPE_REGULAR;
 		}
 		return HasType(StatPath(context, filename), FileType::FILE_TYPE_REGULAR);

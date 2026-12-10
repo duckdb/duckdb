@@ -2091,7 +2091,7 @@ void OverlayGlob(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle,
 	                                OverlayGlobMatch, *list, err);
 }
 
-void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
+void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay, bool path_stat = true) {
 	duckdb_v2_vfs_handle vfs = nullptr;
 	REQUIRE(duckdb_v2_vfs_create_with_connection(conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
 	auto cached_str = std::string_view("cached");
@@ -2105,7 +2105,9 @@ void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
 	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, OverlayReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_write_at_callback(vfs, OverlayWriteAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_stat_callback(vfs, OverlayStat, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vfs_set_stat_callback(vfs, OverlayStatPath, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (path_stat) {
+		REQUIRE(duckdb_v2_vfs_set_stat_callback(vfs, OverlayStatPath, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
 	REQUIRE(duckdb_v2_vfs_set_list_callback(vfs, OverlayList, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_glob_callback(vfs, OverlayGlob, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -2407,6 +2409,21 @@ TEST_CASE("V2 virtual file system: a log file on an overlay does not deadlock", 
 	// The log file is opened underneath with logging disabled, so its open and writes do not log themselves.
 	REQUIRE(RunSql(fx.conn, "SELECT 42") == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(overlay.opens > 0);
+}
+
+TEST_CASE("V2 virtual file system: an existing log file on an overlay without a path stat does not deadlock",
+          "[capi_v2][vfs]") {
+	Overlay overlay;
+	EnvFixture fx;
+	RegisterOverlay(fx.conn, overlay, false);
+	auto underneath = duckdb::TestCreatePath("v2_vfs_log_existing.csv");
+	// The log file is there already, as after a restart.
+	REQUIRE(RunSql(fx.conn, "COPY (SELECT 42) TO '" + underneath + "' (FORMAT CSV)") == DUCKDB_V2_ERROR_NONE);
+	auto log = OVERLAY_SCHEME + underneath;
+	REQUIRE(RunSql(fx.conn, "CALL enable_logging(['FileSystem'], storage = 'file', storage_config = {'path': '" + log +
+	                            "', 'normalize': false, 'buffer_size': 0})") == DUCKDB_V2_ERROR_NONE);
+	// Checking that the log file exists opens it underneath with logging disabled, standing in for a stat.
+	REQUIRE(RunSql(fx.conn, "SELECT 42") == DUCKDB_V2_ERROR_NONE);
 }
 
 // ---------------------------------------------------------------------------
