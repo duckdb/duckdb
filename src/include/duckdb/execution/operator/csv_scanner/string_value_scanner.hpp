@@ -199,6 +199,9 @@ public:
 	const char *buffer_ptr;
 	idx_t buffer_size;
 	idx_t position_before_comment;
+	//! ProcessOverBufferValue decided the value before the open comment, which spanned two buffers: UnsetComment
+	//! finishes the row without adding a value
+	bool over_buffer_value_decided = false;
 
 	//! CSV Options that impact the parsing
 	const uint32_t number_of_columns;

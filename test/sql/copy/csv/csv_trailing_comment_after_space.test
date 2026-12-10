@@ -85,8 +85,9 @@ SELECT line, error_type FROM reject_errors;
 ----
 3	MISSING COLUMNS
 
-# exercise buffer boundaries crossing the commented row
-loop buffer_size 10 27
+# exercise buffer boundaries crossing the commented row, including the spaces before the comment and the comment
+# itself; the fixtures are 19 to 30 bytes, so the loop also covers whole-file buffers
+loop buffer_size 10 31
 
 query III
 SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space.csv', comment='#', buffer_size={buffer_size});
@@ -107,5 +108,114 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_eof
 ----
 1	x	2
 5	y	NULL
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_crlf.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+# projections take another path over the buffer boundary: they must count the same columns
+query II
+SELECT a, b FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_no_space.csv', comment='#', buffer_size={buffer_size});
+----
+1	x
+5	y
+3	z
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_no_space.csv', comment='#', buffer_size={buffer_size});
+----
+3
+
+query II
+SELECT a, b FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space.csv', comment='#', buffer_size={buffer_size});
+----
+1	x
+5	y
+3	z
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space.csv', comment='#', buffer_size={buffer_size});
+----
+3
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_eof.csv', comment='#', buffer_size={buffer_size});
+----
+2
+
+# a short row whose spaces before the comment cross the boundary is still short
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row.csv', comment='#', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false, buffer_size={buffer_size});
+----
+Expected Number of Columns: 3 Found: 2
+
+endloop
+
+# rows of 18 and 19 bytes need a buffer that holds them, the default maximum line size is the buffer size
+loop buffer_size 19 31
+
+# a value longer than its offset in the previous buffer, followed by a comment that ends the line or the file: the
+# value must be added exactly once
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_long_value_eof.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+0	1234567
+5	abcdefghijklm
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_long_value.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+0	1234567
+5	abcdefghijklm
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_long_value.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+2
+
+# a short row whose many spaces before the comment cross the boundary is still short
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row_spaces.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+Expected Number of Columns: 3 Found: 2
+
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row_spaces_crlf.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, new_line='\r\n', buffer_size={buffer_size});
+----
+Expected Number of Columns: 3 Found: 2
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row_spaces.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size}, null_padding=true);
+----
+0	x	12345
+5	NULL	NULL
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row_spaces.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size}, ignore_errors=true);
+----
+0	x	12345
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row_spaces.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size}, store_rejects=true,
+    rejects_table='short_row_rejects_{buffer_size}', rejects_scan='short_row_scans_{buffer_size}');
+----
+0	x	12345
+
+query II
+SELECT line, error_type FROM short_row_rejects_{buffer_size};
+----
+2	MISSING COLUMNS
 
 endloop

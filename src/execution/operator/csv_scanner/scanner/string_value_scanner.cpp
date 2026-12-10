@@ -205,7 +205,14 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
 	bool done = false;
-	if (result.last_position.buffer_pos < result.position_before_comment) {
+	if (result.over_buffer_value_decided) {
+		// the value before the comment spanned two buffers and ProcessOverBufferValue added it when the row has one:
+		// finish the row the same way as a row that ends in a buffer, a comment line has no row
+		if (result.cur_col_id != 0) {
+			done = result.AddRowInternal();
+		}
+		result.over_buffer_value_decided = false;
+	} else if (result.last_position.buffer_pos < result.position_before_comment) {
 		bool all_empty = true;
 		for (idx_t i = result.last_position.buffer_pos; i < result.position_before_comment; i++) {
 			if (result.buffer_ptr[i] != ' ') {
@@ -1520,11 +1527,12 @@ void StringValueScanner::ProcessOverBufferValue() {
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
-						// we add the value
-						result.AddValue(result, previous_buffer_handle->actual_size);
 						if (result.IsCommentSet(result)) {
+							// the comment started in the previous buffer: UnsetComment adds the value before it
 							result.UnsetComment(result, iterator.pos.buffer_pos);
 						} else {
+							// we add the value
+							result.AddValue(result, previous_buffer_handle->actual_size);
 							result.AddRow(result, previous_buffer_handle->actual_size);
 						}
 						state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos++]);
@@ -1592,11 +1600,29 @@ void StringValueScanner::ProcessOverBufferValue() {
 	// end an open row or comment
 	const bool single_column_empty_line = states.EmptyLine() && state_machine->dialect_options.num_cols == 1;
 	const bool empty_line = single_column_empty_line && result.cur_col_id == 0 && !result.comment;
+	// Decide the pending value once, for the projected and the materialized path. A comment that started in the
+	// previous buffer leaves the value to UnsetComment, which reads it from that buffer. Before a comment that starts
+	// here, spaces are an empty last value when the row has values and no value when the line is a comment.
+	bool add_value = !states.IsNotSet() && !comment_set_before;
+	bool empty_before_comment = false;
+	if (add_value && result.comment) {
+		empty_before_comment = true;
+		for (const auto c : over_buffer_string) {
+			if (c != ' ') {
+				empty_before_comment = false;
+				break;
+			}
+		}
+		if (empty_before_comment && result.cur_col_id == 0) {
+			add_value = false;
+		}
+		result.over_buffer_value_decided = true;
+	}
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
 			// only count a skipped column if we would have added a value, the text of a comment is not a value
-			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+			if (single_column_empty_line || add_value) {
 				result.cur_col_id++;
 			}
 			skip_value = true;
@@ -1688,31 +1714,16 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (empty_line) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 			}
-		} else if (!states.IsNotSet() && (!comment_set_before || !value.Empty())) {
-			bool empty_before_comment = false;
-			if (result.comment && !comment_set_before) {
-				empty_before_comment = true;
-				for (idx_t i = 0; i < value.GetSize(); i++) {
-					if (value.GetData()[i] != ' ') {
-						empty_before_comment = false;
-						break;
-					}
+		} else if (add_value) {
+			idx_t value_size = empty_before_comment ? 0 : value.GetSize();
+			if (!removed_extra_delimiter_bytes) {
+				if (extra_delimiter_bytes > value_size) {
+					throw InternalException(
+					    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
 				}
+				value_size -= extra_delimiter_bytes;
 			}
-			if (!empty_before_comment) {
-				idx_t value_size = value.GetSize();
-				if (!removed_extra_delimiter_bytes) {
-					if (extra_delimiter_bytes > value_size) {
-						throw InternalException("Value size is lower than the number of extra delimiter bytes in the "
-						                        "ProcessOverBufferValue()");
-					}
-					value_size -= extra_delimiter_bytes;
-				}
-				result.AddValueToVector(value.GetData(), value_size, true);
-			} else if (result.cur_col_id != 0) {
-				// values were already parsed for this row: the spaces are an empty last value
-				result.AddValueToVector(value.GetData(), 0, true);
-			}
+			result.AddValueToVector(value.GetData(), value_size, true);
 		}
 	} else if (empty_line) {
 		result.EmptyLine(result, iterator.pos.buffer_pos);
@@ -1727,7 +1738,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		lines_read++;
 	} else if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer &&
 	           result.IsCommentSet(result)) {
-		// the file ends inside a comment: finish the pending row while the previous buffer is still current
+		// the file ends inside a comment: finish the row as a newline would, while the previous buffer is current
 		result.UnsetComment(result, iterator.pos.buffer_pos);
 		lines_read++;
 	}
