@@ -88,6 +88,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownFilter(unique_ptr<LogicalOperator> op);
 	//! Rewrite materialized CTE consumers before propagating their restrictions into the producer.
 	unique_ptr<LogicalOperator> PushdownMaterializedCTE(unique_ptr<LogicalOperator> op);
+	//! Restrict the seed of a recursive UNION ALL on a column preserved by each step.
+	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator

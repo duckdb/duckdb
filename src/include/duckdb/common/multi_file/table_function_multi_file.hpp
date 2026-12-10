@@ -303,7 +303,7 @@ public:
 	//! The number of threads the wrapped function can use to scan this file
 	optional_idx MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate);
 	//! Collect what the wrapped function counted for this file since it was last asked into the state of the scan
-	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate);
+	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) override;
 
 public:
 	//! The wrapped single-file table function

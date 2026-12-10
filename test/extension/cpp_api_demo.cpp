@@ -5,6 +5,7 @@
 
 #include "duckdb_cpp_extension.hpp"
 
+#include <memory>
 #include <string>
 
 static constexpr const char *LOG_TYPE = "CppApiDemo";
@@ -221,4 +222,13 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	auto sink = LogSink::Create(factory);
 	sink.SetName("cpp_api_demo_sink").SetWriteCallback(DropEntry);
 	extension.Register(sink);
+
+	// A file system of empty files, registered under the extension's name.
+	VirtualFileSystem vfs;
+	vfs.SetName("cpp_demo_fs")
+	    .AddPrefix("cppdemo://")
+	    .SetFileOpenCallback([](VirtualFileSystem::OpenInput &) { return std::make_unique<VirtualFile>(); })
+	    .SetFileReadAtCallback(
+	        [](VirtualFileSystem::Info &, VirtualFile &, void *, idx_t, idx_t) -> idx_t { return 0; });
+	vfs.Register(extension);
 }

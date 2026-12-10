@@ -27,6 +27,9 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/main/db_instance_cache.hpp"
+#include "duckdb/common/open_file_info.hpp"
+
+#include <deque>
 
 // DuckDB internals used by the option set/get bridge.
 #include "duckdb/main/setting_info.hpp"
@@ -345,6 +348,24 @@ public:
 
 	FileSystem &fs;
 	Context &query;
+	//! Whether it is the file system of a connection's context, which is used outside the connection's queries.
+	bool of_connection = false;
+};
+
+//! While alive, marks the file system operations of the calling thread as made through `slot`. A registered file
+//! system gives its callbacks the connection's context only for an operation marked with a connection's file system.
+class CV2FileSystemOperation {
+public:
+	explicit CV2FileSystemOperation(const CV2FileSystem &slot);
+	//! Clears the mark, for what the engine does while a callback runs.
+	CV2FileSystemOperation();
+	~CV2FileSystemOperation();
+
+	//! The client whose connection's file system the calling thread is operating through, if any.
+	static optional_ptr<ClientContext> ConnectionClient();
+
+private:
+	optional_ptr<ClientContext> previous;
 };
 
 //! An instance handle: a DuckDB instance, built from its startup options when the handle is created.
@@ -462,6 +483,7 @@ public:
 class CV2ConnectionContext final : public CV2Context {
 public:
 	explicit CV2ConnectionContext(ClientContext &context) : CV2Context(context) {
+		file_system.of_connection = true;
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
@@ -731,6 +753,255 @@ inline auto Convert(CV2Schema *schema) -> duckdb_v2_schema_handle {
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+// File System Types (shared by the consumer side and the virtual file system bridge)
+//----------------------------------------------------------------------------------------------------------------------
+
+inline auto Convert(duckdb_v2_file_system_handle fs) -> CV2FileSystem * {
+	return reinterpret_cast<CV2FileSystem *>(fs);
+}
+inline auto Convert(CV2FileSystem *fs) -> duckdb_v2_file_system_handle {
+	return reinterpret_cast<duckdb_v2_file_system_handle>(fs);
+}
+
+//! A file size given by a caller, as the engine holds it: one beyond what the engine can hold is invalid input.
+inline int64_t FileSizeFromCaller(idx_t size, const char *what) {
+	if (size > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+		throw InvalidInputException("%s %llu is larger than the largest file size, %lld", what, size,
+		                            NumericLimits<int64_t>::Maximum());
+	}
+	return static_cast<int64_t>(size);
+}
+
+// An open file, owned. Carries the context for the same reason the file system handle does.
+class CV2File {
+public:
+	explicit CV2File(Context &query_p) : query(query_p) {
+	}
+
+	unique_ptr<FileHandle> handle;
+	Context &query;
+	//! The last size the file reported, so that only a positional read crossing it has to ask again
+	std::atomic<idx_t> known_size {0};
+	//! Serializes the positional reads served through the file's position
+	mutex position_lock;
+
+	auto Handle() const -> FileHandle & {
+		return *handle;
+	}
+};
+
+inline auto Convert(duckdb_v2_file_handle handle) -> CV2File * {
+	return reinterpret_cast<CV2File *>(handle);
+}
+inline auto Convert(CV2File *handle) -> duckdb_v2_file_handle {
+	return reinterpret_cast<duckdb_v2_file_handle>(handle);
+}
+
+//! Reads from a file of a registered virtual file system until the buffer is full or the file ends, without asking
+//! for its size; nothing for any other file.
+optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t count, idx_t location);
+
+// What is known about one file or directory: the engine's own metadata, whose extended info holds the named values.
+// Behind both an owned file_metadata handle and a read-only file_metadata_view.
+class CV2FileMetadata {
+public:
+	FileMetadata data;
+
+	CV2FileMetadata() = default;
+	explicit CV2FileMetadata(FileMetadata data_p) : data(std::move(data_p)) {
+	}
+
+	//! Whether a name belongs to one of the typed fields, which have setters of their own. The engine matches the
+	//! names of the options it knows without regard to case.
+	static bool IsReservedName(const string &name) {
+		for (auto reserved : {"type", "file_size", "last_modified", "etag"}) {
+			if (StringUtil::CIEquals(name, reserved)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool HasType() const {
+		return data.file_type != FileType::FILE_TYPE_INVALID;
+	}
+	bool HasSize() const {
+		return data.file_size >= 0;
+	}
+	bool HasLastModified() const {
+		return data.last_modification_time != timestamp_t::ninfinity() &&
+		       data.last_modification_time != timestamp_t::infinity();
+	}
+	bool HasVersionTag() const {
+		return !data.version_tag.empty();
+	}
+	bool IsEmpty() const {
+		return !HasType() && !HasSize() && !HasLastModified() && !HasVersionTag() && data.extended_file_info.empty();
+	}
+
+	//! The C type, where a type that was never set reads as a regular file.
+	DUCKDB_V2_FILE_TYPE Type() const {
+		switch (data.file_type) {
+		case FileType::FILE_TYPE_INVALID:
+		case FileType::FILE_TYPE_REGULAR:
+			return DUCKDB_V2_FILE_TYPE_REGULAR;
+		case FileType::FILE_TYPE_DIR:
+			return DUCKDB_V2_FILE_TYPE_DIRECTORY;
+		case FileType::FILE_TYPE_FIFO:
+			return DUCKDB_V2_FILE_TYPE_PIPE;
+		default:
+			return DUCKDB_V2_FILE_TYPE_OTHER;
+		}
+	}
+
+	//! The engine distinguishes more kinds than the C API cares about; a socket stands in for all the others.
+	static FileType ToEngineType(DUCKDB_V2_FILE_TYPE type) {
+		switch (type) {
+		case DUCKDB_V2_FILE_TYPE_REGULAR:
+			return FileType::FILE_TYPE_REGULAR;
+		case DUCKDB_V2_FILE_TYPE_DIRECTORY:
+			return FileType::FILE_TYPE_DIR;
+		case DUCKDB_V2_FILE_TYPE_PIPE:
+			return FileType::FILE_TYPE_FIFO;
+		case DUCKDB_V2_FILE_TYPE_OTHER:
+			return FileType::FILE_TYPE_SOCKET;
+		default:
+			return FileType::FILE_TYPE_INVALID;
+		}
+	}
+
+	//! The "type" option of a file, which the engine reads as a directory or not. The local file system writes
+	//! "directory" and "file"; the other names are only read back here.
+	static const char *TypeName(DUCKDB_V2_FILE_TYPE type) {
+		switch (type) {
+		case DUCKDB_V2_FILE_TYPE_DIRECTORY:
+			return "directory";
+		case DUCKDB_V2_FILE_TYPE_PIPE:
+			return "pipe";
+		case DUCKDB_V2_FILE_TYPE_OTHER:
+			return "other";
+		default:
+			return "file";
+		}
+	}
+	static DUCKDB_V2_FILE_TYPE TypeFromName(const string &name) {
+		if (name == "directory") {
+			return DUCKDB_V2_FILE_TYPE_DIRECTORY;
+		}
+		if (name == "pipe") {
+			return DUCKDB_V2_FILE_TYPE_PIPE;
+		}
+		if (name == "other") {
+			return DUCKDB_V2_FILE_TYPE_OTHER;
+		}
+		return DUCKDB_V2_FILE_TYPE_REGULAR;
+	}
+
+	//! The options the engine carries from a listing to the open of a listed file.
+	void FillOptions(ExtendedOpenFileInfo &info) const {
+		if (HasType()) {
+			info.options["type"] = Value(TypeName(Type()));
+		}
+		if (HasSize()) {
+			info.options["file_size"] = Value::UBIGINT(NumericCast<uint64_t>(data.file_size));
+		}
+		if (HasLastModified()) {
+			info.options["last_modified"] = Value::TIMESTAMP(data.last_modification_time);
+		}
+		if (HasVersionTag()) {
+			// A version tag is opaque bytes, as the local file system reports it.
+			info.options["etag"] = Value::BLOB_RAW(data.version_tag);
+		}
+		for (auto &entry : data.extended_file_info) {
+			info.options[entry.first] = entry.second;
+		}
+	}
+
+	//! The reverse of FillOptions: what an open request or a listing entry of the engine carries.
+	static CV2FileMetadata FromOptions(const OpenFileInfo &file) {
+		CV2FileMetadata result;
+		if (!file.extended_info) {
+			return result;
+		}
+		auto &info = *file.extended_info;
+		// The typed reads of the engine reject a NULL, which here only means that the field is not known.
+		auto is_known = [&](const char *name) {
+			auto entry = info.options.find(name);
+			return entry != info.options.end() && !entry->second.IsNull();
+		};
+		string type;
+		if (is_known("type") && info.TryGetOption("type", type)) {
+			result.data.file_type = ToEngineType(TypeFromName(type));
+		}
+		idx_t size;
+		if (is_known("file_size") && info.TryGetOption("file_size", size)) {
+			result.data.file_size = FileSizeFromCaller(size, "The file size");
+		}
+		timestamp_t last_modified;
+		if (is_known("last_modified") && info.TryGetOption("last_modified", last_modified)) {
+			result.data.last_modification_time = last_modified;
+		}
+		string version_tag;
+		if (is_known("etag") && info.TryGetOption("etag", version_tag)) {
+			result.data.version_tag = std::move(version_tag);
+		}
+		for (auto &entry : info.options) {
+			if (!IsReservedName(entry.first)) {
+				result.data.extended_file_info.emplace(entry.first, entry.second);
+			}
+		}
+		return result;
+	}
+};
+
+inline auto Convert(duckdb_v2_file_metadata_handle metadata) -> CV2FileMetadata * {
+	return reinterpret_cast<CV2FileMetadata *>(metadata);
+}
+inline auto Convert(CV2FileMetadata *metadata) -> duckdb_v2_file_metadata_handle {
+	return reinterpret_cast<duckdb_v2_file_metadata_handle>(metadata);
+}
+//! A view reads the metadata it was made from, and nothing writes through it.
+inline auto Convert(duckdb_v2_file_metadata_view_handle metadata) -> const CV2FileMetadata * {
+	return reinterpret_cast<const CV2FileMetadata *>(metadata);
+}
+inline auto ConvertView(CV2FileMetadata *metadata) -> duckdb_v2_file_metadata_view_handle {
+	return reinterpret_cast<duckdb_v2_file_metadata_view_handle>(metadata);
+}
+
+// The entries of one listing or glob. Behind both an owned file_listing handle and a read-only file_listing_view.
+class CV2FileListing {
+public:
+	struct Entry {
+		string path;
+		//! On the heap, so the view handed out for an entry stays valid while more entries are added.
+		unique_ptr<CV2FileMetadata> metadata;
+	};
+	//! A deque, so that the paths handed out stay valid too: growing it moves no entry.
+	std::deque<Entry> entries;
+
+	void Add(string path, CV2FileMetadata metadata) {
+		entries.push_back({std::move(path), make_uniq<CV2FileMetadata>(std::move(metadata))});
+	}
+	//! Adds an entry the engine reported, decoding what its options carry.
+	void Add(const OpenFileInfo &info) {
+		Add(info.path, CV2FileMetadata::FromOptions(info));
+	}
+};
+
+inline auto Convert(duckdb_v2_file_listing_handle listing) -> CV2FileListing * {
+	return reinterpret_cast<CV2FileListing *>(listing);
+}
+inline auto Convert(CV2FileListing *listing) -> duckdb_v2_file_listing_handle {
+	return reinterpret_cast<duckdb_v2_file_listing_handle>(listing);
+}
+inline auto Convert(duckdb_v2_file_listing_view_handle listing) -> const CV2FileListing * {
+	return reinterpret_cast<const CV2FileListing *>(listing);
+}
+inline auto ConvertView(CV2FileListing *listing) -> duckdb_v2_file_listing_view_handle {
+	return reinterpret_cast<duckdb_v2_file_listing_view_handle>(listing);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 // Error Handling
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -809,11 +1080,20 @@ struct CV2ErrorInfo {
 
 		// Rethrow with the exception class the code maps to, so the error class
 		// round-trips (mirrors InvokeWithErrorSlot); InvalidInput is the fallback
-		// for codes with no specific type.
+		// for codes with no specific type. An error passed on from a failed call
+		// is rethrown without its prefix, which the new exception adds again.
+		const auto &text = raw_message ? *raw_message : message;
 		if (const auto type = TryGetExceptionTypeFromErrorCode(code)) {
-			throw duckdb::Exception(*type, message);
+			// The IO errors as their classes, so that `catch (IOException &)` sees them.
+			if (*type == ExceptionType::FILE_NOT_FOUND) {
+				throw FileNotFoundException(text);
+			}
+			if (*type == ExceptionType::IO) {
+				throw IOException(ExceptionType::IO, text);
+			}
+			throw duckdb::Exception(*type, text);
 		}
-		throw duckdb::InvalidInputException(message);
+		throw duckdb::InvalidInputException(text);
 	}
 };
 
