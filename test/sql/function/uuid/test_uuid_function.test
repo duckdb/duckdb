@@ -55,6 +55,12 @@ SELECT uuid_extract_timestamp(uuidv4());
 ----
 Given UUID is with version 4, not version 7.
 
+# Test timestamp extraction with a hex-letter UUID version.
+statement error
+SELECT uuid_extract_timestamp('00000000-0000-a000-8000-000000000000'::UUID);
+----
+Given UUID is with version 10, not version 7.
+
 require icu
 
 statement ok
