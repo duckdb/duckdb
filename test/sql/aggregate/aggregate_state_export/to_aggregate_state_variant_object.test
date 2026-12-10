@@ -1,0 +1,87 @@
+# name: test/sql/aggregate/aggregate_state_export/to_aggregate_state_variant_object.test
+# description: A constant parameter of to_aggregate_state whose VARIANT decodes to a type no expression has
+# group: [aggregate_state_export]
+
+require json
+
+# A VARIANT object whose keys differ only in case decodes to a STRUCT whose member names are not unique. No expression
+# has such a type, so no call hands a bind callback a constant of it
+statement error
+SELECT {'a': 1, 'A': 2};
+----
+Duplicate named argument
+
+statement error
+SELECT NULL::STRUCT(a INTEGER, "A" INTEGER);
+----
+Duplicate named type parameter
+
+statement ok
+CREATE TABLE numbers AS SELECT i FROM range(3) r(i);
+
+# such a constant is cast to the argument type of the signature, with the result and the error of that cast
+statement error
+SELECT to_aggregate_state(NULL, 'median', ['BIGINT'], list_value('{"a":1,"A":2}'::JSON::VARIANT));
+----
+Error while casting - duplicate name "a" in struct
+
+statement error
+SELECT finalize(to_aggregate_state([1::BIGINT, 2, 3], 'median', ['BIGINT'], list_value('{"a":1,"A":2}'::JSON::VARIANT)));
+----
+Error while casting - duplicate name "a" in struct
+
+query I
+SELECT finalize(to_aggregate_state(first({'a': i}) EXPORT_STATE, 'first', ['STRUCT(a BIGINT)'], list_value('{"a":1,"A":2}'::JSON::VARIANT))) FROM numbers;
+----
+{'a': 0}
+
+# The object casts to the STRUCT of a signature, and the data argument of string_agg is declared ANY, which takes a
+# constant of every type an expression has. Its bind callback is not handed the STRUCT of colliding names, for which it
+# raises: the VARIANT is cast, and the aggregate binds as it did before
+statement error
+SELECT to_aggregate_state(NULL, 'string_agg', ['STRUCT(a BIGINT)', 'VARCHAR'], list_value('{"a":1,"A":2}'::JSON::VARIANT, '|'::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate string_agg: bound=[VARCHAR, VARCHAR] requested=[STRUCT(a BIGINT), VARCHAR]
+
+# ANY in a signature names no type for the argument: a VARIANT for it is bound as it is, whatever it holds. The keys
+# collide at any depth here: in the object, inside a struct, inside a list of lists and inside the MAP an empty key
+# produces
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{"a":1,"A":2}'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{"x": {"a":1,"A":2}}'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('[[{"a":1,"A":2}]]'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{"": {"a":1,"A":2}}'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+# an object of unique keys and one with an empty key beside a named one alike
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{"a":1,"b":2}'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{"":1,"a":2}'::JSON::VARIANT, 1::BIGINT::VARIANT));
+----
+Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+# The value a VARIANT holds does not cast to VARIANT implicitly, so no call binds it to the VARIANT parameter of
+# variant_group_object: a constant for it is cast, which leaves the VARIANT as it is, whatever its keys are
+query II
+SELECT finalize(to_aggregate_state(variant_group_object(i::VARCHAR, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, '{"a":1,"A":2}'::JSON::VARIANT))),
+       finalize(to_aggregate_state(variant_group_object(i::VARCHAR, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, '{"a":1,"b":2}'::JSON::VARIANT)))
+FROM numbers;
+----
+{'0': 0, '1': 1, '2': 2}	{'0': 0, '1': 1, '2': 2}
