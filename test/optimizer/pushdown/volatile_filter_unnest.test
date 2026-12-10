@@ -1,0 +1,33 @@
+# name: test/optimizer/pushdown/volatile_filter_unnest.test
+# description: Evaluate volatile filters once per unnested row
+# group: [pushdown]
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE t(xs INTEGER[]);
+
+statement ok
+INSERT INTO t VALUES ([1, 2, 3]);
+
+statement ok
+SELECT setseed(0.42);
+
+# Statistics eliminate the first disjunct. Only the third element passes the remaining filter.
+query I
+SELECT v FROM (SELECT unnest(xs) AS v FROM t) u
+WHERE v * v BETWEEN 1000 AND v OR random() < 0.65
+ORDER BY v;
+----
+3
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT v FROM (SELECT unnest(xs) AS v FROM t) u
+WHERE random() < 0.65
+ORDER BY v;
+----
+3
