@@ -17,9 +17,22 @@ statement ok
 CREATE MACRO saved.recursive_struct(payload, xs) AS TABLE
 SELECT * FROM (SELECT unnest(payload, recursive := true), 5 = ANY(xs)) AS named(a, b)
 
+# Keep the literal macro arguments in stored SQL when verifying the inferred names.
+statement ok
+CREATE VIEW saved.derived_struct_result AS
+SELECT * FROM saved.derived_struct({'a': 1, 'b': 2}, NULL::INT[])
+
+statement ok
+CREATE VIEW saved.cte_struct_result AS
+SELECT * FROM saved.cte_struct({'a': 1, 'b': 2}, NULL::INT[])
+
+statement ok
+CREATE VIEW saved.recursive_struct_result AS
+SELECT * FROM saved.recursive_struct([{'a': 1, 'b': 2}], NULL::INT[])
+
 query IIT
 SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
-FROM saved.derived_struct({'a': 1, 'b': 2}, NULL::INT[])
+FROM saved.derived_struct_result
 ----
 1	2	NULL
 
@@ -34,18 +47,18 @@ ATTACH '{TEST_DIR}/quantified_macro_expansion.db' AS saved
 
 query IIT
 SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
-FROM saved.derived_struct({'a': 1, 'b': 2}, NULL::INT[])
+FROM saved.derived_struct_result
 ----
 1	2	NULL
 
 query IIT
 SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
-FROM saved.cte_struct({'a': 1, 'b': 2}, NULL::INT[])
+FROM saved.cte_struct_result
 ----
 1	2	NULL
 
 query IIT
 SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
-FROM saved.recursive_struct([{'a': 1, 'b': 2}], NULL::INT[])
+FROM saved.recursive_struct_result
 ----
 1	2	NULL
