@@ -52,7 +52,7 @@ unique_ptr<LogicalOperator> FilterPullup::PullupWindow(unique_ptr<LogicalOperato
 	if (keys.empty()) {
 		return FinishPullup(std::move(op));
 	}
-	FilterPullup child_pullup(context, true, false);
+	FilterPullup child_pullup(context, true);
 	op->children[0] = child_pullup.Rewrite(std::move(op->children[0]));
 	vector<unique_ptr<Expression>> constraints;
 	for (auto &filter : child_pullup.filters_expr_pullup) {
@@ -117,7 +117,7 @@ unique_ptr<LogicalOperator> FilterPullup::PullupAggregate(unique_ptr<LogicalOper
 	if (keys.empty()) {
 		return FinishPullup(std::move(op));
 	}
-	FilterPullup child_pullup(context, true, false);
+	FilterPullup child_pullup(context, true);
 	op->children[0] = child_pullup.Rewrite(std::move(op->children[0]));
 	vector<unique_ptr<Expression>> constraints;
 	for (auto &filter : child_pullup.filters_expr_pullup) {

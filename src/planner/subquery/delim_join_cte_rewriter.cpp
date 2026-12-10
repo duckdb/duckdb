@@ -1295,7 +1295,9 @@ public:
 	                            idx_t dedup_ref_count, LogicalOperator &rewrite_root,
 	                            EvidenceDomainPreservation evidence_preservation, bool preserve_nested_evidence_side);
 
-	idx_t Remove();
+	//! Remove generated dedup references, recording the replacements that are visible at the delim join's output
+	//! boundary; consumers above the delim join are rewritten by the enclosing boundary rewrites.
+	idx_t Remove(BindingReplacementGraph &exported_replacements);
 
 private:
 	unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op, bool collect_filters = false,
@@ -1748,18 +1750,20 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 			}
 		}
 		// Restore the complete tree before applying binding replacements to its ancestors.
+		// Rewrite no further than the delim join: consumers above it still hold bindings whose replacement edges
+		// from enclosed CTE materializations are pending, so they are rewritten at their own boundary instead.
 		op = std::move(join);
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
 		for (auto &expression : remaining) {
 			AddFilterToOperator(op, std::move(expression));
 		}
 	} else {
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
 	}
 	return true;
 }
 
-idx_t GeneratedDedupRefEliminator::Remove() {
+idx_t GeneratedDedupRefEliminator::Remove(BindingReplacementGraph &exported_replacements) {
 	set<TableIndex> marker_indexes;
 	auto preserve_selected_domain = HasDelimiterDomainSelection(*delim_join.children[0], marker_indexes, false,
 	                                                            delim_join.duplicate_eliminated_columns);
@@ -1773,6 +1777,7 @@ idx_t GeneratedDedupRefEliminator::Remove() {
 	if (RewriteSubtree(delim_join.children[1], preserve_selected_domain, right_replacements, false,
 	                   selected_evidence_side)) {
 		ColumnBindingRewrite::ApplyToChild(delim_join_op, 1, std::move(old_right_bindings), right_replacements);
+		exported_replacements.Merge(right_replacements.ScopedToBoundary(delim_join_op->GetColumnBindings()));
 	}
 	dedup_ref_count = CountGeneratedDedupRefs(*delim_join_op->children[1]);
 	return dedup_ref_count;
@@ -2232,7 +2237,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 		}
 		GeneratedDedupRefEliminator eliminator(binder, plan, dedup_cte_index, dedup_ref_count, rewrite_root,
 		                                       preservation, preserve_nested_evidence_side);
-		dedup_ref_count = eliminator.Remove();
+		dedup_ref_count = eliminator.Remove(output_replacements);
 		auto &join = plan->Cast<LogicalComparisonJoin>();
 		if (SingleJoinRHSIsDeduplicated(join)) {
 			join.join_type = null_rejecting_filter_above ? JoinType::INNER : JoinType::LEFT;
@@ -2241,7 +2246,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	auto &join = plan->Cast<LogicalComparisonJoin>();
 	if (dedup_ref_count == 0) {
 		join.duplicate_eliminated_columns.clear();
-		return {};
+		return output_replacements;
 	}
 	generated_dedup_cte_indexes.push_back(dedup_cte_index);
 	unordered_set<TableIndex> local_ctes {dedup_cte_index};
@@ -2404,7 +2409,11 @@ BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr
 		}
 		auto materialize_replacements = MaterializeDelimJoinAsCTE(
 		    plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side, preserve_nested_evidence_side);
-		output_replacements.Merge(materialize_replacements.ScopedToBoundary(plan->GetColumnBindings()));
+		for (auto &replacement : materialize_replacements.ScopedToBoundary(plan->GetColumnBindings())) {
+			// a dedup-ref elimination edge can race an edge recorded by an enclosed materialization for the same
+			// binding; the recorded edge already resolves at this boundary, so keep it
+			output_replacements.TryAdd(replacement);
+		}
 	}
 	return output_replacements;
 }

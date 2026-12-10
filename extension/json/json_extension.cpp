@@ -63,8 +63,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	}
 
 	// JSON replacement scan
-	DBConfig::GetConfig(loader.GetDatabaseInstance())
-	    .replacement_scans.emplace_back(JSONFunctions::ReadJSONReplacement);
+	loader.RegisterReplacementScan(ReplacementScan("read_json", JSONFunctions::ReadJSONReplacement));
 
 	// JSON copy function
 	auto copy_fun = JSONFunctions::GetJSONCopyFunction();

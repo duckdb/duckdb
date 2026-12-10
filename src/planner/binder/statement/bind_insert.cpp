@@ -109,7 +109,7 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
                                                            const vector<LogicalType> &source_types) {
 	auto &table = insert.table;
 	auto source_bindings = root->GetColumnBindings();
-	vector<unique_ptr<Expression>> select_list;
+	auto select_list = vector<unique_ptr<Expression>>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	for (auto &col : table.GetColumns().Physical()) {
 		auto storage_idx = col.StorageOid();
 		auto mapped_index = column_index_map.empty() ? storage_idx : column_index_map[col.Physical()];
@@ -291,6 +291,8 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
                                   IndexVector<idx_t, PhysicalIndex> &column_index_map) {
 	if (!columns.empty() || default_values) {
 		// insertion statement specifies column list
+		expected_types.reserve(expected_types.size() + columns.size());
+		named_column_map.reserve(named_column_map.size() + columns.size());
 
 		// create a mapping of (list index) -> (column index)
 		identifier_map_t<idx_t> column_name_map;
@@ -310,6 +312,7 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
 			expected_types.push_back(col.Type());
 			named_column_map.push_back(column_index);
 		}
+		column_index_map.reserve(column_index_map.size() + table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			auto entry = column_name_map.find(col.Name());
 			if (entry == column_name_map.end()) {
@@ -323,6 +326,8 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
 	} else {
 		// insert by position and no columns specified - insertion into all columns of the table
 		// intentionally don't populate 'column_index_map' as an indication of this
+		named_column_map.reserve(named_column_map.size() + table.GetColumns().PhysicalColumnCount());
+		expected_types.reserve(expected_types.size() + table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			named_column_map.push_back(col.Logical());
 			expected_types.push_back(col.Type());

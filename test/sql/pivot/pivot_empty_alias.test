@@ -1,0 +1,63 @@
+# name: test/sql/pivot/pivot_empty_alias.test
+# description: PIVOT and UNPIVOT with empty aliases and empty column names
+# group: [pivot]
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN ('a' AS "")));
+----
+(empty)
+
+query I
+SELECT "" FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN ('a' AS ""));
+----
+1
+
+# an unaliased empty string pivot value is still named ''
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM (SELECT '' AS k, 1 AS v) PIVOT (sum(v) FOR k IN ('')));
+----
+''
+
+# an empty alias of the first pivot column is kept when combined with the next one
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM (SELECT 'a' AS k, 'b' AS l, 1 AS v) PIVOT (sum(v) FOR k IN ('a' AS "") l IN ('b')));
+----
+_b
+
+# an empty aggregate alias names the columns the same way with and without the filter strategy
+foreach threshold 0 100
+
+statement ok
+SET pivot_filter_threshold = {threshold};
+
+query T
+SELECT column_name FROM (DESCRIBE PIVOT (SELECT 'a' AS k, 1 AS v) ON k IN ('a') USING sum(v) AS "", max(v) AS m);
+----
+a_
+a_m
+
+query T
+SELECT column_name FROM (DESCRIBE PIVOT (SELECT 'a' AS k, 1 AS v) ON k IN ('a') USING sum(v) AS "");
+----
+a_
+
+endloop
+
+statement ok
+RESET pivot_filter_threshold;
+
+query TI
+UNPIVOT (SELECT 7 AS a) ON a AS "" INTO NAME n VALUE v;
+----
+(empty)	7
+
+query TI
+UNPIVOT (SELECT 7 AS "") ON "" INTO NAME n VALUE v;
+----
+(empty)	7
+
+query TI
+UNPIVOT (SELECT 7 AS "", 8 AS b) ON COLUMNS(*) INTO NAME n VALUE v ORDER BY v;
+----
+(empty)	7
+b	8

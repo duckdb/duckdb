@@ -63,7 +63,6 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
-#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
@@ -132,34 +131,6 @@ static void ClearProjectionMaps(LogicalOperator &op) {
 	}
 }
 
-static bool ContainsDataSource(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		return true;
-	}
-	for (auto &child : op.children) {
-		if (ContainsDataSource(*child)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
-static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = op.Cast<LogicalPrepare>().prepared;
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
-			prepared->properties.always_require_rebind = true;
-			// every EXECUTE binds and optimizes the statement again, so the plan is never used
-			op.children.clear();
-			return;
-		}
-	}
-	for (auto &child : op.children) {
-		RequireRebindOfDataDependentPrepares(*child);
-	}
-}
-
 void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
 	if (!Settings::Get<EnableOptimizerSetting>(context)) {
 		return;
@@ -190,12 +161,28 @@ void Optimizer::RunBuiltInOptimizers() {
 	case LogicalOperatorType::LOGICAL_TRANSACTION:
 	case LogicalOperatorType::LOGICAL_PRAGMA:
 	case LogicalOperatorType::LOGICAL_SET:
+	case LogicalOperatorType::LOGICAL_RESET:
 	case LogicalOperatorType::LOGICAL_ATTACH:
+	case LogicalOperatorType::LOGICAL_DETACH:
+	case LogicalOperatorType::LOGICAL_LOAD:
+	case LogicalOperatorType::LOGICAL_VACUUM:
+	case LogicalOperatorType::LOGICAL_CONNECT:
+	case LogicalOperatorType::LOGICAL_DISCONNECT:
+	case LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE:
+	case LogicalOperatorType::LOGICAL_ALTER:
+	case LogicalOperatorType::LOGICAL_DROP:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	case LogicalOperatorType::LOGICAL_CREATE_SEQUENCE:
+	case LogicalOperatorType::LOGICAL_CREATE_VIEW:
+	case LogicalOperatorType::LOGICAL_CREATE_SCHEMA:
+	case LogicalOperatorType::LOGICAL_CREATE_MACRO:
+	case LogicalOperatorType::LOGICAL_CREATE_TYPE:
+	case LogicalOperatorType::LOGICAL_CREATE_TRIGGER:
 	case LogicalOperatorType::LOGICAL_UPDATE_EXTENSIONS:
 	case LogicalOperatorType::LOGICAL_CREATE_SECRET:
 	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
 		// skip optimizing simple & often-occurring plans unaffected by rewrites
-		if (plan->children.empty()) {
+		if (plan->children.empty() && plan->expressions.empty()) {
 			return;
 		}
 		break;
@@ -671,10 +658,6 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	RequireRebindOfDataDependentPrepares(*plan);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
-		return std::move(plan);
-	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
