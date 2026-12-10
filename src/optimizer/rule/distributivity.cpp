@@ -42,7 +42,9 @@ unique_ptr<Expression> DistributivityRule::ExtractExpression(BoundConjunctionExp
 				break;
 			}
 		}
-		if (and_expr.GetChildren().size() == 1) {
+		if (and_expr.GetChildren().empty()) {
+			conj.GetChildrenMutable()[idx] = nullptr;
+		} else if (and_expr.GetChildren().size() == 1) {
 			conj.GetChildrenMutable()[idx] = std::move(and_expr.GetChildrenMutable()[0]);
 		}
 	}
