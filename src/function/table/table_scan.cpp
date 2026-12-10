@@ -1266,8 +1266,7 @@ static bool CollectBounds(const Expression &expr, NumericBounds &bounds) {
 
 // Fraction of the column domain the bounds keep, from numeric min/max.
 static bool BoundsFraction(BaseStatistics &stats, const NumericBounds &bounds, double &fraction) {
-	if (!bounds.has_type || stats.GetStatsType() != StatisticsType::NUMERIC_STATS ||
-	    !NumericStats::HasMinMax(stats)) {
+	if (!bounds.has_type || stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
 		return false;
 	}
 	auto min_value = NumericStats::Min(stats);
@@ -1313,8 +1312,7 @@ static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats
 
 // Expected number of rows the filter on this ART's column matches.
 static bool EstimateArtFilterMatches(const ColumnList &column_list, TableFunctionInitInput &input,
-                                     TableFilterSet &filter_set,
-                                     const vector<unique_ptr<BaseStatistics>> &column_stats,
+                                     TableFilterSet &filter_set, const vector<unique_ptr<BaseStatistics>> &column_stats,
                                      const IndexReadHandle<ART> &index, idx_t total_rows, idx_t &matches) {
 	if (total_rows == 0) {
 		return false;
