@@ -305,6 +305,24 @@ JOIN (SELECT k, max(b) largest FROM grouped_plan WHERE a < 12 GROUP BY k HAVING 
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*FILTER.*CTE_SCAN.*__common_subplan_.*
 
+# A volatile projection between the join and the reader keeps the join as well.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), count(x.n)
+FROM (SELECT k, total, nextval('grouped_plan_calls') AS n FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k)) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 9000) y ON x.k = y.k;
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+# So does a volatile projection that cannot throw (random, unlike nextval, cannot).
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), count(x.n)
+FROM (SELECT k, total, random() AS n FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k)) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 9000) y ON x.k = y.k;
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
 # A nullable aggregate compared with = becomes an IS NOT NULL filter, and the join goes.
 query II
 EXPLAIN (FORMAT JSON)

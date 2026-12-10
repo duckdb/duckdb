@@ -469,7 +469,12 @@ ON l.k = r.k;
 ----
 4	41910874957954689714	45496527321509012843
 
-# A HAVING that can throw between the join and the reader keeps the join, with and without common subplans.
+# A HAVING that can throw or a projection that is volatile between the join and the reader keeps the join,
+# with and without common subplans.
+statement ok
+CREATE TABLE volatile_t AS
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE (i % 50)::INTEGER END AS k, i::INTEGER AS a FROM range(5000) r(i);
+
 foreach disabled common_subplan regex_range
 
 statement ok
@@ -486,6 +491,22 @@ ORDER BY ALL;
 2	2	20.00
 3	11	80.00
 4	13	90.00
+
+# nextval runs for every group of its reader, not only for the groups the other reader keeps.
+statement ok
+CREATE OR REPLACE SEQUENCE volatile_seq;
+
+query II
+SELECT count(*), count(x.n)
+FROM (SELECT k, s, nextval('volatile_seq') AS n FROM (SELECT k, sum(a) s FROM volatile_t GROUP BY k)) x
+JOIN (SELECT k, max(a) mx FROM volatile_t GROUP BY k HAVING max(a) > 4970) y ON x.k = y.k;
+----
+27	27
+
+query I
+SELECT currval('volatile_seq');
+----
+51
 
 # A nullable aggregate compared with = keeps the groups where it is not NULL.
 query IIII
