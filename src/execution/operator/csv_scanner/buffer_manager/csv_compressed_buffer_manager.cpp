@@ -289,6 +289,9 @@ void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr
 	if (cached_buffers.size() <= buffer_idx) {
 		cached_buffers.resize(buffer_idx + 1);
 	}
+	// The buffer keeps the pin it was allocated with. The thread that decoded it holds its own, and so does every
+	// scan that asks for it: a buffer that was decoded for the scans behind it and is only cached can be spilled
+	buffer->Unpin();
 	cached_buffers[buffer_idx] = std::move(buffer);
 	if (cached_buffers[buffer_idx]->last_buffer) {
 		done = true;
