@@ -9,23 +9,19 @@
 #include <stdexcept>
 #include <utility>
 
+#include "parquet_compression.hpp"
 #include "parquet_statistics.hpp"
 
 #include "reader/boolean_column_reader.hpp"
-#include "brotli/decode.h"
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
-#include "lz4.hpp"
-#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
 #include "parquet_float16.hpp"
-#include "snappy.h"
 #include "reader/string_column_reader.hpp"
 #include "reader/templated_column_reader.hpp"
 #include "reader/uuid_column_reader.hpp"
-#include "zstd.h"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -425,11 +421,13 @@ void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgo
 }
 
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                  const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
+                                  const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+                                  ParquetPageDecompressor &decompressor_p) {
 	D_ASSERT(ColumnIndex() < columns.size());
 	chunk = &columns[ColumnIndex()];
 	page_ordinal = 0;
 	protocol = &protocol_p;
+	decompressor = &decompressor_p;
 	D_ASSERT(chunk);
 	if (chunk->__isset.crypto_metadata && !reader.metadata->crypto_metadata) {
 		throw InvalidInputException("File is encrypted but no file crypto metadata is set");
@@ -701,9 +699,9 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 	}
 
 	if (compressed_bytes > 0) {
-		DecompressInternal(chunk->meta_data.codec, page_buffer.GetCurrentLoc() + uncompressed_bytes, compressed_bytes,
-		                   block->GetCurrentLoc() + uncompressed_bytes,
-		                   page_hdr.uncompressed_page_size - uncompressed_bytes);
+		decompressor->Decompress(chunk->meta_data.codec, page_buffer.GetCurrentLoc() + uncompressed_bytes,
+		                         compressed_bytes, block->GetCurrentLoc() + uncompressed_bytes,
+		                         page_hdr.uncompressed_page_size - uncompressed_bytes, Reader().GetFileName());
 	}
 }
 
@@ -770,143 +768,8 @@ void ColumnReader::PreparePage(PageHeader &page_hdr) {
 	compressed_buffer.Resize(GetAllocator(), compressed_page_size + 1);
 	ReadData(compressed_buffer.GetCurrentLoc(), compressed_page_size, page_hdr.type);
 
-	DecompressInternal(chunk->meta_data.codec, compressed_buffer.GetCurrentLoc(), compressed_page_size,
-	                   block->GetCurrentLoc(), page_hdr.uncompressed_page_size);
-}
-
-static bool TryDecompressLZ4Hadoop(const_data_ptr_t src, idx_t src_size, data_ptr_t dst, idx_t dst_size) {
-	// Hadoop framing stores a big-endian uncompressed block size, followed by one or more
-	// chunks, each prefixed by its big-endian compressed size.
-	while (src_size > 0) {
-		if (src_size < sizeof(uint32_t)) {
-			return false;
-		}
-		auto block_size = BSwapIfLE(Load<uint32_t>(src));
-		src += sizeof(uint32_t);
-		src_size -= sizeof(uint32_t);
-		if (block_size > dst_size) {
-			return false;
-		}
-		if (block_size == 0) {
-			// Hadoop uses a zero-sized block to terminate an empty stream.
-			return src_size == 0 && dst_size == 0;
-		}
-		idx_t remaining = block_size;
-		while (remaining > 0) {
-			if (src_size < sizeof(uint32_t)) {
-				return false;
-			}
-			auto compressed_size = BSwapIfLE(Load<uint32_t>(src));
-			src += sizeof(uint32_t);
-			src_size -= sizeof(uint32_t);
-			if (compressed_size == 0 || compressed_size > src_size) {
-				return false;
-			}
-			auto decompressed_size =
-			    duckdb_lz4::LZ4_decompress_safe(const_char_ptr_cast(src), char_ptr_cast(dst),
-			                                    NumericCast<int>(compressed_size), NumericCast<int>(remaining));
-			if (decompressed_size <= 0) {
-				return false;
-			}
-			src += compressed_size;
-			src_size -= compressed_size;
-			dst += decompressed_size;
-			dst_size -= decompressed_size;
-			remaining -= decompressed_size;
-		}
-	}
-	return dst_size == 0;
-}
-
-void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size,
-                                      data_ptr_t dst, idx_t dst_size) {
-	switch (codec) {
-	case CompressionCodec::UNCOMPRESSED:
-		throw InternalException("Parquet data unexpectedly uncompressed");
-	case CompressionCodec::GZIP: {
-		GZipStream s;
-		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
-		if (remaining_size != 0) {
-			throw DataCorruptionException(
-			    "Failed to read file \"%s\": GZIP uncompressed data size mismatch (expected %d, actual: %d)",
-			    Reader().GetFileName(), dst_size, dst_size - remaining_size);
-		}
-		break;
-	}
-	case CompressionCodec::LZ4:
-		if (TryDecompressLZ4Hadoop(src, src_size, dst, dst_size)) {
-			break;
-		}
-		// Early parquet-cpp writers used raw LZ4 under the legacy codec identifier.
-		DUCKDB_EXPLICIT_FALLTHROUGH;
-	case CompressionCodec::LZ4_RAW: {
-		auto res =
-		    duckdb_lz4::LZ4_decompress_safe(const_char_ptr_cast(src), char_ptr_cast(dst),
-		                                    UnsafeNumericCast<int32_t>(src_size), UnsafeNumericCast<int32_t>(dst_size));
-		if (res != NumericCast<int>(dst_size)) {
-			throw InvalidInputException("Failed to read file \"%s\": LZ4 decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::SNAPPY: {
-		{
-			size_t uncompressed_size = 0;
-			auto res = duckdb_snappy::GetUncompressedLength(const_char_ptr_cast(src), src_size, &uncompressed_size);
-			if (!res) {
-				throw InvalidInputException("Failed to read file \"%s\": Snappy decompression failure",
-				                            Reader().GetFileName());
-			}
-			if (uncompressed_size != dst_size) {
-				throw InvalidInputException(
-				    "Failed to read file \"%s\": Snappy decompression failure: Uncompressed data size mismatch",
-				    Reader().GetFileName());
-			}
-		}
-		auto res = duckdb_snappy::RawUncompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst));
-		if (!res) {
-			throw InvalidInputException("Failed to read file \"%s\": Snappy decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::ZSTD: {
-		auto res = duckdb_zstd::ZSTD_decompress(dst, dst_size, src, src_size);
-		if (duckdb_zstd::ZSTD_isError(res) || res != dst_size) {
-			throw InvalidInputException("Failed to read file \"%s\": ZSTD Decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::BROTLI: {
-		auto state = duckdb_brotli::BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
-		size_t total_out = 0;
-		auto src_size_size_t = NumericCast<size_t>(src_size);
-		auto dst_size_size_t = NumericCast<size_t>(dst_size);
-
-		auto res = duckdb_brotli::BrotliDecoderDecompressStream(state, &src_size_size_t, &src, &dst_size_size_t, &dst,
-		                                                        &total_out);
-		duckdb_brotli::BrotliDecoderDestroyInstance(state);
-		if (res != duckdb_brotli::BROTLI_DECODER_RESULT_SUCCESS) {
-			throw InvalidInputException("Failed to read file \"%s\": Brotli Decompression failure",
-			                            Reader().GetFileName());
-		}
-		if (total_out != dst_size) {
-			throw DataCorruptionException(
-			    "Failed to read file \"%s\": Brotli uncompressed data size mismatch (expected %d, actual: %d)",
-			    Reader().GetFileName(), dst_size, total_out);
-		}
-		break;
-	}
-
-	default: { // LCOV_EXCL_START
-		duckdb::stringstream codec_name;
-		codec_name << codec;
-		throw InvalidInputException("Failed to read file \"%s\": Unsupported compression codec \"%s\". Supported "
-		                            "options are uncompressed, brotli, gzip, lz4, lz4_raw, snappy or zstd",
-		                            Reader().GetFileName(), codec_name.str());
-	} // LCOV_EXCL_STOP
-	}
+	decompressor->Decompress(chunk->meta_data.codec, compressed_buffer.GetCurrentLoc(), compressed_page_size,
+	                         block->GetCurrentLoc(), page_hdr.uncompressed_page_size, Reader().GetFileName());
 }
 
 void ColumnReader::PrepareDataPage(PageHeader &page_hdr) {
