@@ -232,9 +232,33 @@ SELECT a FROM multifilter WHERE a BETWEEN 1 AND 25 AND b = 3 ORDER BY a;
 statement ok
 RESET index_scan_max_count;
 
-statement ok
-RESET index_scan_max_count;
+# A NULL constant is not a bound the estimate can use, and the scan stays on the single-ART path.
 
+statement ok
+CREATE TABLE null_gate(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO null_gate VALUES (1, NULL), (1, 0), (2, 1);
+
+statement ok
+CREATE INDEX null_gate_a ON null_gate(a);
+
+statement ok
+CREATE INDEX null_gate_b ON null_gate(b);
+
+statement ok
+SET VARIABLE typed_null = NULL::INTEGER;
+
+statement ok
+SET disabled_optimizers = 'expression_rewriter';
+
+query I
+SELECT count(*) FROM null_gate WHERE a = 1 AND b IS NOT DISTINCT FROM getvariable('typed_null')
+----
+1
+
+statement ok
+RESET disabled_optimizers;
 
 # A duplicate ART on a scanned expression does not spend the budget.
 
