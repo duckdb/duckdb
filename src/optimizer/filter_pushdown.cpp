@@ -21,6 +21,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	inside_secure_view = parent.inside_secure_view;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {
