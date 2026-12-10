@@ -313,12 +313,6 @@ static void ReadSingleParquetFilePrepareBatch(ClientContext &context, TableFunct
 	lstate.has_row_group = true;
 }
 
-//! Pre-open the handle the scan reads the file through, so that claiming a row group does not have to open the file
-static void ReadSingleParquetFilePrepareReadAhead(ClientContext &context, TableFunctionInput &input) {
-	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
-	gstate.reader->PrepareReadAhead(context, gstate.state);
-}
-
 //! The parquet reader can always be read ahead - the row group a thread claimed is loaded before it is scanned
 static bool ReadSingleParquetFileSupportsReadAhead(optional_ptr<const FunctionData> bind_data) {
 	return true;
@@ -610,7 +604,6 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
 	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
-	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;

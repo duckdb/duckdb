@@ -1,0 +1,12 @@
+# name: test/sql/copy/parquet/parquet_compression_functions_64bit.test
+# description: lz4_hadoop_decompress rejects a block above INT32_MAX bytes, after allocating the 2 GiB output buffer
+# group: [parquet]
+
+require parquet
+
+require 64bit
+
+statement error
+SELECT system.compression.lz4_hadoop_decompress('\x80\x00\x00\x00\x00\x00\x00\x01\x00'::BLOB, 2147483648)
+----
+Invalid Input Error: LZ4 decompression failure
