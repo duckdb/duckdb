@@ -838,9 +838,12 @@ public:
 			}
 			return true;
 		};
-		// The scan this thread was handed last is done. Its reader is told before the thread asks other files: a
-		// thread that then waits holds nothing of the file it scanned
-		bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
+		if (job.reader) {
+			// The scan this thread was handed last is done. Its reader is told before the thread asks other files:
+			// a thread that then waits holds nothing of the file it scanned. Told once: a thread that was parked
+			// or that finds no scan left has no scan to finish
+			bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
+		}
 		FinishJob(job, released);
 		// files are opened this far ahead of the first one that is not done, as in TryOpenNextFile
 		const auto file_lookahead_limit = gstate.input_file_lookahead;
@@ -860,7 +863,6 @@ public:
 				++gstate.file_index;
 			}
 			if (!HasFilesToRead(gstate, parallel_lock) && !TryGetNextFile(gstate, parallel_lock)) {
-				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
 				parallel_lock.unlock();
 				notify();
 				return MultiFileClaimResult::EXHAUSTED;
