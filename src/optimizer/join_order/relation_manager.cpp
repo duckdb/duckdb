@@ -445,11 +445,12 @@ static bool ContainsRecurringCTERef(const LogicalOperator &op) {
 }
 
 static bool HasStableJoinInputs(LogicalComparisonJoin &join) {
-	// Preserve the input rows on which volatile condition operands are evaluated.
+	// Preserve the input rows on which volatile and protected conditions are evaluated.
 	for (auto &cond : join.conditions) {
-		bool is_volatile = cond.IsComparison() ? cond.GetLHS().IsVolatile() || cond.GetRHS().IsVolatile()
-		                                       : cond.GetJoinExpression().IsVolatile();
-		if (is_volatile) {
+		const bool stable = cond.IsComparison() ? !cond.GetLHS().IsVolatile() && !cond.GetRHS().IsVolatile()
+		                                        : !cond.GetJoinExpression().IsVolatile() &&
+		                                              !ExpressionBarrier::Contains(cond.GetJoinExpression());
+		if (!stable) {
 			return false;
 		}
 	}

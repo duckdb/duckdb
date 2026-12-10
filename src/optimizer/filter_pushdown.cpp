@@ -1,6 +1,8 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -117,17 +119,38 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOpera
 	         op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
 	auto &join = op->Cast<LogicalJoin>();
 
-	// Filters must not change the rows seen by volatile join conditions.
+	// Filters must not change the rows seen by volatile or protected join conditions.
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-		if (op->Cast<LogicalAnyJoin>().condition->IsVolatile()) {
+		auto &condition = *op->Cast<LogicalAnyJoin>().condition;
+		if (condition.IsVolatile() || ExpressionBarrier::Contains(condition)) {
 			return FinishPushdown(std::move(op));
 		}
 	} else {
+		const bool preserve_residuals = preserve_join_filter_evaluation &&
+		                                op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		                                (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT);
+		bool keep_join = false;
 		for (auto &condition : op->Cast<LogicalComparisonJoin>().conditions) {
-			if (condition.IsComparison() ? condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile()
-			                             : condition.GetJoinExpression().IsVolatile()) {
-				return FinishPushdown(std::move(op));
+			if (condition.IsComparison()) {
+				keep_join |= condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile();
+				continue;
 			}
+			auto &predicate = condition.JoinExpressionReference();
+			const bool has_barrier = ExpressionBarrier::Contains(*predicate);
+			if (preserve_residuals && predicate->CanThrow() && !has_barrier) {
+				if (predicate->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+					// A CASE keeps conjunction short-circuiting inside the scalar barrier.
+					predicate = make_uniq<BoundCaseExpression>(
+					    std::move(predicate), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+					    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+				}
+				predicate = ExpressionBarrier::Wrap(std::move(predicate));
+				keep_join = true;
+			}
+			keep_join |= has_barrier || predicate->IsVolatile();
+		}
+		if (keep_join) {
+			return FinishPushdown(std::move(op));
 		}
 	}
 

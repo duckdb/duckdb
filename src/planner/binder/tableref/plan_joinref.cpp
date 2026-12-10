@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
@@ -187,6 +188,10 @@ void LogicalComparisonJoin::ExtractJoinConditions(ClientContext &context, JoinTy
                                                   vector<unique_ptr<Expression>> &expressions,
                                                   vector<JoinCondition> &conditions) {
 	for (auto &expr : expressions) {
+		if (ExpressionBarrier::Contains(*expr)) {
+			conditions.emplace_back(std::move(expr));
+			continue;
+		}
 		auto side = JoinSide::GetJoinSide(*expr, left_bindings, right_bindings);
 
 		if (side == JoinSide::NONE) {
@@ -373,6 +378,10 @@ static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType
 	LogicalFilter::SplitPredicates(expressions);
 	vector<unique_ptr<Expression>> remaining;
 	for (auto &expr : expressions) {
+		if (ExpressionBarrier::Contains(*expr)) {
+			remaining.push_back(std::move(expr));
+			continue;
+		}
 		auto side = JoinSide::GetJoinSide(*expr, left_bindings, right_bindings);
 		if (side == JoinSide::LEFT && CanPushToLeftChild(type, ref_type)) {
 			PushFilterToChild(left_child, expr);

@@ -1,0 +1,54 @@
+# name: test/optimizer/pushdown/statistics_throwing_join_conditions.test
+# description: Keep fallible join conditions on matching pairs after statistics propagation
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a(k INTEGER, x INTEGER);
+
+statement ok
+CREATE TABLE b(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 1), (3, 2);
+
+statement ok
+INSERT INTO b VALUES (1, '1'), (2, 'bad'), (3, '0');
+
+# The post-statistics pushdown must not move the remaining cast into the RHS scan.
+query II
+SELECT a.k, b.k
+FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a
+LEFT JOIN b ON a.k = b.k AND (a.x > 999 OR CAST(b.payload AS INTEGER) = 1)
+WHERE a.x > 998 OR a.k <> 2
+ORDER BY 1;
+----
+1	1
+3	NULL
+
+query I
+SELECT a.k
+FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a
+JOIN b USING (k)
+WHERE (a.x > 999 OR CAST(b.payload AS INTEGER) = 1) AND (a.x > 998 OR a.k <> 2);
+----
+1
+
+# A round-tripped ON predicate already has its guard when it is bound.
+query II
+SELECT a.k, b.k
+FROM a LEFT JOIN b ON a.k = b.k AND __internal_barrier(CAST(b.payload AS INTEGER) = 1)
+ORDER BY 1;
+----
+1	1
+3	NULL
+
+statement ok
+UPDATE b SET payload = 'bad' WHERE k = 3;
+
+statement error
+SELECT a.k, b.k
+FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a
+LEFT JOIN b ON a.k = b.k AND (a.x > 999 OR CAST(b.payload AS INTEGER) = 1)
+WHERE a.x > 998 OR a.k <> 2;
+----
+Could not convert string 'bad' to INT32
