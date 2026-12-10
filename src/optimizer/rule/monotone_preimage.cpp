@@ -186,40 +186,37 @@ static bool EvalFunc(ClientContext &context, BoundFunctionExpression &probe_func
 	return ExpressionExecutor::TryEvaluateScalar(context, probe_func, out) && !out.IsNull();
 }
 
-enum class SentinelMatch : uint8_t { MATCHES, NO_MATCH, BAIL };
-
-//! Evaluate `f(sentinel) cmp c` in a root LOGICAL_FILTER (NULL counts as NO_MATCH, error as BAIL).
-static SentinelMatch EvalSentinelMatch(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
-                                       const Value &sentinel, ExpressionType cmp, const Value &c) {
+//! Evaluate `f(sentinel) cmp c` in a root LOGICAL_FILTER (NULL -> false; error -> returns false to bail).
+static bool EvalSentinelMatch(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
+                              const Value &sentinel, ExpressionType cmp, const Value &c, bool &matches) {
 	probe_func.GetChildrenMutable()[col_idx] = make_uniq<BoundConstantExpression>(sentinel);
 	Value fv;
 	if (!ExpressionExecutor::TryEvaluateScalar(context, probe_func, fv)) {
-		return SentinelMatch::BAIL;
+		return false;
 	}
 	if (fv.IsNull()) {
-		return SentinelMatch::NO_MATCH;
+		matches = false;
+		return true;
 	}
-	bool matches = false;
 	switch (cmp) {
 	case ExpressionType::COMPARE_EQUAL:
 		matches = ValueOperations::Equals(fv, c);
-		break;
+		return true;
 	case ExpressionType::COMPARE_LESSTHAN:
 		matches = ValueOperations::LessThan(fv, c);
-		break;
+		return true;
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		matches = ValueOperations::LessThanEquals(fv, c);
-		break;
+		return true;
 	case ExpressionType::COMPARE_GREATERTHAN:
 		matches = ValueOperations::GreaterThan(fv, c);
-		break;
+		return true;
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		matches = ValueOperations::GreaterThanEquals(fv, c);
-		break;
+		return true;
 	default:
-		return SentinelMatch::BAIL;
+		return false;
 	}
-	return matches ? SentinelMatch::MATCHES : SentinelMatch::NO_MATCH;
 }
 
 //! Midpoint of [l, h] (l <= h) that never overflows, even on the full int64 domain where l + h or
@@ -483,21 +480,15 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool pos_inf_matches = false;
 	bool below_sentinel_matches = false;
 	if (has_infinity) {
-		auto neg_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::NegativeInfinity(col_type), cmp, c);
-		if (neg_inf == SentinelMatch::BAIL || (neg_inf == SentinelMatch::MATCHES && a > dom_lo)) {
+		auto check_sentinel = [&](const Value &sentinel, bool allow_match, bool &matches) {
+			return EvalSentinelMatch(context, probe_func, col_idx, sentinel, cmp, c, matches) &&
+			       (allow_match || !matches);
+		};
+		if (!check_sentinel(Value::NegativeInfinity(col_type), a == dom_lo, neg_inf_matches) ||
+		    !check_sentinel(Value::Infinity(col_type), b == dom_hi, pos_inf_matches) ||
+		    !check_sentinel(Value::Numeric(col_type, dom_lo - 2), a == dom_lo, below_sentinel_matches)) {
 			return nullptr;
 		}
-		auto pos_inf = EvalSentinelMatch(context, probe_func, col_idx, Value::Infinity(col_type), cmp, c);
-		if (pos_inf == SentinelMatch::BAIL || (pos_inf == SentinelMatch::MATCHES && b < dom_hi)) {
-			return nullptr;
-		}
-		auto below = EvalSentinelMatch(context, probe_func, col_idx, Value::Numeric(col_type, dom_lo - 2), cmp, c);
-		if (below == SentinelMatch::BAIL || (below == SentinelMatch::MATCHES && a > dom_lo)) {
-			return nullptr;
-		}
-		neg_inf_matches = neg_inf == SentinelMatch::MATCHES;
-		pos_inf_matches = pos_inf == SentinelMatch::MATCHES;
-		below_sentinel_matches = below == SentinelMatch::MATCHES;
 	}
 
 	unique_ptr<Expression> lower;
