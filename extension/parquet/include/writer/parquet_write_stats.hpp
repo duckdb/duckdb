@@ -18,8 +18,6 @@ public:
 	virtual ~ColumnWriterStatistics();
 
 	virtual bool HasStats();
-	//! Whether values were seen that the min/max do not bound, e.g. a string whose max could not be truncated
-	virtual bool HasValuesOutsideStats();
 	virtual string GetMin();
 	virtual string GetMax();
 	virtual string GetMinValue();
@@ -143,9 +141,6 @@ public:
 public:
 	bool HasStats() override {
 		return has_stats;
-	}
-	bool HasValuesOutsideStats() override {
-		return failed_truncate;
 	}
 
 	void Update(const string_t &val) {

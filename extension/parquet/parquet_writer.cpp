@@ -1394,7 +1394,10 @@ void ParquetWriter::FlushColumnStats(idx_t col_idx, duckdb_parquet::ColumnChunk 
 		stats_unifier->UnifyMinMax(writer_stats->GetMinValue(), writer_stats->GetMaxValue());
 		stats_unifier->min_is_exact = stats_unifier->min_is_exact && writer_stats->MinIsExact();
 		stats_unifier->max_is_exact = stats_unifier->max_is_exact && writer_stats->MaxIsExact();
-	} else if (writer_stats->HasValuesOutsideStats()) {
+	} else if (NumericCast<idx_t>(column.meta_data.statistics.null_count) + writer_stats->GetNaNCount() !=
+	           NumericCast<idx_t>(column.meta_data.num_values)) {
+		// values that are neither NULL nor NaN but have no min/max (e.g. a string whose max failed to truncate) are
+		// not bounded by the other row groups' min/max
 		stats_unifier->all_min_max_set = false;
 	}
 	if (column.meta_data.statistics.__isset.null_count) {

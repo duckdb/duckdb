@@ -70,10 +70,6 @@ bool ColumnWriterStatistics::HasStats() {
 	return false;
 }
 
-bool ColumnWriterStatistics::HasValuesOutsideStats() {
-	return false;
-}
-
 string ColumnWriterStatistics::GetMin() {
 	return string();
 }
