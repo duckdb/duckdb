@@ -2,6 +2,9 @@
 # description: Estimate the row count of SELECT-list and lateral UNNEST
 # group: [joins]
 
+# Stored list lengths require storage version v2.1.0 to survive a reload.
+require skip_reload
+
 statement ok
 SET explain_output='optimized_only';
 

@@ -2,6 +2,9 @@
 # description: Remove redundant UNNEST limits only from proven row bounds
 # group: [statistics]
 
+# Stored list lengths require storage version v2.1.0 to survive a reload.
+require skip_reload
+
 statement ok
 SET explain_output='physical_only';
 
