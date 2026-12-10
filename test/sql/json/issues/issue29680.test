@@ -44,3 +44,27 @@ SELECT id, json_deep_merge(j1, j2, j3), json_merge_patch(j1, j2, j3) FROM t ORDE
 2	{"a":1,"c":3,"b":2}	{"a":1,"c":3,"b":2}
 3	{"c":3,"b":2}	{"c":3,"b":2}
 4	NULL	NULL
+
+# a non-object patch after a NULL patch does not replace the NULL result
+query II
+SELECT
+    json_deep_merge('{"a":1}', NULL, '[1]'),
+    json_merge_patch('{"a":1}', NULL, '[1]');
+----
+NULL	NULL
+
+# a JSON null patch is not a SQL NULL patch
+query II
+SELECT
+    json_deep_merge('{"a":1}', 'null', '{"b":2}'),
+    json_merge_patch('{"a":1}', 'null', '{"b":2}');
+----
+{"a":1,"b":2}	{"b":2}
+
+# nested calls only see the NULL result of the inner call as a NULL first argument
+query II
+SELECT
+    json_deep_merge(json_deep_merge('{"a":1}', NULL), '{"b":2}'),
+    json_merge_patch(json_merge_patch('{"a":1}', NULL), '{"b":2}');
+----
+{"b":2}	{"b":2}
