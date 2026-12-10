@@ -14,6 +14,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -266,6 +267,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	{
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		gstate.spill_phase = SpillPhase::NATIVE_ALLOWED;
+		gstate.late_external = false;
 		gstate.combined_hll = HyperLogLogP<8>();
 		gstate.combined_hll_complete = true;
 	}
@@ -569,8 +571,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 			ht.SetRadixBits(external_radix_bits);
 			ht.AcquirePartitionedData()->Repartition(context, *lstate.abandoned_data);
 		} else if (resize_size != 0) {
-			// Another thread already combined, so the sink cannot go external anymore;
-			// clear the pointer table instead of doubling it
+			// Clear the pointer table when the combined layout cannot spill.
 			gstate.any_abandoned = true;
 			ht.Abandon();
 		}
@@ -815,6 +816,32 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
+static idx_t PartitionCombineSize(const TupleDataCollection &partition) {
+	return partition.SizeInBytes() +
+	       GroupedAggregateHashTable::GetCapacityForCount(partition.Count()) * sizeof(ht_entry_t);
+}
+
+static void RepartitionForFinalize(RadixHTGlobalSinkState &gstate) {
+	auto &data = *gstate.uncombined_data;
+	const auto reservation = gstate.temporary_memory_state->GetReservation();
+	const auto target = gstate.config.FinalizeRadixBits(data, reservation);
+	if (RadixPartitioning::NumberOfPartitions(target) <= data.PartitionCount()) {
+		return;
+	}
+	const auto &partitions = data.GetPartitions();
+	if (std::all_of(partitions.begin(), partitions.end(), [&](const unique_ptr<TupleDataCollection> &partition) {
+		    return PartitionCombineSize(*partition) <= reservation;
+	    })) {
+		return;
+	}
+	auto &context = gstate.context;
+	auto result = make_uniq<RadixPartitionedTupleData>(BufferManager::GetBufferManager(context), data.GetLayoutPtr(),
+	                                                   MemoryTag::HASH_TABLE, target,
+	                                                   data.GetLayout().ColumnCount() - 1, context);
+	data.Repartition(context, *result);
+	gstate.uncombined_data = std::move(result);
+}
+
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
@@ -848,8 +875,14 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		}
 		gstate.uncombined_exported_data.clear();
 	} else if (gstate.uncombined_data) {
+		gstate.count_before_combining = gstate.uncombined_data->Count();
+		if (gstate.late_external) {
+			D_ASSERT(gstate.external && !gstate.iteration_reused && GetLayout().GetAggregates().empty() &&
+			         gstate.uncombined_exported_data.empty());
+			RepartitionForFinalize(gstate);
+		}
 		auto &uncombined_data = *gstate.uncombined_data;
-		gstate.count_before_combining = uncombined_data.Count();
+		D_ASSERT(gstate.count_before_combining == uncombined_data.Count());
 
 		// If true there is no need to combine, it was all done by a single thread in a single HT.
 		// This is the case when only one thread contributed data and the HT never overflowed its
@@ -863,9 +896,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		for (idx_t i = 0; i < n_partitions; i++) {
 			auto &partition = uncombined_partition_data[i];
 			gstate.size_before_combining += partition->SizeInBytes();
-			auto partition_size =
-			    partition->SizeInBytes() +
-			    GroupedAggregateHashTable::GetCapacityForCount(partition->Count()) * sizeof(ht_entry_t);
+			auto partition_size = PartitionCombineSize(*partition);
 
 			gstate.partitions.emplace_back(make_uniq<AggregatePartition>(std::move(partition)));
 			if (!gstate.uncombined_exported_data.empty()) {

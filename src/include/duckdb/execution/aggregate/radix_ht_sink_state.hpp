@@ -71,6 +71,8 @@ public:
 	bool finalized;
 	//! Whether we are doing an external aggregation
 	atomic<bool> external;
+	//! Spill began after Combine froze the native partition width.
+	bool late_external DUCKDB_GUARDED_BY(lock) = false;
 	//! Use smaller external hash tables when live local states outnumber workers.
 	atomic<bool> compact_external {false};
 	//! Whether the recursive runtime reset this sink for reuse across iterations

@@ -14,6 +14,7 @@
 namespace duckdb {
 
 class GroupedAggregateHashTable;
+class PartitionedTupleData;
 class RadixHTGlobalSinkState;
 class Pipeline;
 
@@ -36,6 +37,7 @@ public:
 	bool SetRadixBitsToExternal(bool compact = false);
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
+	idx_t FinalizeRadixBits(const PartitionedTupleData &data, idx_t reservation) const;
 
 private:
 	void GrowForSize(idx_t data_size);

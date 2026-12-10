@@ -3,6 +3,7 @@
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include <cmath>
 
@@ -142,6 +143,17 @@ idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const id
 
 bool RadixHTConfig::SetRadixBitsToExternal(bool compact) {
 	SetRadixBitsInternal(ExternalRadixBits(true), true, compact);
+	if (!sink.external && sink.any_combined && !sink.iteration_reused &&
+	    sink.radix_ht.GetLayout().GetAggregates().empty() &&
+	    BufferManager::GetBufferManager(sink.context).HasTemporaryDirectory()) {
+		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
+		if (!sink.external) {
+			// Producers must keep the combined width, but plain group rows can still spill.
+			sink.compact_external = true;
+			sink.late_external = true;
+			sink.external = true;
+		}
+	}
 	return sink.external;
 }
 
@@ -196,6 +208,24 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 idx_t RadixHTConfig::InitialSinkRadixBits(const idx_t num_threads) const {
 	return MinValue(RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(num_threads)),
 	                MAXIMUM_INITIAL_SINK_RADIX_BITS);
+}
+
+idx_t RadixHTConfig::FinalizeRadixBits(const PartitionedTupleData &data, idx_t reservation) const {
+	const auto current = RadixPartitioning::RadixBitsOfPowerOfTwo(data.PartitionCount());
+	auto target = ExternalRadixBits(true);
+	if (target <= current || data.Count() == 0) {
+		return current;
+	}
+	// Repartition reads one old partition at a time and unpins its children before moving on.
+	const auto vector_bytes =
+	    double(data.SizeInBytes()) / double(data.Count()) * double(MinValue<idx_t>(data.Count(), STANDARD_VECTOR_SIZE));
+	const auto blocks_per_vector =
+	    MaxValue<idx_t>(2, LossyNumericCast<idx_t>(std::ceil(vector_bytes / double(sink.block_alloc_size))));
+	const auto max_children = reservation / sink.block_alloc_size / 2 / blocks_per_vector;
+	while (target > current && RadixPartitioning::NumberOfPartitions(target - current) > max_children) {
+		target--;
+	}
+	return target;
 }
 
 idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
