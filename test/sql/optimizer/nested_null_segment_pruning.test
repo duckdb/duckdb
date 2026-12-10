@@ -67,6 +67,12 @@ CREATE TABLE geo_db.geoms AS
 SELECT (CASE WHEN i >= 131072 THEN 'MULTIPOINT (1 2, 3 4)' END)::GEOMETRY('OGC:CRS84') AS g
 FROM range(135168) r(i)
 
+# POINT stores coordinates in a struct with its own validity segments.
+statement ok
+CREATE TABLE geo_db.points AS
+SELECT (CASE WHEN i >= 131072 THEN 'POINT (1 2)' END)::GEOMETRY('OGC:CRS84') AS g
+FROM range(135168) r(i)
+
 statement ok
 CHECKPOINT geo_db
 
@@ -87,5 +93,25 @@ PRAGMA disable_profiling
 query I
 SELECT query.total_rows_scanned BETWEEN 1 AND 135167
 FROM '{TEST_DIR}/geo_validity_profile.json'
+----
+true
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/geo_point_validity_profile.json'
+
+query I
+SELECT count(*) FROM geo_db.points WHERE g IS NOT NULL
+----
+4096
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT query.total_rows_scanned BETWEEN 1 AND 135167
+FROM '{TEST_DIR}/geo_point_validity_profile.json'
 ----
 true
