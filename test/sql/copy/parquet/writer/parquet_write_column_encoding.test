@@ -441,21 +441,26 @@ SELECT count(*) FROM (
 0
 
 # UNION members by name and TUPLE elements as element1, element2, ...; the tag column of a UNION is element1
-statement ok
-CREATE TABLE tagged AS SELECT
-	CASE WHEN i % 2 = 0 THEN union_value(a := (i % 5)::INTEGER)::UNION(a INTEGER, b VARCHAR) ELSE union_value(b := 'string_' || (i % 5))::UNION(a INTEGER, b VARCHAR) END AS u,
-	((i % 5)::INTEGER, 'string_' || (i % 5)) AS t,
-	i % 5 AS unlisted
-FROM range(3000) t(i);
-
+# the rows are generated in every statement: storage versions before v2.0.0 cannot store a TUPLE column
 query II
-SELECT column_name, column_type FROM (DESCRIBE tagged) WHERE column_name IN ('u', 't') ORDER BY ALL
+SELECT typeof(u), typeof(t) FROM (
+	SELECT
+		CASE WHEN i % 2 = 0 THEN union_value(a := (i % 5)::INTEGER)::UNION(a INTEGER, b VARCHAR) ELSE union_value(b := 'string_' || (i % 5))::UNION(a INTEGER, b VARCHAR) END AS u,
+		((i % 5)::INTEGER, 'string_' || (i % 5)) AS t,
+		i % 5 AS unlisted
+	FROM range(3000) t(i)
+) LIMIT 1
 ----
-t	TUPLE(INTEGER, VARCHAR)
-u	UNION(a INTEGER, b VARCHAR)
+UNION(a INTEGER, b VARCHAR)	TUPLE(INTEGER, VARCHAR)
 
 statement ok
-COPY tagged TO '{TEST_DIR}/encoding_tagged.parquet' (
+COPY (
+	SELECT
+		CASE WHEN i % 2 = 0 THEN union_value(a := (i % 5)::INTEGER)::UNION(a INTEGER, b VARCHAR) ELSE union_value(b := 'string_' || (i % 5))::UNION(a INTEGER, b VARCHAR) END AS u,
+		((i % 5)::INTEGER, 'string_' || (i % 5)) AS t,
+		i % 5 AS unlisted
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/encoding_tagged.parquet' (
 	FORMAT PARQUET,
 	PARQUET_VERSION V2,
 	COLUMN_ENCODING {
@@ -476,6 +481,13 @@ unlisted	RLE_DICTIONARY
 
 # the file is read back as STRUCT columns
 query I
+WITH tagged AS (
+	SELECT
+		CASE WHEN i % 2 = 0 THEN union_value(a := (i % 5)::INTEGER)::UNION(a INTEGER, b VARCHAR) ELSE union_value(b := 'string_' || (i % 5))::UNION(a INTEGER, b VARCHAR) END AS u,
+		((i % 5)::INTEGER, 'string_' || (i % 5)) AS t,
+		i % 5 AS unlisted
+	FROM range(3000) t(i)
+)
 SELECT count(*) FROM (
 	(SELECT union_extract(u, 'a'), union_extract(u, 'b'), t[1], t[2], unlisted FROM tagged EXCEPT ALL SELECT u.a, u.b, t.element1, t.element2, unlisted FROM '{TEST_DIR}/encoding_tagged.parquet')
 	UNION ALL
@@ -485,12 +497,12 @@ SELECT count(*) FROM (
 0
 
 statement error
-COPY tagged TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {u: 'PLAIN'});
+COPY (SELECT union_value(a := 1)::UNION(a INTEGER, b VARCHAR) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {u: 'PLAIN'});
 ----
 Binder Error: Column "u" with type "UNION" is nested: its COLUMN_ENCODING specification should be a STRUCT of its child names to encodings, the available child names are: [element1, a, b]
 
 statement error
-COPY tagged TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {t: 'PLAIN'});
+COPY (SELECT (1, 'string_1') AS t) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {t: 'PLAIN'});
 ----
 Binder Error: Column "t" with type "TUPLE" is nested: its COLUMN_ENCODING specification should be a STRUCT of its child names to encodings, the available child names are: [element1, element2]
 
