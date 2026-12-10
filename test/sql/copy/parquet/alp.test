@@ -6,7 +6,7 @@ require parquet
 
 # Apache Parquet interoperability fixture: https://github.com/apache/parquet-testing/blob/master/data/alp_extended.zstd.parquet
 statement ok
-CREATE VIEW alp_data AS
+CREATE TEMPORARY VIEW alp_data AS
 SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/alp_extended.zstd.parquet', file_row_number = true);
 
 query II
@@ -47,7 +47,7 @@ FROM parquet_metadata('{DATA_DIR}/parquet-testing/alp_extended.zstd.parquet')
 # Each numeric column starts with three dictionary-encoded rows, followed by one
 # GZIP-compressed V2 ALP page whose last vector has three values.
 statement ok
-CREATE VIEW alp_mixed AS
+CREATE TEMPORARY VIEW alp_mixed AS
 SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/alp_mixed_v2_gzip.parquet', file_row_number = true);
 
 query II
