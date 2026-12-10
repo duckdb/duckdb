@@ -110,3 +110,29 @@ statement error
 FROM li FULL JOIN ri USING (key) UNPIVOT (v FOR side IN (COALESCE(va, vb)));
 ----
 contains multiple
+
+# a handwritten COALESCE of qualified USING columns binds its operands
+query IIITT
+FROM l FULL JOIN r USING (key) FULL JOIN s USING (key) UNPIVOT INCLUDE NULLS (v FOR n IN (COALESCE(l.key, r.key))) ORDER BY ALL;
+----
+1	1	7	key	x
+2	NULL	NULL	key	y
+NULL	4	NULL	key	z
+NULL	NULL	8	key	NULL
+
+statement error
+FROM l FULL JOIN r USING (key) UNPIVOT (v FOR n IN (COALESCE(nope.key, nope.key)));
+----
+Referenced table "nope" not found
+
+# star inside an expression
+query TT
+FROM l FULL JOIN r USING (key) UNPIVOT (v FOR n IN (COLUMNS(*)::VARCHAR)) ORDER BY ALL;
+----
+key	x
+key	y
+key	z
+va	1
+va	2
+vb	1
+vb	4

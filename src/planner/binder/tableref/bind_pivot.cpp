@@ -861,14 +861,6 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	child_binder.ExpandStarExpression(std::move(entry.expr), star_columns);
 
 	for (auto &expr : star_columns) {
-		if (IsUsingColumnCoalesce(*expr)) {
-			// a USING column without a primary binding expands to COALESCE(l.col, r.col)
-			// refer to it by its unqualified name so it binds to the merged USING column
-			auto &colref = expr->Cast<OperatorExpression>().GetChildren()[0]->Cast<ColumnRefExpression>();
-			auto using_column = make_uniq<ColumnRefExpression>(colref.GetColumnName());
-			using_column->SetAlias(expr->GetAlias());
-			expr = std::move(using_column);
-		}
 		// create one pivot entry per result column
 		UnpivotEntry unpivot_entry;
 		if (expr->HasAlias()) {
@@ -880,6 +872,11 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 }
 
 void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result) {
+	if (IsUsingColumnCoalesce(expr)) {
+		// the merged USING column of a FULL JOIN counts as a single column
+		result.push_back(expr.Cast<OperatorExpression>().GetChildren()[0]->Cast<ColumnRefExpression>().GetColumnName());
+		return;
+	}
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		result.push_back(colref.GetColumnName());
