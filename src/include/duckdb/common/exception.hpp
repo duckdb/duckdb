@@ -102,6 +102,11 @@ public:
 
 	DUCKDB_API Exception(const unordered_map<string, string> &extra_info, ExceptionType exception_type,
 	                     const string &message);
+	DUCKDB_API ~Exception() override;
+	Exception(const Exception &) = default;
+	Exception(Exception &&) noexcept = default;
+	Exception &operator=(const Exception &) = default;
+	Exception &operator=(Exception &&) noexcept = default;
 
 public:
 	DUCKDB_API static string ExceptionTypeToString(ExceptionType type);
@@ -198,6 +203,11 @@ public:
 class OutOfMemoryException : public Exception {
 public:
 	DUCKDB_API explicit OutOfMemoryException(const string &msg);
+	DUCKDB_API ~OutOfMemoryException() override;
+	OutOfMemoryException(const OutOfMemoryException &) = default;
+	OutOfMemoryException(OutOfMemoryException &&) noexcept = default;
+	OutOfMemoryException &operator=(const OutOfMemoryException &) = default;
+	OutOfMemoryException &operator=(OutOfMemoryException &&) noexcept = default;
 
 	template <typename... ARGS>
 	explicit OutOfMemoryException(const string &msg, ARGS &&...params)
