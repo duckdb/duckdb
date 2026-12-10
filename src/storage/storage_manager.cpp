@@ -9,7 +9,6 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -26,6 +25,11 @@
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/thread.hpp"
@@ -505,22 +509,6 @@ static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
 	return false;
 }
 
-//! Whether the function is a union_extract or struct_extract with an empty constant key, which older engines reject
-static bool HasEmptyExtractKey(const FunctionExpression &function) {
-	auto &name = function.FunctionName();
-	if (!(name == "union_extract" || name == "struct_extract")) {
-		return false;
-	}
-	// the key is the last argument, a method call such as u.union_extract('') holds only the key
-	auto &arguments = function.GetArguments();
-	if (arguments.empty() || arguments.size() > 2 ||
-	    arguments.back().GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
-		return false;
-	}
-	auto &literal = arguments.back().GetExpression().Cast<ConstantExpression>().GetLiteral();
-	return literal.kind == LiteralKind::STRING && literal.text.empty();
-}
-
 //! Whether the expression itself (not its children) holds an empty alias, member, column or argument name
 static bool HasEmptyName(const ParsedExpression &expr) {
 	if (IsEmptyName(expr.GetAlias())) {
@@ -529,7 +517,7 @@ static bool HasEmptyName(const ParsedExpression &expr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
-		return HasEmptyArgumentName(function.GetArguments()) || HasEmptyExtractKey(function);
+		return HasEmptyArgumentName(function.GetArguments());
 	}
 	case ExpressionClass::WINDOW:
 		return HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
@@ -707,6 +695,76 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) con
 			    ThrowEmptyMemberNamesNotSupported();
 		    }
 	    });
+}
+
+//! Whether the bound expression itself extracts a UNION or STRUCT member by an empty name (with union_extract,
+//! struct_extract, or array_extract, which s[''] binds to)
+static bool ExtractsEmptyMemberName(ClientContext &context, const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	auto &name = function.Function().GetName();
+	if (name != "union_extract" && name != "struct_extract" && name != "array_extract") {
+		return false;
+	}
+	auto &children = function.GetChildren();
+	if (children.size() != 2 || children[1]->GetReturnType().id() != LogicalTypeId::VARCHAR ||
+	    !children[1]->IsFoldable()) {
+		return false;
+	}
+	auto source_type = children[0]->GetReturnType().id();
+	if (source_type != LogicalTypeId::UNION && source_type != LogicalTypeId::STRUCT) {
+		return false;
+	}
+	// the key is folded when binding, as the reading engine does
+	Value key;
+	if (!ExpressionExecutor::TryEvaluateScalar(context, *children[1], key)) {
+		return false;
+	}
+	return !key.IsNull() && StringValue::Get(key).empty();
+}
+
+void StorageManager::CheckBoundExpressionEmptyMemberNamesAreSupported(ClientContext &context,
+                                                                      const Expression &expression) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<const Expression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		if (ExtractsEmptyMemberName(context, expr)) {
+			ThrowEmptyMemberNamesNotSupported();
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+			auto &subquery = expr.Cast<BoundSubqueryExpression>().Subquery();
+			if (subquery.plan) {
+				CheckPlanEmptyMemberNamesAreSupported(context, *subquery.plan);
+			}
+		}
+		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { work.emplace_back(child); });
+	}
+}
+
+void StorageManager::CheckPlanEmptyMemberNamesAreSupported(ClientContext &context, const LogicalOperator &plan) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	vector<reference<const LogicalOperator>> work;
+	work.emplace_back(plan);
+	while (!work.empty()) {
+		auto &op = work.back().get();
+		work.pop_back();
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *child) {
+			CheckBoundExpressionEmptyMemberNamesAreSupported(context, **child);
+		});
+		for (auto &child : op.children) {
+			work.emplace_back(*child);
+		}
+	}
 }
 
 void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info) const {

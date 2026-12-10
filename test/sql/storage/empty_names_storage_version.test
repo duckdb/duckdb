@@ -123,6 +123,88 @@ CREATE INDEX si ON old.u(struct_extract(s, ''));
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
+# the bound extract is checked, so every spelling of an empty key is refused
+statement error
+CREATE VIEW old.vu AS SELECT (u)."" AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, ''::VARCHAR) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(tag := '', "union" := u) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, concat('', '')) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE MACRO old.key_of(x, k) AS union_extract(x, k);
+
+statement error
+CREATE VIEW old.vu AS SELECT old.key_of(u, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT (SELECT union_extract(u, '')) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX ui ON old.u(((u).""));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT (s)."" AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT s[''] AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX si ON old.u((s['']));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.gu(u UNION("" INTEGER, b INTEGER), x INTEGER GENERATED ALWAYS AS (union_extract(u, '')));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.cu(u UNION("" INTEGER, b INTEGER), CHECK (union_extract(u, '') IS NULL OR true));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE TYPE old.ut AS UNION("" INTEGER, b INTEGER);
+
+statement error
+CREATE TABLE old.du(i INTEGER DEFAULT union_extract(union_value(b := 1)::ut, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a macro named struct_extract is not an extract
+statement ok
+CREATE SCHEMA old.app;
+
+statement ok
+CREATE MACRO old.app.struct_extract(k) AS k;
+
+statement ok
+CREATE VIEW old.app.vk AS SELECT old.app.struct_extract('') AS x;
+
 # non-empty keys and subscripts, which can also extract from a MAP, are stored
 statement ok
 CREATE VIEW old.vu AS SELECT union_extract(u, 'b') AS x FROM old.u;
@@ -214,6 +296,11 @@ query I
 SELECT x FROM old.vm;
 ----
 1
+
+query I
+SELECT x = '' FROM old.app.vk;
+----
+true
 
 statement ok
 DETACH old;
@@ -343,6 +430,23 @@ statement ok
 CREATE INDEX si ON new.u(struct_extract(s, ''));
 
 statement ok
+CREATE MACRO new.key_of(x, k) AS union_extract(x, k);
+
+statement ok
+CREATE VIEW new.vu2 AS SELECT (u)."" AS a, union_extract(u, ''::VARCHAR) AS b, union_extract(tag := '', "union" := u) AS c,
+    new.key_of(u, '') AS d, (s)."" AS e, s[''] AS f, MAP {'': 1}[''] AS g FROM new.u;
+
+statement ok
+CREATE INDEX ui2 ON new.u(((u).""));
+
+statement ok
+CREATE TABLE new.gu(u UNION("" INTEGER, b INTEGER), x INTEGER GENERATED ALWAYS AS (union_extract(u, '')),
+    CHECK (union_extract(u, '') IS NULL OR true));
+
+statement ok
+INSERT INTO new.gu VALUES (union_value("" := 3));
+
+statement ok
 INSERT INTO new.u VALUES (union_value("" := 7), {'b': 1, '': 2});
 
 statement ok
@@ -447,6 +551,17 @@ SELECT x, y FROM new.vu ORDER BY y;
 ----
 7	2
 NULL	4
+
+query IIIIIII
+SELECT * FROM new.vu2 ORDER BY f;
+----
+7	7	7	7	2	2	1
+NULL	NULL	NULL	NULL	4	4	1
+
+query II
+SELECT union_extract(u, ''), x FROM new.gu;
+----
+3	3
 
 query II
 SELECT "", g FROM new.gt;

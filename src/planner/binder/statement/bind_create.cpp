@@ -349,7 +349,7 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
 	auto view_binder = Binder::CreateBinder(context);
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
@@ -371,6 +371,9 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	auto query_node = view_binder->Bind(*copy);
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
+	}
+	if (stored_in) {
+		stored_in->CheckPlanEmptyMemberNamesAreSupported(context, *query_node.plan);
 	}
 	result_types = query_node.types;
 	result_names = query_node.names;
@@ -407,8 +410,14 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
+	// the query of the view is stored, the reading engine binds it again
+	optional_ptr<const StorageManager> stored_in;
+	auto &attached = catalog.GetAttached();
+	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
+		stored_in = attached.GetStorageManager();
+	}
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names);
+	         dependencies, base.aliases, base.types, base.names, stored_in);
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {

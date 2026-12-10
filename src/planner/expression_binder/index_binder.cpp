@@ -600,6 +600,9 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
 				error.Throw();
 			}
+			if (db.HasStorageManager()) {
+				db.GetStorageManager().CheckBoundExpressionEmptyMemberNamesAreSupported(context, *expressions.back());
+			}
 		}
 	}
 	properties.always_require_rebind = statement_requires_rebind;

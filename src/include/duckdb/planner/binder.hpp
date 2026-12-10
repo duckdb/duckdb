@@ -67,6 +67,7 @@ class FunctionSignature;
 class TableFunction;
 class BoundTableFunction;
 class TableStorageInfo;
+class StorageManager;
 class BoundConstraint;
 class ForeignKeyConstraint;
 class AtClause;
@@ -324,7 +325,7 @@ public:
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it

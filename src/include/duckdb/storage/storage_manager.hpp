@@ -20,6 +20,9 @@ namespace duckdb {
 struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
+class Expression;
+class LogicalOperator;
+class ClientContext;
 class QueryNode;
 struct CreateViewInfo;
 class BlockManager;
@@ -176,6 +179,11 @@ public:
 	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
 	//! The same check over a view's column aliases and query
 	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info) const;
+	//! Throws when a bound stored expression extracts a STRUCT or UNION member by an empty name, which older engines
+	//! reject when binding it
+	void CheckBoundExpressionEmptyMemberNamesAreSupported(ClientContext &context, const Expression &expression) const;
+	//! The same check over every expression of a bound stored query (a view)
+	void CheckPlanEmptyMemberNamesAreSupported(ClientContext &context, const LogicalOperator &plan) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
 	bool CompressionIsEnabled() const {

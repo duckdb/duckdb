@@ -326,6 +326,12 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 	auto table_binding = binder->bind_context.GetBinding(base.GetTableName(), ignore);
 	D_ASSERT(table_binding && !ignore.HasError());
 
+	// the generated column expressions are stored, the reading engine binds them again
+	optional_ptr<StorageManager> stored_in;
+	auto &catalog = info.schema.ParentCatalog();
+	if (catalog.IsDuckCatalog() && !catalog.InMemory()) {
+		stored_in = StorageManager::Get(catalog);
+	}
 	auto bind_order = info.column_dependency_manager.GetBindOrder(base.columns);
 	logical_index_set_t bound_indices;
 
@@ -357,6 +363,9 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		if (bound_expression->HasSubquery()) {
 			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
 			                      col.Name());
+		}
+		if (stored_in) {
+			stored_in->CheckBoundExpressionEmptyMemberNamesAreSupported(context, *bound_expression);
 		}
 		if (col.Type().id() == LogicalTypeId::ANY) {
 			// Do this before changing the type, so we know it's the first time the type is set
@@ -803,6 +812,18 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			// bind the default values
 			auto &catalog_name = schema.ParentCatalog().GetName();
 			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath());
+		}
+		if (storage_manager) {
+			// the default and check expressions are stored, the reading engine binds them again
+			for (auto &bound_default : bound_defaults) {
+				storage_manager->CheckBoundExpressionEmptyMemberNamesAreSupported(context, *bound_default);
+			}
+			for (auto &bound_constraint : bound_constraints) {
+				if (bound_constraint->type == ConstraintType::CHECK) {
+					storage_manager->CheckBoundExpressionEmptyMemberNamesAreSupported(
+					    context, *bound_constraint->Cast<BoundCheckConstraint>().expression);
+				}
+			}
 		}
 	}
 
