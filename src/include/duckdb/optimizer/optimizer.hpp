@@ -62,6 +62,9 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> plan;
+	//! enable_optimizer and debug_verify_column_bindings as set when this optimizer was created
+	bool enable_optimizer;
+	bool verify_column_bindings;
 
 private:
 	unique_ptr<Expression> BindScalarFunction(const Identifier &name, vector<unique_ptr<Expression>> children,
