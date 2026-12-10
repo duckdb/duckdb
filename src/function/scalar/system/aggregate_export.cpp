@@ -955,10 +955,7 @@ void ParseConstantParameters(const Value &constants, idx_t argument_count, map<i
 	}
 }
 
-// whether a constant decoded from a VARIANT can keep the decoded type. It cannot where that type
-// - still holds a VARIANT, as the decode of a list whose elements differ in type does
-// - holds a STRUCT whose member names are not unique, as the decode of an object whose keys differ only in case does:
-//   no expression has such a type (LogicalType::Verify), so no call hands it to a bind callback
+// a decoded type that holds a VARIANT or a STRUCT with duplicate member names does not keep its type
 bool KeepsDecodedType(const LogicalType &type) {
 	return !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		if (child.id() == LogicalTypeId::VARIANT) {
@@ -977,9 +974,7 @@ bool KeepsDecodedType(const LogicalType &type) {
 	});
 }
 
-// whether a call of the aggregate with the given argument types binds the way its signature does: to the same
-// overload, with the same parameter types, and with the argument types of the signature. A bind callback can then be
-// handed the arguments of that call, and the aggregate binds as the state of the signature
+// whether a call with these argument types selects the overload, parameter types and argument types of the signature
 bool BindsAsSignature(ClientContext &context, const string &function_name, const vector<LogicalType> &argument_types,
                       const vector<LogicalType> &call_types) {
 	auto &functions = GetExportedAggregate(context, function_name).functions;
@@ -1003,9 +998,7 @@ bool BindsAsSignature(ClientContext &context, const string &function_name, const
 			if (call_types[arg_idx] == argument_types[arg_idx]) {
 				continue;
 			}
-			// An argument of another type is cast to the type of its parameter. Where that is not the type of the
-			// signature (e.g. ANY, where the argument takes the type of its constant unless the bind callback sets
-			// it), the aggregate binds with other argument types than the signature: not this state
+			// the argument is cast to the type of its parameter, which has to be the type of the signature
 			if (binding.parameter_types[binding.argument_to_parameters[arg_idx]] != argument_types[arg_idx]) {
 				return false;
 			}
@@ -1121,7 +1114,7 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		}
 		auto &argument_type = argument_types[entry.first];
 		auto recorded = VariantValue::GetValue(entry.second);
-		// nothing to keep: a NULL, a value of the type of the signature, or a signature that names no type for it
+		// a NULL, a value of the type of the signature and a signature of ANY have nothing to keep
 		if (recorded.IsNull() || recorded.type() == argument_type || argument_type.id() == LogicalTypeId::ANY) {
 			continue;
 		}
@@ -1133,7 +1126,7 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		recorded_parameters.emplace(entry.first, std::move(recorded));
 	}
 
-	// these constants keep their types together or not at all: one call is matched with all of them
+	// one call is matched with all of these constants, so they keep their types together or not at all
 	if (!recorded_parameters.empty() && !BindsAsSignature(context, function_name, argument_types, call_types)) {
 		recorded_parameters.clear();
 	}

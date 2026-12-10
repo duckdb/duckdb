@@ -135,16 +135,19 @@ void RegisterOffsetSumWithoutCombine(Connection &con) {
 
 // Aggregates whose state type holds the constant of their second argument. const_sum(v, c) returns sum(v) plus 1000
 // times a code for the type the bind callback received c under (1 DECIMAL, 2 DOUBLE, 3 VARCHAR, 9 other), so a result
-// shows which constant the callback was handed. The bind callbacks:
-// - STRICT holds the constant as received and raises an internal error for a constant that is neither a number nor a
-//   VARCHAR. Of these types a BOOLEAN, a DATE, a list and a STRUCT bind to no DOUBLE parameter, so no call hands them
-//   to the callback. A BIGNUM, a NULL and a VARIANT cast implicitly to DOUBLE: a call hands them over and raises.
-// - SPECIALIZED holds the constant as received and sets the type of its argument to DOUBLE.
-// - LISTED holds the constant c as the list [c], and takes a list back as the constant it holds.
-// - TEMPLATED holds the constant as received and returns the code 8 for a constant that is not of the type of its
-//   argument. A call whose constants are of one type deduces that type for the template, so it never returns it.
-// - STRICT_TEMPLATED raises an internal error for such a constant instead.
-enum class ConstSumKind : uint8_t { STRICT, SPECIALIZED, LISTED, TEMPLATED, STRICT_TEMPLATED };
+// shows which constant the callback was handed.
+enum class ConstSumKind {
+	//! Holds c as received, raises an internal error for a c that is neither a number nor a VARCHAR
+	STRICT,
+	//! Holds c as received, sets the type of its argument to DOUBLE
+	SPECIALIZED,
+	//! Holds c as the list [c], takes a list back as the constant it holds
+	LISTED,
+	//! Holds c as received, returns the code 8 for a c that is not of the type of its argument
+	TEMPLATED,
+	//! Raises an internal error for a c that is not of the type of its argument
+	STRICT_TEMPLATED
+};
 
 struct ConstSumBindData : public FunctionData {
 	ConstSumBindData(int64_t offset_p, const Value &held_p) : offset(offset_p), held(held_p) {
