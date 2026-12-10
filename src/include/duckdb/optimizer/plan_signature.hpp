@@ -84,9 +84,9 @@ public:
 		table_index_map.at(table_index).Insert(original, canonical);
 	}
 
-	//! Converts op to its canonical form; false if op cannot be materialized
+	//! Converts op to its canonical form, or returns false if op cannot be materialized
 	bool Canonicalize(LogicalOperator &op);
-	//! Restores the original form of op after Canonicalize; false if op cannot be materialized
+	//! Restores the original form of op after Canonicalize, or returns false if op cannot be materialized
 	bool Restore(LogicalOperator &op);
 
 private:
@@ -170,7 +170,7 @@ public:
 
 public:
 	//! The column bindings of op, with the bindings of the operators that it passes through (filters, joins, ...)
-	//! expanded; scans and expression sources (aggregates, projections) are collected along the way if requested
+	//! expanded. Scans and expression sources (aggregates, projections) are collected along the way if requested
 	static vector<ColumnBinding>
 	GetExpandedColumnBindings(LogicalOperator &op, optional_ptr<vector<reference<LogicalGet>>> scans = nullptr,
 	                          optional_ptr<vector<reference<LogicalOperator>>> expression_sources = nullptr);
@@ -241,7 +241,7 @@ public:
 private:
 	friend class PlanSignature;
 
-	//! Serializes op into the stream; false if op cannot be serialized
+	//! Serializes op into the stream, or returns false if op cannot be serialized
 	bool SerializeOperator(LogicalOperator &op);
 
 	//! The one signature of this state that equals signature
