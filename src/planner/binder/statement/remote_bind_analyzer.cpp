@@ -389,10 +389,6 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SelectNode &node) {
 	if (node.from_table) {
 		from_result = Rewrite(node.from_table);
 	}
-	return RewriteSelectNode(node, std::move(from_result));
-}
-
-CatalogPushdownResult RemoteBindAnalyzer::RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result) {
 	// Merge from_table result with all expressions to determine if the whole node can be pushed
 	CatalogPushdownResult result = std::move(from_result);
 	for (auto &expr : node.select_list) {
@@ -1307,18 +1303,6 @@ unique_ptr<QueryNode> GetNodeFromStatement(SQLStatement &statement) {
 	default:
 		return nullptr;
 	}
-}
-
-CatalogPushdownResult RemoteBindAnalyzer::AnalyzeQueryNode(QueryNode &node) {
-	return Rewrite(node);
-}
-
-CatalogPushdownResult RemoteBindAnalyzer::AnalyzeTableRef(unique_ptr<TableRef> &ref) {
-	return Rewrite(ref);
-}
-
-CatalogPushdownResult RemoteBindAnalyzer::AnalyzeExpressionTree(unique_ptr<ParsedExpression> &expr) {
-	return Rewrite(expr);
 }
 
 unique_ptr<SelectStatement> RemoteBindAnalyzer::WrapRemoteRef(unique_ptr<TableRef> ref) {

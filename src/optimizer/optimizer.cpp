@@ -65,7 +65,6 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 

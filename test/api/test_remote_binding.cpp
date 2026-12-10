@@ -391,6 +391,44 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT nope FROM tbl)SQL",
      },
      false},
+    // DML, DDL and EXPLAIN
+    {R"SQL(INSERT INTO s.tbl VALUES (1))SQL",
+     {
+         R"SQL(INSERT INTO tbl (VALUES (1)))SQL",
+     },
+     false},
+    {R"SQL(INSERT INTO s.tbl SELECT i FROM local_tbl)SQL", {}, false},
+    {R"SQL(UPDATE s.tbl SET i = i + 1 WHERE i > 2)SQL",
+     {
+         R"SQL(UPDATE tbl SET i = (i + 1) WHERE (i > 2))SQL",
+     },
+     false},
+    {R"SQL(DELETE FROM s.tbl WHERE i = 1)SQL",
+     {
+         R"SQL(DELETE FROM tbl WHERE (i = 1))SQL",
+     },
+     false},
+    {R"SQL(CREATE TABLE s.new_tbl AS SELECT * FROM s.tbl)SQL",
+     {
+         R"SQL(STATEMENT: CREATE TABLE new_tbl AS SELECT * FROM tbl)SQL",
+     },
+     false},
+    {R"SQL(EXPLAIN SELECT * FROM s.tbl)SQL",
+     {
+         R"SQL(SELECT * FROM tbl)SQL",
+     },
+     false},
+    // an INSERT nested in a CTE loses the catalog alias as well
+    {R"SQL(WITH ins AS (INSERT INTO s.tbl VALUES (42) RETURNING i) SELECT * FROM ins)SQL",
+     {
+         R"SQL(WITH ins AS (INSERT INTO tbl (VALUES (42)) RETURNING i) SELECT * FROM ins)SQL",
+     },
+     false},
+    {R"SQL(WITH ins AS (INSERT INTO s.main.tbl VALUES (42) RETURNING i) SELECT * FROM ins)SQL",
+     {
+         R"SQL(WITH ins AS (INSERT INTO main.tbl (VALUES (42)) RETURNING i) SELECT * FROM ins)SQL",
+     },
+     false},
 };
 
 // resolved through the search path of the remote database
@@ -459,10 +497,28 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.myschema"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.myschema.t3 AS SELECT 42 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.main.both_t AS SELECT 1 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.myschema.both_t AS SELECT 2 AS k"));
 	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	REQUIRE_NO_FAIL(con.Query("USE s.myschema"));
 	check({"SELECT * FROM t3", {}, false});
+	// "s.t3" names the catalog and no schema: the pushed "t3" would resolve in the default schema of the remote
+	check({"SELECT * FROM s.t3", {}, false});
+	check({"SELECT * FROM s.both_t", {}, false});
+	check({"INSERT INTO s.t3 VALUES (1)", {}, false});
+	check({"UPDATE s.t3 SET k = 1", {}, false});
+	check({"DELETE FROM s.t3", {}, false});
+	// a schema that is written is pushed along
+	check({"SELECT * FROM s.myschema.t3", {"SELECT * FROM myschema.t3"}, false});
 	REQUIRE_NO_FAIL(con.Query("USE s"));
+
+	// the default table of a catalog, referenced by the name of the catalog, is not pushed as a table of that name
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test3' AS r (TYPE test_binding, DEFAULT_TABLE 'actual')"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r.actual AS SELECT 7 AS k"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check({"SELECT * FROM r", {}, false});
+	check({"SELECT * FROM r.actual", {"SELECT * FROM actual"}, false});
 
 	// the remote catalog can be bypassed by disabling the optimizer
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
@@ -474,6 +530,10 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	binding_pushed_nodes.clear();
 	auto prepared = con.Prepare("SELECT * FROM s.tbl WHERE i > ?");
 	REQUIRE(!prepared->HasError());
-	result = prepared->Execute(1);
-	REQUIRE_NO_FAIL(*result);
+	// the remote receives the parameter as a placeholder, at prepare time
+	REQUIRE(binding_pushed_nodes == vector<string> {"SELECT * FROM tbl WHERE (i > $1)"});
+	for (int32_t value : {1, 3}) {
+		result = prepared->Execute(value);
+		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	}
 }

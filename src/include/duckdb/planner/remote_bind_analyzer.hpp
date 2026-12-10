@@ -91,20 +91,16 @@ public:
 	void Rewrite(unique_ptr<SQLStatement> &statement);
 
 	//! Entry points for the binder. Table references are resolved through Binder::ResolveRemoteTable
-	//! Analyze a statement without rewriting it. A statement that is not covered is Unknown
+	//! Analyze a statement, rewriting what is pushed down (e.g. constant-folded expressions, a query pushed down on
+	//! its own) in place. A statement that is not covered is Unknown
 	CatalogPushdownResult AnalyzeStatement(SQLStatement &statement);
 	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr
 	unique_ptr<SQLStatement> PushdownStatement(const SQLStatement &statement, CatalogPushdownResult result);
-	//! Analyze a query node / table reference, with child analyzers for the scopes it opens
-	CatalogPushdownResult AnalyzeQueryNode(QueryNode &node);
-	CatalogPushdownResult AnalyzeTableRef(unique_ptr<TableRef> &ref);
-	//! Analyze (and constant-fold) a single expression tree
-	CatalogPushdownResult AnalyzeExpressionTree(unique_ptr<ParsedExpression> &expr);
+
+private:
 	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
 	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
 	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
-
-private:
 	void FindRemoteCatalogsInSearchPath();
 	CatalogPushdownResult Rewrite(QueryNode &node);
 	//! The per-type query node handlers are deliberately NOT overloads of Rewrite: calling
@@ -112,8 +108,6 @@ private:
 	//! InsertQueryNode) must dispatch through Rewrite(QueryNode &) so the node-level checks
 	//! (CTE handling, catalog support verification) are applied
 	CatalogPushdownResult RewriteNode(SelectNode &node);
-	//! Analyze a SELECT node whose FROM clause was analyzed already
-	CatalogPushdownResult RewriteSelectNode(SelectNode &node, CatalogPushdownResult from_result);
 	CatalogPushdownResult RewriteNode(SetOperationNode &node);
 	CatalogPushdownResult RewriteNode(InsertQueryNode &node);
 	CatalogPushdownResult RewriteNode(DeleteQueryNode &node);
@@ -123,7 +117,7 @@ private:
 	//! The two resolve differently when the statement's name carries no explicit catalog qualifier
 	enum class DDLTarget { NEW_ENTRY, EXISTING_ENTRY };
 	//! The per-statement DDL handlers. Like the query node handlers above these are deliberately not
-	//! overloads of Rewrite - they are only ever reached from Rewrite(unique_ptr<SQLStatement> &)
+	//! overloads of Rewrite - they are only reached through AnalyzeStatement
 	CatalogPushdownResult RewriteStatement(CreateStatement &statement);
 	CatalogPushdownResult RewriteStatement(DropStatement &statement);
 	CatalogPushdownResult RewriteStatement(AlterStatement &statement);

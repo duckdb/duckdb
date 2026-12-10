@@ -53,7 +53,12 @@ optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 		if (!catalog.Supports(RemoteCapability::EXECUTE_QUERY_NODE)) {
 			return nullptr;
 		}
-		if (ref.GetQualifiedName().Schema().empty()) {
+		// the pushed reference keeps only the name and schema that were written, without the catalog
+		if (!(entry->name == ref.GetQualifiedName().Name())) {
+			// e.g. the default table of a catalog, referenced by the name of the catalog
+			return nullptr;
+		}
+		if (bound_name.Schema().empty()) {
 			// the pushed reference names no schema, so the remote resolves it in its default schema
 			auto default_schema = catalog.GetDefaultSchema();
 			if (!default_schema || !(entry->ParentSchema().name == *default_schema)) {
@@ -77,15 +82,9 @@ unique_ptr<SQLStatement> Binder::TryRemoteStatement(SQLStatement &statement) {
 		analyzer.Rewrite(statement.Cast<ExplainStatement>().stmt);
 		return nullptr;
 	}
-	CatalogPushdownResult result;
-	if (statement.type == StatementType::SELECT_STATEMENT) {
-		// the analyzer walks the query with its own scopes (CTEs, correlated subqueries, lateral joins) and resolves
-		// every table reference through ResolveRemoteTable
-		result = analyzer.AnalyzeQueryNode(*statement.Cast<SelectStatement>().node);
-	} else {
-		// DML and DDL statements are analyzed by the RemoteBindAnalyzer
-		result = analyzer.AnalyzeStatement(statement);
-	}
+	// the analyzer walks the statement with its own scopes (CTEs, correlated subqueries, lateral joins) and resolves
+	// every table reference through ResolveRemoteTable
+	auto result = analyzer.AnalyzeStatement(statement);
 	// a fully remote statement becomes "SELECT * FROM <remote query>"
 	return analyzer.PushdownStatement(statement, std::move(result));
 }

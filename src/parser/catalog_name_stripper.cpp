@@ -113,10 +113,6 @@ void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 }
 
 void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
-	if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
-		// the name of the target table is what ToString() serializes
-		StripCatalogFromName(node.Cast<InsertQueryNode>().qualified_name, catalog_name);
-	}
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
 	    [&](TableRef &child) {
@@ -127,6 +123,12 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name)
 		    auto name = base.GetQualifiedName();
 		    StripCatalogFromName(name, catalog_name);
 		    base.SetQualifiedName(std::move(name));
+	    },
+	    [&](QueryNode &child) {
+		    if (child.type == QueryNodeType::INSERT_QUERY_NODE) {
+			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
+			    StripCatalogFromName(child.Cast<InsertQueryNode>().qualified_name, catalog_name);
+		    }
 	    });
 }
 
