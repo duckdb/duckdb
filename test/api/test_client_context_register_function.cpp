@@ -109,6 +109,18 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE(CHECK_COLUMN(result, 0, {5}));
 	}
 
+	const QualifiedName mixed_lambda(Identifier("system"), Identifier::DefaultSchema(), Identifier("mixed_lambda"));
+	register_function(copy_function(Identifier("list_transform")), mixed_lambda);
+	register_function(ScalarFunction("mixed_lambda", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::INTEGER,
+	                                 ReturnInteger),
+	                  mixed_lambda);
+	auto ordinary_result = con.Query("SELECT mixed_lambda(1, 2)");
+	REQUIRE_NO_FAIL(*ordinary_result);
+	REQUIRE(CHECK_COLUMN(ordinary_result, 0, {1}));
+	auto lambda_result = con.Query("SELECT mixed_lambda([4], lambda x: x + 1)[1]");
+	REQUIRE_NO_FAIL(*lambda_result);
+	REQUIRE(CHECK_COLUMN(lambda_result, 0, {5}));
+
 	auto default_lambda = copy_function(Identifier("list_transform"));
 	default_lambda.GetSignature().GetParameter(1).SetDefaultValue(Value());
 	register_function(std::move(default_lambda),
