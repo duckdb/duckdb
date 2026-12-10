@@ -365,13 +365,13 @@ shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
 }
 
 void BucketEqual(DataChunk &args, ExpressionState &, Vector &result) {
-	BinaryExecutor::Execute<int32_t, int32_t, bool>(args.data[0], args.data[1], result, args.size(),
+	BinaryExecutor::Execute<int32_t, int32_t, bool>(args.data[0], args.data[1], result,
 	                                                [](int32_t left, int32_t right) { return left == right; });
 }
 
 void BucketBetween(DataChunk &args, ExpressionState &, Vector &result) {
 	TernaryExecutor::Execute<int32_t, int32_t, int32_t, bool>(
-	    args.data[0], args.data[1], args.data[2], result, args.size(),
+	    args.data[0], args.data[1], args.data[2], result,
 	    [](int32_t input, int32_t lower, int32_t upper) { return input >= lower && input <= upper; });
 }
 
@@ -475,11 +475,11 @@ TEST_CASE("Index scan falls back to a table scan above the row limit of the inde
 	REQUIRE_NO_FAIL(con.Query("SET index_scan_percentage = 0"));
 	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 1"));
 	info->Reset();
-	auto result = con.Query("SELECT count(*) FROM tbl WHERE k >= 0");
-	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+	auto result = con.Query("SELECT count(*) FROM tbl WHERE k > 0");
+	REQUIRE(CHECK_COLUMN(result, 0, {999}));
 	REQUIRE(info->scan_count == 1);
 	REQUIRE(info->scanned_rows == 1000);
-	REQUIRE(IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k >= 0"));
+	REQUIRE(IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k > 0"));
 
 	info->row_limit = 10;
 	REQUIRE(IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
