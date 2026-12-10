@@ -1218,7 +1218,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto &filter_set = *input.filters;
 
 	// Scan one ART with the filter on its column. For multiple filters, scan the single-column ARTs and
-	// intersect the row IDs; the fetched rows apply every filter. The compound-ART variant remains open.
+	// intersect the row IDs; the fetched rows apply every filter.
+	// FIXME: The compound-ART variant, a single ART with a compound key of (a, b), remains open.
 	// FIXME: We use the first ART within the thresholds, not the most selective one. A failed probe
 	// can scan up to max_count row IDs before the fallback.
 	if (filter_set.ColumnFilterCount() == 0) {
