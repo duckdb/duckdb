@@ -1,0 +1,71 @@
+# name: test/sql/optimizer/test_common_subplan_delim_join_projection_maps.test
+# description: Common subplan materialization invalidates stale projection maps of delim joins (#27850)
+# group: [optimizer]
+
+# delim joins are only kept as such without the CTE rewrite
+statement ok
+SET delim_join_as_cte = false;
+
+statement ok
+CREATE TABLE csp_dj_o(k INTEGER, g INTEGER);
+
+statement ok
+CREATE TABLE csp_dj_f(k INTEGER, g INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO csp_dj_o SELECT i % 5, i % 3 FROM range(20) r(i);
+
+statement ok
+INSERT INTO csp_dj_f SELECT i % 5, i % 3, i % 9 FROM range(2048) r(i);
+
+query III rowsort
+SELECT o.k, o.g, min(f.w)
+FROM csp_dj_f f
+JOIN csp_dj_o o ON f.k = o.k
+WHERE EXISTS (
+	SELECT 1
+	FROM (SELECT k, g FROM csp_dj_f GROUP BY k, g HAVING min(w) >= 1) s
+	WHERE s.k = f.k AND s.g = f.g
+)
+GROUP BY o.k, o.g
+UNION ALL
+SELECT o.k, o.g, min(f.w)
+FROM csp_dj_f f
+JOIN csp_dj_o o ON f.k = o.k
+WHERE EXISTS (
+	SELECT 1
+	FROM (SELECT k, g FROM csp_dj_f GROUP BY k, g HAVING min(w) >= 1) s
+	WHERE s.k = f.k AND s.g = f.g
+)
+GROUP BY o.k, o.g;
+----
+0	0	1
+0	0	1
+0	1	1
+0	1	1
+0	2	1
+0	2	1
+1	0	1
+1	0	1
+1	1	1
+1	1	1
+1	2	1
+1	2	1
+2	0	1
+2	0	1
+2	1	1
+2	1	1
+2	2	1
+2	2	1
+3	0	1
+3	0	1
+3	1	1
+3	1	1
+3	2	1
+3	2	1
+4	0	1
+4	0	1
+4	1	1
+4	1	1
+4	2	1
+4	2	1
