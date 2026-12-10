@@ -232,22 +232,20 @@ static int64_t SafeMidpoint(int64_t l, int64_t h) {
 //! a suffix. Returns hi+1 if never true. Sets ok=false if any probe cannot be evaluated.
 template <class PRED>
 static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
-	bool v;
-	if (!pred(hi, v, ok) || !ok) {
+	bool hi_v, lo_v;
+	if (!pred(hi, hi_v, ok) || !ok || !pred(lo, lo_v, ok) || !ok) {
 		return 0;
 	}
-	if (!v) {
+	if (!hi_v) {
 		return hi + 1;
 	}
-	if (!pred(lo, v, ok) || !ok) {
-		return 0;
-	}
-	if (v) {
+	if (lo_v) {
 		return lo;
 	}
 	int64_t l = lo, h = hi; // pred(l) false, pred(h) true
 	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
 		int64_t mid = SafeMidpoint(l, h);
+		bool v;
 		if (!pred(mid, v, ok) || !ok) {
 			return 0;
 		}
@@ -264,22 +262,20 @@ static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 //! suffix. Returns lo-1 if never true.
 template <class PRED>
 static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
-	bool v;
-	if (!pred(lo, v, ok) || !ok) {
+	bool lo_v, hi_v;
+	if (!pred(lo, lo_v, ok) || !ok || !pred(hi, hi_v, ok) || !ok) {
 		return 0;
 	}
-	if (!v) {
+	if (!lo_v) {
 		return lo - 1;
 	}
-	if (!pred(hi, v, ok) || !ok) {
-		return 0;
-	}
-	if (v) {
+	if (hi_v) {
 		return hi;
 	}
 	int64_t l = lo, h = hi; // pred(l) true, pred(h) false
 	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
 		int64_t mid = SafeMidpoint(l, h);
+		bool v;
 		if (!pred(mid, v, ok) || !ok) {
 			return 0;
 		}
@@ -301,7 +297,8 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	// the matched function must be deterministic, default-NULL-handling, and monotone in a sole bare column argument
 	if (func.GetChildren().empty() || !func.Function().HasArgProperties() ||
 	    func.Function().GetStability() == FunctionStability::VOLATILE ||
-	    func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+	    func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING ||
+	    func.Function().HasBindLambdaCallback()) {
 		return nullptr;
 	}
 	auto col_arg = FindColumnArg(func);
@@ -468,7 +465,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		return ExpressionRewriter::ConstantOrNull(GetContext(), col.Copy(), Value::BOOLEAN(false));
 	}
 
-	// Check ±infinity sentinels (and the finite value below -infinity when the preimage touches dom_lo).
+	// Check ±infinity sentinels and the finite value below -infinity.
 	// Some date/time functions map ±infinity to NULL, while others (e.g. time_bucket, date_trunc) preserve them.
 	bool neg_inf_matches = false;
 	bool pos_inf_matches = false;
@@ -482,15 +479,13 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		if (pos_inf == SentinelMatch::BAIL || (pos_inf == SentinelMatch::MATCHES && b < dom_hi)) {
 			return nullptr;
 		}
+		auto below = EvalSentinelMatch(context, probe_func, col_idx, Value::Numeric(col_type, dom_lo - 2), cmp, c);
+		if (below == SentinelMatch::BAIL || (below == SentinelMatch::MATCHES && a > dom_lo)) {
+			return nullptr;
+		}
 		neg_inf_matches = neg_inf == SentinelMatch::MATCHES;
 		pos_inf_matches = pos_inf == SentinelMatch::MATCHES;
-		if (a == dom_lo) {
-			auto below = EvalSentinelMatch(context, probe_func, col_idx, Value::Numeric(col_type, dom_lo - 2), cmp, c);
-			if (below == SentinelMatch::BAIL) {
-				return nullptr;
-			}
-			below_sentinel_matches = below == SentinelMatch::MATCHES;
-		}
+		below_sentinel_matches = below == SentinelMatch::MATCHES;
 	}
 
 	unique_ptr<Expression> lower;
