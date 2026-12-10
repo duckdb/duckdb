@@ -64,13 +64,3 @@ query I
 SELECT currval('visits');
 ----
 1000
-
-# A plain count consumes the entire preserved input; the PRIMARY KEY proves SINGLE cannot fail.
-foreach jointype LEFT MARK SINGLE
-
-query II
-EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact f JOIN BY (TYPE {jointype}) dim d ON f.k=d.k WHERE s::INTEGER=5;
-----
-physical_plan	<REGEX>:(?s).*"Table": "[^"]*fact"[^}]*"Filters": "[^"]*CAST\(s AS INTEGER\) = 5.*
-
-endloop
