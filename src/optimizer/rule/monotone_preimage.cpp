@@ -229,26 +229,28 @@ static int64_t SafeMidpoint(int64_t l, int64_t h) {
 }
 
 //! First index in [lo, hi] where `pred` becomes true, assuming pred is false on a prefix and true on
-//! a suffix. Returns hi+1 if never true. Sets ok=false if any probe cannot be evaluated.
+//! a suffix (out = hi + 1 if never true). Returns false if any probe cannot be evaluated.
 template <class PRED>
-static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
+static bool FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, int64_t &out) {
 	// probe both endpoints up front so domain-edge errors bail even when pred is constant
 	bool hi_v, lo_v;
-	if (!pred(hi, hi_v, ok) || !ok || !pred(lo, lo_v, ok) || !ok) {
-		return 0;
+	if (!pred(hi, hi_v) || !pred(lo, lo_v)) {
+		return false;
 	}
 	if (!hi_v) {
-		return hi + 1;
+		out = hi + 1;
+		return true;
 	}
 	if (lo_v) {
-		return lo;
+		out = lo;
+		return true;
 	}
 	int64_t l = lo, h = hi; // pred(l) false, pred(h) true
 	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
 		int64_t mid = SafeMidpoint(l, h);
 		bool v;
-		if (!pred(mid, v, ok) || !ok) {
-			return 0;
+		if (!pred(mid, v)) {
+			return false;
 		}
 		if (v) {
 			h = mid;
@@ -256,30 +258,33 @@ static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 			l = mid;
 		}
 	}
-	return h;
+	out = h;
+	return true;
 }
 
 //! Last index in [lo, hi] where `pred` is true, assuming pred is true on a prefix and false on a
-//! suffix. Returns lo-1 if never true.
+//! suffix (out = lo - 1 if never true). Returns false if any probe cannot be evaluated.
 template <class PRED>
-static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
+static bool LastTruePrefix(PRED pred, int64_t lo, int64_t hi, int64_t &out) {
 	// probe both endpoints up front so domain-edge errors bail even when pred is constant
 	bool lo_v, hi_v;
-	if (!pred(lo, lo_v, ok) || !ok || !pred(hi, hi_v, ok) || !ok) {
-		return 0;
+	if (!pred(lo, lo_v) || !pred(hi, hi_v)) {
+		return false;
 	}
 	if (!lo_v) {
-		return lo - 1;
+		out = lo - 1;
+		return true;
 	}
 	if (hi_v) {
-		return hi;
+		out = hi;
+		return true;
 	}
 	int64_t l = lo, h = hi; // pred(l) true, pred(h) false
 	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
 		int64_t mid = SafeMidpoint(l, h);
 		bool v;
-		if (!pred(mid, v, ok) || !ok) {
-			return 0;
+		if (!pred(mid, v)) {
+			return false;
 		}
 		if (v) {
 			l = mid;
@@ -287,7 +292,8 @@ static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 			h = mid;
 		}
 	}
-	return l;
+	out = l;
+	return true;
 }
 
 unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
@@ -297,10 +303,17 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	auto &func = bindings[2].get().Cast<BoundFunctionExpression>();
 
 	// the matched function must be deterministic, default-NULL-handling, and monotone in a sole bare column argument
-	if (func.GetChildren().empty() || !func.Function().HasArgProperties() ||
-	    func.Function().GetStability() == FunctionStability::VOLATILE ||
-	    func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING ||
-	    func.Function().HasBindLambdaCallback()) {
+	auto &fn = func.Function();
+	if (func.GetChildren().empty() || !fn.HasArgProperties()) {
+		return nullptr;
+	}
+	if (fn.GetStability() == FunctionStability::VOLATILE) {
+		return nullptr;
+	}
+	if (fn.GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return nullptr;
+	}
+	if (fn.HasBindLambdaCallback()) {
 		return nullptr;
 	}
 	auto col_arg = FindColumnArg(func);
@@ -367,20 +380,17 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	}
 	auto &probe_func = probe_expr->Cast<BoundFunctionExpression>();
 
-	bool ok = true;
-	auto ge = [&](int64_t i, bool &v, bool &okref) {
+	auto ge = [&](int64_t i, bool &v) {
 		Value fv;
 		if (!EvalFunc(context, probe_func, col_idx, col_type, i, fv)) {
-			okref = false;
 			return false;
 		}
 		v = ValueOperations::GreaterThanEquals(fv, c);
 		return true;
 	};
-	auto gt = [&](int64_t i, bool &v, bool &okref) {
+	auto gt = [&](int64_t i, bool &v) {
 		Value fv;
 		if (!EvalFunc(context, probe_func, col_idx, col_type, i, fv)) {
-			okref = false;
 			return false;
 		}
 		v = ValueOperations::GreaterThan(fv, c);
@@ -397,9 +407,9 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	// [a, b] is the inclusive internal-integer preimage interval (clamped to the finite domain)
 	int64_t a, b;
 	if (IsMonotonicIncreasing(m)) {
-		int64_t x_ge = need_ge ? FirstTrueSuffix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t x_gt = (ok && need_gt) ? FirstTrueSuffix(gt, dom_lo, dom_hi, ok) : 0;
-		if (!ok) {
+		int64_t x_ge = 0, x_gt = 0;
+		if ((need_ge && !FirstTrueSuffix(ge, dom_lo, dom_hi, x_ge)) ||
+		    (need_gt && !FirstTrueSuffix(gt, dom_lo, dom_hi, x_gt))) {
 			return nullptr;
 		}
 		switch (cmp) {
@@ -425,9 +435,9 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 			break;
 		}
 	} else {
-		int64_t y_ge = need_ge ? LastTruePrefix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t y_gt = (ok && need_gt) ? LastTruePrefix(gt, dom_lo, dom_hi, ok) : 0;
-		if (!ok) {
+		int64_t y_ge = 0, y_gt = 0;
+		if ((need_ge && !LastTruePrefix(ge, dom_lo, dom_hi, y_ge)) ||
+		    (need_gt && !LastTruePrefix(gt, dom_lo, dom_hi, y_gt))) {
 			return nullptr;
 		}
 		switch (cmp) {
