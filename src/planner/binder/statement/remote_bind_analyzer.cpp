@@ -7,7 +7,6 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
-#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -21,13 +20,7 @@
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/result_modifier.hpp"
-#include "duckdb/parser/parsed_data/create_index_info.hpp"
-#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
-#include "duckdb/parser/parsed_data/create_type_info.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/function/scalar_macro_function.hpp"
-#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
@@ -41,17 +34,13 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
-#include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -1032,6 +1021,13 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(BaseTableRef &ref) {
 	// the binder resolves which catalog the table lives in, using its own name resolution
 	auto remote_catalog = binder.ResolveRemoteTable(ref);
 	if (remote_catalog) {
+		// the pushed reference has no catalog: without a schema, a CTE of the same name would capture it on the remote
+		auto pushed_name = name;
+		CatalogNameStripper::Strip(pushed_name, remote_catalog->GetName());
+		if (pushed_name.Schema().empty() && RefersToCTE(ref.Table(), cte_result)) {
+			TrackLocalTable(ref);
+			return CatalogPushdownResult::Unknown();
+		}
 		return CatalogPushdownResult::RemoteReference(*remote_catalog);
 	}
 	// a local table always blocks pushdown of any query that contains it - returning UNKNOWN (not NO_CATALOG)

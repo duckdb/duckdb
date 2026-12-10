@@ -41,6 +41,10 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 	}
 }
 
+void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_name) {
+	StripCatalogFromName(name, catalog_name);
+}
+
 void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {

@@ -4,7 +4,6 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/remote_bind_analyzer.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
-#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/planner/binder.hpp"
 

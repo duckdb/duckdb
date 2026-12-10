@@ -176,6 +176,16 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(WITH RECURSIVE r (x) AS ((SELECT 1) UNION ALL (SELECT (x + 1) FROM r WHERE (x < 3))) SELECT * FROM r , tbl)SQL",
      },
      false},
+    // without a schema, the pushed reference would bind to a CTE of the same name on the remote
+    {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.tbl)SQL", {}, false},
+    {R"SQL(WITH tbl AS (SELECT * FROM s.tbl WHERE i > 2) SELECT count(*) FROM s.tbl)SQL", {}, false},
+    {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT (SELECT max(i) FROM s.tbl))SQL", {}, false},
+    // a written schema is kept, so the CTE does not capture it
+    {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.main.tbl)SQL",
+     {
+         R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM main.tbl)SQL",
+     },
+     false},
     {R"SQL(SELECT * FROM s.tbl UNION ALL SELECT * FROM s.tbl2)SQL",
      {
          R"SQL((SELECT * FROM tbl) UNION ALL (SELECT * FROM tbl2))SQL",
