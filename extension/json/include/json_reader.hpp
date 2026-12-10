@@ -48,6 +48,8 @@ public:
 	atomic<idx_t> remainder_start;
 };
 
+class JSONReader;
+
 struct JSONFileHandle {
 public:
 	JSONFileHandle(Context &context, unique_ptr<FileHandle> file_handle, Allocator &allocator);
@@ -82,8 +84,10 @@ public:
 	bool GetPositionAndSize(idx_t &position, idx_t &size, idx_t requested_size);
 	bool Read(char *pointer, idx_t &read_size, idx_t requested_size);
 	//! Read at position optionally allows passing a custom handle to read from, otherwise the default one is used.
-	//! Returns the size read: the file can end within a range of a compressed file whose size is not known yet
-	idx_t ReadAtPosition(char *pointer, idx_t size, idx_t position, optional_ptr<FileHandle> override_handle = nullptr);
+	//! Returns the size read: the file can end within a range of a compressed file whose size is not known yet. A read
+	//! of a compressed file that waits for the blocks of other reads stops once the scanning reader has thrown
+	idx_t ReadAtPosition(char *pointer, idx_t size, idx_t position, optional_ptr<FileHandle> override_handle = nullptr,
+	                     optional_ptr<JSONReader> scanning_reader = nullptr);
 	//! The bytes of the stored file read since the last call - for a compressed file, its compressed bytes. Bytes read
 	//! again after a reset are only returned once
 	idx_t TakeStoredBytesRead();
@@ -92,7 +96,10 @@ private:
 	idx_t ReadInternal(char *pointer, const idx_t requested_size);
 	idx_t ReadFromCache(char *&pointer, idx_t &size, atomic<idx_t> &position);
 	//! Decode the blocks of the compressed reader from the block at position, until size bytes or the end of the file
-	idx_t ReadBlocks(char *pointer, idx_t size, idx_t position);
+	idx_t ReadBlocks(char *pointer, idx_t size, idx_t position, optional_ptr<JSONReader> scanning_reader);
+	//! Decode a block, waiting for the reads it depends on. Throws if the query is interrupted, or if the scanning
+	//! reader has thrown while waiting: a read that failed may never decode the blocks this one waits for
+	idx_t DecodeBlock(idx_t block_idx, char *pointer, optional_ptr<JSONReader> scanning_reader);
 	//! The whole blocks that fit a read of the requested size
 	idx_t BlockAlignedSize(idx_t requested_size) const;
 	//! Count the compressed bytes the reader decoded since they were last counted
