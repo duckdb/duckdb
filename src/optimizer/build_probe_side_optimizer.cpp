@@ -108,17 +108,21 @@ static inline idx_t ComputeOverlappingBindings(const vector<ColumnBinding> &hays
 	return result;
 }
 
-static idx_t MaxDynamicFilterTargetCardinality(LogicalOperator &op, const Expression &expr) {
+void JoinFilterBuildSideHeuristics::GetFilterTargets(LogicalOperator &op, const Expression &expr,
+                                                     vector<PushdownFilterTarget> &targets) {
 	JoinFilterPushdownColumn column;
 	if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expr, column)) {
-		return 0;
+		return;
 	}
 
 	vector<JoinFilterPushdownColumn> columns;
 	columns.push_back(std::move(column));
-	vector<PushdownFilterTarget> targets;
 	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(op, columns, targets, EqualityPropagation::ENABLED);
+}
 
+static idx_t MaxDynamicFilterTargetCardinality(LogicalOperator &op, const Expression &expr) {
+	vector<PushdownFilterTarget> targets;
+	JoinFilterBuildSideHeuristics::GetFilterTargets(op, expr, targets);
 	// Dynamic filters are applied at the scan target found here. Estimate the work that the
 	// filter can avoid at that point, even if later filters reduce the cardinality at the join.
 	idx_t result = 0;

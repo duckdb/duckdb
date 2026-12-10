@@ -2883,12 +2883,140 @@ TEST_CASE("Scan costs require one dominant source across the size threshold",
 		REQUIRE(graph.BuildForEstimation(extractor, *join));
 		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
 		CostModel costs(estimator);
-		costs.InitializeScanCosts(*connection.context, graph.relation_manager);
+		costs.InitializeScanCosts(*connection.context, graph.relation_manager, graph.GetPredicateModel());
 		auto fact_relation = graph.relation_manager.relation_mapping.at(TableIndex(10));
 		DPJoinNode leaf(graph.set_manager.GetJoinRelation(fact_relation));
 		costs.InitializeLeafScanCost(leaf);
 		CHECK(leaf.scan_cost == (sizes.eligible ? double(sizes.fact_rows) : 0));
 		CHECK(leaf.cost == leaf.scan_cost);
+	}
+}
+
+TEST_CASE("Scan costs track filtering builds, orientation and inherited key selectivity",
+          "[optimizer][relation_statistics][scan_cost]") {
+	DuckDB db;
+	Connection connection(db);
+	bool filtered_build = true;
+	bool reverse = false;
+	bool inherit_filters = false;
+	bool zero_filter = false;
+	bool tiny_fact_estimate = false;
+	bool bonus_build = false;
+	bool equality = true;
+	bool enabled = true;
+	auto join_type = JoinOrderOperatorType::INNER;
+	double expected_selectivity = 0.001;
+	SECTION("An equality filter credits its single retained key") {
+	}
+	SECTION("An unfiltered build with a smaller domain receives no credit") {
+		filtered_build = false;
+		expected_selectivity = 1;
+	}
+	SECTION("An INNER join can build on either input") {
+		reverse = true;
+	}
+	SECTION("A SEMI join builds on the right input") {
+		join_type = JoinOrderOperatorType::SEMI;
+	}
+	SECTION("A SEMI join cannot credit a filter from its probe") {
+		join_type = JoinOrderOperatorType::SEMI;
+		reverse = true;
+		expected_selectivity = 1;
+	}
+	SECTION("A smaller predicted fact build receives no probe filter") {
+		tiny_fact_estimate = true;
+		expected_selectivity = 1;
+	}
+	SECTION("Avoided scan work can favor a wider dimension build") {
+		bonus_build = true;
+		expected_selectivity = 0.1;
+	}
+	SECTION("Unsupported join types receive no new credit") {
+		join_type = JoinOrderOperatorType::LEFT;
+		expected_selectivity = 1;
+	}
+	SECTION("Inequalities receive no credit") {
+		equality = false;
+		expected_selectivity = 1;
+	}
+	SECTION("Inherited keys credit the strongest filter without multiplying") {
+		inherit_filters = true;
+		expected_selectivity = 0.2;
+	}
+	SECTION("An inherited empty domain remains empty") {
+		inherit_filters = true;
+		zero_filter = true;
+		expected_selectivity = 0;
+	}
+	SECTION("Disabled join-filter pushdown retains the original cost model") {
+		REQUIRE_NO_FAIL(connection.Query("SET disabled_optimizers='join_filter_pushdown'"));
+		enabled = false;
+	}
+	SECTION("Disabled build-side selection retains the original cost model") {
+		REQUIRE_NO_FAIL(connection.Query("SET disabled_optimizers='build_side_probe_side'"));
+		enabled = false;
+	}
+	auto fact = CreateDomainProvider(TableIndex(10), 2000000, DistinctCount(1000, DistinctCountSource::HLL));
+	fact->returned_types.push_back(LogicalType::INTEGER);
+	fact->names.emplace_back("j");
+	fact->AddColumnId(1);
+	fact->function.filter_pushdown = true;
+	auto dimension = CreateDomainProvider(
+	    TableIndex(20), 1000, DistinctCount(filtered_build && !bonus_build ? 1000 : 100, DistinctCountSource::HLL));
+	if (filtered_build) {
+		dimension->table_filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+		                                                            ExpressionType::COMPARE_EQUAL, Value::INTEGER(42)));
+	}
+	auto plan = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	plan->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, fact->GetColumnBindings()[0]),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, dimension->GetColumnBindings()[0]),
+	    equality ? ExpressionType::COMPARE_EQUAL : ExpressionType::COMPARE_LESSTHAN);
+	plan->children.push_back(std::move(fact));
+	plan->children.push_back(std::move(dimension));
+	plan->ResolveOperatorTypes();
+	RelationStatsExtractor extractor(*connection.context);
+	QueryGraphManager graph(*connection.context);
+	REQUIRE(graph.BuildForEstimation(extractor, *plan));
+	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+	estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
+	                     graph.relation_manager.GetColumnSources());
+	CostModel costs(estimator);
+	costs.InitializeScanCosts(*connection.context, graph.relation_manager, graph.GetPredicateModel());
+	auto fact_relation = graph.relation_manager.relation_mapping.at(TableIndex(10));
+	auto dimension_relation = graph.relation_manager.relation_mapping.at(TableIndex(20));
+	DPJoinNode fact_node(graph.set_manager.GetJoinRelation(fact_relation));
+	DPJoinNode dimension_node(graph.set_manager.GetJoinRelation(dimension_relation));
+	fact_node.cardinality = tiny_fact_estimate ? 1e-12 : bonus_build ? 1 : 2000000;
+	dimension_node.cardinality =
+	    bonus_build ? CardinalityValue(1000) : estimator.EstimateCardinality(dimension_node.set);
+	costs.InitializeLeafScanCost(fact_node);
+	costs.InitializeLeafScanCost(dimension_node);
+	REQUIRE(fact_node.scan_cost == (enabled ? 2000000 : 0));
+	if (inherit_filters) {
+		fact_node.runtime_filter_selectivity.emplace(ColumnBinding(TableIndex(10), ProjectionIndex(0)),
+		                                             zero_filter ? 0 : 0.2);
+		fact_node.runtime_filter_selectivity.emplace(ColumnBinding(TableIndex(10), ProjectionIndex(1)), 0.4);
+		fact_node.scan_cost = 2000000 * expected_selectivity;
+		fact_node.cost = fact_node.scan_cost;
+	}
+	fact_node.cost += 11;
+	dimension_node.cost += 7;
+	auto &left = reverse ? dimension_node : fact_node;
+	auto &right = reverse ? fact_node : dimension_node;
+	vector<unique_ptr<JoinOrderOperator>> operators;
+	auto &op = AddOperator(operators, graph.set_manager, left.set, right.set, join_type);
+	auto &output = graph.set_manager.Union(left.set, right.set);
+	auto predicates = inherit_filters ? vector<reference<JoinPredicate>> {} : graph.GetPredicateModel().GetPredicates();
+	DPJoinNode result(output, &op, std::move(predicates), false, left.set, right.set, left.cost + right.cost + 5);
+	costs.UpdateScanCost(result, left, right);
+	auto expected_scan_cost = enabled ? 2000000 * expected_selectivity : 0;
+	CHECK(result.scan_cost == Approx(expected_scan_cost));
+	CHECK(result.cost == Approx(23 + expected_scan_cost));
+	if (enabled && expected_selectivity < 1) {
+		REQUIRE(result.runtime_filter_selectivity.count(ColumnBinding(TableIndex(10), ProjectionIndex(0))) == 1);
+		CHECK(result.runtime_filter_selectivity.at(ColumnBinding(TableIndex(10), ProjectionIndex(0))) ==
+		      Approx(expected_selectivity));
 	}
 }
 

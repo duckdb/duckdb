@@ -69,7 +69,7 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 				                    join->type == JoinOrderOperatorType::SEMI;
 			}
 			if (filtering_region) {
-				cost_model->InitializeScanCosts(context, relation_manager);
+				cost_model->InitializeScanCosts(context, relation_manager, query_graph_manager.GetPredicateModel());
 			}
 			if (inner_region) {
 				cost_model->InitializeRecursiveMemory(context, relation_manager);
