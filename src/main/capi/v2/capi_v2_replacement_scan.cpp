@@ -355,8 +355,9 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_replacement_scan(duckdb_v2_extensio
 	DUCKDB_CHECK_ARG(extension);
 	DUCKDB_CHECK_ARG(scan);
 	return WithErrorHandler(err, [&]() {
-		auto &db = GetExtensionLoader(extension).GetDatabaseInstance();
-		duckdb::DBConfig::GetConfig(db).replacement_scans.push_back(Convert(scan)->Build(db));
+		// The loader attributes the scan to the extension, under the name it was loaded as.
+		auto &loader = GetExtensionLoader(extension);
+		loader.RegisterReplacementScan(Convert(scan)->Build(loader.GetDatabaseInstance()));
 	});
 }
 

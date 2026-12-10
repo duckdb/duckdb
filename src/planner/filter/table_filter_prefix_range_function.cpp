@@ -50,6 +50,14 @@ static idx_t BitmapAllocationSize(idx_t word_count) {
 	return rounded - size <= size / 16 ? rounded : size;
 }
 
+idx_t PrefixRangeFilter::ExactBitmapSize(uhugeint_t span) {
+	// LookupKeys uses 32-bit word indices.
+	if (span.upper || (span.lower >> 6) > NumericLimits<uint32_t>::Maximum()) {
+		return 0;
+	}
+	return BitmapAllocationSize((span.lower >> 6) + 1);
+}
+
 static HugeAllocation AllocateBitmap(ClientContext &context, const idx_t word_count, uint64_t *&bitmap_begin) {
 	auto &allocator = BufferAllocator::Get(context);
 	auto buffer = allocator.AllocateHuge(BitmapAllocationSize(word_count));
@@ -79,8 +87,7 @@ public:
 			shift++;
 		}
 
-		const idx_t buckets = UnsafeNumericCast<idx_t>((span >> shift) + 1);
-		word_count = buckets == 0 ? 1 : (buckets + 63) >> WORD_SHIFT;
+		word_count = (UnsafeNumericCast<idx_t>(span >> shift) >> WORD_SHIFT) + 1;
 
 		buf_.Reset();
 		bitmap = nullptr;

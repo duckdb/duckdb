@@ -73,6 +73,37 @@ WHERE class='PhysicalHashJoin' AND event='Lookup' AND info['backend']='membershi
 ----
 true
 
+# A computed probe key has no scan destination. Its wide integer domain still qualifies
+# for exact membership, and adjacent misses must survive a LEFT JOIN as unmatched rows.
+statement ok
+CREATE TABLE spaced_keys AS SELECT i * 32 AS k FROM range(65536) t(i);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(b.k) FROM range(262144) p(i) JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+----
+65536	68718428160
+
+query II
+SELECT count(*), count(b.k) FROM range(262144) p(i) LEFT JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+----
+262144	65536
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_membership_activation') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='Lookup' AND info['backend']='membership';
+----
+true
+
 # NULL build keys do not match ordinary equality.
 statement ok
 INSERT INTO build_keys VALUES (NULL), (NULL);

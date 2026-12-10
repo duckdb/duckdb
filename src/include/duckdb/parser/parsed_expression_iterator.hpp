@@ -34,9 +34,8 @@ public:
 	//! Also visit expressions in structural clauses and table-reference inputs of a stored query.
 	static void
 	EnumerateAllQueryNodeChildren(QueryNode &node,
-	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
-	                              const std::function<void(TableRef &ref)> &ref_callback = DefaultRefCallback);
-	//! Also call node_callback for the node and every query node nested in it (CTEs, subqueries, INSERT sources)
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
+	//! The same, also calling back for every table reference and query node
 	static void
 	EnumerateAllQueryNodeChildren(QueryNode &node,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
@@ -62,7 +61,8 @@ public:
 	}
 
 private:
-	static void DefaultRefCallback(TableRef &ref) {}; // NOP
+	static void DefaultRefCallback(TableRef &ref) {};    // NOP
+	static void DefaultNodeCallback(QueryNode &node) {}; // NOP
 };
 
 } // namespace duckdb

@@ -440,6 +440,15 @@ public:
 	//! The number of active local states
 	atomic<idx_t> active_local_states;
 
+	void UpdateInMemoryBuildSize(idx_t size) {
+		total_size = size;
+		temporary_memory_state->SetMinimumReservation(size);
+		temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), size);
+		DUCKDB_LOG(
+		    context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "BuildReservation",
+		    {{"build_size", to_string(size)}, {"reservation", to_string(temporary_memory_state->GetReservation())}});
+	}
+
 	//! The memory available to the hash table: the reservation minus what partitioning the probe side requires
 	idx_t GetMaxExternalHTSize() const {
 		const auto reservation = temporary_memory_state->GetReservation();
@@ -1195,8 +1204,11 @@ private:
 			}
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-		if (!sink.external) {
-			sink.hash_table->TryEnableExactMembershipLookup();
+		auto &ht = *sink.hash_table;
+		if (!sink.external && ht.TryEnableExactMembershipLookup()) {
+			const auto bucket_size = ht.PointerTableSize(ht.Count());
+			D_ASSERT(bucket_size <= sink.total_size);
+			sink.UpdateInMemoryBuildSize(sink.total_size - bucket_size);
 		}
 
 		// Both finalize paths finish writing the chains before reaching here,
@@ -1491,11 +1503,18 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 		min = filter_min_max->data[0].GetValue(0);
 		max = filter_min_max->data[1].GetValue(0);
+		if (!use_perfect_hash) {
+			ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+		}
 		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
 		                                 sink.global_filter_state.get());
 	}
 	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
 		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
+	}
+	if (ht.ShouldBuildPrefixRangeFilter()) {
+		// Finalize merges the build lanes into one retained bitmap per filtered key.
+		sink.UpdateInMemoryBuildSize(sink.total_size + ht.GetPrefixRangeBuildStateSize());
 	}
 	sink.ScheduleFinalize(pipeline, event);
 	sink.finalized = true;
@@ -1718,7 +1737,12 @@ public:
 		} else {
 			return 0;
 		}
-		return count / ((idx_t)STANDARD_VECTOR_SIZE * parallel_scan_chunk_count);
+		// An in-memory source only scans the build rows for output after probing.
+		idx_t chunks_per_thread = gstate.external ? 120 : 32;
+		if (ClientConfig::GetConfig(gstate.context).verify_parallelism) {
+			chunks_per_thread = 1;
+		}
+		return count / (STANDARD_VECTOR_SIZE * chunks_per_thread);
 	}
 
 	bool SupportsReuse() const override {
@@ -1745,7 +1769,6 @@ public:
 
 	//! To determine the number of threads
 	idx_t probe_count;
-	idx_t parallel_scan_chunk_count;
 
 	//! For full/outer synchronization
 	idx_t full_outer_chunk_idx = DConstants::INVALID_INDEX;
@@ -1768,7 +1791,6 @@ private:
 		probe_chunk_done = 0;
 		external_progress.Reset();
 		probe_count = op.children[0].get().estimated_cardinality;
-		parallel_scan_chunk_count = ClientConfig::GetConfig(context).verify_parallelism ? 1 : 120;
 		full_outer_chunk_idx = DConstants::INVALID_INDEX;
 		full_outer_chunk_count = 0;
 		full_outer_chunk_done = 0;

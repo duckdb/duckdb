@@ -16,12 +16,11 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 		if (TryGrow(gstate, lstate)) {
 			return SinkResult::GROWN;
 		}
-		MaybeSkipLookups(gstate, ht);
+		MaybeSkipLookups(gstate, lstate);
 	}
 
 	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
 		// Keep the materialized rows and clear only the local pointer table.
-		gstate.any_abandoned = true;
 		ht.Abandon();
 		MaybeResumeLookups(ht);
 		return SinkResult::ABANDONED;
@@ -35,7 +34,7 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	}
 	auto &ht = *lstate.ht;
 	const auto &adaptivity = ht.GetAdaptivityState();
-	const auto materialized_count = ht.GetMaterializedCount();
+	const auto materialized_count = lstate.GetMaterializedCount();
 	if (!adaptivity.HLLEnabled() || ht.Count() == materialized_count ||
 	    (gstate.spill_plan && gstate.StatePressureExceeded(lstate))) {
 		return false;
@@ -55,7 +54,7 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 		return false;
 	}
 	// Without a spill plan the arena stays in memory either way, so it does not count against the growth.
-	const auto current_size = gstate.SpillableSize(ht);
+	const auto current_size = gstate.SpillableSize(lstate);
 	const auto table_size = next_capacity * sizeof(ht_entry_t);
 	// Grow only when repeated tuple materialization outweighs the larger pointer table.
 	// Without a spill plan, a duplicate row also re-creates its states in the arena, which cannot spill,
@@ -94,7 +93,6 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 		return false;
 	}
 
-	gstate.any_abandoned = true;
 	ht.Abandon();
 	try {
 		ht.Resize(next_capacity);
@@ -108,7 +106,8 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	return true;
 }
 
-void RadixHTAdaptivity::MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht) {
+void RadixHTAdaptivity::MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, const RadixHTLocalSinkState &lstate) {
+	auto &ht = *lstate.ht;
 	const auto &state = ht.GetAdaptivityState();
 	// Retries run at table boundaries, so keep each append-only fill within the retry window.
 	if (state.LookupsSkipped() || gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
@@ -134,7 +133,7 @@ void RadixHTAdaptivity::MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, G
 	const auto recent_reduction = static_cast<double>(recent_reduced_rows) / static_cast<double>(recent_input_rows);
 	const auto reduction = static_cast<double>(cycle_input - ht.Count()) / static_cast<double>(cycle_input);
 	if (reduction < MINIMUM_LOOKUP_REDUCTION && recent_reduction < MINIMUM_LOOKUP_REDUCTION) {
-		retry_interval_rows = ClampValue(ht.GetMaterializedCount() / LOOKUP_RETRY_MATERIALIZED_ROWS_DIVISOR,
+		retry_interval_rows = ClampValue(lstate.GetMaterializedCount() / LOOKUP_RETRY_MATERIALIZED_ROWS_DIVISOR,
 		                                 MIN_LOOKUP_RETRY_ROWS, MAX_LOOKUP_RETRY_ROWS);
 		ht.SkipLookups();
 	}
