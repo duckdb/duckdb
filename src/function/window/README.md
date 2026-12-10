@@ -80,6 +80,17 @@ Ordering validation is only implemented by `FILL`.
 Note that the binding APIs can return an optional `FunctionData` subclass,
 but none of the builtin window functions use such an object.
 
+### Can Limit
+
+A function that can be correctly evaluated with only the rows up to the current row
+can indicate this support by registering a `window_canlimit_function_t` callback:
+
+* `ClientContext &client` - The query's execution context;
+* `const BoundWindowExpression &wexpr` - The function being checked;
+* `const bool ucc` - Whether the ordering is a unique column combination (i.e., the ordering is total).
+* `int64_t &delta` - The row offset the function reads back to (positive for lags, negative for leads). Limiting currently requires `delta >= 0`.
+If the function says it can limit, but the delta it requires is too far forward, the limiting will be aborted.
+
 ## Blocking APIs
 
 The main blocking window operator (`PhysicalWindow`) has been heavily optimized
@@ -194,8 +205,7 @@ A function that could potentially stream under these constraints can provide a `
 
 * `ClientContext &client` - The query's execution context;
 * `const BoundWindowExpression &wexpr` - The function being checked;
-* `idx_t max_delta` - The number of rows the hosting operator is willing to buffer on behalf of the function (forward or backward).
-
+* `int64_t &delta` - The number of rows the function would need to have buffered in order to stream (positive for lags, negative for leads).
 If the function says it can stream, then it _must_ provide the other two APIs: state construction and evaluation.
 
 ### Streaming State

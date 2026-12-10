@@ -1089,22 +1089,14 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
 	const auto can_pushdown = CanGenerateJoinFilters(join);
-	const auto collect_probe_filter_min_max =
-	    !can_pushdown && join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
+	const auto can_collect_probe_bounds =
+	    join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
 	    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	    !join.conditions[0].GetLHS().IsVolatile() &&
-	    PrefixRangeFilter::SupportedType(join.conditions[0].GetRHS().GetReturnType());
-	if (!can_pushdown && !collect_probe_filter_min_max) {
+	    PrefixRangeFilter::SupportedType(join.conditions[0].GetRHS().GetReturnType()) &&
+	    (!can_pushdown || join.conditions[0].GetRHS().GetReturnType().IsIntegral());
+	if (!can_pushdown && !can_collect_probe_bounds) {
 		return;
-	}
-	if (collect_probe_filter_min_max) {
-		// Avoid min/max collection when estimates already rule out a join-local filter.
-		// Finalize checks the same cost guards again using the actual build count.
-		const auto build_estimate = join.children[1]->EstimateCardinality(optimizer.GetContext());
-		const auto probe_estimate = join.children[0]->EstimateCardinality(optimizer.GetContext());
-		if (!JoinFilterPushdownUtil::CanBuildProbeFilter(build_estimate, probe_estimate)) {
-			return;
-		}
 	}
 	if (can_pushdown) {
 		MakeRedundantProbeFiltersAdaptive(join);
@@ -1141,13 +1133,13 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		}
 		pushdown_info->join_condition.push_back(cond_idx);
 	}
-	if (pushdown_info->join_condition.empty()) {
+	if (pushdown_info->join_condition.empty() && !can_collect_probe_bounds) {
 		// could not generate any filters - bail-out
 		return;
 	}
 	// recurse the query tree to find the LogicalGets in which we can push the filter info
 	vector<PushdownFilterTarget> pushdown_filter_targets;
-	if (can_pushdown) {
+	if (!pushdown_columns.empty()) {
 		GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets,
 		                         EqualityPropagation::ENABLED, true);
 	}
@@ -1197,9 +1189,17 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		}
 	}
 
-	if (pushdown_info->probe_info.empty() && !collect_probe_filter_min_max) {
-		// no table sources found in which we can push down filters
-		return;
+	if (pushdown_info->probe_info.empty()) {
+		if (!can_collect_probe_bounds) {
+			return;
+		}
+		// A join-local probe filter can use the build bounds even when pushdown found no destination.
+		auto &context = optimizer.GetContext();
+		if (!JoinFilterPushdownUtil::CanBuildProbeFilter(join.children[1]->EstimateCardinality(context),
+		                                                 join.children[0]->EstimateCardinality(context))) {
+			return;
+		}
+		pushdown_info->join_condition = {0};
 	}
 
 	// set up the min/max aggregates for each of the filters

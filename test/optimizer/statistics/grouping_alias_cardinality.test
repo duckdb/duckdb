@@ -264,3 +264,41 @@ WITH a AS MATERIALIZED (SELECT k x,m y FROM limited_grouping_keys ORDER BY m,k)
 SELECT y,x,count(*) FROM a GROUP BY y,x;
 ----
 logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+
+# Each UNION ALL row repeats one key. The arms can take that key from different columns.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (
+    SELECT k x,k y FROM grouping_keys UNION ALL SELECT m x,m y FROM grouping_keys
+)
+SELECT x,y,count(*) FROM a GROUP BY x,y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH a AS MATERIALIZED (
+    SELECT k x,k y FROM grouping_keys UNION ALL SELECT m x,m y FROM grouping_keys
+)
+SELECT count(*),sum(n) FROM (SELECT x,y,count(*) n FROM a GROUP BY x,y);
+----
+4	512
+
+# A third arm can break an equality established by the first two.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (
+    SELECT k x,k y FROM grouping_keys UNION ALL SELECT m x,m y FROM grouping_keys
+    UNION ALL SELECT k x,m y FROM grouping_keys
+)
+SELECT x,y,count(*) FROM a GROUP BY x,y;
+----
+logical_opt	<!REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH a AS MATERIALIZED (
+    SELECT k x,k y FROM grouping_keys UNION ALL SELECT m x,m y FROM grouping_keys
+    UNION ALL SELECT k x,m y FROM grouping_keys
+)
+SELECT count(*),sum(n) FROM (SELECT x,y,count(*) n FROM a GROUP BY x,y);
+----
+16	768
