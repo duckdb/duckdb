@@ -2,6 +2,10 @@
 # description: A quantified comparison with an outer column as its probe, in a subquery without a FROM clause
 # group: [any_all]
 
+# the unused-columns optimizer removes the column the fix is about: the planner has to handle it on its own
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
 statement ok
 CREATE TABLE o(id INTEGER, j INTEGER, p1 INTEGER, p2 INTEGER);
 
