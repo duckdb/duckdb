@@ -36,6 +36,21 @@ bool CanPushdownFilter(vector<column_binding_set_t> window_exprs_partition_bindi
 	return filter_on_all_partitions;
 }
 
+// A filter that tells apart partition values the window treats as equal would remove rows from that partition.
+bool CanPushdownPartitionFilter(const vector<vector<reference<const Expression>>> &window_partitions,
+                                const Expression &filter) {
+	if (FilterCombiner::OnlyReferencesIdenticalValues(filter)) {
+		return true;
+	}
+	// every window's partitioning has to be constrained, not just the partition expressions taken together
+	for (auto &partitions : window_partitions) {
+		if (!FilterCombiner::IsKeyConstraint(filter, partitions)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<Filter> CreateAuxiliaryFilter(ClientContext &context, const Expression &partition, const Filter &filter) {
 	//	Must be comparison
 	if (!BoundComparisonExpression::IsComparison(*filter.filter)) {
@@ -133,7 +148,7 @@ bool IsPartition(const Expression &partition, const Expression &expr) {
 	    expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		return partition.Cast<BoundColumnRefExpression>().Binding() == expr.Cast<BoundColumnRefExpression>().Binding();
 	}
-	return partition.Equals(expr);
+	return FilterCombiner::CanMatchExpression(partition) && partition.Equals(expr);
 }
 
 } // namespace
@@ -182,6 +197,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 	// if a filter applies to a partition in each window expression then you can push the filter
 	// into the children.
 	vector<column_binding_set_t> window_exprs_partition_bindings;
+	vector<vector<reference<const Expression>>> window_partition_exprs;
 	expression_map_t<idx_t> window_partition_funcs;
 	for (auto &expr : window.expressions) {
 		if (expr->GetExpressionClass() != ExpressionClass::BOUND_WINDOW) {
@@ -196,8 +212,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 			return FinishPushdown(std::move(op));
 		}
 		column_binding_set_t partition_bindings;
+		vector<reference<const Expression>> partition_exprs;
 		// 2. Get the binding information of the partitions of the window expression
 		for (auto &partition_expr : partitions) {
+			partition_exprs.emplace_back(*partition_expr);
 			switch (partition_expr->GetExpressionType()) {
 			// TODO: Add expressions for function expressions like FLOOR, CEIL etc.
 			case ExpressionType::BOUND_COLUMN_REF: {
@@ -222,6 +240,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 			}
 		}
 		window_exprs_partition_bindings.push_back(partition_bindings);
+		window_partition_exprs.push_back(std::move(partition_exprs));
 	}
 
 	if (window_exprs_partition_bindings.empty()) {
@@ -236,7 +255,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 		ExtractFilterBindings(*filters.at(i)->filter, bindings);
 		// Also a filter that compares a partition expression of every window expression with constants, when the
 		// window expressions can run for fewer partitions.
-		if ((CanPushdownFilter(window_exprs_partition_bindings, bindings) ||
+		if (((CanPushdownFilter(window_exprs_partition_bindings, bindings) &&
+		      CanPushdownPartitionFilter(window_partition_exprs, *filters.at(i)->filter)) ||
 		     (only_ranks && ComparesWindowPartitions(window, *filters.at(i)->filter))) &&
 		    !filters.at(i)->filter->IsVolatile()) {
 			pushdown.filters.push_back(std::move(filters.at(i)));
