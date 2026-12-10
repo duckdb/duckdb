@@ -204,3 +204,40 @@ SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 2 AND b > 0 ORDER BY a;
 
 statement ok
 RESET index_scan_max_count;
+
+
+# A duplicate ART on a scanned expression does not spend the budget.
+
+statement ok
+CREATE TABLE dup_id(id INTEGER PRIMARY KEY, b INTEGER);
+
+statement ok
+INSERT INTO dup_id SELECT i, i % 100 FROM range(10000) t(i);
+
+statement ok
+CREATE INDEX dup_id_id ON dup_id(id);
+
+statement ok
+CREATE INDEX dup_id_b ON dup_id(b);
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_dup_id.json'
+
+query I
+SELECT count(*) FROM dup_id WHERE id BETWEEN 0 AND 999 AND b = 5
+----
+10
+
+statement ok
+RESET enable_profiling
+
+query I
+SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_dup_id.json'
+----
+10

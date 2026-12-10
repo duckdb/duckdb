@@ -16,6 +16,7 @@
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/iterator.hpp"
@@ -1142,12 +1143,19 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 	return true;
 }
 
+// An index scan applies to a bound ART that predates the visibility bound.
+static bool IsEligibleIndexScan(const IndexEntry &entry, VisibilityBound visibility_bound) {
+	return entry.GetBindState() == IndexBindState::BOUND && entry.GetIndexType() == ART::TYPE_NAME &&
+	       entry.AddedBefore(visibility_bound);
+}
+
 // Scan one single-column ART per filtered column and intersect the row-ID sets.
 // The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
 static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnList &column_list,
                                     TableFunctionInitInput &input, TableFilterSet &filter_set, idx_t max_count,
                                     VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
 	bool found = false;
+	unordered_set<string> scanned_expressions;
 	// A candidate fetch costs several index emits, so an ART is worth probing while
 	// it matches up to twice the candidate set.
 	constexpr idx_t CANDIDATE_PROBE_FACTOR = 2;
@@ -1159,13 +1167,18 @@ static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnL
 		if (row_id_budget == 0) {
 			break;
 		}
-		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-			continue;
-		}
-		if (!entry->AddedBefore(visibility_bound)) {
+		if (!IsEligibleIndexScan(*entry, visibility_bound)) {
 			continue;
 		}
 		auto index = entry->GetReadHandle<ART>();
+		if (index->UnboundExpressionCount() != 1 || index->GetColumnIds().size() != 1) {
+			continue;
+		}
+		auto expression = index->CopyUnboundExpression(0)->ToString();
+		// A second ART on a scanned expression returns the same rows and only spends budget.
+		if (scanned_expressions.count(expression) > 0) {
+			continue;
+		}
 		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
 		const idx_t upper_bound = found ? probe_bound : row_id_budget;
 		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
@@ -1173,6 +1186,7 @@ static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnL
 		if (!TryScanIndex(index, column_list, input, filter_set, partial)) {
 			continue;
 		}
+		scanned_expressions.insert(std::move(expression));
 		auto scanned_rows = partial.TakeRows();
 		row_id_budget -= MinValue<idx_t>(row_id_budget, static_cast<idx_t>(scanned_rows.size()));
 		if (!found) {
@@ -1260,10 +1274,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	if (filter_set.ColumnFilterCount() == 1) {
 		RowIdVectorOutput row_ids(max_count);
 		for (auto entry : indexes.BuiltIndexEntries()) {
-			if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-				continue;
-			}
-			if (!entry->AddedBefore(transaction.view.visibility_bound)) {
+			if (!IsEligibleIndexScan(*entry, transaction.view.visibility_bound)) {
 				continue;
 			}
 			auto index = entry->GetReadHandle<ART>();
