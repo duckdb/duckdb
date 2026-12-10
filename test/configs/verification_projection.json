@@ -4,6 +4,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "Synthetic projections obscure the direct customer/address scan children asserted by this plan test.",
+      "paths": [
+        "test/optimizer/joins/runtime_filter_scan_cost.test"
+      ]
+    },
+    {
       "reason": "Synthetic projections hide direct join scans; result coverage remains in adaptive_redundant_scan_filters.test.",
       "paths": [
         "test/optimizer/pushdown/adaptive_redundant_scan_filters_plan.test"
