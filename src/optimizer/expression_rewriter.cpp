@@ -34,6 +34,7 @@ vector<unique_ptr<Rule>> ExpressionRewriter::CreateDefaultRules(ExpressionRewrit
 	rules.push_back(make_uniq<DatePartSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<DateTruncSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<ComparisonSimplificationRule>(rewriter));
+	rules.push_back(make_uniq<BetweenNullSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<RowComparisonSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<InClauseSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<InEnumSimplificationRule>(rewriter));
@@ -76,11 +77,11 @@ const vector<unique_ptr<Rule>> &ExpressionRewriter::GetRules() {
 		return rules;
 	}
 	auto &client_data = ClientData::Get(context);
-	if (!client_data.default_expression_rewriter) {
+	CallOnce(client_data.default_expression_rewriter_once, [&]() {
 		auto default_rewriter = make_uniq<ExpressionRewriter>(context);
 		default_rewriter->rules = CreateDefaultRules(*default_rewriter);
 		client_data.default_expression_rewriter = std::move(default_rewriter);
-	}
+	});
 	return client_data.default_expression_rewriter->rules;
 }
 
@@ -112,7 +113,7 @@ static unique_ptr<Expression> ApplyRule(LogicalOperator &op, const vector<unique
 				         result->GetReturnType().EqualsIncludingCollation(return_type));
 				changes_made = true;
 				// the base node changed: the rule applied changes
-				if (!alias.empty()) {
+				if (alias.IsSet()) {
 					result->SetAlias(std::move(alias));
 				}
 				return result;

@@ -1,0 +1,34 @@
+# name: test/sql/tpch/dbgen_thread_order.test_slow
+# description: dbgen generates the rows of each table in the same order at any thread count, across many work items
+# group: [tpch]
+
+require tpch
+
+statement ok
+SET threads=1
+
+statement ok
+CALL dbgen(sf=1)
+
+statement ok
+SET threads=8
+
+statement ok
+CALL dbgen(sf=1, suffix='_parallel')
+
+foreach table region nation supplier customer part partsupp orders lineitem
+
+query I
+SELECT count(*) FROM (SELECT hash(t), rowid FROM {table} t EXCEPT ALL SELECT hash(t), rowid FROM {table}_parallel t)
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM {table}) = (SELECT count(*) FROM {table}_parallel)
+----
+true
+
+endloop
+
+statement ok
+RESET threads

@@ -54,6 +54,9 @@ std::vector<std::string> CollectStrings(QueryResult result) {
 
 struct RangeBind {
 	int64_t count = 0;
+	bool operator==(const RangeBind &other) const {
+		return count == other.count;
+	}
 };
 struct RangeGlobal {
 	int64_t position = 0;
@@ -512,6 +515,102 @@ TEST_CASE("Stable C++API: table function registers and scans", "[cpp_api]") {
 	// A scan producing nothing at all, and one spanning several batches.
 	REQUIRE(CollectBigints(conn.Execute("SELECT * FROM cpp_range(0)")).empty());
 	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM cpp_range(5000)")) == std::vector<int64_t> {5000});
+}
+
+namespace {
+
+// cpp_marked(n, null_row): cpp_range, but every batch allocates its validity mask and marks its rows valid, except
+// for row `null_row`.
+struct MarkedBind {
+	int64_t count;
+	int64_t null_row;
+};
+
+void MarkedBind_(TableFunction::BindInput &input) {
+	const auto count = input.GetConstantArgument(0).Get<int64_t>();
+	const auto null_row = input.GetConstantArgument(1).Get<int64_t>();
+	input.AddResultColumn("i", input.GetContext().GetFactory().ParseType("BIGINT"));
+	input.SetBindData<MarkedBind>(MarkedBind {count, null_row});
+}
+
+void MarkedExec(TableFunction::ExecInput &input) {
+	const auto &bind = input.GetBindData<MarkedBind>();
+	auto &global = input.GetGlobalState<RangeGlobal>();
+	auto vec = input.GetOutputChunk().GetVector(0);
+	const auto produced = std::max<int64_t>(0, std::min(BATCH_ROWS, bind.count - global.position));
+	auto *out = vec.GetDataMutable<int64_t>();
+	auto mask = vec.GetValidityMutable();
+	for (int64_t i = 0; i < produced; i++) {
+		out[i] = global.position + i;
+		if (global.position + i == bind.null_row) {
+			mask.SetInvalid(static_cast<idx_t>(i));
+		} else {
+			mask.SetValid(static_cast<idx_t>(i));
+		}
+	}
+	global.position += produced;
+	vec.SetSize(static_cast<idx_t>(produced));
+}
+
+// cpp_has_mask(x): whether the argument arrives with a validity mask, NULL for a NULL x.
+void HasMaskExec(ScalarFunction::ExecInput &input) {
+	const auto arg = input.GetArg(0).GetView();
+	auto result = input.GetResult();
+	auto *out = result.GetDataMutable<bool>();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		out[i] = arg.validity != nullptr;
+		if (!arg.RowIsValid(arg.SelAt(i))) {
+			result.GetValidityMutable().SetInvalid(i);
+		}
+	}
+}
+
+// cpp_mark_valid(x): returns x, after allocating the result's validity mask and marking every row valid.
+void MarkValidExec(ScalarFunction::ExecInput &input) {
+	const auto arg = input.GetArg(0).GetView();
+	auto result = input.GetResult();
+	auto *out = result.GetDataMutable<int64_t>();
+	auto mask = result.GetValidityMutable();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		out[i] = arg.Data<int64_t>()[arg.SelAt(i)];
+		mask.SetValid(i);
+	}
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: all-valid masks written by callbacks are dropped", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto bigint = factory.ParseType("BIGINT");
+
+	RegisterRange(conn, "cpp_range");
+	auto marked = TableFunction::Create(factory);
+	marked.SetName("cpp_marked");
+	marked.GetSignature().AddParameter("n", bigint).AddParameter("null_row", bigint);
+	marked.SetBindCallback(MarkedBind_).SetInitGlobalCallback(RangeInitGlobal).SetExecCallback(MarkedExec);
+	conn.Register(marked);
+	auto has_mask = ScalarFunction::Create(factory);
+	has_mask.SetName("cpp_has_mask").SetExecCallback(HasMaskExec);
+	has_mask.GetSignature().AddParameter("x", bigint).SetReturnType(factory.ParseType("BOOLEAN"));
+	conn.Register(has_mask);
+	auto mark_valid = ScalarFunction::Create(factory);
+	mark_valid.SetName("cpp_mark_valid").SetExecCallback(MarkValidExec);
+	mark_valid.GetSignature().AddParameter("x", bigint).SetReturnType(bigint);
+	conn.Register(mark_valid);
+
+	const auto masked_rows = [&](const std::string &sql) {
+		return CollectBigints(conn.Execute(sql));
+	};
+	REQUIRE(masked_rows("SELECT count(*) FILTER (cpp_has_mask(i)) FROM cpp_marked(6, -1)") == std::vector<int64_t> {0});
+	// only the batch holding the NULL keeps its mask, and its NULL row is not counted
+	REQUIRE(masked_rows("SELECT count(*) FILTER (cpp_has_mask(i)) FROM cpp_marked(6, 3)") ==
+	        std::vector<int64_t> {BATCH_ROWS - 1});
+	REQUIRE(masked_rows("SELECT count(*) FILTER (i IS NULL) FROM cpp_marked(6, 3)") == std::vector<int64_t> {1});
+	REQUIRE(masked_rows("SELECT count(*) FILTER (cpp_has_mask(cpp_mark_valid(i))) FROM cpp_range(6)") ==
+	        std::vector<int64_t> {0});
+	REQUIRE(masked_rows("SELECT sum(cpp_mark_valid(i)) FROM cpp_range(6)") == std::vector<int64_t> {15});
 }
 
 TEST_CASE("Stable C++API: table function with several result columns", "[cpp_api]") {
@@ -1146,4 +1245,35 @@ TEST_CASE("Stable C++API: table function overloads keep their descriptions", "[c
 	REQUIRE(chunk.GetVector(0).GetValue(0).ToText() == "Counts to n.");
 	REQUIRE(chunk.GetVector(1).GetValue(0).ToText() == "FROM cpp_documented_range(3)");
 	REQUIRE(chunk.GetVector(0).GetValue(1).ToText() == "Counts to n, as text.");
+}
+
+TEST_CASE("Stable C++API: table function stability lets identical scans be shared", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("SET explain_output='optimized_only'").Drain();
+	// keep the INTERSECT ALL a join of the two scans, rather than an aggregate over their union
+	conn.Execute("SET disabled_optimizers='set_operation_aggregate'").Drain();
+
+	auto register_range = [&](const std::string &name, bool within_query) {
+		auto function = TableFunction::Create(conn.GetFactory());
+		function.SetName(name);
+		function.GetSignature().AddParameter("n", factory.ParseType("BIGINT"));
+		function.SetBindCallback(RangeBind_).SetInitGlobalCallback(RangeInitGlobal).SetExecCallback(RangeExec);
+		if (within_query) {
+			function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		}
+		conn.Register(function);
+	};
+	register_range("cpp_volatile_range", false);
+	register_range("cpp_stable_range", true);
+
+	// The default (VOLATILE) scan is not repeatable, so its two calls are not shared.
+	REQUIRE(!ExplainContains(conn,
+	                         "SELECT * FROM cpp_volatile_range(3) INTERSECT ALL SELECT * FROM cpp_volatile_range(3)",
+	                         "__common_subplan_"));
+	REQUIRE(ExplainContains(conn, "SELECT * FROM cpp_stable_range(3) INTERSECT ALL SELECT * FROM cpp_stable_range(3)",
+	                        "__common_subplan_"));
+	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM (SELECT * FROM cpp_stable_range(3) INTERSECT ALL "
+	                                    "SELECT * FROM cpp_stable_range(3))")) == std::vector<int64_t> {3});
 }

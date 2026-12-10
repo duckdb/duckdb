@@ -20,11 +20,12 @@ class Optimizer;
 class MarkJoinSimplifier {
 public:
 	explicit MarkJoinSimplifier(Optimizer &optimizer);
+	void OptimizeConstantInput(unique_ptr<LogicalOperator> &plan);
 	void Optimize(unique_ptr<LogicalOperator> &plan);
 
 private:
-	void Rewrite(unique_ptr<LogicalOperator> &op, NotNullExpressionAnalyzer &nullability,
-	             BindingReplacementGraph &replacements, vector<reference<LogicalOperator>> &ancestors);
+	class RewriteState;
+	bool TrySimplifyConstantInput(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements);
 	bool TrySimplify(unique_ptr<LogicalOperator> &op, NotNullExpressionAnalyzer &nullability,
 	                 BindingReplacementGraph &replacements);
 

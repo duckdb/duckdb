@@ -52,7 +52,15 @@ TEST_CASE("Parquet metadata survives consumption of the initial reader", "[optim
 			}
 			for (auto column : {ColumnIndex(0), ColumnIndex(data.reader_bind.file_row_number_idx.GetIndex())}) {
 				TableFunctionGetStatisticsInput input(get.bind_data.get(), column);
-				REQUIRE(get.function.statistics_extended(*con.context, input));
+				auto stats = get.function.statistics_extended(*con.context, input);
+				REQUIRE(stats);
+				auto original = stats->ToUnique();
+				NumericStats::SetMin(*stats, NumericStats::Max(*stats));
+				stats->SetHasNull();
+				auto repeated = get.function.statistics_extended(*con.context, input);
+				REQUIRE(repeated);
+				REQUIRE(NumericStats::Min(*repeated) == NumericStats::Min(*original));
+				REQUIRE(repeated->CanHaveNull() == original->CanHaveNull());
 			}
 			GetPartitionStatsInput input(get.function, get.bind_data.get());
 			auto partitions = get.function.get_partition_stats(*con.context, input);

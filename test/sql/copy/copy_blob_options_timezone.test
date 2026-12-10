@@ -1,0 +1,32 @@
+# name: test/sql/copy/copy_blob_options_timezone.test
+# description: FILENAME_PATTERN and FILE_EXTENSION of formats without an option list are cast with the session settings
+# group: [copy]
+
+require icu
+
+# the generated file names contain ':', which Windows does not allow
+require notwindows
+
+statement ok
+SET TimeZone = 'Europe/Berlin';
+
+statement ok
+SET threads = 1;
+
+query I
+WITH copied AS (
+    COPY (SELECT 'a'::BLOB AS b) TO '{TEST_DIR}/blob_pattern_tz'
+    (FORMAT BLOB, PER_THREAD_OUTPUT, RETURN_FILES, FILENAME_PATTERN (TIMESTAMPTZ '2024-01-01 00:00:00+00'))
+)
+SELECT Files[1] LIKE '%2024-01-01 01:00:00+010.blob' FROM copied;
+----
+true
+
+query I
+WITH copied AS (
+    COPY (SELECT 'a'::BLOB AS b) TO '{TEST_DIR}/blob_extension_tz'
+    (FORMAT BLOB, PER_THREAD_OUTPUT, RETURN_FILES, FILE_EXTENSION (TIMESTAMPTZ '2024-01-01 00:00:00+00'))
+)
+SELECT Files[1] LIKE '%data_0.2024-01-01 01:00:00+01' FROM copied;
+----
+true

@@ -14,7 +14,10 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -164,6 +167,38 @@ public:
 		}
 		serializer.WriteProperty(508, "positional_arguments", function.GetPositionalArgumentCount());
 		serializer.WritePropertyWithDefault(509, "named_arguments", named_arguments);
+	}
+
+	//! Reads the bind data that a plan wrote for a function DuckDB used to build in, and that now binds again on load
+	//! instead (ICU's collations and struct date_part). Returns false for any other function.
+	static bool SkipBuiltInBindData(Deserializer &deserializer, const CatalogEntry &entry,
+	                                const ScalarFunction &function) {
+		auto &signature = function.GetSignature();
+		auto return_id = signature.GetReturnType().id();
+		// a collation writes a blob from the collation schema, the legacy hexadecimal one is named icu_collate_*
+		const auto is_collation =
+		    (return_id == LogicalTypeId::BLOB && entry.ParentSchema().name == CollationFunctions::GetSchema()) ||
+		    (return_id == LogicalTypeId::VARCHAR &&
+		     StringUtil::StartsWith(function.GetName().GetIdentifierName(), "icu_collate_"));
+		if (is_collation && signature.GetParameterCount() == 1 &&
+		    signature.GetParameter(0).GetType().id() == LogicalTypeId::VARCHAR) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "language");
+				obj.ReadProperty<string>(101, "country");
+				obj.ReadPropertyWithDefault<string>(102, "tag");
+			});
+			return true;
+		}
+		if ((function.GetName() == "date_part" || function.GetName() == "datepart") &&
+		    signature.GetParameterCount() == 2 && signature.GetParameter(0).GetType().id() == LogicalTypeId::LIST) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "tz_setting");
+				obj.ReadProperty<string>(101, "cal_setting");
+				obj.ReadProperty<vector<DatePartSpecifier>>(102, "part_codes");
+			});
+			return true;
+		}
+		return false;
 	}
 
 	//! Plans written by versions whose binds erased the arguments they folded into their bind data record the
@@ -368,7 +403,7 @@ public:
 			return;
 		}
 		idx_t named_offset = children.size();
-		while (named_offset > standard_count && !children[named_offset - 1]->GetAlias().empty()) {
+		while (named_offset > standard_count && children[named_offset - 1]->HasAlias()) {
 			named_offset--;
 		}
 		for (idx_t i = named_offset; i < children.size(); i++) {
@@ -463,6 +498,9 @@ public:
 		// Lookup the function (and the correct overload), binding within the decimal width the function was bound in
 		const auto decimal_width_limit = DecimalWidthLimit::FromReturnType(return_type);
 		FunctionBinder binder(context, &decimal_width_limit);
+		// The function was bound before: its arguments hold the collation keys of that bind, and a rewrite may have
+		// changed the collation their types state since. A rebind does not derive collations from them again, and
+		// the expression keeps the serialized return type
 		binder.arguments_collated = true;
 		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types},
 		                                                     false, binder.FixedDecimalWidthLimit());
@@ -482,6 +520,14 @@ public:
 		}
 
 		const auto function = functions.GetFunctionByOffset(overload.GetIndex());
+
+		// A plan written while the function was built in holds bind data the function no longer reads: skip it and bind
+		if constexpr (std::is_same_v<FUNC, BoundScalarFunction>) {
+			if (has_serialize && !function->GetDeserializeCallback() &&
+			    SkipBuiltInBindData(deserializer, func_catalog, *function)) {
+				has_serialize = false;
+			}
+		}
 
 		// Does this function support serializing its bound data?
 		if (!has_serialize) {

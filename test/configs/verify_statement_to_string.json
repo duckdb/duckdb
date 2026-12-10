@@ -7,7 +7,6 @@
       "reason": "Different error message",
       "paths": [
         "test/sql/error/lineitem_errors.test",
-        "test/sql/binder/empty_column_alias.test",
         "test/sql/subquery/scalar/array_order_subquery.test",
         "test/fuzzer/duckfuzz/list_try_cast.test",
         "test/fuzzer/duckfuzz/vector_size_out_of_range.test"
@@ -41,6 +40,12 @@
       "reason": "Error carets point into the printed statement, which wraps a join in parentheses the typed query lacks",
       "paths": [
         "test/sql/error/error_location_copied_query.test"
+      ]
+    },
+    {
+      "reason": "Error carets point into the printed statement, which parenthesizes prefix operators",
+      "paths": [
+        "test/sql/error/error_location_prefix_operator.test"
       ]
     }
   ]

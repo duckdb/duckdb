@@ -2,6 +2,31 @@
 # description: Batched copy to file
 # group: [batched_write]
 
+# Without a size target, a batch still has to become ready before it can be prepared.
+statement ok
+CREATE TABLE ready_input AS FROM range(10) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach rows 0 10
+
+statement ok
+COPY (FROM ready_input WHERE i < {rows}) TO '{TEST_DIR}/ready_{threads}_{rows}.csv' (FORMAT CSV, HEADER, PRESERVE_ORDER)
+
+query II
+SELECT count(*) = {rows}, coalesce(bool_and(i = pos - 1), true)
+FROM (SELECT i, row_number() OVER () AS pos
+      FROM read_csv('{TEST_DIR}/ready_{threads}_{rows}.csv', header=true, columns={'i': 'BIGINT'}))
+----
+true	true
+
+endloop
+
+endloop
+
 statement ok
 CREATE TABLE integers AS SELECT i, i // 5 AS j FROM range(1000000) t(i) ;
 

@@ -190,6 +190,8 @@ public:
 	bool can_ignore_nulls = true;
 	//! Does the function rank rows within the partition?
 	bool is_ranking = false;
+	//! Does the function read the ORDER BY values, so that a redundant key must be kept?
+	bool requires_ordering = false;
 };
 
 class BaseWindowFunction {
@@ -228,6 +230,7 @@ public: // Properties
 	bool CanExclude() const { return properties.can_exclude; }
 	bool CanIgnoreNulls() const { return properties.can_ignore_nulls; }
 	bool IsRanking() const { return properties.is_ranking; }
+	bool RequiresOrdering() const { return properties.requires_ordering; }
 
 	void SetCanDistinct(bool value) { properties.can_distinct = value; }
 	void SetCanFilter(bool value) { properties.can_filter = value; }
@@ -235,6 +238,7 @@ public: // Properties
 	void SetCanExclude(bool value) { properties.can_exclude = value; }
 	void SetCanIgnoreNulls(bool value) { properties.can_ignore_nulls = value; }
 	void SetIsRanking(bool value) { properties.is_ranking = value; }
+	void SetRequiresOrdering(bool value) { properties.requires_ordering = value; }
 
 public: // Callbacks
 
@@ -431,17 +435,11 @@ public:
 		GetSharingCallback()(executor, sharing);
 	}
 
-	unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
-	                                           const idx_t payload_count, const ValidityMask &partition_mask,
-	                                           const ValidityMask &order_mask) const {
-		D_ASSERT(HasGlobalCallback());
-		return GetGlobalCallback()(client, executor, payload_count, partition_mask, order_mask);
-	}
+	DUCKDB_API unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
+	                                                      const idx_t payload_count, const ValidityMask &partition_mask,
+	                                                      const ValidityMask &order_mask) const;
 
-	unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const {
-		D_ASSERT(HasLocalCallback());
-		return GetLocalCallback()(context, gstate);
-	}
+	DUCKDB_API unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const;
 
 	void Sink(ExecutionContext &context, DataChunk &sink_chunk, DataChunk &coll_chunk, idx_t input_idx,
 	          OperatorSinkInput &sink) const {
@@ -465,11 +463,8 @@ public:
 		return GetCanStreamCallback()(client, wexpr, max_delta);
 	}
 
-	unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                           const BoundWindowExpression &wexpr) const {
-		D_ASSERT(HasStreamingStateCallback());
-		return GetStreamingStateCallback()(client, input, wexpr);
-	}
+	DUCKDB_API unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
+	                                                                      const BoundWindowExpression &wexpr) const;
 
 	void GetStreamingData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                      Vector &result, WindowExecutorStreamingState &lstate) const {

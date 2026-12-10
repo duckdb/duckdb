@@ -37,15 +37,14 @@ COMMON_JOBS = [
     "linux-release-musl",
     "swift",
     "windows",
-    "no-string-inline",
     "no-rtti",
-    "vector-sizes",
     "threadsan",
     "linux-configs",
 ]
 
 PULL_REQUEST_ONLY_JOBS = [
     "regression",
+    "check-patches",
 ]
 
 PULL_REQUEST_JOBS = COMMON_JOBS + PULL_REQUEST_ONLY_JOBS
@@ -61,12 +60,15 @@ MERGE_GROUP_JOBS = [
     "linux-relassert",
     "linux-release",
     "tidy-check",
+    "check-patches",
 ]
 
 RELEASE_JOBS = [
     "osx",
     "codecov",
     "extensions-install",
+    "no-string-inline",
+    "vector-sizes",
 ]
 
 SKIP_TESTS_JOBS = {

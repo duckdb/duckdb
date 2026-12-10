@@ -23,8 +23,7 @@ namespace duckdb {
 using ValidityBytes = TupleDataLayout::ValidityBytes;
 
 TupleDataCollection::TupleDataCollection(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr_p,
-                                         MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p,
-                                         QueryContext context)
+                                         MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p, Context &context)
     : scheduler(TaskScheduler::GetScheduler(buffer_manager.GetDatabase())),
       stl_allocator(stl_allocator_p ? std::move(stl_allocator_p)
                                     : make_shared_ptr<ArenaAllocator>(buffer_manager.GetBufferAllocator())),
@@ -650,7 +649,10 @@ void TupleDataCollection::Combine(TupleDataCollection &other) {
 	if (this->layout.GetTypes() != other.GetLayout().GetTypes()) {
 		throw InternalException("Attempting to combine TupleDataCollection with mismatching types");
 	}
-	this->segments.reserve(this->segments.size() + other.segments.size());
+	const auto required_capacity = segments.size() + other.segments.size();
+	if (required_capacity > segments.capacity()) {
+		segments.reserve(MaxValue(required_capacity, 2 * segments.capacity()));
+	}
 	for (auto &other_seg : other.segments) {
 		AddSegment(std::move(other_seg));
 	}
