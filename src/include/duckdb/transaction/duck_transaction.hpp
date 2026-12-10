@@ -98,13 +98,6 @@ public:
 	UndoBufferProperties GetUndoProperties();
 	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
 	bool DeletedFrom(DataTable &table);
-	//! Counts a write of the transaction: an undo entry or a change of its local storage
-	void CountWrite() {
-		write_count++;
-	}
-	idx_t WriteCount() const override {
-		return write_count;
-	}
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
@@ -138,8 +131,6 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
-	//! The writes of the transaction so far: a statement that fails after the count rose has written
-	atomic<idx_t> write_count {0};
 	//! Guards deleted_tables: statements of connections sharing the transaction delete concurrently
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from

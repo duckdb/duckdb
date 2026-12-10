@@ -59,10 +59,6 @@ public:
 	//! Sets the database modifications that are planned to be performed in this transaction
 	DUCKDB_API virtual void SetModifications(DatabaseModificationType type);
 
-	//! The number of writes the transaction performed so far; a statement that fails after it rose has written
-	virtual idx_t WriteCount() const {
-		return 0;
-	}
 	virtual bool IsDuckTransaction() const {
 		return false;
 	}

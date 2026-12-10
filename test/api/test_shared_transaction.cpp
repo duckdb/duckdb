@@ -2,6 +2,7 @@
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 
 using namespace duckdb;
 
@@ -363,4 +364,42 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	RequireValue(joined, "SELECT count(*) FROM t", 0);
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
+}
+
+static void ThrowParserError(DataChunk &args, ExpressionState &state, Vector &result) {
+	throw ParserException("the statement fails while it runs");
+}
+
+TEST_CASE("A failing statement of a shared transaction does not count the writes of the other connections",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection reader(db);
+	Connection writer(db);
+	// no background threads: the submitted query only runs when it is completed
+	REQUIRE_NO_FAIL(reader.Query("SET threads = 1"));
+	for (auto con : {&reader, &writer}) {
+		REQUIRE_NO_FAIL(
+		    con->Query("SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'"));
+	}
+	// a run-time error of a type the policy lets pass
+	CreateScalarFunctionInfo fail_info(ScalarFunction("fail_at_run_time", vector<LogicalType> {LogicalType::INTEGER},
+	                                                  LogicalType::INTEGER, ThrowParserError));
+	reader.context->RegisterFunction(fail_info);
+	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE src AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	auto share_id = ShareTransaction(reader);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	// the SELECT fails while it runs, after the other connection wrote
+	auto failing = reader.Submit("SELECT fail_at_run_time(i) FROM src");
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1)"));
+	failing->Complete();
+	REQUIRE(failing->HasError());
+	REQUIRE(StringUtil::Contains(failing->GetError(), "Parser Error"));
+	// the failing statement wrote nothing, so the transaction stays usable and the insert is committed
+	RequireValue(writer, "SELECT count(*) FROM t", 1);
+	RequireValue(reader, "SELECT count(*) FROM t", 1);
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	REQUIRE_NO_FAIL(reader.Query("COMMIT"));
+	RequireValue(reader, "SELECT count(*) FROM t", 1);
 }

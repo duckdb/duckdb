@@ -35,7 +35,6 @@ UndoBufferReference UndoBuffer::CreateEntry(UndoFlags type, idx_t len) {
 	Store<uint32_t>(UnsafeNumericCast<uint32_t>(alloc_len - UNDO_ENTRY_HEADER_SIZE), data);
 	// increment the position of the header past the undo entry metadata
 	handle.position += UNDO_ENTRY_HEADER_SIZE;
-	transaction.CountWrite();
 	return handle;
 }
 

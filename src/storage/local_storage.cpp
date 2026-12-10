@@ -6,6 +6,8 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/planner/table_filter.hpp"
@@ -581,10 +583,18 @@ void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete
 	GetDeleteIndexes().AppendToDeleteIndexes(committed_chunk, committed_row_ids);
 }
 
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(optional_ptr<Context> context) {
+	auto client = Context::TryGetClientContext(context);
+	if (client) {
+		client->CountWrite();
+	}
+}
+
 void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk) {
 	auto storage = state.storage;
 	storage->table_entry = &table_entry;
-	state.append_state.transaction.transaction->CountWrite();
+	CountWrite(state.context);
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
@@ -617,7 +627,7 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
-	transaction.CountWrite();
+	CountWrite(context);
 	storage.RemoveDroppedIndexes();
 	if (!storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
@@ -637,7 +647,7 @@ PhysicalIndex LocalStorage::CreateOptimisticCollection(Context &context, DataTab
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
 	auto &storage = *storage_ptr;
 	// the collection receives rows of a statement that is writing the table
-	transaction.CountWrite();
+	CountWrite(context);
 	return storage.CreateOptimisticCollection(std::move(collection));
 }
 
@@ -678,7 +688,7 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 	D_ASSERT(storage);
 
 	auto flush_key = storage->LockShared();
-	transaction.CountWrite();
+	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	if (storage->GetAppendIndexes().Empty()) {
 		idx_t delete_count = storage->GetCollection().Delete(TransactionData::Unversioned(), table_entry, ids, count);
@@ -712,14 +722,14 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 	return delete_count;
 }
 
-void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
+void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
                           const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
 
 	auto flush_key = storage->LockShared();
-	transaction.CountWrite();
+	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
 }

@@ -1605,7 +1605,11 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
 		}
-		delete_count += row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
+		auto committed_count = row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
+		if (committed_count > 0) {
+			context.CountWrite();
+		}
+		delete_count += committed_count;
 	}
 	return delete_count;
 }
@@ -1759,7 +1763,8 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	// row id > MAX_ROW_ID? transaction-local storage
 	if (n_local_update > 0) {
 		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
-		LocalStorage::Get(context, db).Update(*this, table_entry, row_ids_slice, column_ids, updates_slice);
+		LocalStorage::Get(context, db)
+		    .Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
 	}
 
 	// otherwise global storage
@@ -1768,6 +1773,7 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 		SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
 		row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
 		                   updates_slice);
+		context.CountWrite();
 	}
 }
 
@@ -1792,6 +1798,7 @@ void DataTable::UpdateColumn(DuckTableEntry &table, ClientContext &context, Vect
 	updates.Flatten();
 	row_ids.Flatten();
 	row_groups->UpdateColumn(transaction, table, row_ids, column_path, updates);
+	context.CountWrite();
 }
 
 //===--------------------------------------------------------------------===//

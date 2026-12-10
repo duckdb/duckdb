@@ -281,7 +281,7 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 			return update_chunk.size();
 		}
 		auto &local_storage = LocalStorage::Get(context.client, data_table.db);
-		local_storage.Update(data_table, table, row_ids, set_columns, update_chunk);
+		local_storage.Update(context.client.GetContext(), data_table, table, row_ids, set_columns, update_chunk);
 		return update_chunk.size();
 	}
 

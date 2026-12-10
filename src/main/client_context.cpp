@@ -476,13 +476,17 @@ bool ClientContext::ErrorInvalidatesQueryTransaction(ExceptionType type) {
 	if (active_query && active_query->ExpandsIntoSeveral() && active_query->Wrote()) {
 		return true;
 	}
-	// The same holds for a statement that wrote before it failed (e.g. the rows of a parallel insert, or the rows an
-	// INSERT in a CTE of the failing SELECT added): what it wrote stays in the transaction
-	if (active_query && active_query->executor && transaction.HasActiveTransaction() &&
-	    MetaTransaction::Get(*this).WriteCount() != active_query->transaction_writes) {
+	// The same holds for a statement that wrote before it failed, e.g. the rows a parallel insert or a DML CTE added
+	if (active_query && active_query->writes > 0) {
 		return true;
 	}
 	return ErrorInvalidatesTransaction(type);
+}
+
+void ClientContext::CountWrite() {
+	if (active_query) {
+		active_query->writes++;
+	}
 }
 
 bool ClientContext::ErrorInvalidatesTransaction(ExceptionType type) {

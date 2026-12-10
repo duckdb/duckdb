@@ -100,8 +100,6 @@ public:
 	//! The transaction for the database, started on behalf of the given context if it does not exist yet
 	Transaction &GetTransaction(ClientContext &context, AttachedDatabase &db);
 	optional_ptr<Transaction> TryGetTransaction(AttachedDatabase &db);
-	//! The writes of all transactions so far; a statement that fails after the count rose has written
-	idx_t WriteCount();
 	void RemoveTransaction(AttachedDatabase &db);
 
 	ErrorData Commit(ClientContext &context);
