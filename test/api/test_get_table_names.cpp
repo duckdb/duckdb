@@ -135,6 +135,48 @@ TEST_CASE("GetTableNames uses target metadata for RETURNING", "[api]") {
 	REQUIRE(con.Query("SELECT * FROM wide_target")->RowCount() == 0);
 }
 
+TEST_CASE("GetTableNames preserves concatenation types in RETURNING", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE returning_values(id INTEGER, s VARCHAR, b BLOB, items INTEGER[]); "
+	                          "INSERT INTO returning_values VALUES (1, 'abc', 'AB'::BLOB, [1, 2]); "
+	                          "CREATE TABLE int_dep(v INTEGER); INSERT INTO int_dep VALUES (10); "
+	                          "CREATE TABLE text_dep(v INTEGER); INSERT INTO text_dep VALUES (20); "
+	                          "CREATE TABLE blob_dep(v INTEGER); INSERT INTO blob_dep VALUES (30); "
+	                          "CREATE TABLE list_dep(v INTEGER); INSERT INTO list_dep VALUES (40); "
+	                          "CREATE MACRO returning_dependency(p INTEGER) AS p + (SELECT max(v) FROM int_dep), "
+	                          "(p VARCHAR) AS length(p) + (SELECT max(v) FROM text_dep), "
+	                          "(p BLOB) AS octet_length(p) + (SELECT max(v) FROM blob_dep), "
+	                          "(p INTEGER[]) AS len(p) + (SELECT max(v) FROM list_dep)"));
+
+	struct ConcatCase {
+		const char *expression;
+		const char *dependency;
+		int32_t result;
+	};
+	const ConcatCase cases[] = {
+	    {"s || 'x'", "text_dep", 24}, {"b || b", "blob_dep", 34}, {"items || items", "list_dep", 44}};
+	for (bool qualified : {false, true}) {
+		for (const auto &entry : cases) {
+			auto sql = "WITH changed AS (UPDATE returning_values SET id = 7 RETURNING " + string(entry.expression) +
+			           " AS output) SELECT returning_dependency(output) FROM changed";
+			INFO(sql);
+			const unordered_set<string> expected {"returning_values", entry.dependency};
+			CHECK(con.GetTableNames(sql, qualified) == expected);
+			auto unchanged = con.Query("SELECT id FROM returning_values");
+			REQUIRE(CHECK_COLUMN(unchanged, 0, {1}));
+			auto result = con.Query(sql);
+			REQUIRE(CHECK_COLUMN(result, 0, {entry.result}));
+			REQUIRE_NO_FAIL(con.Query("UPDATE returning_values SET id = 1"));
+		}
+		const unordered_set<string> target {"returning_values"};
+		CHECK(con.GetTableNames("UPDATE returning_values SET id = 7 RETURNING items || s", qualified) == target);
+		const unordered_set<string> missing {"missing_target"};
+		CHECK(con.GetTableNames("UPDATE missing_target SET id = 7 RETURNING s || 'x'", qualified) == missing);
+	}
+	REQUIRE(con.Query("UPDATE returning_values SET id = 7 RETURNING items || s")->HasError());
+}
+
 TEST_CASE("GetTableNames uses target metadata for DML expressions", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -384,6 +384,33 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(FunctionExpression &a
 	return BindResult(std::move(bind_error));
 }
 
+static LogicalType InferConcatTypeForNames(Binder &binder, const ScalarFunctionCatalogEntry &function,
+                                           const vector<unique_ptr<Expression>> &children) {
+	const auto &overloads = function.functions.functions;
+	if (children.empty() || overloads.size() != 1 ||
+	    overloads[0]->GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return LogicalType::SQLNULL;
+	}
+	vector<unique_ptr<Expression>> arguments;
+	arguments.reserve(children.size());
+	for (const auto &child : children) {
+		const auto &type = child->GetReturnType();
+		if (!type.IsComplete() || type.id() == LogicalTypeId::SQLNULL) {
+			return LogicalType::SQLNULL;
+		}
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value(type)));
+	}
+
+	// Typed NULL arguments reach the concatenation type resolver without running its bind callback or evaluating data.
+	ErrorData error;
+	try {
+		auto result = FunctionBinder(binder).BindScalarFunction(function, std::move(arguments), error, true);
+		return result ? result->GetReturnType() : LogicalType::SQLNULL;
+	} catch (const BinderException &) {
+		return LogicalType::SQLNULL;
+	}
+}
+
 BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFunctionCatalogEntry &func, idx_t depth) {
 	// a bound subquery cannot be copied, so keep the parsed arguments to bind them again for the named fallback
 	vector<FunctionArgument> named_fallback;
@@ -417,6 +444,11 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	}
 	const auto mode = binder.GetBindingMode();
 	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	if (extract_names && !function.HasUnknownArgumentCount() && function.IsOperator() && func.internal &&
+	    func.name == "||" && func.ParentCatalog().IsSystemCatalog()) {
+		auto type = InferConcatTypeForNames(binder, func, bound_children);
+		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
+	}
 	// Preserve exact ROW arity even when extraction leaves its individual fields untyped.
 	if (extract_names && (function.HasUnknownArgumentCount() ||
 	                      !(func.internal && func.name == "row" && func.ParentCatalog().IsSystemCatalog()))) {
