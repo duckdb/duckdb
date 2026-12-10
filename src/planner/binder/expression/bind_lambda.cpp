@@ -74,8 +74,8 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 
 	if (!bind_lambda_function) {
 		// This is not a lambda expression, but the JSON arrow operator.
-		OperatorExpression arrow_expr(ExpressionType::ARROW, expr.Left().Copy(), expr.Right().Copy());
-		return BindExpression(arrow_expr, depth);
+		vector<const_reference<ParsedExpression>> children {expr.Left(), expr.Right()};
+		return BindOperator(expr, ExpressionType::ARROW, children, depth);
 	}
 
 	// extract and verify lambda parameters to create dummy columns

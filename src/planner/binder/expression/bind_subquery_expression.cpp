@@ -90,7 +90,7 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 	}
 
 	subquery_binder->BeginSubqueryBind(binder, *this);
-	// binding a query node rewrites it, so bind a copy and leave the subquery intact
+	// Binder::BindNode rewrites the query node it binds, so bind a copy and leave the subquery intact
 	auto subquery_node = expr.Subquery()->node->Copy();
 	auto bound_node = subquery_binder->BindNode(*subquery_node);
 	subquery_binder->FinishSubqueryBind();

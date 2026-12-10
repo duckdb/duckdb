@@ -298,11 +298,14 @@ protected:
 	                          optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                          optional_ptr<BindLambdaContext> bind_lambda_context);
 	BindResult BindExpression(const OperatorExpression &expr, idx_t depth);
-	BindResult BindOperatorAsFunction(const OperatorExpression &op, const QualifiedName &function_name,
+	//! Bind an operator of the given type over the children, reporting errors at the location of op
+	BindResult BindOperator(const ParsedExpression &op, ExpressionType operator_type,
+	                        const vector<const_reference<ParsedExpression>> &children, idx_t depth);
+	BindResult BindOperatorAsFunction(const ParsedExpression &op, const QualifiedName &function_name,
 	                                  vector<unique_ptr<Expression>> children);
 	BindResult BindExpression(const ParameterExpression &expr, idx_t depth);
 	BindResult BindExpression(const SubqueryExpression &expr, idx_t depth);
-	//! Rewrite a call that resolved to the built-in has_error into the HAS_ERROR operator and bind that
+	//! Bind a call that resolved to the built-in has_error as the HAS_ERROR operator over its argument
 	BindResult BindHasErrorFunction(const FunctionExpression &function, idx_t depth);
 	//! Bind TRY over a scalar subquery as an ordinary subquery, then lower the TRY onto its bound plan
 	BindResult BindTrySubquery(const OperatorExpression &op, idx_t depth);
@@ -334,9 +337,11 @@ protected:
 
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 
-	LogicalType ResolveOperatorType(const OperatorExpression &op, vector<unique_ptr<Expression>> &children);
-	LogicalType ResolveCoalesceType(const OperatorExpression &op, vector<unique_ptr<Expression>> &children);
-	LogicalType ResolveNotType(const OperatorExpression &op, vector<unique_ptr<Expression>> &children);
+	LogicalType ResolveOperatorType(ExpressionType operator_type, const ParsedExpression &op,
+	                                vector<unique_ptr<Expression>> &children);
+	LogicalType ResolveCoalesceType(ExpressionType operator_type, const ParsedExpression &op,
+	                                vector<unique_ptr<Expression>> &children);
+	LogicalType ResolveNotType(vector<unique_ptr<Expression>> &children);
 
 	BindResult BindUnsupportedExpression(const ParsedExpression &expr, idx_t depth, const string &message);
 

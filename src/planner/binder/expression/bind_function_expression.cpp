@@ -276,9 +276,9 @@ CatalogEntry &ExpressionBinder::BindFunction(const FunctionExpression &function_
 	return *func;
 }
 
-//! Rewrite a call that resolved to the built-in has_error into the HAS_ERROR operator and bind that.
+//! Bind a call that resolved to the built-in has_error as the HAS_ERROR operator over its argument.
 //! The operator binds its argument itself (per-row error capture, TRY transport for nested subqueries),
-//! so the rewrite must happen before the children are bound.
+//! so this must happen before the children are bound.
 BindResult ExpressionBinder::BindHasErrorFunction(const FunctionExpression &function, idx_t depth) {
 	if (function.GetArguments().size() != 1) {
 		throw BinderException(function, "Wrong number of arguments provided to HAS_ERROR expression");
@@ -287,11 +287,8 @@ BindResult ExpressionBinder::BindHasErrorFunction(const FunctionExpression &func
 	if (argument.HasName()) {
 		throw BinderException(function, "Named arguments are not supported in HAS_ERROR expression");
 	}
-	auto op = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_HAS_ERROR);
-	op->GetChildrenMutable().push_back(argument.GetExpression().Copy());
-	op->SetQueryLocation(function.GetQueryLocation());
-	op->SetAlias(function.GetAlias());
-	return BindExpression(*op, depth);
+	vector<const_reference<ParsedExpression>> children {argument.GetExpression()};
+	return BindOperator(function, ExpressionType::OPERATOR_HAS_ERROR, children, depth);
 }
 
 BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p, idx_t depth) {
