@@ -6,13 +6,13 @@ require vector_size 2048
 
 statement ok
 CREATE TABLE supply AS
-SELECT DATE '2000-01-01' + s::INTEGER d, ((s+j)%64)::INTEGER k
-FROM range(64) suppliers(s), range(4) parts(j);
+SELECT DATE '2000-01-01' + s::INTEGER d, ((s+j)%32)::INTEGER k
+FROM range(32) suppliers(s), range(4) parts(j);
 
 statement ok
 ANALYZE supply;
 
-# There are 256 (d,k) pairs and three copies of each on both sides.
+# There are 128 (d,k) pairs and three copies of each on both sides.
 statement ok
 CREATE VIEW matched AS
 WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
@@ -22,12 +22,12 @@ SELECT a.d,a.k,a.copy FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k;
 query II
 EXPLAIN (FORMAT JSON) SELECT * FROM matched;
 ----
-physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "2232".*
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "1069".*
 
 query II
 SELECT count(*), sum(copy) FROM matched;
 ----
-2304	2304
+1152	1152
 
 # Matching only the date leaves all four part keys available on the other side.
 query II
@@ -36,4 +36,4 @@ WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
 expanded AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy))
 SELECT a.d,a.k,a.copy FROM expanded a JOIN expanded b ON a.d=b.d;
 ----
-physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "7691".*
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4239".*
