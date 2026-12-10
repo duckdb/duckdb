@@ -41,7 +41,9 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// names are picked from the LHS, unless aliases are explicitly specified
 	result.names = left.names;
-	if (statement.aliases.size() > result.names.size()) {
+	auto mode = GetBindingMode();
+	bool extracting_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	if (!extracting_names && statement.aliases.size() > result.names.size()) {
 		throw BinderException("WITH query %s has %lld columns available but %lld columns specified", statement.ctename,
 		                      result.names.size(), statement.aliases.size());
 	}

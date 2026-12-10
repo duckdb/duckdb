@@ -123,3 +123,17 @@ query I
 WITH t(a, b, c) AS NOT MATERIALIZED (SELECT 1) SELECT 42;
 ----
 42
+
+# Data-modifying CTEs bind even when the outer query does not reference them.
+statement ok
+CREATE TABLE sink(i INTEGER);
+
+statement error
+WITH ins(a, b) AS (INSERT INTO sink VALUES (1) RETURNING i) SELECT 42;
+----
+WITH query "ins" has 1 columns available but 2 columns specified
+
+query I
+SELECT count(*) FROM sink;
+----
+0
