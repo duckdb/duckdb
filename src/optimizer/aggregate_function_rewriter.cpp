@@ -343,16 +343,6 @@ public:
 			// the wide avg divides its exact sum before the result becomes a DOUBLE, SUM / COUNT would overflow it
 			return false;
 		}
-		switch (child_type.id()) {
-		case LogicalTypeId::BIGINT:
-		case LogicalTypeId::UBIGINT:
-		case LogicalTypeId::HUGEINT:
-		case LogicalTypeId::UHUGEINT:
-			// the exact sum can pass 2^53 after a few values, SUM / COUNT would round it to DOUBLE before dividing
-			return false;
-		default:
-			break;
-		}
 		if (aggr.groups.empty()) {
 			return true;
 		}
@@ -422,7 +412,11 @@ public:
 	unique_ptr<Expression> CreateProjectionExpression(const LogicalType &, unique_ptr<Expression> aggr_ref,
 	                                                  vector<unique_ptr<Expression>> additional_expressions) override {
 		// SUM(x) / COUNT(x): additional_expressions[0] is the COUNT(x) ref
-		return optimizer.BindScalarFunction("/", std::move(aggr_ref), std::move(additional_expressions[0]));
+		// the exact HUGEINT and DECIMAL sums are divided at once, DOUBLE would round them before the division
+		auto &sum_type = aggr_ref->GetReturnType();
+		const bool exact_sum = sum_type.id() == LogicalTypeId::HUGEINT || sum_type.id() == LogicalTypeId::DECIMAL;
+		return optimizer.BindScalarFunction(exact_sum ? "__internal_avg_divide" : "/", std::move(aggr_ref),
+		                                    std::move(additional_expressions[0]));
 	}
 
 private:

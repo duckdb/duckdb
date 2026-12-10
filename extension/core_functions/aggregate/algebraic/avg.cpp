@@ -1,6 +1,7 @@
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/sum_helpers.hpp"
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/exact_division.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/decimal.hpp"
@@ -101,17 +102,11 @@ static T GetAverageDivident(uint64_t count, optional_ptr<const FunctionData> bin
 	return divident;
 }
 
-//! The average of an exact HUGEINT sum. The quotient and the remainder are exact, so the result does not depend on the
-//! width of long double (it is as wide as double on arm64 and with MSVC).
+//! The average of an exact HUGEINT sum, rounded once. A DECIMAL scale above 19 digits is divided in long double.
 template <class STATE>
 static double AverageOfHugeintSum(const STATE &state, optional_ptr<const FunctionData> bind_data) {
-	if (bind_data) {
-		long double divident = GetAverageDivident<long double>(state.count, bind_data);
-		return static_cast<double>(Hugeint::Cast<long double>(state.value) / divident);
-	}
-	hugeint_t remainder;
-	auto quotient = Hugeint::DivMod(state.value, hugeint_t(state.count), remainder);
-	return Hugeint::Cast<double>(quotient) + Hugeint::Cast<double>(remainder) / static_cast<double>(state.count);
+	const auto scale = bind_data ? bind_data->Cast<AverageDecimalBindData>().decimal_scale : 0;
+	return DivideHugeintToDouble(state.value, state.count, scale);
 }
 
 struct IntegerAverageOperation : public BaseSumOperation<AverageSetOperation, RegularAdd> {
