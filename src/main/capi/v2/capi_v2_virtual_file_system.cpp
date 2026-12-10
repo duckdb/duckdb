@@ -965,6 +965,8 @@ static idx_t FileFlagBit(DUCKDB_V2_FILE_FLAG flag) {
 		return FileOpenFlags::FILE_FLAGS_PARALLEL_ACCESS;
 	case DUCKDB_V2_FILE_FLAG_PRIVATE:
 		return FileOpenFlags::FILE_FLAGS_PRIVATE;
+	case DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING:
+		return FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING;
 	default:
 		// Includes FILE_FLAG_INVALID, which names no behaviour.
 		throw InvalidInputException("'%d' is not a file flag.", static_cast<int>(flag));
@@ -993,7 +995,8 @@ static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags) {
 	                                                    DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS,
 	                                                    DUCKDB_V2_FILE_FLAG_SHARED_LOCK,
 	                                                    DUCKDB_V2_FILE_FLAG_EXCLUSIVE_LOCK,
-	                                                    DUCKDB_V2_FILE_FLAG_PRIVATE};
+	                                                    DUCKDB_V2_FILE_FLAG_PRIVATE,
+	                                                    DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING};
 	vector<DUCKDB_V2_FILE_FLAG> result;
 	for (auto flag : ALL_FLAGS) {
 		if (HasFlag(flags, flag)) {

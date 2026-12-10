@@ -3520,6 +3520,13 @@ typedef enum DUCKDB_V2_FILE_FLAG {
 	 * A file system without permissions may ignore it; one that forwards to another passes it on.
 	 */
 	DUCKDB_V2_FILE_FLAG_PRIVATE = 11,
+
+	/*!
+	 * Do not log the file's operations to the `FileSystem` log. The engine opens its own log files with it, since
+	 * logging a write to the log would wait on the log itself. A file system that logs nothing may ignore it; one that
+	 * forwards to another passes it on.
+	 */
+	DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING = 12,
 	DUCKDB_V2_FILE_FLAG_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FILE_FLAG;
 

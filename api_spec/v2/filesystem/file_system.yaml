@@ -71,6 +71,12 @@ enums:
           Create the file readable and writable by its owner only, as with mode 0600 on POSIX, and fail if it already
           exists, since its permissions could then not be set. This is how the engine creates its persistent secret
           files. A file system without permissions may ignore it; one that forwards to another passes it on.
+      FILE_FLAG_DISABLE_LOGGING:
+        value: 12
+        description: |
+          Do not log the file's operations to the `FileSystem` log. The engine opens its own log files with it, since
+          logging a write to the log would wait on the log itself. A file system that logs nothing may ignore it; one
+          that forwards to another passes it on.
 
   FILE_TYPE:
     description: |

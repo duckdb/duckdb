@@ -54,6 +54,9 @@ static void ApplyFileFlag(FileOpenFlags &flags, DUCKDB_V2_FILE_FLAG flag) {
 	case DUCKDB_V2_FILE_FLAG_PRIVATE:
 		flags |= FileOpenFlags::FILE_FLAGS_PRIVATE;
 		break;
+	case DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING:
+		flags |= FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING;
+		break;
 	default:
 		// Includes FILE_FLAG_INVALID, which names no behaviour.
 		throw InvalidInputException("'%d' is not a file flag.", static_cast<int>(flag));

@@ -167,7 +167,7 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	// Walk the complete flag list first: an open carrying a flag this file system does not know is refused.
 	fs.last_open_flags.assign(flags, flags + flag_count);
 	for (idx_t i = 0; i < flag_count; i++) {
-		if (flags[i] > DUCKDB_V2_FILE_FLAG_PRIVATE) {
+		if (flags[i] > DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING) {
 			VfsFail(err, DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED, "mem: unknown file flag");
 			return;
 		}
@@ -2010,6 +2010,11 @@ void OverlayReadAt(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_read_at_info_ha
 	duckdb_v2_file_read_at(OverlayFile(file), buffer, buffer_size, location, bytes_read, err);
 }
 
+void OverlayWriteAt(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_write_at_info_handle, void *file, const void *buffer,
+                    idx_t buffer_size, idx_t location, idx_t *bytes_written, duckdb_v2_error_info_handle *err) {
+	duckdb_v2_file_write_at(OverlayFile(file), buffer, buffer_size, location, bytes_written, err);
+}
+
 void OverlayStat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, void *file,
                  duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err) {
 	duckdb_v2_file_metadata_handle underneath = nullptr;
@@ -2098,6 +2103,7 @@ void RegisterOverlay(duckdb_v2_connection_handle conn, Overlay &overlay) {
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, OverlayOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, OverlayReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_file_write_at_callback(vfs, OverlayWriteAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_stat_callback(vfs, OverlayStat, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_stat_callback(vfs, OverlayStatPath, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_list_callback(vfs, OverlayList, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -2389,6 +2395,18 @@ TEST_CASE("V2 virtual file system: an overlay forwards a local listing with its 
 	REQUIRE(overlay.lists > 0);
 
 	duckdb_v2_file_system_remove_directory(fs, root_str.data(), root_str.size(), nullptr);
+}
+
+TEST_CASE("V2 virtual file system: a log file on an overlay does not deadlock", "[capi_v2][vfs]") {
+	Overlay overlay;
+	EnvFixture fx;
+	RegisterOverlay(fx.conn, overlay);
+	auto log = OVERLAY_SCHEME + duckdb::TestCreatePath("v2_vfs_log.csv");
+	REQUIRE(RunSql(fx.conn, "CALL enable_logging(['FileSystem'], storage = 'file', storage_config = {'path': '" + log +
+	                            "', 'normalize': false, 'buffer_size': 0})") == DUCKDB_V2_ERROR_NONE);
+	// The log file is opened underneath with logging disabled, so its open and writes do not log themselves.
+	REQUIRE(RunSql(fx.conn, "SELECT 42") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(overlay.opens > 0);
 }
 
 // ---------------------------------------------------------------------------

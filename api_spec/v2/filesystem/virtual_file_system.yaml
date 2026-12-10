@@ -273,7 +273,9 @@ callbacks:
           created, `FILE_FLAG_PARALLEL_ACCESS` that the file will be read and written at explicit offsets from several
           threads at once, and `FILE_FLAG_SHARED_LOCK` or `FILE_FLAG_EXCLUSIVE_LOCK` that the engine wants the file
           locked for as long as it is open, which a file system that can lock should honour, and `FILE_FLAG_PRIVATE`
-          that a file it creates is to be readable and writable by its owner only.
+          that a file it creates is to be readable and writable by its owner only. `FILE_FLAG_DISABLE_LOGGING` marks a
+          file the engine writes its log to; an overlay must pass it on, or the open underneath logs while the log
+          waits.
       flag_count:
         type: idx
         description: The number of flags.
