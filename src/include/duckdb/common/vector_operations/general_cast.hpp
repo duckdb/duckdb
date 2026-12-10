@@ -27,7 +27,7 @@ struct HandleVectorCastError {
 	template <class RESULT_TYPE, class MASK_TYPE, class ERROR_FUN>
 	static RESULT_TYPE OperationLazy(ERROR_FUN &&make_error, MASK_TYPE &mask, idx_t idx, VectorTryCastData &cast_data) {
 		auto error_message = cast_data.parameters.error_message;
-		// Only the first error is kept: skip building the message once one is stored
+		// Only the first error is kept, so skip building the message once one is stored
 		if (!error_message || error_message->empty()) {
 			HandleCastError::AssignError(make_error(), cast_data.parameters);
 		}
