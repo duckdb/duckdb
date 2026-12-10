@@ -98,12 +98,8 @@ public:
 	static TemporaryMemoryManager &Get(Context &context);
 	//! Register a TemporaryMemoryState
 	unique_ptr<TemporaryMemoryState> Register(Context &context);
-	//! Reserve as many units as fit, up to max_units, when at least min_units fit.
-	unique_ptr<TemporaryMemoryState> TryRegister(Context &context, idx_t unit_size, idx_t min_units, idx_t max_units,
-	                                             idx_t budget);
 
 private:
-	unique_ptr<TemporaryMemoryState> RegisterReservation(idx_t size) DUCKDB_REQUIRES(lock);
 	//! Get the default minimum reservation
 	idx_t DefaultMinimumReservation() const DUCKDB_REQUIRES(lock);
 	//! Unregister a TemporaryMemoryState (called by the destructor of TemporaryMemoryState)

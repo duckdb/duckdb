@@ -8,10 +8,8 @@ add_library_unity(
   column_binding_rewrite.cpp
   common_subplan.cpp
   common_subplan_nonserializable.cpp
-  csv_scan_schedule.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
-  file_scan_lane_schedule.cpp
   filter_combiner.cpp
   filter_pushdown_alias.cpp
   filter_pushdown_existing_filters.cpp

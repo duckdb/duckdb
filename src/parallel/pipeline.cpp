@@ -2,18 +2,14 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/tree_renderer/text_tree_renderer.hpp"
 #include "duckdb/execution/executor.hpp"
-#include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
-#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -24,9 +20,7 @@
 #include "duckdb/parallel/progress_verifier.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -104,8 +98,6 @@ idx_t PipelineTask::PartialChunkCount() const {
 Pipeline::Pipeline(Executor &executor_p)
     : executor(executor_p), ready(false), initialized(false), source(nullptr), sink(nullptr) {
 }
-
-Pipeline::~Pipeline() = default;
 
 ClientContext &Pipeline::GetClientContext() {
 	return executor.context;
@@ -210,9 +202,6 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 		if (sink->sink_state) {
 			max_threads = MinValue<idx_t>(max_threads, sink->sink_state->MaxThreads(max_threads));
 		}
-	}
-	if (single_worker_scan_lane) {
-		max_threads = MinValue<idx_t>(max_threads, 1);
 	}
 
 	return true;
@@ -441,7 +430,6 @@ void Pipeline::ResetSinkForReschedule(idx_t scheduled_workers, bool single_produ
 }
 
 void Pipeline::PrepareFinalize() {
-	scan_lane_reservation.reset();
 	if (sink) {
 		if (!sink->IsSink()) {
 			throw InternalException("Sink of pipeline does not have IsSink set");
@@ -1484,169 +1472,11 @@ void PipelineBuildState::AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pip
 	data->cte_selections.emplace_back(cte, pipeline, std::move(cte_dependency), dependency_added);
 }
 
-static optional_idx ScanLaneBufferSize(Pipeline &pipeline) {
-	auto source = pipeline.GetSource();
-	if (!source || source->type != PhysicalOperatorType::TABLE_SCAN || pipeline.IsExternalInput() ||
-	    pipeline.HasDataflowDependencies() || !pipeline.GetDependencies().empty() ||
-	    pipeline.GetExecutionOrder() != PipelineExecutionOrder::UNORDERED) {
-		return optional_idx();
-	}
-	const auto &scan = source->Cast<PhysicalTableScan>();
-	if (scan.function.stability == FunctionStability::VOLATILE || !scan.bind_data) {
-		return optional_idx();
-	}
-	const auto hint = TableFunctionMultiFileWrapper::GetBoundScanResourceHint(scan.function, scan.bind_data.read());
-	if (!hint || hint->max_workers != 1 || hint->buffer_bytes == 0) {
-		return optional_idx();
-	}
-	for (const auto &entry : pipeline.GetIntermediateOperators()) {
-		const auto &op = entry.get();
-		if (op.type != PhysicalOperatorType::PROJECTION) {
-			return optional_idx();
-		}
-		for (const auto &expr : op.Cast<PhysicalProjection>().select_list) {
-			if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-				continue;
-			}
-			if (!BoundCastExpression::IsCast(*expr) || expr->IsVolatile() || !expr->GetReturnType().IsIntegral()) {
-				return optional_idx();
-			}
-			const auto &cast = expr->Cast<BoundFunctionExpression>();
-			if (!BoundCastExpression::HasValidBindData(cast)) {
-				return optional_idx();
-			}
-			const auto &input = BoundCastExpression::Child(cast);
-			if (input.GetExpressionClass() != ExpressionClass::BOUND_REF || !input.GetReturnType().IsIntegral() ||
-			    CastFunctionSet::Get(pipeline.GetClientContext())
-			        .CanOverrideDefaultCast(input.GetReturnType(), expr->GetReturnType())) {
-				return optional_idx();
-			}
-		}
-	}
-	return hint->buffer_bytes;
-}
-
-static optional_idx GetScanLaneBytes(MetaPipeline &meta, vector<shared_ptr<Pipeline>> &siblings) {
-	auto sink = meta.GetSink();
-	if (!sink || !PhysicalHashAggregate::SupportsScanLanes(*sink) || meta.HasRecursiveCTE() ||
-	    !meta.GetChildren().empty()) {
-		return optional_idx();
-	}
-	meta.GetPipelines(siblings, false);
-	if (siblings.size() < 2) {
-		return optional_idx();
-	}
-	idx_t max_bytes = 0;
-	for (idx_t i = 0; i < siblings.size(); i++) {
-		auto &pipeline = *siblings[i];
-		if (meta.HasFinishEvent(pipeline) || meta.GetFinishGroup(pipeline)) {
-			return optional_idx();
-		}
-		const auto &edges = pipeline.GetIntraDependencies();
-		if (i == 0 ? !edges.empty()
-		           : edges.size() != 1 || edges.front().type != PipelineDependencyType::OPTIONAL_DEPENDENCY ||
-		                 edges.front().pipeline.lock().get() != siblings[i - 1].get()) {
-			return optional_idx();
-		}
-		const auto bytes = ScanLaneBufferSize(pipeline);
-		if (!bytes.IsValid()) {
-			return optional_idx();
-		}
-		max_bytes = MaxValue(max_bytes, bytes.GetIndex());
-	}
-	return max_bytes;
-}
-
-static unique_ptr<PipelineSchedule> BuildScanLaneSchedule(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-                                                          const vector<shared_ptr<Pipeline>> &siblings, idx_t width) {
-	auto trial = BuildPipelineSchedule(meta_pipelines);
-	// External input dependencies refer to positions in each dependency list.
-	if (!trial->external_input_dependencies.empty()) {
-		return nullptr;
-	}
-	reference_map_t<Pipeline, idx_t> execute_stages;
-	for (idx_t i = 0; i < trial->stages.size(); i++) {
-		const auto &stage = trial->stages[i];
-		if (stage.type == PipelineScheduleStageType::EXECUTE) {
-			execute_stages.emplace(*stage.pipeline, i);
-		}
-	}
-	// Leave the pipeline dependencies intact for fallback.
-	for (idx_t i = 1; i < siblings.size(); i++) {
-		const auto dependent = execute_stages.at(*siblings[i]);
-		const auto previous = execute_stages.at(*siblings[i - 1]);
-		auto &dependencies = trial->stages[dependent].dependencies;
-		auto edge = std::find(dependencies.begin(), dependencies.end(), previous);
-		if (edge == dependencies.end()) {
-			return nullptr;
-		}
-		if (i < width) {
-			dependencies.erase(edge);
-		} else {
-			*edge = execute_stages.at(*siblings[i - width]);
-		}
-	}
-	AddRuntimeFilterScheduleDependencies(*trial);
-	if (trial->HasCycle()) {
-		return nullptr;
-	}
-	return trial;
-}
-
 unique_ptr<PipelineSchedule>
 PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
                                           bool model_runtime_filter_edges) {
 	if (data->external_input_candidates.empty() && data->buffered_consumers.empty()) {
-		if (!model_runtime_filter_edges || meta_pipelines.empty()) {
-			return nullptr;
-		}
-		auto &context = meta_pipelines.front()->GetBasePipeline()->GetClientContext();
-		const auto workers = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
-		if (workers < 2) {
-			return nullptr;
-		}
-		vector<shared_ptr<Pipeline>> cohort;
-		idx_t max_bytes = 0;
-		for (auto &meta : meta_pipelines) {
-			vector<shared_ptr<Pipeline>> siblings;
-			const auto lane_bytes = GetScanLaneBytes(*meta, siblings);
-			if (!lane_bytes.IsValid()) {
-				continue;
-			}
-			if (!cohort.empty()) {
-				return nullptr;
-			}
-			cohort = std::move(siblings);
-			max_bytes = lane_bytes.GetIndex();
-		}
-		if (cohort.empty()) {
-			return nullptr;
-		}
-		const auto max_width = MinValue<idx_t>(workers, cohort.size());
-		const auto budget = workers * PhysicalOperator::GetMaxThreadMemory(context);
-		if (max_bytes > budget / 2) {
-			return nullptr;
-		}
-		auto &base = *cohort.front();
-		// The sink is initialized before the executor collects the operators for cancellation cleanup.
-		base.executor.stateful_operators.push_back(*base.GetSink());
-		// Account for the sink's own startup reservation before admitting additional readers.
-		base.ResetSink();
-		auto &memory = TemporaryMemoryManager::Get(context.GetContext());
-		auto reservation = memory.TryRegister(context.GetContext(), max_bytes, 2, max_width, budget);
-		if (!reservation) {
-			return nullptr;
-		}
-		const auto width = reservation->GetReservation() / max_bytes;
-		auto trial = BuildScanLaneSchedule(meta_pipelines, cohort, width);
-		if (!trial) {
-			return nullptr;
-		}
-		for (auto &pipeline : cohort) {
-			pipeline->single_worker_scan_lane = true;
-		}
-		base.scan_lane_reservation = std::move(reservation);
-		return trial;
+		return nullptr;
 	}
 	if (!data->external_input_candidates.empty()) {
 		SelectExternalInputCandidates(*data);

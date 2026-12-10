@@ -29,7 +29,6 @@ class PipelineExecutor;
 class Pipeline;
 class PipelineBuildStateData;
 class PhysicalCTE;
-class TemporaryMemoryState;
 
 enum class PipelineInputMode : uint8_t { SCHEDULED_SOURCE, EXTERNAL_INPUT };
 enum class PipelineDependencyType : uint8_t { REQUIRED, OPTIONAL_DEPENDENCY };
@@ -146,7 +145,6 @@ class Pipeline : public enable_shared_from_this<Pipeline> {
 
 public:
 	explicit Pipeline(Executor &execution_context);
-	~Pipeline();
 
 	Executor &executor;
 
@@ -305,10 +303,6 @@ private:
 	//! The reason is that when we start a new pipeline we insert the current minimum batch index as a placeholder
 	//! Which leads to duplicate entries in the set of active batch indexes
 	multiset<idx_t> batch_indexes;
-	//! Reservation shared by the scan lanes that finish before this pipeline prepares its sink.
-	unique_ptr<TemporaryMemoryState> scan_lane_reservation;
-	//! This pipeline shares an execute lane budget for exactly one scan task.
-	bool single_worker_scan_lane = false;
 
 private:
 	void RemoveDependency(const shared_ptr<Pipeline> &pipeline);

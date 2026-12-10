@@ -131,8 +131,6 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-	//! Whether this sink can safely widen the optional scan ordering.
-	static bool SupportsScanLanes(const PhysicalOperator &sink);
 	PipelineExternalInputSupport GetExternalInputSupport() const override {
 		return PipelineExternalInputSupport::SUPPORTED;
 	}

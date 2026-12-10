@@ -46,7 +46,7 @@ public:
 	//! Choose a partition count from the local data size and shared combine work.
 	void AdaptToData(const GroupedAggregateHashTable &ht, optional_ptr<Pipeline> pipeline = nullptr);
 	void SetRadixBits(const idx_t &radix_bits_p);
-	bool SetRadixBitsToExternal();
+	bool SetRadixBitsToExternal(bool compact = false);
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
 
@@ -55,7 +55,7 @@ private:
 	void GrowForParallelism(idx_t local_radix_bits, optional_ptr<Pipeline> pipeline);
 	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
 	idx_t PartitioningBytesPerPartition() const;
-	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
+	void SetRadixBitsInternal(idx_t radix_bits_p, bool external, bool compact = false);
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;
 	idx_t ExternalRadixBits(bool dynamic) const;
 	idx_t MaximumSinkRadixBits() const;
@@ -116,6 +116,11 @@ public:
 	static constexpr idx_t MINIMUM_SOURCE_BYTES_PER_THREAD = 262144;
 };
 
+struct RadixHTLiveMemory {
+	atomic<idx_t> tables {0};
+	atomic<idx_t> bytes {0};
+};
+
 class RadixHTGlobalSinkState : public GlobalSinkState {
 public:
 	RadixHTGlobalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
@@ -134,6 +139,7 @@ public:
 	idx_t GetThreadLimit() const {
 		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
 	}
+	idx_t GetSinkCapacity() const;
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
@@ -149,6 +155,8 @@ public:
 	bool finalized;
 	//! Whether we are doing an external aggregation
 	atomic<bool> external;
+	//! Use smaller external hash tables when live local states outnumber workers.
+	atomic<bool> compact_external {false};
 	//! Whether the recursive runtime reset this sink for reuse across iterations
 	atomic<bool> iteration_reused;
 	//! Threads that have called Sink
@@ -159,6 +167,7 @@ public:
 	const idx_t memory_limit;
 	//! Block size (from BufferManager)
 	const idx_t block_alloc_size;
+	shared_ptr<RadixHTLiveMemory> live_memory;
 	//! If any thread has called combine
 	atomic<bool> any_combined;
 	//! If any thread has called ht.Abandon() during Sink (meaning uncombined_data may have duplicates)
@@ -209,8 +218,21 @@ public:
 class RadixHTLocalSinkState : public LocalSinkState {
 public:
 	RadixHTLocalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
+	~RadixHTLocalSinkState() override;
 	void ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate);
+	bool NeedsSpillPreparation(idx_t capacity) const;
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
+	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
+	bool ReserveLiveGrowth(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
+	void PublishLiveMemory(idx_t size);
+
+private:
+	void ReleaseLiveMemory();
+	idx_t UpdateLiveMemory(idx_t size);
+
+	//! The charge follows the local HT even when its pipeline task is parked.
+	shared_ptr<RadixHTLiveMemory> live_memory;
+	idx_t live_memory_bytes = 0;
 
 public:
 	//! Thread-local HT that is re-used after abandoning
@@ -220,8 +242,8 @@ public:
 
 	//! Whether this local state has already registered itself as active for the current iteration
 	bool registered;
-	//! Whether this local table has entered spilling or state export
-	bool spilling = false;
+	//! Capacity requested when preparing this local table for spilling or state export.
+	optional_idx spill_capacity;
 	//! Sink capacity for this thread
 	idx_t local_sink_capacity;
 	//! Spillable size of the HT after it was last abandoned

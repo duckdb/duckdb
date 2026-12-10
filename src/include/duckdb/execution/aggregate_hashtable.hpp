@@ -156,7 +156,7 @@ public:
 	//! Retained tuple blocks, allocator metadata, aggregate arena, and pointer table
 	idx_t GetSizeInBytes() const;
 	unique_ptr<PartitionedTupleData> AcquirePartitionedData();
-	void Abandon();
+	void Abandon(bool release_pins = false);
 	void Repartition();
 	shared_ptr<ArenaAllocator> GetAggregateAllocator();
 

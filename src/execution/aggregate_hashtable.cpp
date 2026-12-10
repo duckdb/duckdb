@@ -178,10 +178,16 @@ unique_ptr<PartitionedTupleData> GroupedAggregateHashTable::AcquirePartitionedDa
 	return result;
 }
 
-void GroupedAggregateHashTable::Abandon() {
-	if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+void GroupedAggregateHashTable::Abandon(bool release_pins) {
+	ClearPointerTable();
+	count = 0;
+	const auto has_unpartitioned_data = radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD;
+	if (has_unpartitioned_data || release_pins) {
+		// Empty pointer entries let us release the pins and repin only the blocks needed by future appends.
 		partitioned_data->FlushAppendState(state.partitioned_append_state);
 		partitioned_data->Unpin();
+	}
+	if (has_unpartitioned_data) {
 		// Flush/unpin unpartitioned data and append to partitioned data
 		if (unpartitioned_data) {
 			unpartitioned_data->FlushAppendState(state.unpartitioned_append_state);
@@ -191,9 +197,6 @@ void GroupedAggregateHashTable::Abandon() {
 		InitializeUnpartitionedData();
 	}
 
-	// Start over
-	ClearPointerTable();
-	count = 0;
 	adaptivity.BeginCycle();
 
 	// Resetting the id ensures the dict state is reset properly when needed

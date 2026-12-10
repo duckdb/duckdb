@@ -847,9 +847,9 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindWith(
 	    make_uniq<TableFunctionMultiFileWrapper>(std::move(single_file_function), std::move(settings)));
 }
 
-unique_ptr<FunctionData> TableFunctionMultiFileWrapper::Bind(ClientContext &context, TableFunctionBindInput &input,
-                                                             vector<LogicalType> &return_types,
-                                                             vector<Identifier> &names) {
+static unique_ptr<FunctionData> TableFunctionMultiFileBind(ClientContext &context, TableFunctionBindInput &input,
+                                                           vector<LogicalType> &return_types,
+                                                           vector<Identifier> &names) {
 	if (!input.table_function.function_info) {
 		// the wrapped function is reached through the function info, which a caller binding the function itself has
 		// to pass along
@@ -859,35 +859,6 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::Bind(ClientContext &cont
 	auto &info = input.table_function.function_info->Cast<TableFunctionMultiFileInfo>();
 	return TableFunctionMultiFileWrapper::MultiFileBindWith(context, input, return_types, names, info.function,
 	                                                        info.settings);
-}
-
-optional_ptr<const FunctionData> TableFunctionMultiFileWrapper::GetSingleFileBindData(const MultiFileBindData &data,
-                                                                                      const string &path) {
-	if (data.initial_reader && data.initial_reader->GetFileName() == path) {
-		return data.initial_reader->Cast<TableFunctionFileReader>().bind_data.get();
-	}
-	if (data.union_readers.size() == 1 && data.union_readers[0]->GetFileName() == path) {
-		return data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data.get();
-	}
-	return nullptr;
-}
-
-void TableFunctionMultiFileWrapper::SetBoundScanResourceHint(MultiFileBindData &data, ScanResourceHint hint) {
-	D_ASSERT(data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE);
-	data.scan_resource_hint = MultiFileBindData::BoundScanResourceHint {data.file_list->GetFirstFile().path, hint};
-}
-
-optional<ScanResourceHint> TableFunctionMultiFileWrapper::GetBoundScanResourceHint(const BoundTableFunction &function,
-                                                                                   const FunctionData &data) {
-	if (function.function != TableFunctionMultiFileFunction::MultiFileScan) {
-		return nullopt;
-	}
-	const auto &multi = data.Cast<MultiFileBindData>();
-	if (!multi.scan_resource_hint || multi.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE ||
-	    multi.file_list->GetFirstFile().path != multi.scan_resource_hint->file_path) {
-		return nullopt;
-	}
-	return multi.scan_resource_hint->resources;
 }
 
 unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopy(ClientContext &context,
@@ -981,7 +952,7 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 		settings.reader_type = name.GetIdentifierName();
 	}
 	TableFunctionMultiFileFunction result(std::move(name));
-	result.bind = bind ? bind : Bind;
+	result.bind = bind ? bind : TableFunctionMultiFileBind;
 	// forward the options and the pushdown capabilities of the wrapped function
 	auto &signature = result.GetSignature();
 	// the multi-file reader takes its own options, so a keyword-only parameter of that name would never be passed on

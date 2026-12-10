@@ -4,9 +4,7 @@
 #include "duckdb/function/table/read_duckdb.hpp"
 
 #include "duckdb/common/enum_util.hpp"
-#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
-#include "duckdb/common/path.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -26,8 +24,6 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/storage/buffer_manager.hpp"
-#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/base_scanner.hpp"
 
@@ -202,69 +198,9 @@ static bool PushdownProjectionExpressionMultiFile(ClientContext &context,
 	return true;
 }
 
-static optional_idx GetSingleWorkerCSVBufferSize(ClientContext &context, const MultiFileBindData &multi) {
-	if (multi.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
-		return optional_idx();
-	}
-	const auto file = multi.file_list->GetFirstFile();
-	if (FileSystem::IsRemoteFile(file.path) || !Path::FromString(file.path).IsLocal() ||
-	    !StringUtil::EndsWith(StringUtil::Lower(file.path), ".csv")) {
-		return optional_idx();
-	}
-
-	const auto file_bind_data = TableFunctionMultiFileWrapper::GetSingleFileBindData(multi, file.path);
-	if (!file_bind_data) {
-		return optional_idx();
-	}
-	const auto &csv = file_bind_data->Cast<ReadCSVData>();
-	const auto &csv_options = csv.options;
-	idx_t file_bytes;
-	if (csv.buffer_manager) {
-		if (!csv.buffer_manager->HasKnownBufferRanges() || csv.buffer_manager->KnownBufferCount() != 1) {
-			return optional_idx();
-		}
-		file_bytes = csv.buffer_manager->KnownBufferSize(0);
-	} else {
-		if (csv_options.auto_detect || (csv_options.compression != FileCompressionType::AUTO_DETECT &&
-		                                csv_options.compression != FileCompressionType::UNCOMPRESSED)) {
-			return optional_idx();
-		}
-		try {
-			const auto info = FileSystem::GetFileSystem(context).GetStatsIfExists(file);
-			if (!info || info->file_type != FileType::FILE_TYPE_REGULAR || info->file_size < 0) {
-				return optional_idx();
-			}
-			file_bytes = NumericCast<idx_t>(info->file_size);
-		} catch (IOException &) {
-			return optional_idx();
-		}
-	}
-	if (csv_options.encoding != "utf-8" || csv_options.store_rejects.GetValue() ||
-	    file_bytes > csv_options.buffer_size_option.GetValue() ||
-	    file_bytes >= CSVIterator::BytesPerThread(csv_options)) {
-		return optional_idx();
-	}
-	return file_bytes;
-}
-
-static unique_ptr<FunctionData> CSVBind(ClientContext &context, TableFunctionBindInput &input,
-                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
-	auto result = TableFunctionMultiFileWrapper::Bind(context, input, return_types, names);
-	auto &multi = result->Cast<MultiFileBindData>();
-	const auto bytes = GetSingleWorkerCSVBufferSize(context, multi);
-	if (bytes.IsValid()) {
-		auto &manager = BufferManager::GetBufferManager(context);
-		const auto size = MaxValue(manager.GetBlockSize(), bytes.GetIndex());
-		const auto allocation = BufferManager::GetAllocSize(size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
-		TableFunctionMultiFileWrapper::SetBoundScanResourceHint(multi, {1, allocation});
-	}
-	return result;
-}
-
 TableFunction ReadCSVTableFunction::GetFunction() {
 	// the multi-file CSV reader is the single-file CSV reader wrapped into a multi-file function
 	auto read_csv = ReadCSVTableFunction::GetMultiFileFunction("read_csv");
-	read_csv.bind = CSVBind;
 	read_csv.serialize = CSVReaderSerialize;
 	read_csv.deserialize = CSVReaderDeserialize;
 	read_csv.projection_expression_pushdown = PushdownProjectionExpressionMultiFile;
