@@ -2,6 +2,8 @@
 # description: Scan one single-column ART per filtered column and intersect the row IDs.
 # group: [scan]
 
+require json
+
 statement ok
 CREATE TABLE multifilter(a INTEGER, b INTEGER, c INTEGER);
 
@@ -19,6 +21,48 @@ CREATE INDEX ib ON multifilter(b);
 
 statement ok
 CREATE INDEX ic ON multifilter(c);
+
+# The intersection scans only the rows that match every indexed filter.
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_two.json'
+
+query I
+SELECT a FROM multifilter WHERE a BETWEEN 11 AND 15 AND b = 2
+----
+12
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_three.json'
+
+query I
+SELECT a FROM multifilter WHERE a BETWEEN 2 AND 25 AND b = 3 AND c = 3 ORDER BY a
+----
+3
+23
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_empty.json'
+
+query I
+SELECT a FROM multifilter WHERE a BETWEEN 11 AND 15 AND c = 3
+----
+
+# PRAGMA disable_profiling leaves EXPLAIN ANALYZE on the profiler output.
+statement ok
+RESET enable_profiling
+
+query III
+SELECT two.query.total_rows_scanned, three.query.total_rows_scanned, empty.query.total_rows_scanned
+FROM '{TEST_DIR}/multi_filter_two.json' two, '{TEST_DIR}/multi_filter_three.json' three, '{TEST_DIR}/multi_filter_empty.json' empty
+----
+1	2	0
 
 # Two indexed columns intersect to a point.
 
