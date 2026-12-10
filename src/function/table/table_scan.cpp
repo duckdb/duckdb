@@ -1184,6 +1184,9 @@ static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnL
 		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
 		RowIdVectorOutput partial(capacity);
 		if (!TryScanIndex(index, column_list, input, filter_set, partial)) {
+			// A probe that aborts has already scanned up to its bound; charge it so a
+			// series of aborts cannot exceed the budget.
+			row_id_budget -= MinValue<idx_t>(row_id_budget, static_cast<idx_t>(partial.TakeRows().size()));
 			continue;
 		}
 		scanned_expressions.insert(std::move(expression));
