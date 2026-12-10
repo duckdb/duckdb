@@ -960,9 +960,11 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		RelationStats lhs_stats;
-		// optimize the lhs child and copy the stats
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
-		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
+		{
+			// Release the producer's optimizer before recursing into the CTE consumer.
+			auto lhs_optimizer = optimizer.CreateChildOptimizer();
+			OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
+		}
 		// optimize the rhs child
 		auto rhs_optimizer = optimizer.CreateChildOptimizer();
 		auto table_index = op->Cast<LogicalCTE>().table_index;
