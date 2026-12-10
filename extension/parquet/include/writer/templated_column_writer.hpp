@@ -422,7 +422,7 @@ public:
 		auto &state = state_p.Cast<StandardColumnWriterState<SRC, TGT, OP>>();
 		if (state.dictionary.GetSize() == 0 || state.dictionary.IsFull()) {
 			state.dictionary.Reset();
-			if (HasRequestedEncoding()) {
+			if (RequestsNonDictionaryEncoding()) {
 				state.encoding = RequestedEncoding();
 			} else if (writer.GetParquetVersion() == ParquetVersion::V1) {
 				// Can't do the cool stuff for V1
@@ -546,8 +546,7 @@ public:
 	}
 
 private:
-	//! Whether an encoding other than dictionary encoding was requested for this column
-	bool HasRequestedEncoding() const {
+	bool RequestsNonDictionaryEncoding() const {
 		return requested_encoding != ParquetWriteEncoding::AUTO &&
 		       requested_encoding != ParquetWriteEncoding::DICTIONARY;
 	}
@@ -569,7 +568,7 @@ private:
 
 	//! After how many distinct values dictionary encoding is abandoned
 	idx_t DictionarySizeLimit(const duckdb_parquet::RowGroup &row_group) const {
-		if (HasRequestedEncoding()) {
+		if (RequestsNonDictionaryEncoding()) {
 			// no dictionary is built
 			return 0;
 		}
