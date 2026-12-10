@@ -1,3 +1,4 @@
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -150,13 +151,14 @@ TableIndex ApplyCTEColumnAliases(Binder &binder, BoundStatement &query, const ve
 		D_ASSERT(projection->expressions.size() == query.names.size());
 		if (aliases.size() > suffix_start) {
 			const auto padding = aliases.size() - suffix_start;
+			const auto suffix_offset = NumericCast<vector<Identifier>::difference_type>(suffix_start);
 			// Reserve the alias slots before any right-anchored columns.
 			vector<unique_ptr<Expression>> columns(padding);
-			projection->expressions.insert(projection->expressions.begin() + suffix_start,
+			projection->expressions.insert(projection->expressions.begin() + suffix_offset,
 			                               std::make_move_iterator(columns.begin()),
 			                               std::make_move_iterator(columns.end()));
-			query.types.insert(query.types.begin() + suffix_start, padding, LogicalType::SQLNULL);
-			query.names.insert(query.names.begin() + suffix_start, padding, Identifier());
+			query.types.insert(query.types.begin() + suffix_offset, padding, LogicalType::SQLNULL);
+			query.names.insert(query.names.begin() + suffix_offset, padding, Identifier());
 			for (auto &position : query.unknown_column_name_positions) {
 				if (position >= suffix_start) {
 					position += padding;
