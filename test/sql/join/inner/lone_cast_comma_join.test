@@ -1,5 +1,5 @@
 # name: test/sql/join/inner/lone_cast_comma_join.test
-# description: Optimize a counted cast equality while preserving lazy evaluation for streaming joins
+# description: Use a nonthrowing candidate key for a strict cast equality
 # group: [inner]
 
 # A streaming consumer can stop before the next string reaches the cast.
@@ -14,10 +14,15 @@ SELECT k FROM repeated_keys, late_bad WHERE k=s::INTEGER LIMIT 1;
 ----
 0
 
-statement error
+# A failed candidate cast cannot match the numeric key.
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+query I
 SELECT count(*) FROM repeated_keys, late_bad WHERE k=s::INTEGER;
 ----
-Could not convert string 'bad'
+65536
 
 statement ok
 CREATE TABLE numbers(k INTEGER, tag VARCHAR);
@@ -32,18 +37,18 @@ SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
 statement ok
 INSERT INTO numbers VALUES (NULL, 'null');
 
-statement error
+query I
 SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
 ----
-Could not convert string 'bad'
+0
 
 statement ok
 INSERT INTO numbers VALUES (1, 'one'), (1, 'another'), (5, 'five');
 
-statement error
+query I
 SELECT count(*) FROM strings s, numbers n WHERE CAST(s.s AS INTEGER) = n.k;
 ----
-Could not convert string 'bad'
+0
 
 statement ok
 DELETE FROM strings;
@@ -89,10 +94,21 @@ SELECT tag FROM strings, wide WHERE s::BIGINT = wide.k;
 ----
 bigint
 
+query I
+SELECT count(*) FROM strings, numbers WHERE s::INTEGER = numbers.k;
+----
+4
+
+statement ok
+SET disabled_optimizers='join_order';
+
 statement error
 SELECT count(*) FROM strings, numbers WHERE s::INTEGER = numbers.k;
 ----
 Could not convert string '3000000000'
+
+statement ok
+SET disabled_optimizers='';
 
 query I
 SELECT count(*) FROM (SELECT * FROM numbers WHERE regexp_matches(k::VARCHAR, '[A-Z]')) n, strings
@@ -100,21 +116,16 @@ WHERE n.k = strings.s::INTEGER;
 ----
 0
 
-statement error
+query I
 SELECT count(*) FROM (SELECT * FROM numbers WHERE regexp_matches(k::VARCHAR, '[0-9]')) n, strings
 WHERE n.k = strings.s::INTEGER;
 ----
-Could not convert string '3000000000'
+4
 
 query I
 SELECT count(*) FROM numbers n, strings s WHERE TRY_CAST(s.s AS INTEGER) = n.k;
 ----
 4
-
-# Check the physical strategy with join optimization enabled.
-statement ok
-SET debug_disable_optimizer=false;
-SET disabled_optimizers='';
 
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM numbers n, strings s WHERE n.k = s.s::INTEGER;
@@ -128,7 +139,7 @@ WHERE n.k = strings.s::INTEGER;
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN.*
 
-# Two fallible keys have no safe build side.
+# Two strict casts are outside this rewrite.
 query I
 SELECT count(*) FROM strings s, (SELECT * FROM strings WHERE regexp_matches(tag, '^absent$')) empty_strings
 WHERE s.s::INTEGER = empty_strings.s::INTEGER;
@@ -146,3 +157,14 @@ EXPLAIN (FORMAT JSON)
 SELECT k FROM repeated_keys, late_bad WHERE k=s::INTEGER LIMIT 1;
 ----
 physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*
+
+# The cost model can build on the smaller text input.
+statement ok
+CREATE TABLE many_numbers AS SELECT i AS k FROM range(3000) t(i);
+CREATE TABLE one_text(v VARCHAR);
+INSERT INTO one_text VALUES ('42');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM many_numbers n, one_text t WHERE n.k = t.v::BIGINT;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Table": "[^"]*many_numbers".*"Table": "[^"]*one_text".*TRY_CAST.*

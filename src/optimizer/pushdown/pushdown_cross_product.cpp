@@ -1,16 +1,137 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/common/algorithm.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
+
+static bool IsSafeCastJoinScan(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return false;
+	}
+	const auto &scan = op.Cast<LogicalGet>();
+	if (scan.function.function != TableScanFunction::GetFunction().function || scan.dynamic_filters ||
+	    scan.extra_info.sample_options || scan.has_pushed_projection) {
+		return false;
+	}
+	bool safe = true;
+	scan.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+		if (filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+			safe = false;
+			return;
+		}
+		const auto &expr = *filter.Cast<ExpressionFilter>().expr;
+		safe &= !ExpressionBarrier::Required(expr) && !ExpressionBarrier::Contains(expr);
+	});
+	return safe;
+}
+
+static optional<JoinCondition> TryCastJoinKey(ClientContext &context, const Expression &expr, TableIndex left_scan,
+                                              TableIndex right_scan) {
+	if (!BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+		return {};
+	}
+	const auto &comparison = expr.Cast<BoundFunctionExpression>();
+	const auto &left = BoundComparisonExpression::Left(comparison);
+	const auto &right = BoundComparisonExpression::Right(comparison);
+	const auto cast_on_left = BoundCastExpression::IsCast(left);
+	const auto &cast_key = cast_on_left ? left : right;
+	const auto &plain_key = cast_on_left ? right : left;
+	if (!BoundCastExpression::IsCast(cast_key) || plain_key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return {};
+	}
+	const auto &cast = cast_key.Cast<BoundFunctionExpression>();
+	const auto &type = cast.GetReturnType();
+	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast) ||
+	    (type != LogicalType::INTEGER && type != LogicalType::BIGINT)) {
+		return {};
+	}
+	const auto &raw = BoundCastExpression::Child(cast);
+	if (raw.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || raw.GetReturnType() != LogicalType::VARCHAR ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(raw.GetReturnType(), type)) {
+		return {};
+	}
+	const auto &text_ref = raw.Cast<BoundColumnRefExpression>();
+	const auto &key_ref = plain_key.Cast<BoundColumnRefExpression>();
+	const auto text_table = text_ref.Binding().table_index;
+	const auto key_table = key_ref.Binding().table_index;
+	const bool text_on_left = text_table == left_scan && key_table == right_scan;
+	const bool text_on_right = text_table == right_scan && key_table == left_scan;
+	if (text_ref.Depth() != 0 || key_ref.Depth() != 0 || (!text_on_left && !text_on_right)) {
+		return {};
+	}
+	auto candidate =
+	    BoundCastExpression::Create(raw.Copy(), type, BoundCastExpression::GetBoundCast(cast).Copy(), true);
+	if (ExpressionBarrier::Required(*candidate)) {
+		return {};
+	}
+	auto key = plain_key.Copy();
+	if (text_on_right) {
+		std::swap(candidate, key);
+	}
+	return JoinCondition(std::move(candidate), std::move(key), ExpressionType::COMPARE_EQUAL);
+}
+
+static void ReplaceCrossProductWithCastJoin(ClientContext &context, LogicalFilter &filter) {
+	auto &cross = filter.children[0];
+	if (!IsSafeCastJoinScan(*cross->children[0]) || !IsSafeCastJoinScan(*cross->children[1])) {
+		return;
+	}
+	const auto left_scan = cross->children[0]->Cast<LogicalGet>().table_index;
+	const auto right_scan = cross->children[1]->Cast<LogicalGet>().table_index;
+	for (const auto &expression : filter.expressions) {
+		auto key = TryCastJoinKey(context, *expression, left_scan, right_scan);
+		if (!key) {
+			continue;
+		}
+		// Use the new key only to find candidates. The original WHERE still evaluates at the join output.
+		vector<JoinCondition> conditions;
+		conditions.push_back(std::move(*key));
+		cross = LogicalComparisonJoin::CreateJoin(JoinType::INNER, JoinRefType::REGULAR, std::move(cross->children[0]),
+		                                          std::move(cross->children[1]), std::move(conditions));
+		return;
+	}
+}
+
+static void AddCastJoinCandidates(ClientContext &context, LogicalOperator &op, bool preserve_input) {
+	// A streaming consumer can stop before a later residual throws.
+	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+		return;
+	}
+	// Ordinary pushdown can separate observable predicates into adjacent filters.
+	preserve_input &=
+	    op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		auto &filter = op.Cast<LogicalFilter>();
+		preserve_input |= std::any_of(filter.expressions.begin(), filter.expressions.end(), [](const auto &expr) {
+			return expr->IsVolatile() || expr->HasSubquery() || ExpressionBarrier::Contains(*expr);
+		});
+		if (!preserve_input && filter.children[0]->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			ReplaceCrossProductWithCastJoin(context, filter);
+		}
+	}
+	for (auto &child : op.children) {
+		AddCastJoinCandidates(context, *child, preserve_input);
+	}
+}
+
+void FilterPushdown::AddCastJoinKeys(ClientContext &context, LogicalOperator &op) {
+	AddCastJoinCandidates(context, op, false);
+}
 
 static bool HasTransitiveJoinBounds(const vector<unique_ptr<Filter>> &filters) {
 	unordered_set<TableIndex> bound_tables;

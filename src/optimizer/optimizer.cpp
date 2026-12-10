@@ -406,6 +406,9 @@ void Optimizer::RunBuiltInOptimizers() {
 	// then we perform the join ordering optimization
 	// this also rewrites cross products + filters into joins and performs filter pushdowns
 	RunOptimizer(OptimizerType::JOIN_ORDER, [&]() {
+		if (!OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+			FilterPushdown::AddCastJoinKeys(context, *plan);
+		}
 		JoinOrderOptimizer optimizer(context);
 		plan = optimizer.Optimize(std::move(plan));
 	});
