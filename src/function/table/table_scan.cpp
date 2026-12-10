@@ -1206,7 +1206,7 @@ static bool ComparisonFraction(BaseStatistics &stats, ExpressionType comparison,
 		}
 		auto distinct = stats.GetDistinctCount();
 		if (distinct > 0) {
-			fraction = 1.0 / Hugeint::Cast<double>(hugeint_t(distinct));
+			fraction = 1.0 / static_cast<double>(distinct);
 			return true;
 		}
 		fraction = 1.0 / Hugeint::Cast<double>(domain);
