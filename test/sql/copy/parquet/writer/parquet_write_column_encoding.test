@@ -7,7 +7,7 @@ require parquet
 statement ok
 CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
 
-# few distinct values per column: without the option every column (but the BOOLEAN) is dictionary-encoded
+# few distinct values per column: without the option every column but the BOOLEAN and the DECIMAL(38,4) is dictionary-encoded
 statement ok
 CREATE TABLE base AS SELECT
 	i,
@@ -516,7 +516,9 @@ u, b	DELTA_BINARY_PACKED
 u, element1	DELTA_BINARY_PACKED
 u, element1	DELTA_LENGTH_BYTE_ARRAY
 
-# FIELD_IDS and COLUMN_ENCODING together: both address the nested columns the same way and both are written
+# FIELD_IDS and COLUMN_ENCODING together: the nested columns both options can address are named the same way and both
+# options are written (nested FIELD_IDS stop at LIST, MAP, STRUCT and TUPLE, COLUMN_ENCODING also reaches ARRAY elements
+# and UNION members)
 statement ok
 COPY nested TO '{TEST_DIR}/encoding_field_ids.parquet' (
 	FORMAT PARQUET,
