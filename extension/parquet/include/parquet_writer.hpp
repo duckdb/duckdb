@@ -323,6 +323,10 @@ public:
 	void FlushNestedColumnStats(idx_t schema_idx, idx_t null_count, idx_t num_values);
 	void InitializePreprocessing(unique_ptr<ParquetWriteTransformData> &transform_data);
 	void InitializeSchemaElements();
+	//! Take an idle compressor for the pages of the file, creating one if there is none
+	unique_ptr<ParquetPageCompressor> TakePageCompressor();
+	//! Return a compressor that TakePageCompressor returned, so that later pages reuse it
+	void ReturnPageCompressor(unique_ptr<ParquetPageCompressor> compressor);
 
 private:
 	void GatherWrittenStatistics();
@@ -360,6 +364,9 @@ private:
 
 	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	unique_ptr<ParquetStatsAccumulator> stats_accumulator;
+
+	mutex compressor_lock;
+	vector<unique_ptr<ParquetPageCompressor>> idle_compressors;
 };
 
 } // namespace duckdb

@@ -122,3 +122,12 @@ def test_last_result_common_subplan_column_pruning(shell):
 
 
 # fmt: on
+
+
+# the scan behind _ is listed by duckdb_replacement_scans(), attributed to the shell extension
+def test_last_result_listed_replacement_scan(shell):
+    test = ShellTest(shell, arguments=["-csv", "-noheader"]).statement(
+        "SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE extension_name = 'shell'"
+    )
+    result = test.run()
+    result.check_stdout("shell_last_result,false,shell")

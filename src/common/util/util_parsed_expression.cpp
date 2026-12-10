@@ -571,7 +571,7 @@ bool LambdaRefExpression::Equals(const ParsedExpression &other) const {
 	if (lambda_idx != other_p.lambda_idx) {
 		return false;
 	}
-	if (column_name != other_p.column_name) {
+	if (column_name != other_p.column_name || column_name.IsSet() != other_p.column_name.IsSet()) {
 		return false;
 	}
 	return true;
@@ -775,7 +775,7 @@ bool ParameterExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<ParameterExpression>();
-	if (identifier != other_p.identifier) {
+	if (identifier != other_p.identifier || identifier.IsSet() != other_p.identifier.IsSet()) {
 		return false;
 	}
 	return true;
@@ -823,7 +823,7 @@ bool StarExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<StarExpression>();
-	if (relation_name != other_p.relation_name) {
+	if (relation_name != other_p.relation_name || relation_name.IsSet() != other_p.relation_name.IsSet()) {
 		return false;
 	}
 	if (exclude_list != other_p.exclude_list) {

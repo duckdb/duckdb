@@ -788,6 +788,23 @@ void ParquetWriter::InitializePreprocessing(unique_ptr<ParquetWriteTransformData
 	transform_data = make_uniq<ParquetWriteTransformData>(context, transformed_types, std::move(transform_expressions));
 }
 
+unique_ptr<ParquetPageCompressor> ParquetWriter::TakePageCompressor() {
+	{
+		lock_guard<mutex> guard(compressor_lock);
+		if (!idle_compressors.empty()) {
+			auto result = std::move(idle_compressors.back());
+			idle_compressors.pop_back();
+			return result;
+		}
+	}
+	return make_uniq<ParquetPageCompressor>(context, GetCodec(), CompressionLevel());
+}
+
+void ParquetWriter::ReturnPageCompressor(unique_ptr<ParquetPageCompressor> compressor) {
+	lock_guard<mutex> guard(compressor_lock);
+	idle_compressors.push_back(std::move(compressor));
+}
+
 void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
                                     unique_ptr<ParquetWriteTransformData> &transform_data) {
 	AnalyzeSchema(raw_buffer, column_writers);

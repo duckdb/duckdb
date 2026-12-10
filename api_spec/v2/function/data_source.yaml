@@ -210,7 +210,7 @@ callbacks:
 functions:
   data_source_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Creates a new data source through a factory.
 
@@ -240,7 +240,7 @@ functions:
 
   data_source_set_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets arbitrary user data on the data source.
 
@@ -266,7 +266,7 @@ functions:
 
   data_source_set_init_global_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional global init callback of the data source.
 
@@ -289,7 +289,7 @@ functions:
 
   data_source_set_init_local_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional local init callback of the data source.
 
@@ -311,7 +311,7 @@ functions:
 
   data_source_set_exec_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the exec callback of the data source.
 
@@ -334,7 +334,7 @@ functions:
 
   data_source_set_progress_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional progress callback of the data source.
 
@@ -357,7 +357,7 @@ functions:
 
   data_source_set_metrics_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional metrics callback of the data source.
 
@@ -379,7 +379,7 @@ functions:
 
   data_source_set_partition_data_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional partition data callback of the data source.
 
@@ -403,7 +403,7 @@ functions:
 
   data_source_set_claim_batch_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional claim batch callback of the data source.
 
@@ -429,7 +429,7 @@ functions:
 
   table_function_set_data_source:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Makes the scan of the table function the given data source.
 
@@ -458,7 +458,7 @@ functions:
 
   data_source_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Destroys the data source, releasing its resources.
 
@@ -477,7 +477,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_init_global_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -498,7 +498,7 @@ functions:
 
   data_source_init_global_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -518,7 +518,7 @@ functions:
 
   data_source_init_global_set_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Sets the function's "global state" from the global init callback.
 
@@ -542,7 +542,7 @@ functions:
 
   data_source_init_global_set_max_threads:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Sets how many threads may scan the function in parallel.
 
@@ -565,7 +565,7 @@ functions:
 
   data_source_init_global_get_column_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns the number of columns the scan produces.
 
@@ -591,7 +591,7 @@ functions:
 
   data_source_init_global_get_column_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns which declared column the scan's column at the given index stands for.
 
@@ -619,7 +619,7 @@ functions:
 
   data_source_init_local_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -640,7 +640,7 @@ functions:
 
   data_source_init_local_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -660,7 +660,7 @@ functions:
 
   data_source_init_local_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -683,7 +683,7 @@ functions:
 
   data_source_init_local_set_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Sets the function's worker-local "local state" from the local init callback.
 
@@ -709,7 +709,7 @@ functions:
 
   data_source_init_local_get_column_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns the number of columns the scan produces.
 
@@ -735,7 +735,7 @@ functions:
 
   data_source_init_local_get_column_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns which declared column the scan's column at the given index stands for.
 
@@ -766,7 +766,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_exec_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -787,7 +787,7 @@ functions:
 
   data_source_exec_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -807,7 +807,7 @@ functions:
 
   data_source_exec_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -830,7 +830,7 @@ functions:
 
   data_source_exec_get_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the worker-local local state set by the function's local init callback.
     parameters:
       info:
@@ -850,7 +850,7 @@ functions:
 
   data_source_exec_get_output_chunk:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Retrieves the output chunk the exec callback must write the next batch of rows into.
 
@@ -880,7 +880,7 @@ functions:
 
   data_source_exec_get_column_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns the number of columns the scan produces.
 
@@ -906,7 +906,7 @@ functions:
 
   data_source_exec_get_column_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
+      - ["unstable", "v2.1.0", "2026-09-03"]
     description: |
       Returns which declared column the scan's column at the given index stands for.
 
@@ -934,7 +934,7 @@ functions:
 
   data_source_exec_set_result:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Declares what this invocation of the exec callback leaves the scan in, see `[[DATA_SOURCE_RESULT]]`.
 
@@ -958,7 +958,7 @@ functions:
 
   data_source_exec_add_task:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Adds a task to run before the scan goes on, and sets the result of this invocation to
       `DATA_SOURCE_RESULT_BLOCKED`.
@@ -995,7 +995,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_progress_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -1016,7 +1016,7 @@ functions:
 
   data_source_progress_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1036,7 +1036,7 @@ functions:
 
   data_source_progress_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -1060,7 +1060,7 @@ functions:
 
   data_source_progress_set_progress:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-01"]
+      - ["unstable", "v2.1.0", "2026-09-01"]
     description: |
       Reports how far the scan has advanced.
 
@@ -1085,7 +1085,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_partition_data_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -1106,7 +1106,7 @@ functions:
 
   data_source_partition_data_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1126,7 +1126,7 @@ functions:
 
   data_source_partition_data_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -1149,7 +1149,7 @@ functions:
 
   data_source_partition_data_get_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Retrieves the worker-local local state set by the function's local init callback, for the thread that produced the
       batch this call reports on. No other thread observes it, so it needs no synchronization.
@@ -1171,7 +1171,7 @@ functions:
 
   data_source_partition_data_requires_batch_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Returns whether a downstream operator needs this batch's ordering position.
 
@@ -1196,7 +1196,7 @@ functions:
 
   data_source_partition_data_requires_partition_columns:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Returns whether a downstream operator needs this batch's values for a set of partitioning columns.
 
@@ -1220,7 +1220,7 @@ functions:
 
   data_source_partition_data_get_partition_column_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Returns the number of partitioning columns a downstream operator is requesting values for.
 
@@ -1245,7 +1245,7 @@ functions:
 
   data_source_partition_data_get_partition_column_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Returns which declared column the requested partitioning column at the given index stands for.
 
@@ -1272,7 +1272,7 @@ functions:
 
   data_source_partition_data_set_batch_index:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Reports the ordering position of the batch the exec callback just produced.
 
@@ -1301,7 +1301,7 @@ functions:
 
   data_source_partition_data_set_partition_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-15"]
+      - ["unstable", "v2.1.0", "2026-09-15"]
     description: |
       Reports the single value of the partitioning column at the given index, for the batch the exec callback just
       produced.
@@ -1336,7 +1336,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_metrics_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-27"]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -1357,7 +1357,7 @@ functions:
 
   data_source_metrics_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-27"]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1377,7 +1377,7 @@ functions:
 
   data_source_metrics_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-27"]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -1401,7 +1401,7 @@ functions:
 
   data_source_metrics_set:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-10-27"]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: |
       Reports an operator metric of the scan, by the name DuckDB's profiler uses for it (the names `tracked_metrics`
       accepts).
@@ -1445,7 +1445,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   data_source_claim_batch_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-18"]
+      - ["unstable", "v2.1.0", "2026-09-18"]
     description: Retrieves the user data set via `[[data_source_set_user_data]]`, or the user data of the table function
       or copy function that scans it when the data source has none or its pointer is null.
     parameters:
@@ -1466,7 +1466,7 @@ functions:
 
   data_source_claim_batch_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-18"]
+      - ["unstable", "v2.1.0", "2026-09-18"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1486,7 +1486,7 @@ functions:
 
   data_source_claim_batch_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-18"]
+      - ["unstable", "v2.1.0", "2026-09-18"]
     description: |
       Retrieves the global state set by the function's global init callback.
 
@@ -1509,7 +1509,7 @@ functions:
 
   data_source_claim_batch_get_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-18"]
+      - ["unstable", "v2.1.0", "2026-09-18"]
     description: Retrieves the local state set by the function's local init callback, for the thread claiming a batch.
     parameters:
       info:
@@ -1529,7 +1529,7 @@ functions:
 
   data_source_claim_batch_set_claimed:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-18"]
+      - ["unstable", "v2.1.0", "2026-09-18"]
     description: |
       Reports whether the callback claimed a batch for the thread.
 
