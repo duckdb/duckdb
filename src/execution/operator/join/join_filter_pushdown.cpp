@@ -525,7 +525,7 @@ static bool CollectInFilterValues(ClientContext &context, TupleDataCollection &c
 bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
                                           const JoinFilterPushdownColumn &column, JoinHashTable &ht,
                                           const PhysicalOperator &op, idx_t filter_idx, ProjectionIndex filter_col_idx,
-                                          InFilterMode mode) const {
+                                          InFilterMode mode, optional_ptr<const uhugeint_t> build_key_span) const {
 	// Generate an IN filter by scanning the build-side key column.
 	auto build_idx = join_condition[filter_idx];
 	const auto &runtime_type = ht.conditions[build_idx].GetLHS().GetReturnType();
@@ -547,10 +547,15 @@ bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilt
 		filter_input = make_uniq<BoundReferenceExpression>(column.storage_type, static_cast<idx_t>(0));
 	}
 
-	const auto dynamic_or_filter_threshold = Settings::Get<DynamicOrFilterThresholdSetting>(context);
+	auto max_distinct_keys = Settings::Get<DynamicOrFilterThresholdSetting>(context);
+	if (build_key_span && runtime_type.IsIntegral() && filter_input_type == runtime_type &&
+	    *build_key_span < max_distinct_keys) {
+		// Seeing more than max - min distinct integers fills the range, so an IN filter adds nothing.
+		max_distinct_keys = build_key_span->lower;
+	}
 	vector<Value> in_list;
-	if (!CollectInFilterValues(context, ht.GetDataCollection(), build_idx, filter_input_type,
-	                           dynamic_or_filter_threshold, retain_nulls, in_list)) {
+	if (!CollectInFilterValues(context, ht.GetDataCollection(), build_idx, filter_input_type, max_distinct_keys,
+	                           retain_nulls, in_list)) {
 		return false;
 	}
 
@@ -787,8 +792,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		    registered_prf && ht->conditions[key_idx].GetLHS().GetReturnType().InternalType() != PhysicalType::VARCHAR;
 		const auto mode =
 		    prefer_prf || can_use_bloom ? InFilterMode::PRUNING_ONLY : InFilterMode::ADAPTIVE_ROW_FILTERING;
-		pushed_in_filter =
-		    pushdown.PushInFilter(context, info, pushdown_column, *ht, op, filter_idx, filter_col_idx, mode);
+		pushed_in_filter = pushdown.PushInFilter(context, info, pushdown_column, *ht, op, filter_idx, filter_col_idx,
+		                                         mode, can_compute_span ? &span : nullptr);
 	}
 	// Keep multi-key min/max filters for their complementary statistics pruning.
 	if (registered_prf && ht->HasSingleEqualityKey()) {
