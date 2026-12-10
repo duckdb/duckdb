@@ -46,29 +46,6 @@ const bool NestedToVarcharCast::LOOKUP_TABLE[256] = {
 
 namespace {
 
-struct QuotedChildCastData : public BoundCastData {
-	QuotedChildCastData(BoundCastInfo child_cast_p, LogicalType child_type_p)
-	    : child_cast(std::move(child_cast_p)), child_type(std::move(child_type_p)) {
-	}
-
-	BoundCastInfo child_cast;
-	LogicalType child_type;
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<QuotedChildCastData>(child_cast.Copy(), child_type);
-	}
-};
-
-unique_ptr<FunctionLocalState> InitQuotedChildLocalState(CastLocalStateParameters &parameters) {
-	auto &cast_data = parameters.cast_data->Cast<QuotedChildCastData>();
-	if (!cast_data.child_cast.HasInitLocalState()) {
-		return nullptr;
-	}
-	CastLocalStateParameters child_parameters(parameters, cast_data.child_cast.GetCastData());
-	return cast_data.child_cast.InitLocalState(child_parameters);
-}
-
 //! Marks the rows that are written as they are: NULL values, and nested values (a nested UNION member, or a VARIANT
 //! OBJECT or ARRAY)
 void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquoted) {
@@ -107,10 +84,8 @@ void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquote
 }
 
 bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	auto &cast_data = parameters.cast_data->Cast<QuotedChildCastData>();
 	Vector varchar_values(LogicalType::VARCHAR, count);
-	CastParameters child_parameters(parameters, cast_data.child_cast.GetCastData(), parameters.local_state);
-	auto all_ok = cast_data.child_cast.Cast(source, varchar_values, count, child_parameters);
+	auto all_ok = parameters.CastChild(0, source, varchar_values, count);
 
 	vector<bool> is_unquoted;
 	GetUnquotedRows(source, count, is_unquoted);
@@ -143,14 +118,12 @@ void NestedToVarcharCast::WrapChildCast(BoundCastInfo &child_cast, const Logical
 	if (child_type.id() != LogicalTypeId::UNION && child_type.id() != LogicalTypeId::VARIANT) {
 		return;
 	}
+	// the wrapper casts the values with the original child cast, and then quotes them
 	auto stability = child_cast.GetStability();
-	auto fallible = child_cast.IsFallible();
-	child_cast = BoundCastInfo(QuotedChildCast, make_uniq<QuotedChildCastData>(std::move(child_cast), child_type),
-	                           InitQuotedChildLocalState);
-	child_cast.SetStability(stability);
-	if (fallible) {
-		child_cast.SetFallible();
-	}
+	BoundCastInfo quoted_cast(QuotedChildCast);
+	quoted_cast.AddChildCast(std::move(child_cast));
+	quoted_cast.SetStability(stability);
+	child_cast = std::move(quoted_cast);
 }
 
 } // namespace duckdb

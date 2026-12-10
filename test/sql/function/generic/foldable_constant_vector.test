@@ -1,0 +1,152 @@
+# name: test/sql/function/generic/foldable_constant_vector.test
+# description: Foldable expressions evaluate to constant vectors (issue #29527)
+# group: [generic]
+
+# the optimizer constant-folds these expressions away - disable it so they reach the executor
+statement ok
+PRAGMA disable_optimizer;
+
+# deterministic regression for #29527: the dictionary verification turns the TRY_CAST result into a dictionary
+# vector of twice the row count, so the cached dictionary evaluation replays the foldable right-hand side over
+# more rows than it was evaluated for - it must be a constant vector
+statement ok
+SET debug_verify_vector = 'dictionary_expression';
+
+query I
+SELECT TRY_CAST(i AS DOUBLE) > coalesce(pi(), pi()) FROM range(4) t(i);
+----
+false
+false
+false
+false
+
+# control: a constant right-hand side
+query I
+SELECT TRY_CAST(i AS DOUBLE) > pi() FROM range(4) t(i);
+----
+false
+false
+false
+false
+
+# multiple chunks, cached dictionary replaced per chunk
+query I
+SELECT count(*) FROM range(10000) t(i) WHERE TRY_CAST(i AS DOUBLE) > coalesce(pi(), pi());
+----
+9996
+
+statement ok
+RESET debug_verify_vector;
+
+# foldable COALESCE evaluates to a constant vector
+query I
+SELECT DISTINCT vector_type(coalesce(pi(), pi())) FROM range(3);
+----
+CONSTANT_VECTOR
+
+# TRY over a foldable expression whose error is caught evaluates to a constant vector
+query I
+SELECT DISTINCT vector_type(TRY(('1' || 'x')::INTEGER)) FROM range(3);
+----
+CONSTANT_VECTOR
+
+query I
+SELECT DISTINCT TRY(('1' || 'x')::INTEGER) FROM range(3);
+----
+NULL
+
+query I
+SELECT DISTINCT vector_type(TRY_CAST('1x' AS INTEGER)) FROM range(3);
+----
+CONSTANT_VECTOR
+
+# a foldable branch of a CASE is executed over the selected rows only
+query I
+SELECT CASE WHEN i % 2 = 0 THEN coalesce(10, 20) ELSE i END FROM range(6) t(i);
+----
+10
+1
+10
+3
+10
+5
+
+# nested types: ARRAY, and ARRAY inside STRUCT
+query I
+SELECT DISTINCT vector_type(coalesce([1, 2, 3]::INTEGER[3], NULL)) FROM range(8);
+----
+CONSTANT_VECTOR
+
+query I
+SELECT DISTINCT coalesce([1, 2, 3]::INTEGER[3], NULL) FROM range(8);
+----
+[1, 2, 3]
+
+query I
+SELECT DISTINCT coalesce({'a': [1, 2, 3]::INTEGER[3], 'b': 42}, NULL) FROM range(8);
+----
+{'a': [1, 2, 3], 'b': 42}
+
+# nested foldable value over a selection
+query II
+SELECT i, CASE WHEN i % 4 = 0 THEN coalesce({'a': [1, 2, 3]::INTEGER[3]}, NULL) ELSE NULL END FROM range(8) t(i);
+----
+0	{'a': [1, 2, 3]}
+1	NULL
+2	NULL
+3	NULL
+4	{'a': [1, 2, 3]}
+5	NULL
+6	NULL
+7	NULL
+
+# an erroring foldable branch that no row selects is skipped, not evaluated
+query I
+SELECT CASE WHEN i >= 0 THEN i ELSE ('1' || 'x')::INTEGER END FROM range(2) t(i);
+----
+0
+1
+
+# a foldable filter condition goes through the select path
+query I
+SELECT count(*) FROM range(5) t(i) WHERE coalesce(true, false);
+----
+5
+
+query I
+SELECT count(*) FROM range(5) t(i) WHERE i >= 2 AND coalesce(true, false);
+----
+3
+
+# empty input
+query I
+SELECT coalesce(pi(), pi()) FROM range(4) t(i) WHERE i > 100;
+----
+
+query I
+SELECT coalesce(pi(), pi()) FROM range(0);
+----
+
+# volatile expressions are not foldable and must not be collapsed to a single value
+query I
+SELECT count(DISTINCT r) > 1 FROM (SELECT coalesce(random(), 1.0) AS r FROM range(1000));
+----
+true
+
+# prepared-statement parameters are not foldable: the same expression state is reused with different values
+statement ok
+PREPARE q AS SELECT coalesce($1::INTEGER, 42) + i FROM range(3) t(i);
+
+query I
+EXECUTE q(NULL);
+----
+42
+43
+44
+
+query I
+EXECUTE q(7);
+----
+7
+8
+9

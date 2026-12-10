@@ -1,0 +1,56 @@
+# name: test/optimizer/joins/join_filter_derived_build_side.test
+# description: Estimate runtime filter benefits for grouped build sides
+# group: [joins]
+
+statement ok
+CREATE TABLE jf_derived_probe AS
+SELECT (i % 1000)::INTEGER id, 2000 AS y, (i % 10)::INTEGER a, (i % 10)::INTEGER b
+FROM range(2000000) t(i);
+
+statement ok
+CREATE TABLE jf_derived_build AS
+SELECT i::INTEGER id, i % 10 = 0 AS keep, (i % 2 + 2000)::INTEGER y,
+       (i % 100)::INTEGER a, (i % 10)::INTEGER b
+FROM range(100000) t(i);
+
+statement ok
+ANALYZE jf_derived_probe;
+
+statement ok
+ANALYZE jf_derived_build;
+
+statement ok
+CREATE VIEW jf_group_probe AS SELECT id, count(*) n FROM jf_derived_probe GROUP BY id;
+
+statement ok
+CREATE VIEW jf_group_build AS SELECT id, count(*) n FROM jf_derived_build WHERE keep GROUP BY id;
+
+# The larger group can filter the scan feeding the smaller probe group.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(p.n), sum(b.n) FROM jf_group_probe p JOIN jf_group_build b USING (id);
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*jf_derived_probe".*"Table": "[^"]*jf_derived_build".*
+
+query II
+SELECT sum(p.n), sum(b.n) FROM jf_group_probe p JOIN jf_group_build b USING (id);
+----
+200000	100
+
+# Both sides already restrict the year to 2000, so that key cannot filter the probe.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(l.n), sum(r.n)
+FROM (SELECT y, a, b, count(*) n FROM jf_derived_build GROUP BY y, a, b) l
+LEFT JOIN (SELECT y, a, b, count(*) n FROM jf_derived_probe GROUP BY y, a, b) r USING (y, a, b)
+WHERE l.y = 2000;
+----
+physical_plan	<REGEX>:.*"Join Type": "LEFT".*
+
+query II
+SELECT sum(l.n), sum(r.n)
+FROM (SELECT y, a, b, count(*) n FROM jf_derived_build GROUP BY y, a, b) l
+LEFT JOIN (SELECT y, a, b, count(*) n FROM jf_derived_probe GROUP BY y, a, b) r USING (y, a, b)
+WHERE l.y = 2000;
+----
+50000	1000000

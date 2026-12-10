@@ -252,3 +252,26 @@ query I
 EXECUTE stale_explain;
 ----
 1
+
+statement ok
+SET enable_optimizer=false;
+
+statement ok
+CREATE TABLE sample_t AS SELECT i FROM range(10) r(i);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO sample_t SELECT i FROM range(9990) r(i);
+
+statement ok
+PREPARE stale_sample AS SELECT count(*) FROM sample_t USING SAMPLE 10 ROWS (system, 42);
+
+statement ok
+ROLLBACK;
+
+query I
+EXECUTE stale_sample;
+----
+10

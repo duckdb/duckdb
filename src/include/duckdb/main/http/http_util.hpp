@@ -124,7 +124,8 @@ enum class RequestType : uint8_t {
 	HEAD_REQUEST,
 	DELETE_REQUEST,
 	POST_REQUEST,
-	OPTIONS_REQUEST
+	OPTIONS_REQUEST,
+	PATCH_REQUEST
 };
 
 enum class HTTPClientCachePolicy : uint8_t { DEFAULT, BYPASS_CACHE };
@@ -266,7 +267,7 @@ struct BaseRequest {
 	// Monotonic clock start and end timestamp
 	TimePoint request_monotonic_start;
 	TimePoint request_monotonic_end;
-	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST.
+	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST/PATCH.
 	idx_t request_body_length = 0;
 
 	//! Optional per-request network measurements, populated by clients that measure them.
@@ -357,6 +358,20 @@ struct PostRequestInfo : public BaseRequest {
 	bool send_post_as_get_request = false;
 };
 
+struct PatchRequestInfo : public BaseRequest {
+	PatchRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params, const_data_ptr_t buffer_in,
+	                 idx_t buffer_in_len, const string &content_type)
+	    : BaseRequest(RequestType::PATCH_REQUEST, path, headers, params), buffer_in(buffer_in),
+	      buffer_in_len(buffer_in_len), content_type(content_type) {
+		request_body_length = buffer_in_len;
+	}
+	DUCKDB_API ~PatchRequestInfo();
+
+	const_data_ptr_t buffer_in;
+	idx_t buffer_in_len;
+	string content_type;
+};
+
 class HTTPClient {
 public:
 	HTTPClient() = default;
@@ -377,6 +392,8 @@ public:
 	virtual unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Post(PostRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
+	//! Defaults to NotImplemented so providers that predate PATCH keep compiling.
+	DUCKDB_API virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info);
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
@@ -462,7 +479,7 @@ public:
 	//! Hosts remembered for retry quotas; past this the host unused for longest makes room.
 	static constexpr idx_t MAX_RETRY_QUOTAS = 1024;
 
-	//! Whether replaying this request is safe. POST is the only method we cannot assume is idempotent.
+	//! Whether replaying this request is safe. POST and PATCH are the methods we cannot assume are idempotent.
 	DUCKDB_API static bool IsIdempotent(RequestType type);
 
 	static void ParseHTTPProxyHost(string &proxy_value, string &hostname_out, idx_t &port_out, idx_t default_port = 80);

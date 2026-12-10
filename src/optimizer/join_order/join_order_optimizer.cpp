@@ -129,20 +129,28 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 
 void JoinOrderOptimizer::AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
                                                  optional_ptr<LogicalOperator> definition) {
-	materialized_cte_stats.emplace(index, MaterializedCTEStats(std::move(stats), definition));
+	if (!materialized_cte_stats) {
+		materialized_cte_stats = cow_ptr<MaterializedCTEStatsMap>::make();
+	}
+	materialized_cte_stats.write().entries.emplace(index, MaterializedCTEStats(std::move(stats), definition));
 }
 
 RelationStats JoinOrderOptimizer::GetMaterializedCTEStats(TableIndex index) {
-	auto it = materialized_cte_stats.find(index);
-	if (it == materialized_cte_stats.end()) {
-		throw InternalException("Unable to find materialized CTE stats with index %llu", index.index);
+	if (materialized_cte_stats) {
+		auto it = materialized_cte_stats->entries.find(index);
+		if (it != materialized_cte_stats->entries.end()) {
+			return it->second.stats;
+		}
 	}
-	return it->second.stats;
+	throw InternalException("Unable to find materialized CTE stats with index %llu", index.index);
 }
 
 optional_ptr<LogicalOperator> JoinOrderOptimizer::GetMaterializedCTEDefinition(TableIndex index) const {
-	auto it = materialized_cte_stats.find(index);
-	return it == materialized_cte_stats.end() ? nullptr : it->second.definition;
+	if (!materialized_cte_stats) {
+		return nullptr;
+	}
+	auto it = materialized_cte_stats->entries.find(index);
+	return it == materialized_cte_stats->entries.end() ? nullptr : it->second.definition;
 }
 
 void JoinOrderOptimizer::AddDelimScanStats(RelationStats &stats) {

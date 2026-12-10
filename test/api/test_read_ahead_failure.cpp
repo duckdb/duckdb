@@ -55,6 +55,12 @@ public:
 		return LocalFileSystem::FileExists(context, MapPath(path));
 	}
 
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+		auto mapped_file = file;
+		mapped_file.path = MapPath(file.path);
+		return LocalFileSystem::GetStatsIfExists(context, mapped_file);
+	}
+
 	vector<OpenFileInfo> Glob(Context &context, const string &path) override {
 		if (!CanHandleFile(path)) {
 			return LocalFileSystem::Glob(context, path);

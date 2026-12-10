@@ -420,7 +420,9 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	auto bind_data = BindAggregateStateInternal(function_binder, bound_function, arguments);
 
 	// combine - both arguments must be aggregate states of the same function with the same signature
-	if (arguments.size() == 2 && arguments[0]->GetReturnType() != arguments[1]->GetReturnType()) {
+	// the states hold collated values, so states built under different collations cannot be combined
+	if (arguments.size() == 2 &&
+	    !arguments[0]->GetReturnType().EqualsIncludingCollation(arguments[1]->GetReturnType())) {
 		auto &left_type = arguments[0]->GetReturnType();
 		auto &right_type = arguments[1]->GetReturnType();
 		if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
@@ -432,6 +434,11 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 			auto right_name = right_props.find("function_name");
 			if (left_name != left_props.end() && right_name != right_props.end() &&
 			    left_name->second == right_name->second) {
+				if (left_type == right_type) {
+					throw BinderException(
+					    "Cannot COMBINE aggregate states of \"%s\" that were created with different collations",
+					    StringValue::Get(left_name->second));
+				}
 				auto left_params = left_props.find("parameters");
 				auto right_params = right_props.find("parameters");
 				throw BinderException(

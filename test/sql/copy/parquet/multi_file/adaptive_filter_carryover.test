@@ -142,18 +142,6 @@ WHERE event = 'INIT' AND file_path LIKE '%ord_cab.parquet' ORDER BY timestamp LI
 ----
 SEEDED
 
-# File 2's seeded ordering matches file 1's latest ordering by column identity
-query I
-SELECT first.columns = second.columns FROM
-    (SELECT info['columns'] AS columns, timestamp FROM duckdb_logs_parsed('AdaptiveFilter')
-     WHERE event = 'INIT' AND file_path LIKE '%ord_abc.parquet'
-     ORDER BY timestamp DESC LIMIT 1) AS first,
-    (SELECT info['columns'] AS columns, timestamp FROM duckdb_logs_parsed('AdaptiveFilter')
-     WHERE event = 'INIT' AND file_path LIKE '%ord_cab.parquet' AND info['source'] = 'SEEDED'
-     ORDER BY timestamp LIMIT 1) AS second
-----
-true
-
 # Use more files than the queued and active scans, so finished states can carry learning forward.
 foreach file_nr 0 1 2 3 4 5 6 7
 

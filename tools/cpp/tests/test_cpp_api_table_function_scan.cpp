@@ -167,6 +167,7 @@ struct LinesGlobal {
 
 // How often the exec callback of cpp_lines was called, over all files
 std::atomic<idx_t> lines_exec_calls {0};
+std::atomic<idx_t> lines_empty_columns {0};
 
 void LinesBindFunction(TableFunction::BindInput &input) {
 	input.AddResultColumn("line", input.GetContext().GetFactory().ParseType("VARCHAR"));
@@ -199,6 +200,11 @@ void LinesExec(TableFunction::ExecInput &input) {
 		const auto column = input.GetColumnIndex(v);
 		if (TableFunction::IsVirtualColumn(column)) {
 			// exec runs on worker threads, where Catch assertions are not thread-safe: fail the query instead
+			if (TableFunction::GetVirtualColumn(column) == TableFunction::VirtualColumn::EMPTY) {
+				// only the size of the vector counts
+				lines_empty_columns++;
+				continue;
+			}
 			if (TableFunction::GetVirtualColumn(column) != TableFunction::VirtualColumn::FILE_ROW_NUMBER) {
 				throw InvalidInputException("unexpected virtual column");
 			}
@@ -393,7 +399,8 @@ TEST_CASE("Stable C++API: table function virtual columns", "[cpp_api]") {
 	    .SetInitGlobalCallback(LinesInitGlobal)
 	    .SetExecCallback(LinesExec)
 	    .SetProjectionPushdown(true)
-	    .AddVirtualColumn(TableFunction::VirtualColumn::FILE_ROW_NUMBER);
+	    .AddVirtualColumn(TableFunction::VirtualColumn::FILE_ROW_NUMBER)
+	    .AddVirtualColumn(TableFunction::VirtualColumn::EMPTY);
 	conn.Register(single);
 
 	auto multi = MultiFileFunction::Create(factory);
@@ -401,8 +408,11 @@ TEST_CASE("Stable C++API: table function virtual columns", "[cpp_api]") {
 	conn.Register(multi);
 
 	const std::string files = "['" + first + "', '" + second + "']";
+	lines_empty_columns = 0;
 	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM cpp_read_lines(" + files + ")")) ==
 	        std::vector<int64_t> {5});
+	// a query reading no column is served by the empty column
+	REQUIRE(lines_empty_columns.load() > 0);
 	REQUIRE(CollectStrings(conn.Execute("SELECT line || ':' || file_row_number FROM cpp_read_lines(" + files +
 	                                    ") ORDER BY line")) ==
 	        std::vector<std::string> {"p is a long line:0", "q is a long line:1", "x is a long line:0",

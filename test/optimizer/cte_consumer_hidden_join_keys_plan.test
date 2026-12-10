@@ -1,0 +1,22 @@
+# name: test/optimizer/cte_consumer_hidden_join_keys_plan.test
+# description: Repeated CTE consumers independently filter the shared aggregate across computed joins
+# group: [optimizer]
+
+# Debug builds add join pipeline dependencies that prevent these runtime filters.
+require notdebug
+
+include test/optimizer/cte_consumer_hidden_join_keys.test
+
+# The disjoint year domains exclude the intervening year as well.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*},\s*"intermediate_rows": 742,.*
+
+# The producer aggregates 7,420 sales into 106 weeks, rather than processing every year.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
+----
+analyzed_plan	<REGEX>:(?s).*"intermediate_rows": 106,[^{}]*"type": "(HASH_GROUP_BY|PERFECT_HASH_GROUP_BY)",\s*"children":\s*\[\s*\{\s*"extra_info":\s*\{[^}]*\},\s*"intermediate_rows": 7420,.*

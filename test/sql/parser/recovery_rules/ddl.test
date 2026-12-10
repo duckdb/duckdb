@@ -1,0 +1,298 @@
+# name: test/sql/parser/recovery_rules/ddl.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/ddl.gram
+# group: [recovery_rules]
+
+# CreateTableAsColumns
+
+statement error
+CREATE TABLE x AS (a INT, b INT)
+----
+AS is followed by a query; column definitions follow the table name directly: CREATE TABLE name (column type, ...)
+
+statement error
+CREATE OR REPLACE TABLE IF NOT EXISTS main.x AS (a VARCHAR)
+----
+AS is followed by a query; column definitions follow the table name directly: CREATE TABLE name (column type, ...)
+
+# a query in parentheses follows AS
+
+statement error
+CREATE TABLE x AS (SELECT a FROM nothere)
+----
+Table with name nothere does not exist
+
+# IfNotExistsAfterName
+
+statement error
+CREATE TABLE x IF NOT EXISTS (a INT)
+----
+IF NOT EXISTS comes before the name, write CREATE TABLE IF NOT EXISTS x
+
+statement error
+CREATE TEMPORARY VIEW w IF NOT EXISTS AS SELECT 1
+----
+IF NOT EXISTS comes before the name, write TEMPORARY VIEW IF NOT EXISTS w
+
+statement error
+CREATE UNIQUE INDEX i IF NOT EXISTS ON t (a)
+----
+IF NOT EXISTS comes before the name, write UNIQUE INDEX IF NOT EXISTS i
+
+statement error
+CREATE TABLE IF NOT EXISTS nothere.x (a INT)
+----
+Schema with name nothere does not exist
+
+# IfExistsAfterName
+
+statement error
+DROP TABLE t IF EXISTS
+----
+IF EXISTS comes before the name, write DROP TABLE IF EXISTS t
+
+statement error
+DROP VIEW s.v IF EXISTS CASCADE
+----
+IF EXISTS comes before the name, write DROP VIEW IF EXISTS s.v
+
+statement ok
+DROP TABLE IF EXISTS nothere.t
+
+# CreateViewWithoutAs
+
+statement error
+CREATE VIEW v (SELECT 1)
+----
+the query of a view follows AS: CREATE VIEW name AS SELECT ...
+
+statement error
+CREATE OR REPLACE VIEW IF NOT EXISTS s.v (SELECT a FROM t)
+----
+the query of a view follows AS: CREATE VIEW name AS SELECT ...
+
+# a list of column names follows the name
+
+statement error
+CREATE VIEW nothere.v (a) AS SELECT 1
+----
+Schema with name nothere does not exist
+
+# TypeAfterNotNull
+
+statement error
+CREATE TABLE x (a NOT NULL INTEGER)
+----
+the type comes right after the column name, in front of NOT NULL
+
+statement error
+CREATE TABLE IF NOT EXISTS main.x (a INT, b NOT NULL DECIMAL(10, 2), c INT)
+----
+the type comes right after the column name, in front of NOT NULL
+
+statement error
+CREATE TABLE nothere.x (a INTEGER NOT NULL)
+----
+Schema with name nothere does not exist
+
+# DefaultWithEquals
+
+statement error
+CREATE TABLE x (a INT = 5)
+----
+the default value of a column is written with DEFAULT, not =: column type DEFAULT value
+
+statement error
+CREATE TABLE main.x (a INT, b VARCHAR = 'x' NOT NULL)
+----
+the default value of a column is written with DEFAULT, not =: column type DEFAULT value
+
+statement error
+CREATE TABLE nothere.x (a INT DEFAULT 5, CHECK (a = 5))
+----
+Schema with name nothere does not exist
+
+# NotNullAsOneWord
+
+statement error
+CREATE TABLE x (a INT NOTNULL)
+----
+NOTNULL is not a column constraint: it is written as two words, write NOT NULL
+
+statement error
+CREATE TABLE main.x (a INT, b VARCHAR NOTNULL, c INT)
+----
+NOTNULL is not a column constraint: it is written as two words, write NOT NULL
+
+# NOTNULL after an expression is a test
+
+statement error
+SELECT a NOTNULL FROM nothere
+----
+Table with name nothere does not exist
+
+# ConstraintWithoutName
+
+statement error
+CREATE TABLE x (a INT, CONSTRAINT PRIMARY KEY (a))
+----
+CONSTRAINT is followed by a name: CONSTRAINT name PRIMARY ...; without a name, leave CONSTRAINT out
+
+statement error
+CREATE TABLE x (a INT CONSTRAINT CHECK (a > 0))
+----
+CONSTRAINT is followed by a name: CONSTRAINT name CHECK ...; without a name, leave CONSTRAINT out
+
+statement error
+CREATE TABLE nothere.x (a INT, CONSTRAINT pk PRIMARY KEY (a))
+----
+Schema with name nothere does not exist
+
+# KeyColumnsWithoutParentheses
+
+statement error
+CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a))
+----
+the columns of a key go in parentheses, write (a)
+
+statement error
+CREATE TABLE main.x (a INT, b INT, PRIMARY KEY a)
+----
+the columns of a key go in parentheses, write (a)
+
+# several columns: the rule has no replacement for them and leaves them alone
+
+statement error
+CREATE TABLE x (a INT, b INT, PRIMARY KEY a, b)
+----
+<REGEX>:(?s).*syntax error at or near "a"\nExpected "\("\n\nLINE \d+:.*
+
+statement error
+CREATE TABLE nothere.x (a INT, PRIMARY KEY (a))
+----
+Schema with name nothere does not exist
+
+# UniqueKey
+
+statement error
+CREATE TABLE x (a INT, UNIQUE KEY u (a))
+----
+a unique constraint is written UNIQUE (columns), without KEY; to give it a name, write CONSTRAINT name UNIQUE (columns)
+
+statement error
+CREATE TABLE main.x (a INT UNIQUE KEY)
+----
+a unique constraint is written UNIQUE (columns), without KEY; to give it a name, write CONSTRAINT name UNIQUE (columns)
+
+statement error
+CREATE TABLE nothere.x (a INT, CONSTRAINT u UNIQUE (a))
+----
+Schema with name nothere does not exist
+
+# CreateCompositeType
+
+statement error
+CREATE TYPE x AS (a int, b text)
+----
+a composite type is written with STRUCT: CREATE TYPE name AS STRUCT(field type, ...)
+
+statement error
+CREATE TYPE x AS (a DECIMAL(10, 2))
+----
+a composite type is written with STRUCT: CREATE TYPE name AS STRUCT(field type, ...)
+
+statement error
+CREATE TYPE nothere.x AS STRUCT(a int, b text)
+----
+Schema with name nothere does not exist
+
+# DropIndexOnTable
+
+statement error
+DROP INDEX i ON t
+----
+DROP INDEX takes the name of the index and no table: DROP INDEX name; an index in another schema is named schema.name
+
+statement error
+DROP INDEX IF EXISTS i ON s.t
+----
+DROP INDEX takes the name of the index and no table: DROP INDEX name; an index in another schema is named schema.name
+
+statement error
+DROP INDEX nothere.i
+----
+Index with name i does not exist
+
+# DropColumnStatement
+
+statement error
+DROP COLUMN t.a
+----
+a column is dropped with ALTER TABLE table_name DROP COLUMN column_name
+
+statement error
+DROP COLUMN a FROM t
+----
+a column is dropped with ALTER TABLE table_name DROP COLUMN column_name
+
+statement error
+ALTER TABLE nothere DROP COLUMN a
+----
+Table with name nothere does not exist
+
+# AlterAddInParentheses
+
+statement error
+ALTER TABLE t ADD (x INT)
+----
+ADD takes one column, without parentheses: ADD COLUMN name type; each further column needs its own ALTER TABLE statement
+
+statement error
+ALTER TABLE t ADD COLUMNS (x INT)
+----
+ADD takes one column, without parentheses: ADD COLUMN name type; each further column needs its own ALTER TABLE statement
+
+statement error
+ALTER TABLE IF EXISTS s.t ADD COLUMN (x INT, y VARCHAR)
+----
+ADD takes one column, without parentheses: ADD COLUMN name type; each further column needs its own ALTER TABLE statement
+
+statement error
+ALTER TABLE nothere ADD COLUMN x INT
+----
+Table with name nothere does not exist
+
+# AlterRenameAs
+
+statement error
+ALTER TABLE t RENAME AS u
+----
+the new name is not introduced by AS, write TO
+
+statement error
+ALTER VIEW IF EXISTS s.v RENAME AS w
+----
+the new name is not introduced by AS, write TO
+
+# a column named as is renamed
+
+statement error
+ALTER TABLE nothere RENAME "as" TO b
+----
+Table with name nothere does not exist
+
+# ColumnPrimaryKeyWithColumnList
+
+statement error
+CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
+----
+a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, PRIMARY KEY follows its type, without a column list
+
+statement error
+CREATE TABLE main.x (a INTEGER NOT NULL PRIMARY KEY (a), b INT)
+----
+a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, PRIMARY KEY follows its type, without a column list
+
+statement error
+CREATE TABLE nothere.x (a INTEGER, b INTEGER, PRIMARY KEY (a))
+----
+Schema with name nothere does not exist

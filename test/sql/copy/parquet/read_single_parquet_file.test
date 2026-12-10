@@ -189,3 +189,18 @@ statement error
 SELECT * FROM read_parquet('{TEST_DIR}/this_file_does_not_exist.parquet')
 ----
 <REGEX>:.*No files found.*
+
+# a prepared statement binds the file again at each execution, so it sees a rewritten file
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/rewritten.parquet'
+
+statement ok
+PREPARE read_rewritten AS SELECT * FROM read_single_parquet_file('{TEST_DIR}/rewritten.parquet')
+
+statement ok
+COPY (SELECT 2 AS b, 3 AS c) TO '{TEST_DIR}/rewritten.parquet'
+
+query II
+EXECUTE read_rewritten
+----
+2	3

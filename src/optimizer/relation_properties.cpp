@@ -95,7 +95,7 @@ bool RelationProperties::IsDistinctOnProjectedKeys(LogicalOperator &op, column_b
 			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
 				return false;
 			}
-			auto definition = cte_scope->Find(ref.cte_index);
+			auto definition = cte_scope->Find(ref);
 			if (!definition) {
 				return false;
 			}
@@ -343,7 +343,7 @@ vector<column_binding_set_t> RelationProperties::ComputeCTEUniqueSets(LogicalCTE
 	if (!cte_scope || cte_ref.is_recurring) {
 		return {};
 	}
-	auto definition = cte_scope->Find(cte_ref.cte_index);
+	auto definition = cte_scope->Find(cte_ref);
 	if (!definition) {
 		return {};
 	}
