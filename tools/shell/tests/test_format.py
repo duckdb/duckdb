@@ -1,6 +1,5 @@
 # fmt: off
 
-import pytest
 from conftest import ShellTest
 
 

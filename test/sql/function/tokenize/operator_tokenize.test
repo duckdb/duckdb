@@ -2,9 +2,6 @@
 # description: Test operator tokenization
 # group: [tokenize]
 
-require no_extension_autoloading "FIXME: autocomplete is not included in auto loading tests"
-
-
 # Operators use longest-match tokenization
 query III
 SELECT start, token_type, word FROM sql_tokenize('<-> ->> @ @@@ >>= ^@ && <=>');

@@ -59,13 +59,6 @@ struct SQLAutoCompleteData : public GlobalTableFunctionState {
 	idx_t offset;
 };
 
-// AutoCompleteParameters is now in autocomplete_catalog_provider.hpp
-
-// The following functions have been moved to autocomplete_core.cpp:
-// - GetSuggestionType (now non-static, declared in autocomplete_catalog_provider.hpp)
-// - PreferCaseMatching
-// - ComputeSuggestions
-
 static vector<shared_ptr<AttachedDatabase>> GetAllCatalogs(ClientContext &context) {
 	vector<shared_ptr<AttachedDatabase>> result;
 
@@ -319,18 +312,6 @@ static vector<AutoCompleteCandidate> SuggestFileName(ClientContext &context, str
 	});
 	return result;
 }
-
-// The following functions have been moved to autocomplete_core.cpp:
-// - UnicodeSpace struct
-// - ReplaceUnicodeSpaces
-// - IsValidDollarQuotedStringTagFirstChar
-// - IsValidDollarQuotedStringTagSubsequentChar
-// - StripUnicodeSpaces
-// - AutoCompleteTokenizer class
-// - GenerateAutoCompleteSuggestions
-
-// Forward declaration for StripUnicodeSpaces (defined in autocomplete_core.cpp)
-bool StripUnicodeSpaces(const string &query_str, string &new_query);
 
 // ClientContext-based provider — wraps existing Suggest* functions for in-process use.
 class ClientContextCatalogProvider : public AutoCompleteCatalogProvider {
