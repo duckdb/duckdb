@@ -188,6 +188,11 @@ unordered_map<string, shared_ptr<ControlledFile>> files;
 weak_ptr<MultiFileInputState> scan_input_state;
 atomic<idx_t> active_scans {0};
 atomic<idx_t> max_active_scans {0};
+//! The scans that were handed out, the ones their thread was told to finish, and the times a thread was told to
+//! finish a scan it had finished already or never had
+atomic<idx_t> claimed_batches {0};
+atomic<idx_t> finished_batches {0};
+atomic<idx_t> repeated_finishes {0};
 
 shared_ptr<ControlledFile> GetFile(const string &path) {
 	lock_guard<mutex> guard(files_lock);
@@ -244,6 +249,8 @@ struct ControlledLocalState : public LocalTableFunctionState {
 
 	optional_idx part;
 	shared_ptr<ControlledFile> held_file;
+	//! Whether the thread was handed a scan that it was not told to finish yet
+	bool unfinished = false;
 };
 
 unique_ptr<FunctionData> ControlledBind(ClientContext &, TableFunctionBindInput &input,
@@ -293,6 +300,8 @@ ScanClaimResult ControlledTryClaimBatch(ClientContext &, TableFunctionInput &inp
 		lstate.part = file.claimed++;
 		lstate.held_file = input.bind_data->Cast<ControlledBindData>().file;
 		file.holding++;
+		lstate.unfinished = true;
+		claimed_batches++;
 		return ScanClaimResult::CLAIMED;
 	}
 	if (file.end_found) {
@@ -328,7 +337,14 @@ bool ControlledClaimBatch(ClientContext &context, TableFunctionInput &input) {
 
 //! The thread is done with the scan it was handed last
 void ControlledFinishBatch(ClientContext &, TableFunctionInput &input) {
-	input.local_state->Cast<ControlledLocalState>().ReturnInput();
+	auto &lstate = input.local_state->Cast<ControlledLocalState>();
+	if (lstate.unfinished) {
+		lstate.unfinished = false;
+		finished_batches++;
+	} else {
+		repeated_finishes++;
+	}
+	lstate.ReturnInput();
 }
 
 bool ControlledReadInput(ClientContext &, TableFunctionInput &input, const PendingInput &pending) {
@@ -410,6 +426,9 @@ struct ControlledFiles {
 		scan_input_state.reset();
 		active_scans = 0;
 		max_active_scans = 0;
+		claimed_batches = 0;
+		finished_batches = 0;
+		repeated_finishes = 0;
 		for (idx_t i = 0; i < parts.size(); i++) {
 			// the multi-file wrapper globs its files, so they have to exist. Their content is never read
 			auto path = TestCreatePath("controlled_file_" + to_string(i));
@@ -778,6 +797,43 @@ TEST_CASE("A file that holds the admission is read on after the number of thread
 	REQUIRE(b.exhausted);
 	REQUIRE(state->AdmittedFiles() == 0);
 	REQUIRE(state->PeakAdmittedBytes() == 120 * MEBIBYTE);
+}
+
+TEST_CASE("A thread is told to finish a scan once", "[api][multi_file]") {
+	for (const bool parking : {true, false}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		RegisterControlledScan(db);
+		SetThreads(con, 3);
+		if (!parking) {
+			DisableParking(con);
+		}
+		ControlledFiles scan_files({3, 3});
+		SetFixedBudget(con, scan_files);
+		auto &a = scan_files[0];
+		auto &b = scan_files[1];
+		a.read_gate.Close();
+		b.read_gate.Close();
+
+		RunningQuery query(con, scan_files);
+		// two threads read, the third one found nothing to do and waits: parked, or blocked
+		REQUIRE(WaitFor([&]() { return a.read_gate.Waiting() == 1 && b.read_gate.Waiting() == 1; }));
+		REQUIRE(ClaimsAreQuiet());
+		REQUIRE(claimed_batches == 0);
+		REQUIRE(finished_batches == 0);
+		REQUIRE(repeated_finishes == 0);
+
+		a.read_gate.Open();
+		b.read_gate.Open();
+		auto &result = query.Finish();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {6}));
+		// Every scan that was handed out was finished, and none twice: not by the thread that was woken, and not
+		// by the threads that found the scan exhausted
+		REQUIRE(claimed_batches == 6);
+		REQUIRE(finished_batches == 6);
+		REQUIRE(repeated_finishes == 0);
+	}
 }
 
 TEST_CASE("A file keeps its admission until its last scan is done", "[api][multi_file]") {
