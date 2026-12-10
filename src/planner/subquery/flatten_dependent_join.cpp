@@ -30,6 +30,14 @@
 
 #include <algorithm>
 
+#if defined(_MSC_VER)
+#define DUCKDB_FLATTEN_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define DUCKDB_FLATTEN_NOINLINE __attribute__((noinline))
+#else
+#define DUCKDB_FLATTEN_NOINLINE
+#endif
+
 namespace duckdb {
 
 static bool HasCTEAccessor(LogicalOperator &op, TableIndex table_index) {
@@ -1632,9 +1640,11 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 	return result;
 }
 
-FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan,
-                                                                                bool propagate_null_values,
-                                                                                vector<ColumnBinding> state) {
+//! Kept out of line: PushDownCorrelatedNodeInternal recurses per operator, and this function's locals would
+//! otherwise enlarge each of its frames
+DUCKDB_FLATTEN_NOINLINE FlattenDependentJoins::UnnestingState
+FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
+                                          vector<ColumnBinding> state) {
 	auto &trampoline = plan->Cast<LogicalTrampoline>();
 	auto active_scope = GetActiveDomainScope();
 	if (active_scope) {

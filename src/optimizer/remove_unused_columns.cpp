@@ -1000,7 +1000,10 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		}
 		return;
 	}
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 	case LogicalOperatorType::LOGICAL_TRAMPOLINE: {
+		// one shared case: VisitOperator recurses per operator, and a second analyze pass would add its own
+		// RemoveUnusedColumns to every frame on compilers that do not overlap disjoint scopes
 		if (analyze) {
 			LogicalOperatorVisitor::VisitOperatorExpressions(op);
 			for (auto &child : op.children) {
@@ -1009,24 +1012,10 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			}
 			return;
 		}
-		auto &tramp = op.Cast<LogicalTrampoline>();
-		if (!TryPruneTrampoline(tramp)) {
-			everything_referenced = true;
-			break;
-		}
-		return;
-	}
-	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
-		if (analyze) {
-			LogicalOperatorVisitor::VisitOperatorExpressions(op);
-			for (auto &child : op.children) {
-				RemoveUnusedColumns remove(*this, true);
-				remove.VisitOperator(child);
-			}
-			return;
-		}
-		auto &rec = op.Cast<LogicalRecursiveCTE>();
-		if (!TryPruneRecursiveCTE(rec)) {
+		const bool pruned = op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE
+		                        ? TryPruneTrampoline(op.Cast<LogicalTrampoline>())
+		                        : TryPruneRecursiveCTE(op.Cast<LogicalRecursiveCTE>());
+		if (!pruned) {
 			everything_referenced = true;
 			break;
 		}
