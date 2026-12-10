@@ -5,6 +5,7 @@
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
@@ -88,6 +89,8 @@ class UnionAggregateMerge {
 	//! The cost of a row for the merged aggregate, relative to its cost for the aggregate of a branch and to the
 	//! cost of a row for a scan
 	static constexpr double MERGED_AGGREGATE_COST = 2;
+	//! The cost of comparing a row of the varying scan with a constant, relative to the cost of reading it
+	static constexpr double COMPARISON_COST = 0.25;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -807,11 +810,14 @@ private:
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
 	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
-	//! of the varying scan that its constants rule out. The rows that reach the aggregates are the same in both
-	//! plans, but the merged aggregate has more groups and columns to group by, and where the branches have no
-	//! groups it is a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the
-	//! rows of the varying table are clustered by the compared column, and the branches read disjoint parts of it,
-	//! or where a join below the aggregate returns many more rows than the scans read, there is nothing to gain.
+	//! of the varying scan that its constants rule out. The merged scan, on the other hand, compares every row that
+	//! it reads with the constants of every branch (an IN list or an OR of their conjunctions), where a branch
+	//! compares it with its own constants only, unless the constants of one column are consecutive integers, which
+	//! the scan checks as a range. The rows that reach the aggregates are the same in both plans, but the merged
+	//! aggregate has more groups and columns to group by, and where the branches have no groups it is a hash
+	//! aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the varying
+	//! table are clustered by the compared column, and the branches read disjoint parts of it, or where a join below
+	//! the aggregate returns many more rows than the scans read, there is nothing to gain.
 	//!
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
@@ -842,10 +848,23 @@ private:
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
 		const auto branch_threads = MinValue(threads, branch_count * scan_tasks);
 		const auto merged_threads = MinValue(threads, scan_tasks);
+		// the comparisons with constants that the merged scan makes per row more than a branch: one per branch and
+		// compared column, but none where the constants of a single column make a range (FilterCombiner::IsDenseRange)
+		auto extra_comparisons = (branch_count - 1) * double(key_columns.size());
+		if (key_columns.size() == 1) {
+			vector<Value> keys;
+			for (auto &branch : merged) {
+				keys.push_back(branch.get().keys[0]);
+			}
+			if (FilterCombiner::IsDenseRange(keys)) {
+				extra_comparisons = 0;
+			}
+		}
+		const auto merged_row_cost = 1 + COMPARISON_COST * extra_comparisons;
 		//! Whether the merged plan is ahead if this many rows reach the aggregates of all branches together
 		const auto is_ahead = [&](double input_rows) {
 			const auto branch_work = branch_count * other_rows + branch_rows + input_rows;
-			const auto merged_work = other_rows + merged_rows + MERGED_AGGREGATE_COST * input_rows;
+			const auto merged_work = other_rows + merged_row_cost * merged_rows + MERGED_AGGREGATE_COST * input_rows;
 			return branch_work / branch_threads >= MIN_GAIN * merged_work / merged_threads;
 		};
 		if (branch_count * other_rows + branch_rows <= other_rows + merged_rows || !is_ahead(0)) {
