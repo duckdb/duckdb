@@ -20,6 +20,16 @@
 
 namespace duckdb {
 
+static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &binding) {
+	const auto stored_alias = Identifier(string(DummyBinding::DUMMY_NAME) + binding.dummy_name.GetIdentifierName());
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(expr, [&](ColumnRefExpression &col_ref) {
+		auto &names = col_ref.ColumnNamesMutable();
+		if (names.size() == 2 && names[0] == stored_alias && binding.HasMatchingBinding(names[1])) {
+			names[0] = binding.GetAlias();
+		}
+	});
+}
+
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
                                                       vector<identifier_set_t> &lambda_params) {
 	for (auto &child : function.GetArgumentsMutable()) {
@@ -181,6 +191,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
+	QualifyStoredMacroParameters(*macro_body, *new_macro_binding);
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {

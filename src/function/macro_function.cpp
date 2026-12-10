@@ -394,4 +394,8 @@ string MacroFunction::ToSQL() const {
 	return StringUtil::Format("(%s)%s AS ", StringUtil::Join(param_strings, ", "), returns);
 }
 
+string MacroFunction::ToSQL(const Identifier &) const {
+	return ToSQL();
+}
+
 } // namespace duckdb
