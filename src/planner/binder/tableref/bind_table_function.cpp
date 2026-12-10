@@ -11,6 +11,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/query_node/bind_cte_aliases.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -493,6 +494,9 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			error.Throw();
 		}
 
+		if (query.has_unknown_column_count) {
+			ApplyCTEColumnAliases(*binder, query, ref.column_name_alias);
+		}
 		auto bind_index = query.plan->GetRootIndex();
 		// string alias;
 		string alias =

@@ -50,6 +50,9 @@ optional_ptr<Binding> BindContext::GetMatchingBinding(const Identifier &column_n
 	optional_ptr<Binding> result;
 	for (auto &binding_ptr : bindings_list) {
 		auto &binding = *binding_ptr;
+		if (binding.requires_qualification) {
+			continue;
+		}
 		auto is_using_binding = GetUsingBinding(column_name, binding.GetBindingAlias());
 		if (is_using_binding) {
 			continue;
@@ -190,7 +193,7 @@ vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &co
 	vector<reference<Binding>> result;
 	for (auto &binding_ptr : bindings_list) {
 		auto &binding = *binding_ptr;
-		if (binding.HasMatchingBinding(column_name)) {
+		if (!binding.requires_qualification && binding.HasMatchingBinding(column_name)) {
 			result.push_back(binding);
 		}
 	}
@@ -480,6 +483,9 @@ string BindContext::BindColumn(PositionalReferenceExpression &ref, Identifier &t
 	idx_t current_position = ref.Index() - 1;
 	for (auto &entry : bindings_list) {
 		auto &binding = *entry;
+		if (binding.requires_qualification) {
+			continue;
+		}
 		if (ref.Index() == 0) {
 			// this is a row id
 			table_name = binding.GetAlias();
@@ -539,9 +545,9 @@ bool CheckExclusionList(StarExpression &expr, const QualifiedColumnName &qualifi
 }
 
 bool HandleRename(StarExpression &expr, const QualifiedColumnName &qualified_name,
-                  unique_ptr<ParsedExpression> &new_expr, StarBindState &state) {
+                  unique_ptr<ParsedExpression> &new_expr, StarBindState &state, bool unknown_name = false) {
 	auto replace_entry = expr.ReplaceList().find(qualified_name.column);
-	if (replace_entry != expr.ReplaceList().end()) {
+	if (!unknown_name && replace_entry != expr.ReplaceList().end()) {
 		if (state.replaced_columns.find(replace_entry->first) == state.replaced_columns.end()) {
 			new_expr = replace_entry->second->Copy();
 			new_expr->SetAlias(replace_entry->first);
@@ -596,20 +602,23 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			last_variable_column_end = new_select_list.size();
 		}
 	};
-	auto append_column = [&](unique_ptr<ParsedExpression> column, const Binding &binding,
+	auto append_column = [&](const QualifiedColumnName &name, unique_ptr<ParsedExpression> column, Binding &binding,
 	                         optional_idx column_idx = optional_idx()) {
-		if (expansion_info) {
-			const auto &unknown_names = binding.unknown_column_name_positions;
-			const bool unknown_name =
-			    column_idx.IsValid() && !column->HasAlias() &&
-			    std::binary_search(unknown_names.begin(), unknown_names.end(), column_idx.GetIndex());
-			const auto position = new_select_list.size();
-			if (unknown_name) {
-				expansion_info->unknown_column_name_positions.push_back(position);
-			}
-			if (unknown_name || binding.has_unknown_column_count) {
-				expansion_info->uncertain_replacement_positions.push_back(position);
-			}
+		const auto &unknown_names = binding.unknown_column_name_positions;
+		const bool unknown_name = column_idx.IsValid() &&
+		                          std::binary_search(unknown_names.begin(), unknown_names.end(), column_idx.GetIndex());
+		if (!HandleRename(expr, name, column, star_state, unknown_name)) {
+			return;
+		}
+		if (expansion_info && unknown_name && !column->HasAlias()) {
+			expansion_info->unknown_column_name_positions.push_back(new_select_list.size());
+		}
+		const auto &ranges = binding.fixed_column_ranges;
+		const bool variable_column = binding.has_unknown_column_count && column_idx.IsValid() &&
+		                             column_idx.GetIndex() >= ranges.prefix &&
+		                             column_idx.GetIndex() < binding.GetColumnCount() - ranges.suffix;
+		if (expansion_info && (unknown_name || variable_column)) {
+			expansion_info->uncertain_replacement_positions.push_back(new_select_list.size());
 		}
 		new_select_list.push_back(std::move(column));
 	};
@@ -619,6 +628,9 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		reference_set_t<UsingColumnSet> handled_using_columns;
 		for (auto &entry : bindings_list) {
 			auto &binding = *entry;
+			if (binding.requires_qualification) {
+				continue;
+			}
 			has_unknown_column_count |= binding.has_unknown_column_count;
 			auto &column_names = binding.GetColumnNames();
 			auto &binding_alias = binding.GetBindingAlias();
@@ -650,25 +662,19 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 							    make_uniq<ColumnRefExpression>(column_name, child_binding));
 						}
 						coalesce->SetAlias(column_name);
-						if (HandleRename(expr, qualified_column, coalesce, star_state)) {
-							append_column(std::move(coalesce), binding);
-						}
+						append_column(qualified_column, std::move(coalesce), binding);
 					} else {
 						// primary binding: output the qualified column ref
 						auto new_expr = make_uniq_base<ParsedExpression, ColumnRefExpression>(
 						    column_name, using_binding.primary_binding);
-						if (HandleRename(expr, qualified_column, new_expr, star_state)) {
-							append_column(std::move(new_expr), binding);
-						}
+						append_column(qualified_column, std::move(new_expr), binding);
 					}
 					handled_using_columns.insert(using_binding);
 					continue;
 				}
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
-				if (HandleRename(expr, qualified_column, new_expr, star_state)) {
-					append_column(std::move(new_expr), binding, column_idx);
-				}
+				append_column(qualified_column, std::move(new_expr), binding, column_idx);
 			}
 			mark_width_boundaries(binding, column_names.size(), column_names.size());
 		}
@@ -738,9 +744,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				}
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
-				if (HandleRename(expr, qualified_name, new_expr, star_state)) {
-					append_column(std::move(new_expr), *binding, column_idx);
-				}
+				append_column(qualified_name, std::move(new_expr), *binding, column_idx);
 			}
 			mark_width_boundaries(*binding, column_names.size(), column_names.size());
 		}

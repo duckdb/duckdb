@@ -89,7 +89,7 @@ static LogicalType ExtractColumnType(BindContext &context, const ColumnRefExpres
 
 	optional_ptr<const LogicalType> type;
 	for (auto &binding : context.GetBindingsList()) {
-		if (column.IsQualified() && binding->GetAlias() != names[0]) {
+		if (column.IsQualified() ? binding->GetAlias() != names[0] : binding->requires_qualification) {
 			continue;
 		}
 		if (binding->has_unknown_column_count && !column.IsQualified()) {

@@ -523,7 +523,9 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	StarExpansionInfo expansion_info;
 	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
 	    *star, star_list,
-	    unknown_output_names || fixed_column_ranges || !star->ReplaceList().empty() ? &expansion_info : nullptr);
+	    unknown_output_names || fixed_column_ranges || star->Expression() || !star->ReplaceList().empty()
+	        ? &expansion_info
+	        : nullptr);
 	auto bind_dependency = [&](unique_ptr<ParsedExpression> dependency) {
 		if (collect_dependency) {
 			(*collect_dependency)(std::move(dependency));
@@ -531,12 +533,25 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
 		}
 	};
+	const auto binds_each_column = [&]() {
+		if (expr->GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+			return false;
+		}
+		const auto &children = expr->Cast<OperatorExpression>().GetChildren();
+		return children.size() == 1 && StarExpression::IsColumnsUnpacked(*children.front()) &&
+		       children.front()->Cast<OperatorExpression>().GetChildren().front().get() == star;
+	}();
 	for (auto &replacement : expansion_info.unmatched_replacements) {
 		// Bind copies in the original scope so macro substitution decides which arguments get bound.
 		if (star_type != StarExpressionType::UNPACKED) {
 			auto dependency = expr->Copy();
 			ReplaceStarExpression(dependency, replacement);
 			bind_dependency(std::move(dependency));
+			continue;
+		}
+		if (binds_each_column && !expansion_info.uncertain_replacement_positions.empty()) {
+			// A direct COALESCE argument is bound at every position. Visit the dependency once.
+			bind_dependency(replacement->Copy());
 			continue;
 		}
 		// Try the replacement in each uncertain slot without shifting the other arguments.
@@ -602,7 +617,21 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				throw BinderException(*star, err);
 			}
 			vector<unique_ptr<ParsedExpression>> new_list;
-			for (auto &expanded_expr : star_list) {
+			const auto &unknown_names = expansion_info.unknown_column_name_positions;
+			if (!unknown_names.empty()) {
+				auto &ranges = expansion_info.fixed_column_ranges;
+				const auto prefix = unknown_names.front();
+				const auto suffix = star_list.size() - unknown_names.back() - 1;
+				ranges.prefix = has_unknown_column_count ? MinValue(ranges.prefix, prefix) : prefix;
+				ranges.suffix = has_unknown_column_count ? MinValue(ranges.suffix, suffix) : suffix;
+				has_unknown_column_count = true;
+			}
+			for (idx_t i = 0; i < star_list.size(); i++) {
+				auto &expanded_expr = star_list[i];
+				if (std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+					new_list.push_back(std::move(expanded_expr));
+					continue;
+				}
 				auto child_expr = GetResolvedColumnExpression(*expanded_expr);
 				if (!child_expr) {
 					continue;
@@ -612,14 +641,6 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 					continue;
 				}
 				new_list.push_back(std::move(expanded_expr));
-			}
-			const auto &unknown_names = expansion_info.unknown_column_name_positions;
-			if (new_list.empty() && !has_unknown_column_count && !unknown_names.empty()) {
-				// The input width is fixed, but a missing input can still determine the column name.
-				for (auto position : unknown_names) {
-					new_list.push_back(std::move(star_list[position]));
-				}
-				has_unknown_column_count = true;
 			}
 			if (new_list.empty()) {
 				vector<string> candidates;

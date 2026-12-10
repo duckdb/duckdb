@@ -471,10 +471,22 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	}
 
 	bool has_unknown_column_count = false;
+	identifier_set_t known_by_name_columns;
 	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
-		// UNION BY NAME can add columns from any of its operands.
+		// Placeholder names can merge with other columns even when each operand has a fixed width.
 		for (auto &child : result.bound_children) {
-			has_unknown_column_count |= child.has_unknown_column_count;
+			has_unknown_column_count |= child.has_unknown_column_count || !child.unknown_column_name_positions.empty();
+		}
+		if (has_unknown_column_count) {
+			for (const auto &child : result.bound_children) {
+				const auto &unknown_names = child.unknown_column_name_positions;
+				for (idx_t i = 0; i < child.names.size(); i++) {
+					if (IsFixedSetOpColumn(child, i) &&
+					    !std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+						known_by_name_columns.insert(child.names[i]);
+					}
+				}
+			}
 		}
 		BuildUnionByNameInfo(result);
 	} else {
@@ -510,7 +522,15 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
 	result_statement.has_unknown_column_count = has_unknown_column_count;
-	if (result.setop_type != SetOperationType::UNION_BY_NAME) {
+	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
+		if (has_unknown_column_count) {
+			for (idx_t i = 0; i < result_statement.names.size(); i++) {
+				if (known_by_name_columns.find(result_statement.names[i]) == known_by_name_columns.end()) {
+					result_statement.unknown_column_name_positions.push_back(i);
+				}
+			}
+		}
+	} else {
 		const auto &first = result.bound_children.front();
 		auto &unknown_names = result_statement.unknown_column_name_positions;
 		if (has_unknown_column_count) {

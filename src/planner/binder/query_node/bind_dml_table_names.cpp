@@ -119,6 +119,12 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		}
 		if (insert.on_conflict_info) {
 			bind_expression(insert.on_conflict_info->condition);
+			if (insert.on_conflict_info->set_info) {
+				const Identifier excluded("excluded");
+				bound_tables.push_back(target_table ? reads->BindTableMetadataForNames(*target_table, excluded)
+				                                    : reads->BindDummyTableForNames(excluded));
+				reads->bind_context.GetBindingsList().back()->requires_qualification = true;
+			}
 			bind_set(insert.on_conflict_info->set_info);
 		}
 		returning.select_list = std::move(insert.returning_list);

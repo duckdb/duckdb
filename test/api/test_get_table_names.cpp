@@ -135,7 +135,7 @@ TEST_CASE("GetTableNames uses target metadata for RETURNING", "[api]") {
 	REQUIRE(con.Query("SELECT * FROM wide_target")->RowCount() == 0);
 }
 
-TEST_CASE("GetTableNames preserves concatenation types in RETURNING", "[api]") {
+TEST_CASE("GetTableNames preserves scalar function types in RETURNING", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE returning_values(id INTEGER, s VARCHAR, b BLOB, items INTEGER[]); "
@@ -149,13 +149,15 @@ TEST_CASE("GetTableNames preserves concatenation types in RETURNING", "[api]") {
 	                          "(p BLOB) AS octet_length(p) + (SELECT max(v) FROM blob_dep), "
 	                          "(p INTEGER[]) AS len(p) + (SELECT max(v) FROM list_dep)"));
 
-	struct ConcatCase {
+	struct ReturningCase {
 		const char *expression;
 		const char *dependency;
 		int32_t result;
 	};
-	const ConcatCase cases[] = {
-	    {"s || 'x'", "text_dep", 24}, {"b || b", "blob_dep", 34}, {"items || items", "list_dep", 44}};
+	const ReturningCase cases[] = {{"s || 'x'", "text_dep", 24},
+	                               {"b || b", "blob_dep", 34},
+	                               {"items || items", "list_dep", 44},
+	                               {"upper(s)", "text_dep", 23}};
 	for (bool qualified : {false, true}) {
 		for (const auto &entry : cases) {
 			auto sql = "WITH changed AS (UPDATE returning_values SET id = 7 RETURNING " + string(entry.expression) +
@@ -199,6 +201,10 @@ TEST_CASE("GetTableNames uses target metadata for DML expressions", "[api]") {
 	                    "AND dependency_value(target.s) > 0 WHEN MATCHED THEN UPDATE SET n = 9";
 	const char *upsert = "INSERT INTO dst VALUES (1, 'xx', 0, NULL) ON CONFLICT (id) "
 	                     "DO UPDATE SET n = dependency_value(s) RETURNING n";
+	const char *upsert_excluded = "INSERT INTO dst AS target VALUES (1, 'text', 0, NULL) ON CONFLICT (id) "
+	                              "DO UPDATE SET n = dependency_value(excluded.s) WHERE s IS NOT NULL RETURNING n";
+	const char *upsert_filter = "INSERT INTO dst VALUES (1, 'text', 0, NULL) ON CONFLICT (id) "
+	                            "DO UPDATE SET n = 5 WHERE dependency_value(excluded.s) > 0";
 	const unordered_set<string> target_and_dependency {"dst", "string_dependency"};
 	const unordered_set<string> with_source {"dst", "src", "string_dependency"};
 	const unordered_set<string> with_missing_source {"dst", "missing_src", "string_dependency"};
@@ -209,6 +215,8 @@ TEST_CASE("GetTableNames uses target metadata for DML expressions", "[api]") {
 		CHECK(con.GetTableNames(delete_using, qualified) == with_source);
 		CHECK(con.GetTableNames(merge, qualified) == with_source);
 		CHECK(con.GetTableNames(upsert, qualified) == target_and_dependency);
+		CHECK(con.GetTableNames(upsert_excluded, qualified) == target_and_dependency);
+		CHECK(con.GetTableNames(upsert_filter, qualified) == target_and_dependency);
 	}
 
 	auto updated = con.Query(update);
@@ -219,6 +227,8 @@ TEST_CASE("GetTableNames uses target metadata for DML expressions", "[api]") {
 	REQUIRE_NO_FAIL(con.Query(merge));
 	auto upserted = con.Query(upsert);
 	REQUIRE(CHECK_COLUMN(upserted, 0, {202}));
+	auto upserted_excluded = con.Query(upsert_excluded);
+	REQUIRE(CHECK_COLUMN(upserted_excluded, 0, {204}));
 }
 
 TEST_CASE("GetTableNames extracts dependencies when the write target qualifier is ambiguous", "[api]") {
@@ -519,6 +529,59 @@ TEST_CASE("GetTableNames preserves unpacked replacements on UNION placeholder na
 	REQUIRE(CHECK_COLUMN(result, 0, {42, 42}));
 	auto renamed = con.Query(interpolated);
 	REQUIRE(CHECK_COLUMN(renamed, 0, {42, 42}));
+}
+
+TEST_CASE("GetTableNames preserves dependencies through uncertain column names", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (42); "
+	                          "CREATE TABLE known_input(a INTEGER, b INTEGER); "
+	                          "CREATE MACRO keep_first(x, y) AS x; CREATE MACRO keep_second(x, y, z) AS y"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO provisional_rows() AS TABLE SELECT *, 0 AS tail FROM missing_input"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW provisional_view AS SELECT *, 0 AS tail FROM missing_input"));
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE missing_input"));
+
+	const string replacement = "*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS ";
+	const string by_name = "SELECT coalesce(" + replacement +
+	                       "a))) FROM (SELECT * FROM (SELECT * FROM missing_input UNION ALL "
+	                       "SELECT a, b FROM known_input) q UNION ALL BY NAME SELECT 2 AS c) r";
+	const string direct_by_name =
+	    "SELECT coalesce(" + replacement + "a))) FROM (SELECT * FROM missing_input UNION ALL BY NAME SELECT 2 AS c) r";
+	const string padding = "SELECT keep_first(" + replacement +
+	                       "b))) FROM (SELECT * FROM missing_input UNION ALL SELECT 1 AS a, 2 AS b) u";
+	const string fixed_prefix =
+	    "WITH q AS (SELECT 0 AS stable, * FROM missing_input) SELECT keep_first(" + replacement + "a))) FROM q";
+	const string derived_alias = "SELECT keep_second(" + replacement +
+	                             "b))) FROM (SELECT * FROM (SELECT *, 0 AS tail FROM missing_input) q(a, b) "
+	                             "UNION ALL SELECT 1, 2, 3) u";
+	const string macro_alias = "SELECT keep_second(" + replacement +
+	                           "b))) FROM (SELECT * FROM provisional_rows() q(a, b) UNION ALL SELECT 1, 2, 3) u";
+	const string view_alias = "SELECT keep_second(" + replacement +
+	                          "b))) FROM (SELECT * FROM provisional_view q(a, b) UNION ALL SELECT 1, 2, 3) u";
+	const char *filtered = "SELECT COLUMNS('^x') FROM (SELECT *, 0 AS x FROM missing_input UNION ALL SELECT 1, 2) q "
+	                       "UNION ALL SELECT 3, 4";
+	const unordered_set<string> missing {"missing_input"};
+	const unordered_set<string> with_dependency {"missing_input", "extra_table"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(by_name, qualified) ==
+		      unordered_set<string> {"known_input", "missing_input", "extra_table"});
+		CHECK(con.GetTableNames(direct_by_name, qualified) == with_dependency);
+		CHECK(con.GetTableNames(padding, qualified) == with_dependency);
+		CHECK(con.GetTableNames(fixed_prefix, qualified) == missing);
+		CHECK(con.GetTableNames(derived_alias, qualified) == with_dependency);
+		CHECK(con.GetTableNames(macro_alias, qualified) == with_dependency);
+		CHECK(con.GetTableNames(view_alias, qualified) == with_dependency);
+		CHECK(con.GetTableNames(filtered, qualified) == missing);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT coalesce(*COLUMNS(* REPLACE (no_such_function() AS a))) "
+		                                    "FROM (SELECT * FROM (SELECT * FROM missing_input UNION ALL "
+		                                    "SELECT a, b FROM known_input) q UNION ALL BY NAME SELECT 2 AS c) r",
+		                                    qualified),
+		                  Catch::Contains("no_such_function"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER, b INTEGER)"));
+	CHECK(con.GetTableNames(by_name) == unordered_set<string> {"known_input", "missing_input", "extra_table"});
+	REQUIRE_NO_FAIL(con.Query(by_name));
 }
 
 TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {
