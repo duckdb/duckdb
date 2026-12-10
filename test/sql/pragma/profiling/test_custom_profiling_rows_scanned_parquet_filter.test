@@ -1,0 +1,183 @@
+# name: test/sql/pragma/profiling/test_custom_profiling_rows_scanned_parquet_filter.test
+# description: Parquet scans report the rows of the row groups they scan as rows_scanned, before the reader's filters
+# group: [profiling]
+
+require json
+
+require parquet
+
+# one row group of 100 rows
+statement ok
+COPY (SELECT range AS x FROM range(100)) TO '{TEST_DIR}/rows_scanned_100.parquet' (FORMAT parquet);
+
+# 10 row groups of 2048 rows, ordered on i so that row group statistics can rule row groups out
+statement ok
+COPY (SELECT range AS i, range % 100 AS x FROM range(20480)) TO '{TEST_DIR}/rows_scanned_rg.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE native_100 AS SELECT range AS x FROM range(100);
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+# the filter keeps 4 of the 100 rows: the scan still reads all of them
+query I
+SELECT count(*) FROM '{TEST_DIR}/rows_scanned_100.parquet' WHERE x >= 96;
+----
+4
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT query.total_rows_scanned::BIGINT, query.total_row_groups_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+100	1
+
+# the same filter on a table reports the same number
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+query I
+SELECT count(*) FROM native_100 WHERE x >= 96;
+----
+4
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+100
+
+# a filter that keeps every row reads all of them
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+statement ok
+SELECT sum(x) FROM '{TEST_DIR}/rows_scanned_100.parquet' WHERE x >= 0;
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT query.total_rows_scanned::BIGINT, query.total_row_groups_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+100	1
+
+# a filter that the row group statistics rule out reads nothing
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+statement ok
+SELECT sum(x) FROM '{TEST_DIR}/rows_scanned_100.parquet' WHERE x >= 1000;
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT query.total_rows_scanned::BIGINT, query.total_row_groups_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+0	0
+
+# several row groups, with and without threads
+loop threads 1 5
+
+statement ok
+SET threads = {threads};
+
+# no row group is ruled out by its statistics: all 10 are scanned
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/rows_scanned_rg.parquet' WHERE x < 10;
+----
+2050
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT query.total_rows_scanned::BIGINT, query.total_row_groups_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+20480	10
+
+# the statistics rule out 9 of the 10 row groups, the filter drops rows of the last one
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/rows_scanned_rg.parquet' WHERE i >= 19000;
+----
+1480
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT query.total_rows_scanned::BIGINT, query.total_row_groups_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+2048	1
+
+# a scan without a filter is unchanged
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned', 'query.total_row_groups_scanned'];
+
+query I
+SELECT sum(i) FROM '{TEST_DIR}/rows_scanned_rg.parquet';
+----
+209704960
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+20480
+
+endloop

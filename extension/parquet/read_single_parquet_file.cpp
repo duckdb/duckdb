@@ -469,6 +469,7 @@ static void ReadSingleParquetFileGetMetrics(TableFunctionGetMetricsInput &input)
 	// file, which our caller reports as-is
 	input.operator_metrics.row_groups_scanned += gstate.state.row_groups_scanned_unreported.exchange(0);
 	input.operator_metrics.bytes_scanned += gstate.state.bytes_scanned_unreported.exchange(0);
+	input.operator_metrics.rows_scanned += gstate.state.rows_scanned_unreported.exchange(0);
 	input.operator_metrics.total_row_groups_to_scan += gstate.state.total_row_groups_to_scan.load();
 }
 

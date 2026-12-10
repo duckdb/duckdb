@@ -36,6 +36,10 @@ public:
 	idx_t collected_scanned = 0;
 	idx_t collected_total = 0;
 	idx_t collected_bytes_scanned = 0;
+	//! The rows the wrapped function read before filtering them, handed over like "scanned". Once a file has
+	//! reported any, they replace the rows the scan returned
+	idx_t collected_rows_scanned = 0;
+	bool rows_scanned_reported = false;
 };
 
 class TableFunctionMultiFileLocalState : public LocalTableFunctionState {
@@ -250,6 +254,8 @@ void TableFunctionFileReader::CollectMetrics(ClientContext &context, GlobalTable
 	function.get_metrics(input);
 	gstate.collected_scanned += file_metrics.row_groups_scanned;
 	gstate.collected_bytes_scanned += file_metrics.bytes_scanned;
+	gstate.collected_rows_scanned += file_metrics.rows_scanned;
+	gstate.rows_scanned_reported = gstate.rows_scanned_reported || file_metrics.rows_scanned > 0;
 	// the function reports the size of its file as a whole - only add what it has grown by since we last asked
 	gstate.collected_total += file_metrics.total_row_groups_to_scan - collected_file_total;
 	collected_file_total = file_metrics.total_row_groups_to_scan;
@@ -947,6 +953,10 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 	scan_state.collected_scanned = 0;
 	input.operator_metrics.bytes_scanned += scan_state.collected_bytes_scanned;
 	scan_state.collected_bytes_scanned = 0;
+	if (scan_state.rows_scanned_reported) {
+		input.operator_metrics.rows_scanned = scan_state.collected_rows_scanned;
+		scan_state.collected_rows_scanned = 0;
+	}
 	// the size of the scan is reported as-is - it is not summed across the threads that report it
 	input.operator_metrics.total_row_groups_to_scan = scan_state.collected_total;
 }
