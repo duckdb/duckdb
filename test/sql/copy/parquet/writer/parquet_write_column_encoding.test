@@ -121,8 +121,7 @@ SELECT count(*) FROM ((FROM tbl EXCEPT ALL FROM '{TEST_DIR}/encoding.parquet') U
 
 endloop
 
-# an INT32 column with values outside the int32 range: skipped until the encoder wraps the first value and the deltas to 32 bits
-mode skip pending INT32 wrap of DELTA_BINARY_PACKED
+# an INT32 column with values outside the int32 range: the encoder wraps the first value and the deltas to 32 bits
 
 statement ok
 COPY (SELECT (CASE WHEN i % 2 = 0 THEN 4294967295 ELSE 0 END)::UINTEGER AS u FROM range(1024) t(i)) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COMPRESSION UNCOMPRESSED, COLUMN_ENCODING {u: 'DELTA_BINARY_PACKED'});
@@ -161,8 +160,6 @@ query I
 SELECT total_compressed_size < 1000 FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'i'
 ----
 true
-
-mode unskip
 
 # BYTE_STREAM_SPLIT: columns stored as INT32, INT64, FLOAT, DOUBLE or FIXED_LEN_BYTE_ARRAY
 foreach col c_tinyint c_smallint c_integer c_bigint c_utinyint c_usmallint c_uinteger c_ubigint c_date c_time c_timestamp c_timestamp_s c_timestamp_ms c_timestamp_ns c_decimal4 c_decimal9 c_decimal18 c_float c_double c_hugeint c_uhugeint c_uuid c_interval
