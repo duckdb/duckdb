@@ -92,8 +92,6 @@ public:
 		ConstraintCheckMode check_mode;
 	};
 	vector<ReplayIndexInfo> replay_index_infos;
-	//! Whether the transaction being replayed deleted rows
-	bool has_replayed_deletes = false;
 };
 
 class WriteAheadLogDeserializer {
@@ -729,7 +727,6 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 					info.index_list.get().AddIndex(std::move(info.index), info.index_oid, info.check_mode);
 				}
 				state.replay_index_infos.clear();
-				state.has_replayed_deletes = false;
 
 				successful_offset = wal_reader.CurrentOffset();
 				// check if the file is exhausted or all committed entries were replayed
@@ -1023,10 +1020,10 @@ static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table
 }
 
 void WriteAheadLogDeserializer::RemoveReplayedDeletesFromIndex(DataTable &storage, Index &index) {
-	if (!state.has_replayed_deletes) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	if (!transaction.DeletedFrom(storage)) {
 		return;
 	}
-	auto &transaction = DuckTransaction::Get(context, db);
 	auto column_ids = IndexedColumnIds(index);
 	auto table_types = storage.GetTypes();
 	storage.ScanTransactionDeletes(transaction, column_ids, [&](DataChunk &chunk, Vector &row_ids) {
@@ -1547,7 +1544,6 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
 		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
 	}
-	state.has_replayed_deletes = true;
 }
 
 void WriteAheadLogDeserializer::ReplayUpdate() {

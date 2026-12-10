@@ -204,7 +204,116 @@ DELETE FROM big WHERE i % 1000 = 2;
 statement ok
 COMMIT;
 
+# a delete on another table only, and indexes on a table without deletes
+statement ok
+CREATE TABLE target(i INTEGER);
+
+statement ok
+INSERT INTO target VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE target_pk(i INTEGER);
+
+statement ok
+INSERT INTO target_pk VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE unrelated(i INTEGER);
+
+statement ok
+INSERT INTO unrelated VALUES (1);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM unrelated;
+
+statement ok
+CREATE INDEX target_i ON target(i);
+
+statement ok
+ALTER TABLE target_pk ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+# one deleted row in a table of several vectors
+statement ok
+CREATE TABLE wide AS SELECT range::INTEGER AS i FROM range(3000);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM wide WHERE i = 5;
+
+statement ok
+ALTER TABLE wide ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE wide_index AS SELECT range::INTEGER AS i FROM range(3000);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM wide_index WHERE i = 2500;
+
+statement ok
+CREATE UNIQUE INDEX wide_index_i ON wide_index(i);
+
+statement ok
+INSERT INTO wide_index VALUES (2500);
+
+statement ok
+COMMIT;
+
 restart
+
+query III
+SELECT count(*), (SELECT count(*) FROM target_pk), (SELECT count(*) FROM unrelated) FROM target;
+----
+3	3	0
+
+query I
+SELECT i FROM target WHERE i = 2;
+----
+2
+
+statement error
+INSERT INTO target_pk VALUES (1);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO target_pk VALUES (4);
+
+query II
+SELECT count(*), count(DISTINCT i) FROM wide;
+----
+2999	2999
+
+statement ok
+INSERT INTO wide VALUES (5);
+
+statement error
+INSERT INTO wide VALUES (2500);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT count(*), count(DISTINCT i) FROM wide_index;
+----
+3000	3000
+
+statement error
+INSERT INTO wide_index VALUES (2500);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
 
 statement ok
 INSERT INTO pk_then_delete VALUES (1);
