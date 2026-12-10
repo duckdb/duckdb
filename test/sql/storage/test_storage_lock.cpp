@@ -15,15 +15,19 @@ TEST_CASE("StorageLock key ownership and TryUpgradeCheckpointLock validation", "
 	// Empty key cannot be upgraded
 	StorageLockKey empty_key;
 	REQUIRE(!empty_key);
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(lock.TryUpgradeCheckpointLock(empty_key), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("requires a held shared lock")));
+#endif
 
 	// Exclusive key cannot be upgraded
 	auto excl = lock.GetExclusiveLock();
 	REQUIRE(excl);
 	REQUIRE(excl.GetType() == StorageLockType::EXCLUSIVE);
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(lock.TryUpgradeCheckpointLock(excl), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("requires a held shared lock")));
+#endif
 
 	// TryGetExclusiveLock fails while held and succeeds after move/reset
 	REQUIRE(!lock.TryGetExclusiveLock());
