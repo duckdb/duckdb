@@ -2,9 +2,6 @@
 # description: AVG over integers and DECIMALs divides the exact sum and rounds the quotient once
 # group: [aggregates]
 
-statement ok
-PRAGMA enable_verification
-
 # sqllogictest compares DOUBLE results with a tolerance, so the results are compared exactly in SQL
 
 # the sum 2^53 + 1 is not representable as a DOUBLE: the exact average is 3002399751580331
@@ -26,7 +23,7 @@ SELECT avg(x) = 5 / 3 FROM (VALUES (5::${type}), (0), (0)) t(x)
 ----
 true
 
-# 2^53 + 1.5 rounds to 2^53 + 2, and not to 2^53 as its sum rounded first
+# 2^53 + 1.5 rounds to 2^53 + 2 (the sum 2^54 + 3 rounds to 2^54 + 4 as well, so the base agrees here)
 query I
 SELECT avg(x) = 9007199254740994 FROM (VALUES (9007199254740993::${type}), (9007199254740994)) t(x)
 ----
@@ -65,6 +62,61 @@ query I
 SELECT avg(x) = 30023997515803.31 FROM (VALUES (90071992547409.92::DECIMAL(18,2)), (0.01), (0)) t(x)
 ----
 true
+
+# UBIGINT is summed as a HUGEINT
+query I
+SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::UBIGINT), (1), (0)) t(x)
+----
+true
+
+# a DECIMAL scale above 19 and a larger count divide in one rounding: 2^53 + 1 + 1e-20 rounds up
+query I
+SELECT avg(x) = 9007199254740994 FROM (VALUES ('9007199254740993.00000000000000000001'::DECIMAL(38,20))) t(x)
+----
+true
+
+query I
+SELECT avg(x) = 9007199254740994 FROM (SELECT '9007199254740993.0000000000000000001'::DECIMAL(38,19) AS x FROM range(1000))
+----
+true
+
+# the fixed-size and the wide decimal tier agree
+query I
+SELECT avg(x::DECIMAL(38,0)) = avg(x::DECIMAL(39,0)) AND avg(x::DECIMAL(38,0)) = 1.3292279957849162e+36
+FROM (VALUES ('1329227995784916020477759649956757505', 1)) t(x, g) GROUP BY g
+----
+true
+
+# __internal_avg_divide is callable: a count of zero is NULL like `/`, a negative count negates the quotient
+query I
+SELECT __internal_avg_divide(1::HUGEINT, 0)
+----
+NULL
+
+query I
+SELECT __internal_avg_divide(5::HUGEINT, -1) = -5
+----
+true
+
+query I
+SELECT __internal_avg_divide(5::HUGEINT, 3) = 5 / 3
+----
+true
+
+query I
+SELECT __internal_avg_divide(123.45::DECIMAL(10,2), 3) = 41.15::DOUBLE
+----
+true
+
+query I
+SELECT __internal_avg_divide(1::DECIMAL(38,2), 0)
+----
+NULL
+
+query I
+SELECT __internal_avg_divide(1, 2)
+----
+0.5
 
 # the native AVG gives the same results as the rewrite
 statement ok

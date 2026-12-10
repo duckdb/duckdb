@@ -102,7 +102,7 @@ static T GetAverageDivident(uint64_t count, optional_ptr<const FunctionData> bin
 	return divident;
 }
 
-//! The average of an exact HUGEINT sum, rounded once. A DECIMAL scale above 19 digits is divided in long double.
+//! The average of an exact HUGEINT sum, rounded once where the divisor is below 2^73 (see DivideHugeintToDouble).
 template <class STATE>
 static double AverageOfHugeintSum(const STATE &state, optional_ptr<const FunctionData> bind_data) {
 	const auto scale = bind_data ? bind_data->Cast<AverageDecimalBindData>().decimal_scale : 0;
@@ -511,21 +511,27 @@ struct TimeTZAverageOperation : public BaseSumOperation<AverageSetOperation, Add
 	}
 };
 
-//! The sum as a long double: through a hugeint when it fits, so that the same values in a fixed-size and a wide
-//! decimal average to the same result
+//! The sum as a hugeint, if it fits
+static bool TryBignumSumToHugeint(const BignumIntermediate &value, hugeint_t &result) {
+	const auto start = value.GetStartDataPos();
+	if (value.size - start > sizeof(hugeint_t)) {
+		return false;
+	}
+	uhugeint_t magnitude = 0;
+	for (idx_t i = start; i < value.size; i++) {
+		magnitude = (magnitude << 8) | uhugeint_t(value.GetAbsoluteByte(NumericCast<int64_t>(i)));
+	}
+	if (magnitude > uhugeint_t(NumericLimits<hugeint_t>::Maximum())) {
+		return false;
+	}
+	const auto sum = hugeint_t(static_cast<int64_t>(magnitude.upper), magnitude.lower);
+	result = value.is_negative ? -sum : sum;
+	return true;
+}
+
+//! The sum as a long double
 static long double BignumSumToLongDouble(const BignumIntermediate &value) {
 	const auto start = value.GetStartDataPos();
-	const auto size = value.size - start;
-	if (size <= sizeof(hugeint_t)) {
-		uhugeint_t magnitude = 0;
-		for (idx_t i = start; i < value.size; i++) {
-			magnitude = (magnitude << 8) | uhugeint_t(value.GetAbsoluteByte(NumericCast<int64_t>(i)));
-		}
-		if (magnitude <= uhugeint_t(NumericLimits<hugeint_t>::Maximum())) {
-			auto sum = hugeint_t(static_cast<int64_t>(magnitude.upper), magnitude.lower);
-			return Hugeint::Cast<long double>(value.is_negative ? -sum : sum);
-		}
-	}
 	long double result = 0;
 	for (idx_t i = start; i < value.size; i++) {
 		result = result * 256 + value.GetAbsoluteByte(NumericCast<int64_t>(i));
@@ -575,6 +581,13 @@ struct BignumAverageOperation : BignumAvgOperation {
 			finalize_data.ReturnNull();
 			return;
 		}
+		auto &bind_data = finalize_data.input.bind_data->Cast<AverageDecimalBindData>();
+		hugeint_t hugeint_sum;
+		if (TryBignumSumToHugeint(state.value, hugeint_sum)) {
+			// the same division as the fixed-size tier, so that equal values average to equal results
+			target = DivideHugeintToDouble(hugeint_sum, state.count, bind_data.decimal_scale);
+			return;
+		}
 		long double divident = GetAverageDivident<long double>(state.count, finalize_data.input.bind_data);
 		const auto sum = BignumSumToLongDouble(state.value);
 		if (std::isfinite(sum) && std::isfinite(divident)) {
@@ -583,7 +596,6 @@ struct BignumAverageOperation : BignumAvgOperation {
 		}
 		// beyond the range of a long double (a sum or a scale factor near the DOUBLE range) the exact sum is divided
 		// by the count instead, so that the average stays finite and a subnormal average keeps its value
-		auto &bind_data = finalize_data.input.bind_data->Cast<AverageDecimalBindData>();
 		target = BignumExactAverage(state.value, state.count, bind_data.decimal_scale);
 	}
 };
