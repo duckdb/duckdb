@@ -591,6 +591,64 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_entries_map.parquet',
 ----
 Invalid Input Error: column_statistics: '"m"."key"."z"' names no part of column "m" of type MAP(VARCHAR, STRUCT(z BIGINT))
 
+# The elements of a LIST are a part named "element": each field of a LIST of structs takes the entry of its own
+statement ok
+COPY (SELECT [{'a': i, 'b': i + 100}] AS l, i AS k FROM range(10) r(i))
+TO '{TEST_DIR}/column_stats_entries_list.parquet' (FORMAT parquet);
+
+# two reads of the file have no statistics without the option: the filter stays
+query II
+EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'])
+WHERE l[1].a > 9 OR l[1].b > 109;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+query II
+EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'],
+    column_statistics := MAP {'"l"."element"."a"': MAP {'min': '0', 'max': '9'},
+                              '"l"."element"."b"': MAP {'min': '100', 'max': '109'}})
+WHERE l[1].a > 9 OR l[1].b > 109;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# the bounds of a field are those of its own entry: a filter inside them stays
+query II
+EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'],
+    column_statistics := MAP {'"l"."element"."a"': MAP {'min': '0', 'max': '9'},
+                              '"l"."element"."b"': MAP {'min': '100', 'max': '109'}})
+WHERE l[1].b > 108;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+# ... and so does a filter on a field without an entry
+query II
+EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'],
+    column_statistics := MAP {'"l"."element"."a"': MAP {'min': '0', 'max': '9'}})
+WHERE l[1].b > 109;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT k FROM read_parquet('{TEST_DIR}/column_stats_entries_list.parquet',
+    column_statistics := MAP {'"l"."element"."a"': MAP {'min': '0', 'max': '9'},
+                              '"l"."element"."b"': MAP {'min': '100', 'max': '109'}})
+WHERE l[1].b > 107 ORDER BY k;
+----
+8
+9
+
+statement error
+SELECT k FROM read_parquet('{TEST_DIR}/column_stats_entries_list.parquet',
+    column_statistics := MAP {'"l"."item"."a"': MAP {'min': '0', 'max': '9'}});
+----
+Invalid Input Error: column_statistics: '"l"."item"."a"' names no part of column "l" of type STRUCT(a BIGINT, b BIGINT)[]
+
+statement error
+SELECT k FROM read_parquet('{TEST_DIR}/column_stats_entries_list.parquet',
+    column_statistics := MAP {'"l"."element"."c"': MAP {'min': '0', 'max': '9'}});
+----
+Invalid Input Error: column_statistics: '"l"."element"."c"' names no part of column "l" of type STRUCT(a BIGINT, b BIGINT)[]
+
 # A key that names no column is still found among many that do, and is the one reported
 statement error
 SELECT count(*)
