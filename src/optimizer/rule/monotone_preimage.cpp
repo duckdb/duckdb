@@ -232,6 +232,7 @@ static int64_t SafeMidpoint(int64_t l, int64_t h) {
 //! a suffix. Returns hi+1 if never true. Sets ok=false if any probe cannot be evaluated.
 template <class PRED>
 static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
+	// probe both endpoints up front so domain-edge errors bail even when pred is constant
 	bool hi_v, lo_v;
 	if (!pred(hi, hi_v, ok) || !ok || !pred(lo, lo_v, ok) || !ok) {
 		return 0;
@@ -262,6 +263,7 @@ static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 //! suffix. Returns lo-1 if never true.
 template <class PRED>
 static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
+	// probe both endpoints up front so domain-edge errors bail even when pred is constant
 	bool lo_v, hi_v;
 	if (!pred(lo, lo_v, ok) || !ok || !pred(hi, hi_v, ok) || !ok) {
 		return 0;
@@ -494,6 +496,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		lower = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, col.Copy(),
 		                                          make_uniq<BoundConstantExpression>(Value::Numeric(col_type, a)));
 	} else if (has_infinity && (!below_sentinel_matches || !neg_inf_matches)) {
+		// a == dom_lo: exclude INT_MIN and/or -infinity unless both match
 		auto lower_cmp = neg_inf_matches          ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
 		                 : below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
 		                                          : ExpressionType::COMPARE_GREATERTHAN;

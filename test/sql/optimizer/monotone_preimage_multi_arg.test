@@ -107,11 +107,26 @@ FROM edge_i;
 ----
 13	1
 
-# Overflowing precision at domain edge (round(INT32_MAX, -1)) bails cleanly
+# Overflowing precision at domain edge (round(INT32_MAX, -1)) bails cleanly without swallowing runtime errors
+query II
+EXPLAIN SELECT count(*) FROM ints WHERE round(i, -1) = 5000;
+----
+logical_opt	<REGEX>:.*round.*
+
 query I
 SELECT count(*) FROM ints WHERE round(i, -1) = 5000;
 ----
 10
+
+statement error
+SELECT count(*) FROM edge_i WHERE round(i, -1) = 5000;
+----
+Overflow in ROUND of integer
+
+statement error
+SELECT count(*) FROM edge_i WHERE round(i, -1) < -2147483647;
+----
+Overflow in ROUND of integer
 
 # ---------------------------------------------------------------------------
 # Multi-argument DECIMAL rounding/truncation: round(dec, p), round_even(dec, p), trunc(dec, p)
