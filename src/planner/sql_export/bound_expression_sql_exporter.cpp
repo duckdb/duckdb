@@ -396,11 +396,14 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const B
 		return BoundExpressionSQLExportResult::Success(std::move(result));
 	}
 	if (BoundExpressionSQLExportState::HasNestedCollation(expression.GetReturnType())) {
-		// The binder adds no cast between two types that differ in their collations alone. cast_to_type has no TRY
-		// form: a TRY_CAST is written to the text of its type, which states nested collations but no aggregate state.
+		// The binder elides a cast between two types that differ in their collations alone, and between two lists of
+		// one child type, whatever the name of the target: the text would bind to the type of the operand.
+		// cast_to_type has no TRY form: a TRY_CAST is written to the text of its type, which states nested collations
+		// but no aggregate state.
+		auto &operand = *expression.GetChildren()[0];
 		const bool has_type_text = !TypeVisitor::Contains(
 		    expression.GetReturnType(), [](const LogicalType &type) { return type.IsAggregateState(); });
-		if (expression.GetReturnType() == expression.GetChildren()[0]->GetReturnType() ||
+		if (BoundCastExpression::CastIsElided(operand.GetReturnType(), expression.GetReturnType()) ||
 		    (BoundCastExpression::IsTryCast(expression) && !has_type_text)) {
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 			    path, "nested_result_collation", "This cast cannot preserve nested collations through SQL")});

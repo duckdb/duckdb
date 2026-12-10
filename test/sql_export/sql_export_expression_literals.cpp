@@ -163,6 +163,26 @@ TEST_CASE("Nested SQL cast reconstruction distinguishes collation and error sema
 			}
 		}
 	}
+	// The binder elides a cast between two lists of one child type, whatever the name of either, so no statement
+	// holds such a cast. Its text would bind to the type of the operand, without the name and the collation.
+	const auto named = target.WithAlias("ci_list");
+	const vector<std::pair<LogicalType, LogicalType>> elided_casts = {
+	    {LogicalType::LIST(LogicalType::VARCHAR), named}, {target, named}, {named, target}};
+	for (auto &elided : elided_casts) {
+		REQUIRE(elided.first != elided.second);
+		REQUIRE(BoundCastExpression::CastIsElided(elided.first, elided.second));
+		for (bool try_cast : {false, true}) {
+			CAPTURE(elided.first.ToString(), elided.second.ToString(), try_cast);
+			auto cast_info =
+			    CastFunctionSet::Get(*connection.context).GetCastFunction(elided.first, elided.second, input);
+			auto expression = BoundCastExpression::Create(make_uniq<BoundConstantExpression>(Value(elided.first)),
+			                                              elided.second, std::move(cast_info), try_cast);
+			auto exported = BoundExpressionSQLExporter::Export(*expression, context);
+			RequireIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
+			REQUIRE(exported.GetIssues()[0].construct ==
+			        LogicalPlanVerificationConstructIdentity::ExportFeature("nested_result_collation"));
+		}
+	}
 	// An aggregate state has no type name, so no statement casts to one. A CAST to a list of states that hold a
 	// collation is written over a witness. A TRY_CAST to it has no text.
 	auto states = connection.Query("SELECT [min(x COLLATE nocase) EXPORT_STATE] FROM (VALUES ('a')) t(x)");
