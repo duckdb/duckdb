@@ -79,7 +79,7 @@ bool TryLZ4HadoopDecompress(const_data_ptr_t src, idx_t src_size, data_ptr_t dst
 		auto block_size = BSwapIfLE(Load<uint32_t>(src));
 		src += sizeof(uint32_t);
 		src_size -= sizeof(uint32_t);
-		if (block_size > dst_size) {
+		if (block_size > dst_size || block_size > NumericCast<idx_t>(NumericLimits<int32_t>::Maximum())) {
 			return false;
 		}
 		if (block_size == 0) {
@@ -94,7 +94,8 @@ bool TryLZ4HadoopDecompress(const_data_ptr_t src, idx_t src_size, data_ptr_t dst
 			auto compressed_size = BSwapIfLE(Load<uint32_t>(src));
 			src += sizeof(uint32_t);
 			src_size -= sizeof(uint32_t);
-			if (compressed_size == 0 || compressed_size > src_size) {
+			if (compressed_size == 0 || compressed_size > src_size ||
+			    compressed_size > NumericCast<idx_t>(NumericLimits<int32_t>::Maximum())) {
 				return false;
 			}
 			auto decompressed_size =
