@@ -120,11 +120,9 @@ SELECT i, j FROM v21.t;
 ----
 1	{'': 1}
 
-# EXPORT DATABASE cannot write the type of a column with an empty member name: "" does not parse
-statement error
+# EXPORT DATABASE writes the type of a column with an empty member name as STRUCT("" INTEGER)
+statement ok
 EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
-----
-<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER\).*
 
 statement ok
 DROP TABLE v21.tbl;
@@ -132,10 +130,8 @@ DROP TABLE v21.tbl;
 statement ok
 CREATE TABLE v21.tbl AS SELECT {'': 1, 'a': 2} AS s;
 
-statement error
-EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
-----
-<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER, a INTEGER\).*
+statement ok
+EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export_mixed';
 
 statement ok
 DETACH v21;
@@ -246,7 +242,7 @@ endloop
 query I
 SELECT json_deserialize_sql(json_serialize_sql('SELECT {'''': 42} AS s, struct_pack(x := 1) AS p'));
 ----
-SELECT {'': 42} AS s, struct_pack(x := 1) AS p
+SELECT struct_pack("" := 42) AS s, struct_pack(x := 1) AS p
 
 # an empty member name is not the same as no name: struct_pack(a) is named after its argument
 query II

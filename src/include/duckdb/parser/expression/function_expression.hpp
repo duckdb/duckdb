@@ -29,18 +29,8 @@ public:
 	    : name(std::move(name_p)), expression(std::move(expression_p)) {
 	}
 
-	//! Deserialization: the name in its serialized form (see Identifier::GetSerializedName)
-	template <class STRING, typename = typename std::enable_if<std::is_same<STRING, string>::value>::type>
-	FunctionArgument(STRING serialized_name, unique_ptr<ParsedExpression> expression_p)
-	    : name(Identifier::FromSerializedName(std::move(serialized_name))), expression(std::move(expression_p)) {
-	}
-
 	const Identifier &GetName() const {
 		return name;
-	}
-
-	string GetSerializedName() const {
-		return name.GetSerializedName();
 	}
 
 	bool HasName() const {
@@ -183,11 +173,6 @@ public:
 	vector<FunctionArgument> &GetArgumentsMutable() {
 		return arguments;
 	}
-
-private:
-	//! Whether this is a struct_pack call with an empty member name, which is rendered as a struct literal.
-	//! HACK: `"" := x` does not parse because empty identifiers are rejected. Once they are allowed, remove this.
-	bool RendersAsStructLiteral() const;
 
 private:
 	//! Qualified name of the function (catalog.schema.name)
