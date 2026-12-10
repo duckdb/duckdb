@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/base_file_system.hpp"
@@ -277,16 +278,13 @@ static void EvictEverything(DuckDB &db) {
 	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
 	static constexpr idx_t FILL_SIZE = 1ULL << 20;
 	vector<BufferHandle> pinned;
-	bool out_of_memory = false;
-	try {
+	auto exhaust_memory = [&]() {
 		for (idx_t i = 0; i <= buffer_manager.GetMaxMemory() / FILL_SIZE; i++) {
 			pinned.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, FILL_SIZE, false));
 		}
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		out_of_memory = error.Type() == ExceptionType::OUT_OF_MEMORY;
-	}
-	REQUIRE(out_of_memory);
+	};
+	REQUIRE_THROWS_MATCHES(exhaust_memory(), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
 }
 
 TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read again", "[api]") {
