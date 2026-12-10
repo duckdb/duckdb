@@ -179,11 +179,10 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 	REQUIRE(fixture.ScanGroupCount() == 327680);
 }
 
-TEST_CASE("A sink that can no longer go external does not double its table past the limit", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("128MiB", false, LogicalType::VARCHAR, 2);
+TEST_CASE("A stateful aggregate stays within its table growth budget after combine", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MiB", true, LogicalType::VARCHAR, 2, "count(*)");
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink(1);
-	// After a combine the sink cannot go external anymore
 	fixture.Combine(1);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local(0);
@@ -201,6 +200,23 @@ TEST_CASE("A sink that can no longer go external does not double its table past 
 	REQUIRE_FALSE(global.external);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == group_count);
+}
+
+TEST_CASE("Plain groups can spill at the combined partition width", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MiB", false, LogicalType::VARCHAR, 2);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink(1);
+	fixture.Combine(1);
+	auto &global = fixture.Global();
+	const auto combined_bits = global.config.GetRadixBits();
+	REQUIRE_FALSE(global.external);
+	REQUIRE(global.config.SetRadixBitsToExternal());
+	REQUIRE(global.config.GetRadixBits() == combined_bits);
+
+	fixture.Keys(STANDARD_VECTOR_SIZE / 2, 2 * STANDARD_VECTOR_SIZE);
+	fixture.Sink(0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE + STANDARD_VECTOR_SIZE / 2);
 }
 
 TEST_CASE("Increasing the reservation preserves an underfull aggregate table", "[radix_ht_sink]") {
