@@ -356,3 +356,54 @@ SELECT count(*) FROM (
 endloop
 
 endloop
+
+# ---------------------------------------------------------------------------
+# Empty preimage must still probe both endpoints so throwing functions bail
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE empty_preimage_hi(h HUGEINT);
+
+statement ok
+INSERT INTO empty_preimage_hi VALUES (-170141183460469231731687303715884105727::HUGEINT - 1);
+
+query I
+SELECT TRY(-h = (-170141183460469231731687303715884105727::HUGEINT - 1)) FROM empty_preimage_hi;
+----
+NULL
+
+statement error
+SELECT count(*) FROM empty_preimage_hi WHERE -h = (-170141183460469231731687303715884105727::HUGEINT - 1);
+----
+<REGEX>:.*Overflow in negation.*
+
+statement ok
+CREATE TABLE empty_preimage_u(u UBIGINT);
+
+statement ok
+INSERT INTO empty_preimage_u VALUES (5);
+
+statement error
+SELECT count(*) FROM empty_preimage_u WHERE -u > 0::UBIGINT;
+----
+<REGEX>:.*Overflow in negation.*
+
+query I
+SELECT TRY(-u > 0::UBIGINT) FROM empty_preimage_u;
+----
+NULL
+
+statement ok
+CREATE TABLE empty_preimage_i(i INTEGER);
+
+statement ok
+INSERT INTO empty_preimage_i VALUES (-2147483648);
+
+statement error
+SELECT count(*) FROM empty_preimage_i WHERE -i <= (-2147483647 - 1)::INTEGER;
+----
+<REGEX>:.*Overflow in negation.*
+
+query I
+SELECT TRY(-i <= (-2147483647 - 1)::INTEGER) FROM empty_preimage_i;
+----
+NULL
