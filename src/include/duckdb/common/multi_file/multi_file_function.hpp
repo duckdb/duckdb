@@ -843,7 +843,7 @@ public:
 		bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
 		FinishJob(job, released);
 		// files are opened this far ahead of the first one that is not done, as in TryOpenNextFile
-		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		const auto file_lookahead_limit = gstate.input_file_lookahead;
 		vector<PendingReader> pending;
 		while (true) {
 			if (gstate.error_opening_file) {
@@ -1076,18 +1076,8 @@ public:
 		InitializeScheduling(context.client, bind_data, gstate, input);
 		auto result = make_uniq<MultiFileLocalState>(context.client);
 
-		bool pending_input = false;
-		if (!gstate.read_ahead && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
-		    gstate.file_list.GetExpandResult() == FileExpandResult::MULTIPLE_FILES &&
-		    bind_data.interface->SupportsPendingInput(bind_data)) {
-			// Nothing depends on the order of this scan, so its files do not have to be handed out one after the
-			// other. Every thread of the pipeline sees the same order and the same number of threads
-			lock_guard<mutex> guard(gstate.lock);
-			if (!gstate.input_state) {
-				gstate.input_state = MultiFileInputState::Create(context.client);
-			}
-			pending_input = true;
-		}
+		// decided for the scan, with its scheduling: every thread of the pipeline claims the same way
+		const bool pending_input = gstate.input_state != nullptr;
 
 		if (gstate.read_ahead) {
 			// read-ahead jobs bring their own scan state, start empty and claim a job in the first Scan() call
@@ -1126,6 +1116,12 @@ public:
 		                           input.max_threads > 1 &&
 		                           gstate.file_list.GetExpandResult() == FileExpandResult::MULTIPLE_FILES &&
 		                           bind_data.interface->SupportsPendingInput(bind_data);
+		if (pending_input) {
+			// Nothing depends on the order of this scan, so its files do not have to be handed out one after the
+			// other. The threads may change while the scan runs, how far it looks ahead does not
+			gstate.input_state = MultiFileInputState::Create(context);
+			gstate.input_file_lookahead = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		}
 		if (type == MultiFileReadAhead::NONE || pending_input) {
 			gstate.scheduling = MultiFileScheduling::DIRECT;
 			return;
