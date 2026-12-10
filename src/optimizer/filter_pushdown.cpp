@@ -18,6 +18,19 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
     : optimizer(optimizer), combiner(optimizer.context), projection_mode(projection_mode) {
 }
 
+FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
+    : FilterPushdown(parent.optimizer, projection_mode) {
+	cte_state = parent.cte_state;
+}
+
+FilterPushdown FilterPushdown::CreateChildPushdown() const {
+	return CreateChildPushdown(projection_mode);
+}
+
+FilterPushdown FilterPushdown::CreateChildPushdown(ProjectionMode mode) const {
+	return FilterPushdown(*this, mode);
+}
+
 bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	switch (type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
@@ -76,14 +89,8 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		// we can just push directly through these operations without any rewriting
 		RewriteChild(*op, 0);
 		return op;
-	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
-		// we can't push filters into the materialized CTE (LHS), but we do want to recurse into it
-		FilterPushdown pushdown(optimizer, projection_mode);
-		op->children[0] = pushdown.Rewrite(std::move(op->children[0]));
-		// we can push filters into the rest of the query plan (RHS)
-		op->children[1] = Rewrite(std::move(op->children[1]));
-		return op;
-	}
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		return PushdownMaterializedCTE(std::move(op));
 	case LogicalOperatorType::LOGICAL_GET:
 		return PushdownGet(std::move(op));
 	case LogicalOperatorType::LOGICAL_LIMIT:
@@ -146,7 +153,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOpera
 		return PushdownSingleJoin(std::move(op), left_bindings, right_bindings);
 	case JoinType::SEMI:
 	case JoinType::ANTI:
-		return PushdownSemiAntiJoin(std::move(op));
+		return PushdownFilterJoin(std::move(op));
 	default:
 		// unsupported join type: stop pushing down
 		return FinishPushdown(std::move(op));
@@ -191,6 +198,7 @@ unique_ptr<LogicalOperator> FilterPushdown::AddLogicalFilter(unique_ptr<LogicalO
 		// No left expressions, so needn't to add an extra filter operator.
 		return op;
 	}
+	FilterCombiner::DeduplicateFilters(expressions);
 	// barred expressions are evaluated after every other expression in the filter, so that they never run on rows
 	// that one of the other expressions removes
 	std::stable_partition(expressions.begin(), expressions.end(),
@@ -224,7 +232,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushFiltersIntoDelimJoin(unique_ptr<
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
 		for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
-			FilterPushdown pushdown(optimizer, projection_mode);
+			auto pushdown = CreateChildPushdown();
 
 			// check if filter bindings can be applied to the child bindings.
 			auto child_bindings = op->children[child_idx]->GetColumnBindings();
@@ -268,7 +276,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushFiltersIntoDelimJoin(unique_ptr<
 unique_ptr<LogicalOperator> FilterPushdown::FinishPushdown(unique_ptr<LogicalOperator> op) {
 	// unhandled type, first perform filter pushdown in its children
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
-		FilterPushdown pushdown(optimizer, projection_mode);
+		auto pushdown = CreateChildPushdown();
 		pushdown.RewriteChild(*op, child_idx);
 	}
 	// now push any existing filters

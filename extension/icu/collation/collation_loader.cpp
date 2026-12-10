@@ -1,13 +1,9 @@
 #include "collation_data.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/helper.hpp"
-#include "duckdb/common/mutex.hpp"
-#include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "icu_common.hpp"
 #include "zstd.h"
 
-namespace duckdb {
+namespace duckdb_icu {
 namespace collation {
 
 //! Reads the arrays of a decompressed unit. The unit starts with the number of elements of
@@ -69,8 +65,8 @@ private:
 class UnitCache {
 public:
 	static UnitCache &Get() {
-		static UnitCache cache;
-		return cache;
+		static NoDestructor<UnitCache> cache;
+		return *cache;
 	}
 
 	//! Decompresses a unit, or returns it when it was decompressed before
@@ -169,12 +165,12 @@ const CollationNormalization &GetCollationNormalization() {
 }
 
 const CollationTailoring &GetCollationTailoring(uint32_t unit) {
-	static mutex lock;
-	static unordered_map<uint32_t, unique_ptr<CollationTailoring>> tailorings;
+	static NoDestructor<mutex> lock;
+	static NoDestructor<unordered_map<uint32_t, unique_ptr<CollationTailoring>>> tailorings;
 
-	lock_guard<mutex> guard(lock);
-	auto entry = tailorings.find(unit);
-	if (entry != tailorings.end()) {
+	lock_guard<mutex> guard(*lock);
+	auto entry = tailorings->find(unit);
+	if (entry != tailorings->end()) {
 		return *entry->second;
 	}
 	UnitReader reader(UnitCache::Get().Load(unit), collation_units[unit].size, TAILORING_ARRAY_COUNT);
@@ -193,9 +189,9 @@ const CollationTailoring &GetCollationTailoring(uint32_t unit) {
 	tailoring->reorder_table = reorder_count ? reorder : nullptr;
 
 	auto &result = *tailoring;
-	tailorings[unit] = std::move(tailoring);
+	(*tailorings)[unit] = std::move(tailoring);
 	return result;
 }
 
 } // namespace collation
-} // namespace duckdb
+} // namespace duckdb_icu

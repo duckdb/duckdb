@@ -9,17 +9,18 @@
 #pragma once
 
 #include "duckdb/common/winapi.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
 #include "duckdb/main/capi_v2/extension_load_v2.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/valid_checker.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb_static_extension.h"
 
 namespace duckdb {
 class LocalDatabaseFileSystem;
+class ExtensionLoader;
 
 class BufferManager;
 class DatabaseManager;
@@ -122,6 +123,7 @@ private:
 	void Configure(DBConfig &config, const char *path);
 
 private:
+	//! Declared first: destroyed last
 	shared_ptr<BufferManager> buffer_manager;
 	unique_ptr<DatabaseManager> db_manager;
 	unique_ptr<ExternalResourceTypeRegistry> external_resource_type_registry;
@@ -131,7 +133,7 @@ private:
 	unique_ptr<ConnectionManager> connection_manager;
 	unique_ptr<ExtensionManager> extension_manager;
 	ValidChecker db_validity;
-	//! Declared before the file systems: their openers reference it
+	//! Declared before the file systems: their contexts reference it
 	unique_ptr<Context> services;
 	unique_ptr<DatabaseFileSystem> db_file_system;
 	unique_ptr<LocalDatabaseFileSystem> local_db_file_system;
@@ -162,11 +164,11 @@ struct StaticExtensionDescriber {
 		extension.Load(loader);
 	}
 	static int32_t Describe(duckdb_extension_descriptor *descriptor) {
-		static const std::string name = T().Name();
-		static const std::string version = T().Version();
+		static const NoDestructor<std::string> name(T().Name());
+		static const NoDestructor<std::string> version(T().Version());
 		descriptor->version = 1;
-		descriptor->name = name.c_str();
-		descriptor->extension_version = version.c_str();
+		descriptor->name = name->c_str();
+		descriptor->extension_version = version->c_str();
 		descriptor->entry_cpp = reinterpret_cast<void (*)(void)>(&Entry);
 		return 0;
 	}

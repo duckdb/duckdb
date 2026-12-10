@@ -1938,9 +1938,12 @@ AtTimeZoneExpression <- UnaryExpression AtTimeZoneExpressionTail*
 AtTimeZoneExpressionTail <- AtTimeZoneOperator UnaryExpression
 AtTimeZoneOperator <- 'AT' 'TIME' 'ZONE'
 # LEVEL 15
-UnaryExpression <- PrefixExpression / CustomPrefixExpression
+UnaryExpression <- PrefixExpression / PrefixedCustomExpression
 PrefixExpression <- PrefixOperator* BaseExpression
-CustomPrefixExpression <- OperatorLiteral TildeExpression
+# A custom or '~' operator takes the rest of the additive expression as its operand: - @ 1 + 2 is -(@(1 + 2))
+PrefixedCustomExpression <- PrefixOperator* CustomPrefixExpression
+CustomPrefixExpression <- CustomPrefixOperator TildeExpression
+CustomPrefixOperator <- OperatorLiteral / TildePrefixOperator
 PrefixOperator <- QualifiedOperator / MinusPrefixOperator / PlusPrefixOperator
 MinusPrefixOperator <- '-'
 PlusPrefixOperator <- '+'
@@ -2369,18 +2372,17 @@ VersionAtUnit <- 'VERSION'
 TimestampAtUnit <- 'TIMESTAMP'
 
 JoinClause <- JoinByClause / RegularJoinClause / JoinWithoutOnClause / NearestJoinClause
-# NEAREST BY has two alternatives so PEG can backtrack: the bare form uses alias-less target mirrors (tried
-# first, so an unaliased target does not greedily consume NEAREST/APPROX/EXACT as an alias), and the aliased
-# form falls back to a full TableRef when a real alias identifier follows the target.
+# Try targets without a suffix alias first so NEAREST/APPROX/EXACT remain join keywords.
+# Fall back to a full TableRef for suffix aliases and other table-reference forms.
 NearestJoinClause <- NearestJoinBare / NearestJoinAliased
 NearestJoinAliased <- JoinType? 'JOIN' TableRef ApproxOrExact? 'NEAREST' NumberLiteral? 'BY' DistanceOrSimilarity Expression
 NearestJoinBare <- JoinType? 'JOIN' NearestBareTableRef ApproxOrExact? 'NEAREST' NumberLiteral? 'BY' DistanceOrSimilarity Expression
 NearestBareTableRef <- NearestValuesRef / NearestTableFunction / NearestTableSubquery / NearestBaseTableRef / NearestParensTableRef
-NearestValuesRef <- ValuesClause
+NearestValuesRef <- TableAliasColon? ValuesClause
 NearestTableFunction <- Lateral? QualifiedTableFunction TableFunctionArguments WithOrdinality?
-NearestTableSubquery <- Lateral? SubqueryReference
-NearestBaseTableRef <- BaseTableName AtClause? SampleClause?
-NearestParensTableRef <- Parens(JoinedTableRef) SampleClause?
+NearestTableSubquery <- TableAliasColon? Lateral? SubqueryReference
+NearestBaseTableRef <- TableAliasColon? BaseTableName AtClause? SampleClause?
+NearestParensTableRef <- TableAliasColon? Parens(JoinedTableRef) SampleClause?
 ApproxOrExact <- NearestApprox / NearestExact
 NearestApprox <- 'APPROX'
 NearestExact <- 'EXACT'

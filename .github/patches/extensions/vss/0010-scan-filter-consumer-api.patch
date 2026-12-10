@@ -1,0 +1,61 @@
+diff --git a/src/hnsw/hnsw_optimize_scan.cpp b/src/hnsw/hnsw_optimize_scan.cpp
+index 4141af0..a5adb86 100644
+--- a/src/hnsw/hnsw_optimize_scan.cpp
++++ b/src/hnsw/hnsw_optimize_scan.cpp
+@@ -7,6 +7,7 @@
+ #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/planner/expression_iterator.hpp"
++#include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/operator/logical_column_data_get.hpp"
+ #include "duckdb/planner/operator/logical_comparison_join.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+@@ -321,14 +322,10 @@ public:
+ 			get.types.clear();
+ 
+ 			auto new_filter = make_uniq<LogicalFilter>();
+-			for (const auto &entry : get.table_filters) {
+-				auto filter_idx = entry.GetIndex();
+-				auto &column_id = get.GetColumnIndex(filter_idx);
+-				auto &type = get.returned_types[column_id.GetPrimaryIndex()];
+-				auto &filter = entry.Filter();
+-				auto column = make_uniq<BoundColumnRefExpression>(type, ColumnBinding(get.table_index, filter_idx));
+-				new_filter->expressions.push_back(filter.ToExpression(*column));
+-			}
++			get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
++				auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "HNSWScanOptimizer");
++				new_filter->expressions.push_back(expr_filter.ToExpression(get, columns));
++			});
+ 			new_filter->children.push_back(std::move(*get_ptr));
+ 			new_filter->ResolveOperatorTypes();
+ 			*get_ptr = std::move(new_filter);
+diff --git a/src/hnsw/hnsw_optimize_topk.cpp b/src/hnsw/hnsw_optimize_topk.cpp
+index 65ee831..e1a01e6 100644
+--- a/src/hnsw/hnsw_optimize_topk.cpp
++++ b/src/hnsw/hnsw_optimize_topk.cpp
+@@ -6,6 +6,7 @@
+ #include "duckdb/optimizer/optimizer_extension.hpp"
+ #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/operator/logical_aggregate.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+@@ -212,13 +213,10 @@ public:
+ 			get.types.clear();
+ 
+ 			auto new_filter = make_uniq<LogicalFilter>();
+-			for (const auto &entry : get.table_filters) {
+-				auto filter_idx = entry.GetIndex();
+-				auto &column_id = get.GetColumnIndex(filter_idx);
+-				auto &type = get.returned_types[column_id.GetPrimaryIndex()];
+-				auto column = make_uniq<BoundColumnRefExpression>(type, ColumnBinding(get.table_index, filter_idx));
+-				new_filter->expressions.push_back(entry.Filter().ToExpression(*column));
+-			}
++			get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
++				auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "HNSWTopKOptimizer");
++				new_filter->expressions.push_back(expr_filter.ToExpression(get, columns));
++			});
+ 
+ 			new_filter->children.push_back(std::move(*get_ptr));
+ 			new_filter->ResolveOperatorTypes();

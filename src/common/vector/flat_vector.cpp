@@ -583,6 +583,15 @@ void FlatVector::SetNull(Vector &vector, idx_t idx, bool is_null) {
 	}
 }
 
+void FlatVector::PrepareForOverwrite(Vector &vector, idx_t capacity) {
+	auto &buffer = vector.GetBufferRef();
+	if (!buffer || buffer->GetBufferType() != VectorBufferType::SHARED_DATA_BUFFER) {
+		return;
+	}
+	// writing the view would copy its entries first, a new buffer discards them instead
+	vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
+}
+
 void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count) {
 	if (source.GetVectorType() == VectorType::FLAT_VECTOR) {
 		SetValidity(target, Validity(source));
@@ -606,6 +615,31 @@ void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count)
 		if (!validity.IsValid(r)) {
 			result_validity.SetInvalid(r);
 		}
+	}
+}
+
+void FlatVector::DropAllValidMasks(Vector &vector) {
+	if (!vector.GetBufferRef() || vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return;
+	}
+	if (Validity(vector).CanHaveNull()) {
+		ValidityMutable(vector).ResetIfAllValid();
+	}
+	auto &buffer = vector.BufferMutable();
+	switch (buffer.GetBufferType()) {
+	case VectorBufferType::STRUCT_BUFFER:
+		for (auto &child : buffer.Cast<VectorStructBuffer>().GetChildren()) {
+			DropAllValidMasks(child);
+		}
+		break;
+	case VectorBufferType::LIST_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorListBuffer>().GetChild());
+		break;
+	case VectorBufferType::ARRAY_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorArrayBuffer>().GetChild());
+		break;
+	default:
+		break;
 	}
 }
 

@@ -2,7 +2,7 @@
 
 #ifndef DUCKDB_NO_THREADS
 #include "blockingconcurrentqueue.h"
-#include "duckdb/storage/sharded_allocator_queue.hpp"
+#include "duckdb/storage/block_allocator/sharded_allocator_queue.hpp"
 #include <thread>
 #include <vector>
 

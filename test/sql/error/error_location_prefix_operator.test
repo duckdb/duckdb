@@ -1,0 +1,18 @@
+# name: test/sql/error/error_location_prefix_operator.test
+# description: An error raised on a prefix operator in front of another prefix operator points at it
+# group: [error]
+
+statement error
+SELECT 1, - - ~ 'a'::BIT;
+----
+<REGEX>:Binder Error: No function matches the given name and argument types '-\(BIT\)'.*LINE 1: SELECT 1, - - ~ 'a'::BIT;\n {20}\^{12}\n.*
+
+statement error
+SELECT 1, - @ 'a'::BIT;
+----
+<REGEX>:Binder Error: No function matches the given name and argument types '@\(BIT\)'.*LINE 1: SELECT 1, - @ 'a'::BIT;\n {20}\^{10}\n.*
+
+statement error
+SELECT 1, - - @ - 'a'::BIT;
+----
+<REGEX>:Binder Error: No function matches the given name and argument types '-\(BIT\)'.*LINE 1: SELECT 1, - - @ - 'a'::BIT;\n {24}\^{10}\n.*

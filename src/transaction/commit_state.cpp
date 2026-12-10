@@ -11,6 +11,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -25,6 +26,7 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/main/attached_database.hpp"
 
 namespace duckdb {
 
@@ -85,7 +87,7 @@ bool CommitDropState::Empty() const {
 //===--------------------------------------------------------------------===//
 // IndexDataRemover
 //===--------------------------------------------------------------------===//
-IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, QueryContext context, IndexRemovalType removal_type)
+IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, Context &context, IndexRemovalType removal_type)
     : transaction(transaction_p), context(context), removal_type(removal_type) {
 }
 
@@ -158,7 +160,8 @@ void IndexDataRemover::Flush(DataTable &table, row_t *row_numbers, idx_t count) 
 CommitState::CommitState(DuckTransaction &transaction_p, transaction_t commit_id,
                          ActiveTransactionState transaction_state, CommitMode commit_mode)
     : transaction(transaction_p), commit_id(commit_id),
-      index_data_remover(transaction, QueryContext(), GetIndexRemovalType(transaction_state, commit_mode)) {
+      index_data_remover(transaction, transaction.manager.GetDB().GetContext(),
+                         GetIndexRemovalType(transaction_state, commit_mode)) {
 	D_ASSERT(commit_mode != CommitMode::COMMIT || IsCommitted(commit_id));
 }
 
@@ -203,13 +206,14 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 			MemoryStream source(extra_data, extra_data_size);
 			BinaryDeserializer deserializer(source);
 			deserializer.Begin();
-			auto column_name = deserializer.ReadProperty<string>(100, "column_name");
 			auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
 			deserializer.End();
 
 			switch (parent.type) {
-			case CatalogType::TABLE_ENTRY:
-				if (!column_name.empty()) {
+			case CatalogType::TABLE_ENTRY: {
+				// the column whose storage this alter replaced - "" is a valid column name, so check IsSet()
+				auto column_name = parse_info->Cast<AlterInfo>().GetColumnName();
+				if (column_name.IsSet()) {
 					D_ASSERT(entry.type != CatalogType::RENAMED_ENTRY);
 					auto &table_entry = entry.Cast<DuckTableEntry>();
 					D_ASSERT(table_entry.IsDuckTable());
@@ -217,6 +221,7 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 					table_entry.CommitAlter(column_name, drop_state);
 				}
 				break;
+			}
 			case CatalogType::VIEW_ENTRY:
 			case CatalogType::INDEX_ENTRY:
 			case CatalogType::SEQUENCE_ENTRY:
@@ -224,7 +229,6 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 			case CatalogType::MACRO_ENTRY:
 			case CatalogType::TABLE_MACRO_ENTRY:
 			case CatalogType::TRIGGER_ENTRY:
-				(void)column_name;
 				break;
 			default:
 				throw InternalException("Don't know how to alter this type!");
@@ -274,6 +278,7 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	case CatalogType::PREPARED_STATEMENT:
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
 	case CatalogType::SCALAR_FUNCTION_ENTRY:
+	case CatalogType::WINDOW_FUNCTION_ENTRY:
 	case CatalogType::TABLE_FUNCTION_ENTRY:
 	case CatalogType::COPY_FUNCTION_ENTRY:
 	case CatalogType::PRAGMA_FUNCTION_ENTRY:

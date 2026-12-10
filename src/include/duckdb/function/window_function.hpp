@@ -435,17 +435,11 @@ public:
 		GetSharingCallback()(executor, sharing);
 	}
 
-	unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
-	                                           const idx_t payload_count, const ValidityMask &partition_mask,
-	                                           const ValidityMask &order_mask) const {
-		D_ASSERT(HasGlobalCallback());
-		return GetGlobalCallback()(client, executor, payload_count, partition_mask, order_mask);
-	}
+	DUCKDB_API unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
+	                                                      const idx_t payload_count, const ValidityMask &partition_mask,
+	                                                      const ValidityMask &order_mask) const;
 
-	unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const {
-		D_ASSERT(HasLocalCallback());
-		return GetLocalCallback()(context, gstate);
-	}
+	DUCKDB_API unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const;
 
 	void Sink(ExecutionContext &context, DataChunk &sink_chunk, DataChunk &coll_chunk, idx_t input_idx,
 	          OperatorSinkInput &sink) const {
@@ -469,11 +463,8 @@ public:
 		return GetCanStreamCallback()(client, wexpr, max_delta);
 	}
 
-	unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                           const BoundWindowExpression &wexpr) const {
-		D_ASSERT(HasStreamingStateCallback());
-		return GetStreamingStateCallback()(client, input, wexpr);
-	}
+	DUCKDB_API unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
+	                                                                      const BoundWindowExpression &wexpr) const;
 
 	void GetStreamingData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                      Vector &result, WindowExecutorStreamingState &lstate) const {

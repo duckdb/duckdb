@@ -519,7 +519,7 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 		                  what, url, MAX_METADATA_FILE_SIZE);
 	}
 	if (response->HasRequestError()) {
-		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetRequestError());
+		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetRequestError().ToString());
 	}
 	if (!response->Success()) {
 		throw IOException("Failed to read the %s '%s': HTTP %d %s", what, url, static_cast<int32_t>(response->status),
@@ -890,7 +890,7 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	auto temp_path = file_path + ".tmp-" + UUID::ToString(UUID::GenerateRandomUUID());
 	fs.TryRemoveFile(temp_path);
 	{
-		auto file_writer = BufferedFileWriter(fs, temp_path,
+		auto file_writer = BufferedFileWriter(fs, db.GetContext(), temp_path,
 		                                      FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 		                                          FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
 		file_writer.WriteData(const_data_ptr_cast(contents.c_str()), contents.size());

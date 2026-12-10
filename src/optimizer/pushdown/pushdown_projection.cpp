@@ -66,7 +66,7 @@ static unique_ptr<Expression> ReplaceProjectionBindings(LogicalProjection &proj,
 		    // replace the binding with a copy to the expression at the referenced index
 		    auto &proj_expr = proj.GetExpression(colref.Binding());
 		    auto copy = proj_expr.Copy();
-		    if (!colref.GetAlias().empty()) {
+		    if (colref.HasAlias()) {
 			    copy->SetAlias(colref.GetAlias());
 		    }
 		    expr = std::move(copy);
@@ -170,7 +170,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 	// push filter through logical projection
 	// all the BoundColumnRefExpressions in the filter should refer to the LogicalProjection
 	// we can rewrite them by replacing those references with the expression of the LogicalProjection node
-	FilterPushdown child_pushdown(optimizer, projection_mode);
+	auto child_pushdown = CreateChildPushdown();
 	// There are some expressions can not be pushed down. We should keep them
 	// and add an extra filter operator.
 	vector<unique_ptr<Expression>> remain_expressions;

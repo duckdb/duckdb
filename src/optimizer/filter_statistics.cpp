@@ -1,6 +1,5 @@
 #include "duckdb/optimizer/filter_statistics.hpp"
 
-#include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -197,14 +196,14 @@ bool FilterStatisticsOptimizer::ComparesAllNullColumn(LogicalOperator &plan) con
 	return ScansAllNullBinding(optimizer.context, plan, bindings);
 }
 
-void FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
+bool FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
 	if (ContainsDelimJoin(*plan)) {
-		return;
+		return false;
 	}
 	// a comparison with a column that holds only NULLs never passes: propagating the statistics here removes
 	// the filters and joins on it before the join order is chosen
 	if (!HasMultiBindingFilter(*plan) && !ComparesAllNullColumn(*plan)) {
-		return;
+		return false;
 	}
 
 	bool filter_bindings_changed = false;
@@ -213,14 +212,7 @@ void FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
 		propagator.PropagateStatistics(plan);
 		filter_bindings_changed = propagator.FilterBindingsChanged();
 	});
-	if (!filter_bindings_changed) {
-		return;
-	}
-
-	optimizer.RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
-		FilterPushdown filter_pushdown(optimizer);
-		plan = filter_pushdown.Rewrite(std::move(plan));
-	});
+	return filter_bindings_changed;
 }
 
 } // namespace duckdb

@@ -13,6 +13,39 @@
 
 namespace duckdb {
 
+enum class AccessMode : uint8_t;
+enum class AllowParserOverride : uint8_t;
+enum class ArrowFormatVersion : uint8_t;
+enum class BitpackingMode : uint8_t;
+enum class CacheValidationMode : uint8_t;
+enum class CheckpointAbort : uint8_t;
+enum class CheckpointOnDetach : uint8_t;
+enum class CompressionType : uint8_t;
+enum class DebugInitialize : uint8_t;
+enum class DebugOrderVerification : uint8_t;
+enum class DebugProgressVerification : uint8_t;
+enum class DebugStatementVerification : uint8_t;
+enum class DebugVectorVerification : uint8_t;
+enum class DebugVerificationMode : uint8_t;
+enum class DefaultOrderByNullType : uint8_t;
+enum class DialectCompatibilityMode : uint8_t;
+enum class ExplainOutputType : uint8_t;
+enum class ExternalFileCacheRequestSizing : uint8_t;
+enum class FileSyncMode : uint8_t;
+enum class IdentifierCaseMode : uint8_t;
+enum class ImplicitLateralSubqueries : uint8_t;
+enum class LambdaSyntax : uint8_t;
+enum class OrderType : uint8_t;
+enum class PhysicalTableScanExecutionStrategy : uint8_t;
+enum class ProfilingCoverage : uint8_t;
+enum class RegexMatchOperatorSemantics : uint8_t;
+enum class ShowBehaviorType : uint8_t;
+enum class StorageBlockPrefetch : uint8_t;
+enum class TableFunctionIdentifierConversion : uint8_t;
+enum class ThreadPinMode : uint8_t;
+enum class TransactionInvalidationPolicy : uint8_t;
+enum class WindowAggregationMode : uint32_t;
+
 class Context;
 
 template <class T>
@@ -505,11 +538,13 @@ struct ArrowOutputVersionSetting {
 	using RETURN_TYPE = ArrowFormatVersion;
 	static constexpr const char *Name = "arrow_output_version";
 	static constexpr const char *Description =
-	    "Whether strings should be produced by DuckDB in Utf8View format instead of Utf8.";
+	    "The Arrow format version (1.0 to 1.5) that the export to the Arrow format targets. It determines which Arrow "
+	    "types can be produced: 1.1 adds decimal256 (DECIMAL wider than 38 digits and UHUGEINT), 1.4 adds the view "
+	    "types (BLOB as BinaryView, and Utf8View / ListView when enabled), 1.5 adds 32-bit and 64-bit decimals.";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
-	static constexpr const char *DefaultValue = "1.0";
+	static constexpr const char *DefaultValue = "1.1";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 	static void OnSet(SettingCallbackInfo &info, Value &input);
@@ -1088,6 +1123,20 @@ struct DebugSkipCheckpointOnCommitSetting {
 	static constexpr bool IsDeprecated = false;
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct DebugVariantKeyEncodingVersionSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_variant_key_encoding_version";
+	static constexpr const char *Description =
+	    "Record this variant_comparator encoding version for the VARIANT keys of checkpointed indexes, as if another "
+	    "engine had computed them (0: the version this engine computes).";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "0";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
@@ -1819,9 +1868,9 @@ struct ExternalFileCacheRequestSizingSetting {
 	using RETURN_TYPE = ExternalFileCacheRequestSizing;
 	static constexpr const char *Name = "external_file_cache_request_sizing";
 	static constexpr const char *Description =
-	    "How reads of cached files are sized: AUTO lets each reader choose, GRID reads the aligned blocks of the cache "
-	    "block size around each read, EXACT reads exactly the requested bytes. Reads of files that are not cached are "
-	    "always exact.";
+	    "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block "
+	    "boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips "
+	    "splitting reads at the cache block size.";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2053,6 +2102,22 @@ struct ImmediateTransactionModeSetting {
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct ImplicitLateralSubqueriesSetting {
+	using RETURN_TYPE = ImplicitLateralSubqueries;
+	static constexpr const char *Name = "implicit_lateral_subqueries";
+	static constexpr const char *Description =
+	    "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. "
+	    "'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. "
+	    "'default' currently behaves as 'warn'.";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "DEFAULT";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
 struct IndexScanMaxCountSetting {

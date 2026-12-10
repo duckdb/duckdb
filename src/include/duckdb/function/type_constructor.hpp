@@ -22,27 +22,33 @@ class ClientContext;
 //! A single argument passed to a type constructor - an optionally named constant value
 class TypeArgument {
 public:
-	TypeArgument(string name_p, Value value_p) : name(std::move(name_p)), value(std::move(value_p)) {
-	}
+	//! An unset name makes the argument positional; a set (possibly empty) name makes it named.
 	//! Arguments that come from source text carry their location, so errors about them can point at it. Arguments
 	//! synthesized elsewhere - the C API, the catalog-free default bind - leave it invalid.
-	TypeArgument(string name_p, Value value_p, QueryLocation query_location_p)
+	TypeArgument(Identifier name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
 	    : name(std::move(name_p)), value(std::move(value_p)), query_location(query_location_p) {
+	}
+	//! A string name, where an empty string makes the argument positional
+	TypeArgument(const string &name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
+	    : TypeArgument(name_p.empty() ? Identifier() : Identifier(name_p), std::move(value_p), query_location_p) {
+	}
+	TypeArgument(const char *name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
+	    : TypeArgument(string(name_p), std::move(value_p), query_location_p) {
 	}
 	QueryLocation GetQueryLocation() const {
 		return query_location;
 	}
-	const string &GetName() const {
+	const Identifier &GetName() const {
 		return name;
 	}
 	const Value &GetValue() const {
 		return value;
 	}
 	bool HasName() const {
-		return !name.empty();
+		return name.IsSet();
 	}
 	bool IsNamed(const char *name_to_check) const {
-		return StringUtil::CIEquals(name, name_to_check);
+		return name == name_to_check;
 	}
 	bool IsNotNull() const {
 		return !value.IsNull();
@@ -52,7 +58,7 @@ public:
 	}
 
 private:
-	string name;
+	Identifier name;
 	Value value;
 	QueryLocation query_location;
 };

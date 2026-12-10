@@ -59,9 +59,14 @@ struct BoundCastExpression {
 	static bool CastIsOrderPreserving(const LogicalType &source_type, const LogicalType &target_type);
 	//! Returns true if CAST(s -> t -> s) = s for all values of s, possibly without preserving their order (e.g. INTEGER
 	//! -> VARCHAR). An (in)equality comparison of the cast with a constant can then be applied to the source values.
+	//! Only built-in casts qualify: a registered cast need not preserve equality.
+	static bool CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
+	                                        const LogicalType &target_type);
+	//! The type-based part of the above, for the built-in cast from source_type to target_type
 	static bool CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type);
-	//! Returns the source value s with CAST(s) = constant, or nullopt if the constant does not round-trip exactly
-	static optional<Value> TryInvertConstant(ClientContext &context, const BoundFunctionExpression &cast_expr,
+	//! Returns the source value s with CAST(s) = constant, or nullopt if the constant does not round-trip exactly.
+	//! Uses the built-in casts, so the cast must satisfy CastIsInvertibleForEquality.
+	static optional<Value> TryInvertConstant(const LogicalType &source_type, const LogicalType &target_type,
 	                                         const Value &constant);
 
 	//! Returns true if a cast from source_type to target_type can throw a runtime error

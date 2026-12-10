@@ -1,0 +1,165 @@
+# name: test/optimizer/pushdown/guaranteed_join_filters_volatile.test
+# description: Inferred join-key filters preserve volatile evaluation in their inputs and CTE producers
+# group: [pushdown]
+
+statement ok
+CREATE TABLE volatile_lhs AS SELECT * FROM (VALUES (1), (2), (3)) t(i);
+
+statement ok
+CREATE TABLE volatile_rhs AS SELECT * FROM volatile_lhs;
+
+statement ok
+CREATE SEQUENCE join_filter_sequence;
+
+# Inferring i != 1 must not remove a row before the volatile left filter evaluates it.
+query I
+SELECT count(*) FROM (SELECT i FROM volatile_lhs WHERE nextval('join_filter_sequence') > 1) l
+SEMI JOIN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10) r USING (i);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# An outer join without inferred predicates does not certify a nested join's volatile input.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM (SELECT i FROM volatile_lhs WHERE nextval('join_filter_sequence') > 1) l
+SEMI JOIN (SELECT i FROM volatile_rhs WHERE i <> 1 LIMIT 10) r USING (i)
+SEMI JOIN volatile_rhs s USING (i);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# The late CTE pass must also retain rows evaluated by another conjunct above a filtering MARK.
+statement ok
+CREATE TABLE volatile_nullable_lhs AS SELECT * FROM (VALUES (NULL), (1), (2)) t(i);
+
+statement ok
+CREATE TABLE volatile_nullable_rhs AS SELECT * FROM volatile_nullable_lhs;
+
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+WITH c AS MATERIALIZED (SELECT i FROM volatile_nullable_lhs ORDER BY i NULLS FIRST)
+SELECT count(*) FROM c WHERE nextval('join_filter_sequence') > 1
+AND i IN (SELECT i FROM volatile_nullable_rhs WHERE i IS NOT NULL LIMIT 10);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# A binding-free volatile conjunct stays above MARK instead of entering left filter pushdown.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM volatile_lhs WHERE nextval('join_filter_sequence') > 1
+AND i IN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM (SELECT i FROM volatile_lhs WHERE nextval('join_filter_sequence') > 1) l
+WHERE i IN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# Left predicates can still be pending in filter pushdown, outside the join's child tree.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM volatile_lhs l
+SEMI JOIN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10) r USING (i)
+WHERE nextval('join_filter_sequence') + l.i > 3;
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM volatile_lhs WHERE nextval('join_filter_sequence') + i > 3
+AND i IN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# Transferring the left exclusion into a filtering MARK's right side has the same restriction.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM volatile_lhs WHERE i <> 1
+AND i IN (SELECT i FROM volatile_rhs WHERE nextval('join_filter_sequence') > 1);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# A volatile payload also keeps its original input, even though the key expression is plain.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query III
+SELECT i, v, m FROM (
+    SELECT i, v, i IN (SELECT i FROM volatile_rhs WHERE i <> 1 LIMIT 10) AS m
+    FROM (SELECT i, nextval('join_filter_sequence') AS v FROM volatile_lhs)
+) WHERE m ORDER BY i;
+----
+2	2	true
+3	3	true
+
+# The CTE pass must not forward inferred consumer filters into a volatile shared producer.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+WITH c AS MATERIALIZED (SELECT i, nextval('join_filter_sequence') AS v FROM volatile_lhs)
+SELECT sum(v) FROM (SELECT i, v FROM c UNION ALL SELECT i, v FROM c) u
+WHERE i IN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10);
+----
+10
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3

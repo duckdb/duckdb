@@ -8,6 +8,7 @@
 
 #include "duckdb/planner/subquery/delim_join_cte_rewriter.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -561,18 +562,21 @@ static bool IsUnrelatedNullableJoinSide(const LogicalOperator &op, idx_t child_i
 	return false;
 }
 
+static bool HasScanSelection(const LogicalGet &get) {
+	bool selected = false;
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(filter, "HasScanSelection");
+		selected |= !ExpressionFilter::IsPruningOnlyExpression(*expression_filter.expr) &&
+		            !expression_filter.IsColumnNotNullFilter();
+	});
+	return selected;
+}
+
 static bool HasSelection(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
-		auto &get = op.Cast<LogicalGet>();
-		for (const auto &entry : get.table_filters) {
-			auto &expr_filter =
-			    ExpressionFilter::GetExpressionFilter(entry.Filter(), "DelimJoinCTERewriter::HasSelection");
-			auto &expr = *expr_filter.expr;
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
-			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
-				return true;
-			}
+		if (HasScanSelection(op.Cast<LogicalGet>())) {
+			return true;
 		}
 		break;
 	}
@@ -602,15 +606,8 @@ static bool HasDelimiterDomainSelection(const LogicalOperator &op, const set<Tab
                                         const vector<unique_ptr<Expression>> &correlated_columns) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
-		auto &get = op.Cast<LogicalGet>();
-		for (const auto &entry : get.table_filters) {
-			auto &expr_filter = ExpressionFilter::GetExpressionFilter(
-			    entry.Filter(), "DelimJoinCTERewriter::HasDelimiterDomainSelection");
-			auto &expr = *expr_filter.expr;
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
-			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
-				return true;
-			}
+		if (HasScanSelection(op.Cast<LogicalGet>())) {
+			return true;
 		}
 		break;
 	}
@@ -1290,13 +1287,17 @@ struct GeneratedDomainReplacement {
 	}
 };
 
+enum class EvidenceDomainPreservation { NONE, PRESERVE, SIMPLE_NEGATED_FILTER };
+
 class GeneratedDedupRefEliminator {
 public:
 	GeneratedDedupRefEliminator(Binder &binder, unique_ptr<LogicalOperator> &delim_join_op, TableIndex dedup_cte_index,
-	                            idx_t dedup_ref_count, LogicalOperator &rewrite_root, bool preserve_evidence_side,
-	                            bool preserve_nested_evidence_side);
+	                            idx_t dedup_ref_count, LogicalOperator &rewrite_root,
+	                            EvidenceDomainPreservation evidence_preservation, bool preserve_nested_evidence_side);
 
-	idx_t Remove();
+	//! Remove generated dedup references, recording the replacements that are visible at the delim join's output
+	//! boundary; consumers above the delim join are rewritten by the enclosing boundary rewrites.
+	idx_t Remove(BindingReplacementGraph &exported_replacements);
 
 private:
 	unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op, bool collect_filters = false,
@@ -1309,6 +1310,8 @@ private:
 	                                    idx_t dedup_idx);
 	bool RewriteJoin(unique_ptr<LogicalOperator> &join, BindingReplacementGraph &replacements,
 	                 GeneratedDomainAction action);
+	bool CanRemoveNegatedMembership(LogicalOperator &input, const GeneratedDomainRef &domain,
+	                                const vector<JoinCondition> &conditions) const;
 
 private:
 	Binder &binder;
@@ -1317,18 +1320,19 @@ private:
 	TableIndex dedup_cte_index;
 	idx_t dedup_ref_count;
 	LogicalOperator &rewrite_root;
-	bool preserve_evidence_side;
+	EvidenceDomainPreservation evidence_preservation;
 	bool preserve_nested_evidence_side;
 	vector<pair<reference<LogicalOperator>, idx_t>> consumer_path;
 };
 
 GeneratedDedupRefEliminator::GeneratedDedupRefEliminator(Binder &binder, unique_ptr<LogicalOperator> &delim_join_op,
                                                          TableIndex dedup_cte_index, idx_t dedup_ref_count,
-                                                         LogicalOperator &rewrite_root, bool preserve_evidence_side,
+                                                         LogicalOperator &rewrite_root,
+                                                         EvidenceDomainPreservation evidence_preservation,
                                                          bool preserve_nested_evidence_side)
     : binder(binder), delim_join_op(delim_join_op), delim_join(delim_join_op->Cast<LogicalComparisonJoin>()),
       dedup_cte_index(dedup_cte_index), dedup_ref_count(dedup_ref_count), rewrite_root(rewrite_root),
-      preserve_evidence_side(preserve_evidence_side), preserve_nested_evidence_side(preserve_nested_evidence_side) {
+      evidence_preservation(evidence_preservation), preserve_nested_evidence_side(preserve_nested_evidence_side) {
 	consumer_path.emplace_back(delim_join, 1);
 }
 
@@ -1601,6 +1605,44 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 	return true;
 }
 
+bool GeneratedDedupRefEliminator::CanRemoveNegatedMembership(LogicalOperator &input, const GeneratedDomainRef &domain,
+                                                             const vector<JoinCondition> &conditions) const {
+	if (evidence_preservation != EvidenceDomainPreservation::SIMPLE_NEGATED_FILTER || dedup_ref_count != 1 ||
+	    domain.has_projection || !domain.filters.empty() || input.type != LogicalOperatorType::LOGICAL_GET) {
+		return false;
+	}
+	auto &get = input.Cast<LogicalGet>();
+	auto table = get.GetTable();
+	// Bare native scans are a conservative scope restriction. Broader inputs may have
+	// evaluation effects or benefit from keeping the domain restriction.
+	if (!table || !table->TryGetDuckTableEntry() || !get.children.empty() || !get.expressions.empty() ||
+	    get.table_filters.HasFilters() || get.dynamic_filters || get.has_pushed_projection ||
+	    get.extra_info.sample_options) {
+		return false;
+	}
+	for (auto &condition : conditions) {
+		if (!IsEqualityJoinCondition(condition)) {
+			return false;
+		}
+	}
+	// Direct projections are safe on newly exposed rows. Keep domain pruning for other
+	// operators, where it can protect evaluation semantics and reduce work.
+	for (idx_t index = 1; index < consumer_path.size(); index++) {
+		auto &consumer = consumer_path[index].first.get();
+		if (consumer.type != LogicalOperatorType::LOGICAL_PROJECTION || consumer.children.size() != 1 ||
+		    consumer_path[index].second != 0) {
+			return false;
+		}
+		for (auto &expression : consumer.expressions) {
+			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+			    expression->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
                                               GeneratedDomainAction action) {
 	optional_ptr<LogicalFilter> filter;
@@ -1671,6 +1713,13 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 			conditions.push_back(condition.Copy());
 		}
 	}
+	if (action == GeneratedDomainAction::PRESERVE && join_op->expressions.empty() &&
+	    std::all_of(consumed.begin(), consumed.end(), [](bool value) { return value; }) &&
+	    CanRemoveNegatedMembership(*join_op->children[1 - domain_side], *domain, conditions)) {
+		// The outer NOT EXISTS does not need this membership test. Analyze below still checks
+		// key coverage, NULL handling and representation safety.
+		action = GeneratedDomainAction::REMOVE;
+	}
 	GeneratedDomainReplacement replacement;
 	const auto floating_keys_unobserved =
 	    CanSubstituteFloatingKeys(*domain, conditions, *op, consumer_path) &&
@@ -1701,22 +1750,25 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 			}
 		}
 		// Restore the complete tree before applying binding replacements to its ancestors.
+		// Rewrite no further than the delim join: consumers above it still hold bindings whose replacement edges
+		// from enclosed CTE materializations are pending, so they are rewritten at their own boundary instead.
 		op = std::move(join);
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
 		for (auto &expression : remaining) {
 			AddFilterToOperator(op, std::move(expression));
 		}
 	} else {
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
 	}
 	return true;
 }
 
-idx_t GeneratedDedupRefEliminator::Remove() {
+idx_t GeneratedDedupRefEliminator::Remove(BindingReplacementGraph &exported_replacements) {
 	set<TableIndex> marker_indexes;
 	auto preserve_selected_domain = HasDelimiterDomainSelection(*delim_join.children[0], marker_indexes, false,
 	                                                            delim_join.duplicate_eliminated_columns);
-	auto selected_evidence_side = preserve_selected_domain && preserve_evidence_side &&
+	auto selected_evidence_side = preserve_selected_domain &&
+	                              evidence_preservation != EvidenceDomainPreservation::NONE &&
 	                              HasEvidenceSide(delim_join.join_type) &&
 	                              (!ContainsSubqueryJoin(*delim_join.children[0]) ||
 	                               (preserve_nested_evidence_side && HasSingleEqualityJoinCondition(delim_join)));
@@ -1725,6 +1777,7 @@ idx_t GeneratedDedupRefEliminator::Remove() {
 	if (RewriteSubtree(delim_join.children[1], preserve_selected_domain, right_replacements, false,
 	                   selected_evidence_side)) {
 		ColumnBindingRewrite::ApplyToChild(delim_join_op, 1, std::move(old_right_bindings), right_replacements);
+		exported_replacements.Merge(right_replacements.ScopedToBoundary(delim_join_op->GetColumnBindings()));
 	}
 	dedup_ref_count = CountGeneratedDedupRefs(*delim_join_op->children[1]);
 	return dedup_ref_count;
@@ -2173,9 +2226,18 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	if (cte_deliminator_enabled) {
 		auto cte_deliminator_timer =
 		    QueryProfiler::Get(binder.context).StartTimerInternal(CTE_DELIMINATOR_PROFILER_KEY);
+		auto preservation =
+		    preserve_evidence_side ? EvidenceDomainPreservation::PRESERVE : EvidenceDomainPreservation::NONE;
+		auto &delim_join = plan->Cast<LogicalComparisonJoin>();
+		// Keep multi-key cases outside this exception; projected and nested marker uses stay protected.
+		if (preserve_evidence_side && delim_join.join_type == JoinType::MARK &&
+		    HasSingleEqualityJoinCondition(delim_join) && !preserve_nested_evidence_side &&
+		    preserve_marker_indexes.find(delim_join.mark_index) == preserve_marker_indexes.end()) {
+			preservation = EvidenceDomainPreservation::SIMPLE_NEGATED_FILTER;
+		}
 		GeneratedDedupRefEliminator eliminator(binder, plan, dedup_cte_index, dedup_ref_count, rewrite_root,
-		                                       preserve_evidence_side, preserve_nested_evidence_side);
-		dedup_ref_count = eliminator.Remove();
+		                                       preservation, preserve_nested_evidence_side);
+		dedup_ref_count = eliminator.Remove(output_replacements);
 		auto &join = plan->Cast<LogicalComparisonJoin>();
 		if (SingleJoinRHSIsDeduplicated(join)) {
 			join.join_type = null_rejecting_filter_above ? JoinType::INNER : JoinType::LEFT;
@@ -2184,7 +2246,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	auto &join = plan->Cast<LogicalComparisonJoin>();
 	if (dedup_ref_count == 0) {
 		join.duplicate_eliminated_columns.clear();
-		return {};
+		return output_replacements;
 	}
 	generated_dedup_cte_indexes.push_back(dedup_cte_index);
 	unordered_set<TableIndex> local_ctes {dedup_cte_index};
@@ -2347,7 +2409,11 @@ BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr
 		}
 		auto materialize_replacements = MaterializeDelimJoinAsCTE(
 		    plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side, preserve_nested_evidence_side);
-		output_replacements.Merge(materialize_replacements.ScopedToBoundary(plan->GetColumnBindings()));
+		for (auto &replacement : materialize_replacements.ScopedToBoundary(plan->GetColumnBindings())) {
+			// a dedup-ref elimination edge can race an edge recorded by an enclosed materialization for the same
+			// binding; the recorded edge already resolves at this boundary, so keep it
+			output_replacements.TryAdd(replacement);
+		}
 	}
 	return output_replacements;
 }

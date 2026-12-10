@@ -136,11 +136,9 @@ structs:
 enums:
   VECTOR_TYPE:
     description: |
-      Internal representation of a vector, with FSST / SEQUENCE / SHREDDED
-      collapsed into OTHER: the view getter rejects those and requires an
-      explicit vector_flatten first. OTHER is the 0-value, so a
-      zero-initialized out-param reads as "unspecified, needs flatten" rather
-      than silently looking like FLAT.
+      Internal representation of a vector, with FSST / SEQUENCE / SHREDDED collapsed into OTHER: the view getter rejects
+      those and requires an explicit vector_flatten first. OTHER is the 0-value, so a zero-initialized out-param reads
+      as "unspecified, needs flatten" rather than silently looking like FLAT.
     values:
       VECTOR_TYPE_OTHER:
         value: 0
@@ -154,19 +152,37 @@ enums:
       VECTOR_TYPE_DICTIONARY:
         value: 3
         description: Data + selection vector indirection into another vector.
+  CAST_MODE:
+    description: |
+      The mode a cast is being executed in. A normal cast must either succeed for every row or report an error, which
+      aborts the query. A "try" cast (SQL TRY_CAST, and implicit casts the engine probes speculatively) tolerates
+      per-row failures: the callback writes NULL for the rows it could not convert instead of aborting, and still
+      reports the failure through the error slot once the batch is written: that makes the cast return "not every row
+      converted", which callers that probe a cast, such as the CSV sniffer, rely on. Passed to `[[vector_cast]]`; see
+      `[[cast_function_set_function]]` and `[[cast_function_set_try_function]]` for the functions that implement the two
+      modes of a cast.
+    values:
+      CAST_MODE_NORMAL:
+        value: 0
+        description: A regular cast. A conversion failure reported through the error slot aborts the query.
+      CAST_MODE_TRY:
+        value: 1
+        description: A "try" cast. Conversion failures should be written as NULLs into the output vector and reported
+          through the error slot once the batch is written; the error is swallowed, the rows the callback wrote stay,
+          and the cast reports that not every row converted. A callback that leaves a row NULL without reporting an
+          error tells the engine the row converted.
 functions:
   # -----------------------------------------------------------------------
   # Vector-level introspection
   # -----------------------------------------------------------------------
   vector_get_vector_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the internal representation kind: flat, constant, or dictionary.
 
-      Reports VECTOR_TYPE_OTHER for FSST / SEQUENCE / SHREDDED vectors, which
-      must be passed through vector_flatten before vector_get_view will read
-      them.
+      Reports VECTOR_TYPE_OTHER for FSST / SEQUENCE / SHREDDED vectors, which must be passed through vector_flatten
+      before vector_get_view will read them.
     role: getter
     belongs_to: vector
     parameters:
@@ -182,16 +198,17 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_get_logical_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the vector's logical type.
 
-      The returned logical type is the same type that was passed to vector_reference, or the type that was set on creation.
-      It is caller-owned; destroy it via logical_type_destroy.
+      The returned logical type is the same type that was passed to vector_reference, or the type that was set on
+      creation. It is caller-owned; destroy it via logical_type_destroy.
     role: getter
     belongs_to: vector
     parameters:
@@ -207,43 +224,36 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # The view-getter
   # -----------------------------------------------------------------------
   vector_get_view:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Reads a vector as a unified view of data, validity, selection, and count.
 
-      Populates out_view with borrowed pointers, valid until the owning chunk
-      is destroyed. view.data addresses the vector's elements, to be cast to
-      the layout its logical type implies: a typed leaf array for the
-      primitives, hugeint_t / uhugeint_t / interval_t for those kinds, bytes
-      for VARCHAR / BLOB / BIT / BIGNUM, list_entry for LIST and MAP, and
-      nothing at all for ARRAY / STRUCT / UNION, whose data lives in their
-      children.
+      Populates out_view with borrowed pointers, valid until the owning chunk is destroyed. view.data addresses the
+      vector's elements, to be cast to the layout its logical type implies: a typed leaf array for the primitives,
+      hugeint_t / uhugeint_t / interval_t for those kinds, bytes for VARCHAR / BLOB / BIT / BIGNUM, list_entry for LIST
+      and MAP, and nothing at all for ARRAY / STRUCT / UNION, whose data lives in their children.
 
-      DECIMAL and ENUM are typed leaf arrays too, over a storage tier that
-      follows from the type; both mappings are contract. A DECIMAL of width <=
-      4 stores int16, <= 9 int32, <= 18 int64, and <= 38 int128, boundaries
-      inclusive, with the width and scale available from
-      logical_type_get_param. An ENUM stores its dictionary indices as uint8
-      for a dictionary of at most 255 entries, uint16 for at most 65535, and
-      uint32 beyond that, boundaries inclusive and an empty dictionary uint8;
-      logical_type_get_param resolves an index to its entry.
+      DECIMAL and ENUM are typed leaf arrays too, over a storage tier that follows from the type; both mappings are
+      contract. A DECIMAL of width `<= 4` stores int16, `<= 9` int32, `<= 18` int64, and `<= 38` int128, boundaries
+      inclusive, with the width and scale available from logical_type_get_param. An ENUM stores its dictionary indices
+      as uint8 for a dictionary of at most 255 entries, uint16 for at most 65535, and uint32 beyond that, boundaries
+      inclusive and an empty dictionary uint8; logical_type_get_param resolves an index to its entry.
 
       Rejects VECTOR_TYPE_OTHER; call vector_flatten first.
 
-      Reading a DICTIONARY vector has one side effect: the dictionary's
-      underlying child is flattened in place if it is not already FLAT. The
-      parent vector stays DICTIONARY, and only the child's storage shape
-      changes, but any pointer previously borrowed into that child — from an
-      earlier vector_get_view on a vector aliasing the same buffer, say — is
-      invalidated. This is the only mutation vector_get_view performs; compare
-      vector_flatten, which materializes the whole vector to FLAT.
+      Reading a DICTIONARY vector has one side effect: the dictionary's underlying child is flattened in place if it is
+      not already FLAT. The parent vector stays DICTIONARY, and only the child's storage shape changes, but any pointer
+      previously borrowed into that child — from an earlier vector_get_view on a vector aliasing the same buffer, say —
+      is invalidated. This is the only mutation vector_get_view performs; compare vector_flatten, which materializes the
+      whole vector to FLAT.
     role: getter
     belongs_to: vector
     parameters:
@@ -259,21 +269,21 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Generic vector size
   # -----------------------------------------------------------------------
   vector_get_size:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the number of elements in the vector.
 
-      The size is the number of logical elements the vector represents, which
-      for a nested kind can differ from the size of its children. An ARRAY
-      vector of size 10 whose array size is 3, for instance, has 10 logical
-      elements while its single child vector has 30.
+      The size is the number of logical elements the vector represents, which for a nested kind can differ from the size
+      of its children. An ARRAY vector of size 10 whose array size is 3, for instance, has 10 logical elements while its
+      single child vector has 30.
     role: getter
     belongs_to: vector
     parameters:
@@ -289,16 +299,17 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_set_size:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Sets the number of elements in the vector.
 
-      The counterpart of vector_get_size: it declares how many logical elements
-      the vector now holds. It reserves enough space for size logical elements.
+      The counterpart of vector_get_size: it declares how many logical elements the vector now holds. It reserves enough
+      space for size logical elements.
     role: setter
     belongs_to: vector
     parameters:
@@ -312,28 +323,25 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Single-cell value bridge
   # -----------------------------------------------------------------------
   vector_get_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Reads one cell of a vector as an owned value.
 
-      The total fallback reader. It reads any logical row of any vector
-      representation without flattening — FLAT, CONSTANT, DICTIONARY, and the
-      compressed kinds the view getter rejects — and covers every type kind,
-      including those with no committed view layout (today VARIANT and
-      GEOMETRY), where it is the only way to reach a cell.
+      The total fallback reader. It reads any logical row of any vector representation without flattening — FLAT,
+      CONSTANT, DICTIONARY, and the compressed kinds the view getter rejects — and covers every type kind, including
+      those with no committed view layout (today VARIANT and GEOMETRY), where it is the only way to reach a cell.
 
-      Each call allocates one owned value, which makes this a single-cell
-      bridge rather than a per-row loop primitive; use vector_get_view on hot
-      paths. The row index is logical and bounds-checked against
-      vector_get_size. The returned value is caller-owned; destroy it via
-      value_destroy.
+      Each call allocates one owned value, which makes this a single-cell bridge rather than a per-row loop primitive;
+      use vector_get_view on hot paths. The row index is logical and bounds-checked against vector_get_size. The
+      returned value is caller-owned; destroy it via value_destroy.
     role: getter
     belongs_to: vector
     parameters:
@@ -342,7 +350,7 @@ functions:
         description: The vector to read from.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       out_value:
         type: value
         indirection: 1
@@ -352,26 +360,24 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_set_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Writes one cell of a FLAT vector from a value.
 
-      The total fallback writer. It covers every type kind, including those
-      with no committed view layout (today VARIANT and GEOMETRY), where it is
-      the only way to write a cell. The value is borrowed and copied in, then
-      cast to the vector's type through the non-strict default cast; a cast
-      failure surfaces from the call. A NULL value clears the row's validity.
+      The total fallback writer. It covers every type kind, including those with no committed view layout (today VARIANT
+      and GEOMETRY), where it is the only way to write a cell. The value is borrowed and copied in, then cast to the
+      vector's type through the non-strict default cast; a cast failure surfaces from the call. A NULL value clears the
+      row's validity.
 
-      Requires a FLAT vector: constant, dictionary, and compressed
-      representations are not row-addressable, so call vector_flatten first.
-      Each call performs one value write, which makes this a single-cell bridge
-      rather than a per-row loop primitive; use the typed mutable-data paths on
-      hot paths. The row index is logical and bounds-checked against
-      vector_get_size.
+      Requires a FLAT vector: constant, dictionary, and compressed representations are not row-addressable, so call
+      vector_flatten first. Each call performs one value write, which makes this a single-cell bridge rather than a
+      per-row loop primitive; use the typed mutable-data paths on hot paths. The row index is logical and bounds-checked
+      against vector_get_size.
     role: setter
     belongs_to: vector
     parameters:
@@ -380,7 +386,7 @@ functions:
         description: The vector to write to.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       value:
         type: value
         description: The borrowed value to write. Copied in; cast to the vector's type.
@@ -388,23 +394,22 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Mutable Access
   # -----------------------------------------------------------------------
   vector_get_data_mutable:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns a mutable pointer to the data of a FLAT or CONSTANT vector.
 
-      Any other representation returns ERROR_INPUT_INVALID. The pointer is
-      valid until the owning chunk is destroyed, and the vector's storage shape
-      must not change — through a flatten, say — while it is in use.
+      Any other representation returns ERROR_INPUT_INVALID. The pointer is valid until the owning chunk is destroyed,
+      and the vector's storage shape must not change — through a flatten, say — while it is in use.
 
-      When writing VARCHAR values, the caller must ensure that the bytes
-      contain valid UTF-8.
+      When writing VARCHAR values, the caller must ensure that the bytes contain valid UTF-8.
     role: getter
     belongs_to: vector
     parameters:
@@ -420,22 +425,22 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Vector type setup
   # -----------------------------------------------------------------------
   vector_flatten:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Forces a vector into FLAT representation, in place.
 
-      A no-op for a vector that is already FLAT. For a CONSTANT, DICTIONARY,
-      FSST, SEQUENCE, or SHREDDED vector it materializes the per-row data and
-      switches the representation to FLAT. Call it before vector_get_view if
-      you would rather not handle CONSTANT and DICTIONARY semantics in the
-      view; it is required for any vector reporting VECTOR_TYPE_OTHER.
+      A no-op for a vector that is already FLAT. For a CONSTANT, DICTIONARY, FSST, SEQUENCE, or SHREDDED vector it
+      materializes the per-row data and switches the representation to FLAT. Call it before vector_get_view if you would
+      rather not handle CONSTANT and DICTIONARY semantics in the view; it is required for any vector reporting
+      VECTOR_TYPE_OTHER.
     role: method
     belongs_to: vector
     parameters:
@@ -446,32 +451,28 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_cast:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Casts every row of a vector into another vector, using a factory.
 
-      The conversion is the one SQL `CAST` / `TRY_CAST` performs, registered
-      custom casts included, from the type of `source` to the type of
-      `target`. It covers as many rows as `source` holds
-      (`[[vector_get_size]]`), of any representation. `target` is replaced
-      by the result, as `[[vector_reference]]` would, taking its size: data
-      and views taken from it beforehand do not survive the call, and nothing
-      it held before carries over. In CAST_MODE_NORMAL a row that does not convert fails the call
-      with the engine's conversion error, and the contents of `target` are
-      unspecified. In CAST_MODE_TRY such rows are NULL in `target` instead and
-      the call succeeds; compare the validity of `source` and `target` to find
-      them. `cast_err` then receives the conversion error of one of them, e.g.
-      to report why the cast did not convert every row.
+      The conversion is the one SQL `CAST` / `TRY_CAST` performs, registered custom casts included, from the type of
+      `source` to the type of `target`. It covers as many rows as `source` holds (`[[vector_get_size]]`), of any
+      representation. `target` is replaced by the result, as `[[vector_reference]]` would, taking its size: data and
+      views taken from it beforehand do not survive the call, and nothing it held before carries over. In
+      CAST_MODE_NORMAL a row that does not convert fails the call with the engine's conversion error, and the contents
+      of `target` are unspecified. In CAST_MODE_TRY such rows are NULL in `target` instead and the call succeeds;
+      compare the validity of `source` and `target` to find them. `cast_err` then receives the conversion error of one
+      of them, e.g. to report why the cast did not convert every row.
 
-      A connection's or callback's factory casts with that client's cast
-      functions and settings (e.g. TimeZone). An instance's factory supports
-      only the built-in casts, with default settings. `source` and `target`
-      must be different vectors; `target` is typically a vector of a data
-      chunk created by the caller, or the result vector of a callback.
+      A connection's or callback's factory casts with that client's cast functions and settings (e.g. TimeZone). An
+      instance's factory supports only the built-in casts, with default settings. `source` and `target` must be
+      different vectors; `target` is typically a vector of a data chunk created by the caller, or the result vector of a
+      callback.
     role: method
     belongs_to: vector
     parameters:
@@ -492,35 +493,32 @@ functions:
         indirection: 1
         kind: OUT
         description: |
-          Optional. Receives whether every row converted. Always true when a
-          CAST_MODE_NORMAL cast succeeds.
+          Optional. Receives whether every row converted. Always true when a CAST_MODE_NORMAL cast succeeds.
       cast_err:
         type: error_info
         indirection: 1
         kind: OUT
         description: |
-          Optional. When a CAST_MODE_TRY cast succeeds without converting every
-          row, receives an opaque info handle with the conversion error of one
-          row that did not convert, which the caller must destroy via
-          error_info_destroy. Otherwise receives NULL.
+          Optional. When a CAST_MODE_TRY cast succeeds without converting every row, receives an opaque info handle with
+          the conversion error of one row that did not convert, which the caller must destroy via error_info_destroy.
+          Otherwise receives NULL.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_reference:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Repoints a vector at another vector's data, without copying.
 
-      `vector` takes on the storage of `source`: no data moves, and the two alias
-      the same buffers until one of them is reset or re-referenced. Works for any
-      type, including nested types. The source's logical type must equal the
-      vector's; a mismatch returns ERROR_INPUT_INVALID. The source's data must
-      outlive every read of `vector`. Use it to hand an already-materialized
-      vector straight to an output vector without a per-row copy.
+      `vector` takes on the storage of `source`: no data moves, and the two alias the same buffers until one of them is
+      reset or re-referenced. Works for any type, including nested types. The source's logical type must equal the
+      vector's; a mismatch returns ERROR_INPUT_INVALID. The source's data must outlive every read of `vector`. Use it to
+      hand an already-materialized vector straight to an output vector without a per-row copy.
     role: method
     belongs_to: vector
     parameters:
@@ -534,19 +532,18 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_make_constant:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Turns the vector into a CONSTANT vector holding the given value.
 
-      Afterwards the vector holds a single element that applies to every
-      logical row; write it through vector_get_data_mutable, which returns a
-      pointer to that one element. For a STRUCT vector the change propagates to
-      every child. The value's logical type must equal the vector's; a mismatch
-      returns ERROR_INPUT_INVALID.
+      Afterwards the vector holds a single element that applies to every logical row; write it through
+      vector_get_data_mutable, which returns a pointer to that one element. For a STRUCT vector the change propagates to
+      every child. The value's logical type must equal the vector's; a mismatch returns ERROR_INPUT_INVALID.
     role: method
     belongs_to: vector
     parameters:
@@ -563,18 +560,17 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_make_sequence:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Sets a vector to a SEQUENCE representation.
 
-      Afterwards the vector represents the arithmetic sequence start,
-      start+increment, start+2*increment, ... over count elements. No data
-      pointer is involved; the three parameters describe the sequence
-      completely.
+      Afterwards the vector represents the arithmetic sequence `start`, `start+increment`, `start+2*increment`, ... over
+      count elements. No data pointer is involved; the three parameters describe the sequence completely.
     role: method
     belongs_to: vector
     parameters:
@@ -594,30 +590,27 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Validity (mutable)
   # -----------------------------------------------------------------------
   vector_set_null:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Sets one row of a FLAT vector to NULL, nested children included.
 
-      Clears the row's validity and broadcasts the NULL recursively to every
-      descendant element under that row — STRUCT fields, and ARRAY elements
-      strided by the array size — maintaining DuckDB's nested NULL invariant:
-      when a STRUCT or ARRAY row is NULL, every descendant element under it
-      must be NULL too. LIST children are left untouched, since their consumers
-      gate on the list's own validity. Which kinds propagate is normative
-      DuckDB behavior that evolves with the type system, which makes this the
-      total NULL write path: equivalent to vector_set_value with a NULL value,
-      without the per-call value allocation.
+      Clears the row's validity and broadcasts the NULL recursively to every descendant element under that row — STRUCT
+      fields, and ARRAY elements strided by the array size — maintaining DuckDB's nested NULL invariant: when a STRUCT
+      or ARRAY row is NULL, every descendant element under it must be NULL too. LIST children are left untouched, since
+      their consumers gate on the list's own validity. Which kinds propagate is normative DuckDB behavior that evolves
+      with the type system, which makes this the total NULL write path: equivalent to vector_set_value with a NULL
+      value, without the per-call value allocation.
 
-      Requires a FLAT vector: constant, dictionary, and compressed
-      representations are not row-addressable, so call vector_flatten first.
-      The row index is logical and bounds-checked against vector_get_size.
+      Requires a FLAT vector: constant, dictionary, and compressed representations are not row-addressable, so call
+      vector_flatten first. The row index is logical and bounds-checked against vector_get_size.
     role: setter
     belongs_to: vector
     parameters:
@@ -626,29 +619,27 @@ functions:
         description: The vector to write to.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_flat_get_validity_mutable:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns a mutable pointer to the validity mask of a FLAT vector.
 
-      Allocates the mask on first use, so the returned pointer is always
-      non-null. Each uint64_t word covers 64 rows: bit N of word W is row
-      W*64+N. A set bit means valid; a cleared bit means NULL.
+      Allocates the mask on first use, so the returned pointer is always non-null. Each uint64_t word covers 64 rows:
+      bit N of word W is row `W*64+N`. A set bit means valid; a cleared bit means NULL.
 
-      A raw mask write marks only this vector's rows. Clearing a STRUCT or
-      ARRAY parent bit leaves the descendant elements untouched, which violates
-      DuckDB's nested NULL invariant — a NULL STRUCT or ARRAY row requires NULL
-      descendants — so set nested rows NULL through vector_set_null instead.
-      When writing nested masks raw anyway, invalidate the child masks up front
-      and mark elements valid as the values are written.
+      A raw mask write marks only this vector's rows. Clearing a STRUCT or ARRAY parent bit leaves the descendant
+      elements untouched, which violates DuckDB's nested NULL invariant — a NULL STRUCT or ARRAY row requires NULL
+      descendants — so set nested rows NULL through vector_set_null instead. When writing nested masks raw anyway,
+      invalidate the child masks up front and mark elements valid as the values are written.
     role: getter
     belongs_to: vector
     parameters:
@@ -664,16 +655,16 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_constant_set_valid:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Sets the validity of a CONSTANT vector.
 
-      A constant vector holds a single element, so one flag decides whether
-      every row reads as the value or as NULL.
+      A constant vector holds a single element, so one flag decides whether every row reads as the value or as NULL.
     role: setter
     belongs_to: vector
     parameters:
@@ -687,7 +678,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # String writing
@@ -697,15 +689,14 @@ functions:
   # -----------------------------------------------------------------------
   vector_get_arena:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows a string-backed vector's arena for writing.
 
-      Allocates the arena on first use. Valid for VARCHAR, BLOB, BIT, and
-      BIGNUM vectors, and returns ERROR_INPUT_INVALID for anything else. This
-      call is the single string-ness check, which is why arena_allocate itself
-      performs none. The arena is borrowed — never destroy it — and stays valid
-      until the vector is flattened, reallocated, or destroyed.
+      Allocates the arena on first use. Valid for VARCHAR, BLOB, BIT, and BIGNUM vectors, and returns
+      ERROR_INPUT_INVALID for anything else. This call is the single string-ness check, which is why arena_allocate
+      itself performs none. The arena is borrowed — never destroy it — and stays valid until the vector is flattened,
+      reallocated, or destroyed.
     role: getter
     belongs_to: vector
     parameters:
@@ -721,7 +712,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # Generic structural accessors for nested kinds
@@ -740,12 +732,15 @@ functions:
   # -----------------------------------------------------------------------
   vector_get_child_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the number of child vectors a nested vector exposes.
 
-      1 for LIST, MAP and ARRAY; the field count for STRUCT; member_count + 1
-      for UNION, the tag plus the members; and 0 for any non-nested kind.
+      - 1 for LIST, MAP and ARRAY.
+      - the field count for STRUCT.
+      - `member_count + 1` for UNION, the tag plus the members.
+      - 0 for any non-nested kind.
+
       vector_get_child documents what each index addresses.
     role: getter
     belongs_to: vector
@@ -762,23 +757,26 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   vector_get_child:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows a child vector by index.
 
-      What each index addresses, by kind: LIST and ARRAY expose [0] = the
-      elements; MAP [0] = the entries, a STRUCT(key, value) whose children are
-      the keys and the values; STRUCT and TUPLE [i] = field i; and UNION [0] =
-      the tag with [1..N] = the members. Note that value_get_child diverges on
-      UNION, exposing only the active member.
+      What each index addresses, by kind:
 
-      The returned child is borrowed and lives as long as the owning chunk.
-      Returns ERROR_INPUT_INVALID if the vector has no children, or if the
-      index is out of range.
+      - LIST and ARRAY expose `[0]` = the elements.
+      - MAP `[0]` = the entries, a STRUCT(key, value) whose children are the keys and the values.
+      - STRUCT and TUPLE `[i]` = field i.
+      - UNION `[0]` = the tag with `[1..N]` = the members.
+
+      Note that value_get_child diverges on UNION, exposing only the active member.
+
+      The returned child is borrowed and lives as long as the owning chunk. Returns ERROR_INPUT_INVALID if the vector
+      has no children, or if the index is out of range.
     role: getter
     belongs_to: vector
     parameters:
@@ -787,7 +785,7 @@ functions:
         description: The nested vector to descend into.
       index:
         type: idx
-        description: The child index, in [0, vector_get_child_count).
+        description: The child index, in `[0, vector_get_child_count)`.
       out_child:
         type: vector
         indirection: 1
@@ -797,7 +795,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   # -----------------------------------------------------------------------
   # String-backed kind decoders
@@ -822,36 +821,28 @@ functions:
   # -----------------------------------------------------------------------
   bignum_decode:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Decodes BIGNUM storage bytes into a caller-supplied magnitude buffer + sign flag.
 
-      in_data and in_length are the value's raw storage bytes, exactly as they
-      sit in a vector's bignum payload or as value_get_blob reports them for a
-      BIGNUM value. Those bytes are opaque: the storage encoding is not a
-      committed part of this API, and this function is the only thing that
-      interprets them.
+      in_data and in_length are the value's raw storage bytes, exactly as they sit in a vector's bignum payload or as
+      value_get_blob reports them for a BIGNUM value. Those bytes are opaque: the storage encoding is not a committed
+      part of this API, and this function is the only thing that interprets them.
 
-      Writes the big-endian magnitude bytes into out_data and the sign flag
-      into out_is_negative; reconstruct the integer as (-1)**out_is_negative *
-      unsigned_big_endian(out_data[0..out_length]). Materializing the bytes is
-      unavoidable, since a negative bignum stores its magnitude bit-inverted,
-      but the buffer belongs to the caller: this function never allocates and
-      hands back nothing to free.
+      Writes the big-endian magnitude bytes into out_data and the sign flag into out_is_negative; reconstruct the
+      integer as `(-1)**out_is_negative * unsigned_big_endian(out_data[0..out_length])`. Materializing the bytes is
+      unavoidable, since a negative bignum stores its magnitude bit-inverted, but the buffer belongs to the caller: this
+      function never allocates and hands back nothing to free.
 
-      Pass out_data = NULL to size the buffer without decoding. out_length then
-      receives the exact number of magnitude bytes and out_is_negative the
-      sign, and out_capacity is ignored. The size comes straight out of the
-      storage header, so the query is O(1) and exact — a size call followed by
-      a decode call never needs a retry loop.
+      Pass `out_data = NULL` to size the buffer without decoding. out_length then receives the exact number of magnitude
+      bytes and out_is_negative the sign, and out_capacity is ignored. The size comes straight out of the storage
+      header, so the query is O(1) and exact — a size call followed by a decode call never needs a retry loop.
 
-      With out_data != NULL, out_capacity must be at least out_length bytes, or
-      the call returns ERROR_INPUT_OBJECT_SIZE with out_length set to the
-      required size and out_data left untouched. On success exactly out_length
-      bytes are written, and the rest of the buffer is not modified.
+      With `out_data != NULL`, out_capacity must be at least out_length bytes, or the call returns
+      ERROR_INPUT_OBJECT_SIZE with out_length set to the required size and out_data left untouched. On success exactly
+      out_length bytes are written, and the rest of the buffer is not modified.
 
-      Returns ERROR_INPUT_INVALID if in_data is NULL, or if in_length is too
-      short to hold a bignum header.
+      Returns ERROR_INPUT_INVALID if in_data is NULL, or if in_length is too short to hold a bignum header.
     parameters:
       in_data:
         type: u8
@@ -866,7 +857,8 @@ functions:
         type: u8
         indirection: 1
         kind: OUT
-        description: Caller-owned buffer receiving the magnitude bytes, or NULL to only report the required size in out_length.
+        description: Caller-owned buffer receiving the magnitude bytes, or NULL to only report the required size in
+          out_length.
       out_capacity:
         type: idx
         description: Bytes available in out_data. Ignored when out_data is NULL.
@@ -884,36 +876,30 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
   bignum_encode:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Encodes a magnitude + sign flag into BIGNUM storage bytes.
 
-      The inverse of bignum_decode. in_data and in_length are the big-endian
-      magnitude bytes and is_negative the sign; out_data receives the raw
-      storage bytes for that integer, in the form a BIGNUM vector payload
-      expects. Those bytes are opaque: the storage encoding is not a committed
-      part of this API.
+      The inverse of bignum_decode. in_data and in_length are the big-endian magnitude bytes and is_negative the sign;
+      out_data receives the raw storage bytes for that integer, in the form a BIGNUM vector payload expects. Those bytes
+      are opaque: the storage encoding is not a committed part of this API.
 
-      Pass out_data = NULL to size the buffer without encoding. out_length then
-      receives the exact number of storage bytes, and out_capacity is ignored.
-      The size is a fixed function of in_length, so the query is O(1) and
-      exact.
+      Pass `out_data = NULL` to size the buffer without encoding. out_length then receives the exact number of storage
+      bytes, and out_capacity is ignored. The size is a fixed function of in_length, so the query is O(1) and exact.
 
-      With out_data != NULL, out_capacity must be at least out_length bytes, or
-      the call returns ERROR_INPUT_OBJECT_SIZE with out_length set to the
-      required size and out_data left untouched. On success exactly out_length
-      bytes are written, and the rest of the buffer is not modified.
+      With `out_data != NULL`, out_capacity must be at least out_length bytes, or the call returns
+      ERROR_INPUT_OBJECT_SIZE with out_length set to the required size and out_data left untouched. On success exactly
+      out_length bytes are written, and the rest of the buffer is not modified.
 
-      The magnitude must be canonical, matching what bignum_decode produces:
-      in_length >= 1 with no leading zero bytes, so the value zero is the
-      single byte 0x00 with is_negative = false. A NULL in_data, an in_length
-      of 0, a leading zero byte, or a negative zero returns
-      ERROR_INPUT_INVALID; a magnitude beyond the maximum bignum width returns
-      ERROR_INPUT_OUT_OF_RANGE.
+      The magnitude must be canonical, matching what bignum_decode produces: `in_length >= 1` with no leading zero
+      bytes, so the value zero is the single byte 0x00 with `is_negative = false`. A NULL in_data, an in_length of 0, a
+      leading zero byte, or a negative zero returns ERROR_INPUT_INVALID; a magnitude beyond the maximum bignum width
+      returns ERROR_INPUT_OUT_OF_RANGE.
     parameters:
       in_data:
         type: u8
@@ -923,7 +909,7 @@ functions:
         kind: IN
       in_length:
         type: idx
-        description: Size of in_data in bytes. Must be >= 1.
+        description: Size of in_data in bytes. Must be `>= 1`.
       is_negative:
         type: bool
         description: True to encode a negative value.
@@ -931,7 +917,8 @@ functions:
         type: u8
         indirection: 1
         kind: OUT
-        description: Caller-owned buffer receiving the storage bytes, or NULL to only report the required size in out_length.
+        description: Caller-owned buffer receiving the storage bytes, or NULL to only report the required size in
+          out_length.
       out_capacity:
         type: idx
         description: Bytes available in out_data. Ignored when out_data is NULL.
@@ -944,16 +931,18 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   validate_utf8:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-17" ]
+      - ["unstable", "v2.0.0", "2026-09-17"]
     description: |
       Validates all `text_length` bytes of `text` as UTF-8, including bytes after embedded NUL characters.
 
       Returns ERROR_INPUT_INVALID if any of:
+
       - text is NULL and text_length is nonzero.
       - The input contains malformed UTF-8.
 
@@ -967,10 +956,12 @@ functions:
         description: The bytes to validate.
       text_length:
         type: idx
-        description: The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR

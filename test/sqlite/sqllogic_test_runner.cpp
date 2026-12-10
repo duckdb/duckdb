@@ -577,6 +577,14 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #endif
 	}
 
+	if (param == "notdebug") {
+#ifdef DEBUG
+		return RequireResult::MISSING;
+#else
+		return RequireResult::PRESENT;
+#endif
+	}
+
 	if (param == "strinline") {
 #ifdef DUCKDB_DEBUG_NO_INLINE
 		return RequireResult::MISSING;

@@ -11,13 +11,14 @@ functions:
   # TODO: This should probably take an "alignment" parameter too
   arena_allocate:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Allocate `byte_len` bytes from the arena.
 
       Returns a writable pointer to `byte_len` uninitialized bytes, valid for as long as the arena is. There is no
-      minimum or maximum allocation size, and the arena may return a pointer to a block of memory that is larger than 
-      `byte_len`. The arena will free all allocated memory when it is destroyed, so the caller should not attempt to free the returned pointer themselves.
+      minimum or maximum allocation size, and the arena may return a pointer to a block of memory that is larger than
+      `byte_len`. The arena will free all allocated memory when it is destroyed, so the caller should not attempt to
+      free the returned pointer themselves.
     role: method
     belongs_to: arena
     parameters:
@@ -36,5 +37,6 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
