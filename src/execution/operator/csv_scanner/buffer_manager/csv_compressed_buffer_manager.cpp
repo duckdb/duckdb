@@ -60,6 +60,12 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 		idx_t before;
 		{
 			lock_guard<mutex> guard(main_mutex);
+			if (result && NeededAgain(buffer_idx)) {
+				// A scan only needs a buffer until it releases it: another scan of the file started, e.g. a recursive
+				// CTE. Reset before looking at the buffers before this one: they are decoded again as well, and
+				// the decoder starts over with the first of them
+				ResetDecoded();
+			}
 			if (IsDecoded(buffer_idx) || done || PastLastBuffer(buffer_idx) ||
 			    reader.DecodesIndependently(buffer_idx)) {
 				break;
@@ -97,10 +103,6 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 	shared_ptr<CSVBufferHandle> decode_pin;
 	{
 		lock_guard<mutex> guard(main_mutex);
-		if (result && NeededAgain(buffer_idx)) {
-			// a scan only needs a buffer until it releases it: another scan of the file started, e.g. a recursive CTE
-			ResetDecoded();
-		}
 		if (finished()) {
 			return true;
 		}
