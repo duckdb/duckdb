@@ -293,8 +293,8 @@ functions:
       rejected. The view is borrowed for the call only.
 
       Failure to open -- a missing file without `FILE_FLAG_CREATE`, insufficient permissions, an existing file under
-      `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as
-      `ERROR_IO_FILE_NOT_FOUND`, and an existing file under `FILE_FLAG_EXCLUSIVE_CREATE` as `ERROR_IO_FILE_EXISTS`.
+      `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as `ERROR_IO_FILE_NOT_FOUND`,
+      and an existing file under `FILE_FLAG_EXCLUSIVE_CREATE` as `ERROR_IO_FILE_EXISTS`.
 
       Flag combinations that contradict each other, such as naming neither read nor write or combining
       `FILE_FLAG_CREATE` with `FILE_FLAG_CREATE_NEW`, are a programming error rather than a supported input. An
