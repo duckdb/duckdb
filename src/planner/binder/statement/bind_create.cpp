@@ -373,7 +373,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 		throw BinderException("More VIEW aliases than columns in query result");
 	}
 	if (stored_in) {
-		stored_in->CheckPlanEmptyMemberNamesAreSupported(context, *query_node.plan);
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*view_binder);
 	}
 	result_types = query_node.types;
 	result_names = query_node.names;

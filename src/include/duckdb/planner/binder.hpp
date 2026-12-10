@@ -238,6 +238,8 @@ struct GlobalBinderState {
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
 	Identifier trigger_creation_name;
+	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
+	bool extracts_empty_member_name = false;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -444,6 +446,11 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	//! Records that the query extracts a STRUCT or UNION member by an empty name
+	DUCKDB_API void SetExtractsEmptyMemberName();
+	//! Whether a member was extracted by an empty name since the last reset
+	bool ExtractsEmptyMemberName() const;
+	void ResetExtractsEmptyMemberName();
 	void SetInsideSubquery();
 	bool IsInsideSubquery() const;
 	//! Set while binding the key expressions of an index

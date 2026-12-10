@@ -446,6 +446,18 @@ void Binder::SetAlwaysRequireRebind() {
 	properties.always_require_rebind = true;
 }
 
+void Binder::SetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = true;
+}
+
+bool Binder::ExtractsEmptyMemberName() const {
+	return global_binder_state->extracts_empty_member_name;
+}
+
+void Binder::ResetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = false;
+}
+
 void Binder::AddTableName(string table_name) {
 	global_binder_state->table_names.insert(std::move(table_name));
 }

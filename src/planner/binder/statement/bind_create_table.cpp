@@ -364,9 +364,6 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
 			                      col.Name());
 		}
-		if (stored_in) {
-			stored_in->CheckBoundExpressionEmptyMemberNamesAreSupported(context, *bound_expression);
-		}
 		if (col.Type().id() == LogicalTypeId::ANY) {
 			// Do this before changing the type, so we know it's the first time the type is set
 			col.ChangeGeneratedExpressionType(bound_expression->GetReturnType());
@@ -381,6 +378,9 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		}
 
 		bound_indices.insert(i);
+	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*binder);
 	}
 }
 
@@ -801,6 +801,8 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		if (AnyConstraintReferencesGeneratedColumn(base)) {
 			throw BinderException("Constraints on generated columns are not supported yet");
 		}
+		// the check and default expressions are stored, the reading engine binds them again
+		ResetExtractsEmptyMemberName();
 		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
@@ -814,16 +816,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath());
 		}
 		if (storage_manager) {
-			// the default and check expressions are stored, the reading engine binds them again
-			for (auto &bound_default : bound_defaults) {
-				storage_manager->CheckBoundExpressionEmptyMemberNamesAreSupported(context, *bound_default);
-			}
-			for (auto &bound_constraint : bound_constraints) {
-				if (bound_constraint->type == ConstraintType::CHECK) {
-					storage_manager->CheckBoundExpressionEmptyMemberNamesAreSupported(
-					    context, *bound_constraint->Cast<BoundCheckConstraint>().expression);
-				}
-			}
+			storage_manager->CheckBoundEmptyMemberNamesAreSupported(*this);
 		}
 	}
 
