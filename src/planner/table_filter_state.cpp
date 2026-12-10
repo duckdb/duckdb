@@ -100,7 +100,7 @@ protected:
 		D_ASSERT(count <= SelectionResult::MAX_SPAN);
 		validity_t bitmap[SelectionResult::WORDS];
 		validity_t other[SelectionResult::WORDS];
-		// matching codes are ORed into an empty bitmap, non-matching ones ANDead out of a full one
+		// matching codes are ORed into an empty bitmap, non-matching ones ANDed out of a full one
 		const idx_t words = ValidityMask::EntryCount(count);
 		memset(bitmap, few_codes_match ? 0 : 0xff, words * sizeof(validity_t));
 		if (!few_codes_match && count % 64) {
@@ -297,9 +297,13 @@ idx_t ExpressionFilterExecutor::FilterResult(SelectionResult &result, Vector &ve
 
 idx_t ExpressionFilterState::FilterFast(SelectionVector &sel, Vector &vector, idx_t scan_count,
                                         idx_t &approved_tuple_count) {
+	const auto before_count = approved_tuple_count;
 	selection.Initialize(sel);
 	fast_executor->FilterResult(selection, vector, scan_count, approved_tuple_count);
-	sel.Initialize(selection.Flattened(approved_tuple_count));
+	// an unset selection that lost no rows stays unset, as FilterSelection leaves it
+	if (sel.IsSet() || approved_tuple_count != before_count) {
+		sel.Initialize(selection.Flattened(approved_tuple_count));
+	}
 	return approved_tuple_count;
 }
 

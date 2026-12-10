@@ -50,7 +50,7 @@ struct SelectedBooleanValues {
 
 //! Pack up to 64 booleans into a word; the bits past count are clear
 template <class T, class WIDE>
-DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(T matches, idx_t count, WIDE wide) {
+DUCKDB_AUTOVEC_INLINE inline uint64_t PackBooleans(T matches, idx_t count, WIDE wide) {
 	uint8_t bytes[64];
 	for (idx_t i = 0; i < count; i++) {
 		bytes[i] = matches[i];
@@ -63,7 +63,7 @@ DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(T matches, idx_t count, WIDE wide) {
 
 //! Gathered booleans pack a byte at a time straight from their loads: staging them first would be a second pass
 template <class WIDE>
-DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(SelectedBooleanValues matches, idx_t count, WIDE) {
+DUCKDB_AUTOVEC_INLINE inline uint64_t PackBooleans(SelectedBooleanValues matches, idx_t count, WIDE) {
 	uint64_t word = 0;
 	idx_t i = 0;
 	for (; i + 8 <= count; i += 8) {
@@ -79,7 +79,7 @@ DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(SelectedBooleanValues matches, idx_t
 	return word;
 }
 
-DUCKDB_AUTOVEC_INLINE void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
+DUCKDB_AUTOVEC_INLINE inline void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
 	// Stage the positions so the compiler can vectorize the writes.
 	sel_t positions[8];
 	for (idx_t j = 0; j < 8; j++) {
@@ -91,7 +91,7 @@ DUCKDB_AUTOVEC_INLINE void WriteBooleanSelection(sel_t *result, sel_t base, uint
 //! Write the positions of the set bits of a word over its first count rows: by ctz when sparse, else a byte at
 //! a time through the table. Full bytes write eight slots within the count rows; the ragged tail goes bit by bit.
 template <bool FULL_WORD>
-DUCKDB_AUTOVEC_INLINE idx_t EmitWord(uint64_t word, idx_t count, sel_t base, sel_t *result, bool sparse) {
+DUCKDB_AUTOVEC_INLINE inline idx_t EmitWord(uint64_t word, idx_t count, sel_t base, sel_t *result, bool sparse) {
 	idx_t result_count = 0;
 	if (sparse) {
 		while (word) {
@@ -114,7 +114,8 @@ DUCKDB_AUTOVEC_INLINE idx_t EmitWord(uint64_t word, idx_t count, sel_t base, sel
 }
 
 //! Write the positions of the selected set bits of a bitmap over count rows, deciding the emit once per call
-DUCKDB_AUTOVEC_INLINE idx_t EmitBitmap(const uint64_t *bitmap, idx_t count, idx_t selected, sel_t base, sel_t *result) {
+DUCKDB_AUTOVEC_INLINE inline idx_t EmitBitmap(const uint64_t *bitmap, idx_t count, idx_t selected, sel_t base,
+                                              sel_t *result) {
 	const bool sparse = selected * 8 < count;
 	idx_t result_count = 0;
 	idx_t i = 0;
@@ -131,8 +132,8 @@ DUCKDB_AUTOVEC_INLINE idx_t EmitBitmap(const uint64_t *bitmap, idx_t count, idx_
 
 //! Select from booleans a batch at a time: pack the batch into a bitmap, then emit it like any other bitmap
 template <class T, class WIDE>
-DUCKDB_AUTOVEC_INLINE idx_t SelectFromBooleanWords(T matches, idx_t count, sel_t *true_result, sel_t *false_result,
-                                                   idx_t offset, WIDE wide) {
+DUCKDB_AUTOVEC_INLINE inline idx_t SelectFromBooleanWords(T matches, idx_t count, sel_t *true_result,
+                                                          sel_t *false_result, idx_t offset, WIDE wide) {
 	constexpr idx_t BATCH = 2048;
 	idx_t true_count = 0;
 	for (idx_t start = 0; start < count; start += BATCH) {

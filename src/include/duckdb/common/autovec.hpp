@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 
 #include <cstddef>
@@ -144,9 +145,7 @@ DUCKDB_AUTOVEC_INLINE static inline uint64_t BoolsToBits(const uint8_t *bytes, W
 	for (size_t g = 0; g < 8; g++) {
 		uint64_t chunk;
 		std::memcpy(&chunk, bytes + g * 8, 8);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-		chunk = __builtin_bswap64(chunk);
-#endif
+		chunk = BSwapIfBE(chunk);
 		word |= uint64_t(uint8_t((chunk * 0x0102040810204080ULL) >> 56)) << (g * 8);
 	}
 	return word;
