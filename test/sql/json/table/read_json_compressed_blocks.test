@@ -44,6 +44,22 @@ SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_
 ----
 400000	79999800000	0
 
+# without auto-detection the thread count is not capped by the compressed size, so blocks are read in parallel
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.gz', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/frames.zst.bin', compression='zstd', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.zst', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
 endloop
 
 statement ok
@@ -81,6 +97,18 @@ query II
 SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/exact.zst.bin', compression='zstd')
 ----
 4194303	4194303
+
+# blocks that start inside a frame, read in parallel
+statement ok
+SET threads=8
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/exact.zst.bin', compression='zstd', columns={'a': 'BIGINT'}, format='newline_delimited', records=true, auto_detect=false)
+----
+4194303	4194303
+
+statement ok
+RESET threads
 
 # a file that is read as a whole: a JSON array
 statement ok
