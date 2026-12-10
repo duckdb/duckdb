@@ -39,8 +39,9 @@ class IndexScan {
 public:
 	//! Whether the index type can be scanned
 	static bool HasScanCallbacks(const IndexType &index_type);
-	//! Offers the filters to the index and collects the sorted, distinct row ids of the scan it matches.
-	//! The rows are a superset of the visible rows satisfying the filters. Returns false if the index is not used.
+	//! Matches the filters against the filter strategies of the index type and collects the sorted, distinct row ids
+	//! of the scan for the matching ones. The rows are a superset of the visible rows satisfying the filters.
+	//! Returns false if the index is not used.
 	static bool TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
 	                    unsafe_vector<row_t> &row_ids);
 };

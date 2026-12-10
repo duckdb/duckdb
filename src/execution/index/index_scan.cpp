@@ -1,11 +1,15 @@
 #include "duckdb/execution/index/index_scan.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/function/scalar/comparison_functions.hpp"
+#include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/parser/column_list.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -213,6 +217,13 @@ private:
 	vector<unique_ptr<Expression>> scan_column_expressions;
 };
 
+//! A conjunct of the filters of the table scan
+struct IndexScanPredicate {
+	unique_ptr<Expression> expression;
+	//! Whether the predicate is a hint the table scan may skip
+	bool optional = false;
+};
+
 //! Splits a filter into its conjuncts, unwrapping optional filters
 void SplitFilter(const Expression &filter, bool optional, vector<IndexScanPredicate> &result) {
 	if (filter.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
@@ -322,6 +333,112 @@ vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, co
 	return result;
 }
 
+//! The value of an argument, if it is a constant
+optional_ptr<const Value> GetConstant(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return nullptr;
+	}
+	return &expr.Cast<BoundConstantExpression>().GetValue();
+}
+
+//! Matches "function(..., key, ...)" with constants for the other arguments against the filter strategies
+void MatchFunction(const IndexType &index_type, const string &function_name,
+                   const vector<reference<const Expression>> &arguments, bool optional, vector<IndexScanKey> &result) {
+	for (auto &strategy : index_type.filter_strategies) {
+		if (strategy.key_argument >= arguments.size() || !StringUtil::CIEquals(strategy.function_name, function_name)) {
+			continue;
+		}
+		auto &key = arguments[strategy.key_argument].get();
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			continue;
+		}
+		IndexScanKey scan_key;
+		scan_key.key_index = key.Cast<BoundReferenceExpression>().Index();
+		scan_key.strategy_id = strategy.strategy_id;
+		scan_key.optional = optional;
+		bool is_constant = true;
+		for (idx_t i = 0; i < arguments.size(); i++) {
+			if (i == strategy.key_argument) {
+				continue;
+			}
+			auto value = GetConstant(arguments[i].get());
+			if (!value) {
+				is_constant = false;
+				break;
+			}
+			scan_key.arguments.push_back(*value);
+		}
+		if (!is_constant) {
+			continue;
+		}
+		result.push_back(std::move(scan_key));
+		return;
+	}
+}
+
+//! Matches "key IN (constants)" as list_contains(list, key): the list holds the constants that are not NULL
+void MatchInList(const IndexType &index_type, const BoundOperatorExpression &in_list, bool optional,
+                 vector<IndexScanKey> &result) {
+	auto &children = in_list.GetChildren();
+	if (children.empty() || children[0]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return;
+	}
+	auto &key_type = children[0]->GetReturnType();
+	vector<Value> values;
+	for (idx_t i = 1; i < children.size(); i++) {
+		auto value = GetConstant(*children[i]);
+		if (!value || value->type() != key_type) {
+			return;
+		}
+		if (!value->IsNull()) {
+			values.push_back(*value);
+		}
+	}
+	const BoundConstantExpression list(Value::LIST(key_type, std::move(values)));
+	MatchFunction(index_type, ListContainsFun::Name, {list, *children[0]}, optional, result);
+}
+
+//! Matches a predicate over the keys of the index against the filter strategies of the index type
+void MatchPredicate(const IndexType &index_type, const Expression &predicate, bool optional,
+                    vector<IndexScanKey> &result) {
+	if (predicate.GetExpressionType() == ExpressionType::COMPARE_IN) {
+		MatchInList(index_type, predicate.Cast<BoundOperatorExpression>(), optional, result);
+		return;
+	}
+	if (predicate.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &function = predicate.Cast<BoundFunctionExpression>();
+	vector<reference<const Expression>> arguments;
+	for (auto &child : function.GetChildren()) {
+		arguments.push_back(*child);
+	}
+	if (predicate.GetExpressionType() != ExpressionType::COMPARE_BETWEEN) {
+		MatchFunction(index_type, function.Function().GetName().GetIdentifierName(), arguments, optional, result);
+		return;
+	}
+	// BETWEEN is its two comparisons: the name of the function does not tell which bounds are inclusive
+	if (arguments.size() != 3 || !BoundBetweenExpression::HasValidBindData(function)) {
+		return;
+	}
+	const auto lower = BoundBetweenExpression::LowerInclusive(function) ? OperatorGreaterThanEqualsFun::Name
+	                                                                    : OperatorGreaterThanFun::Name;
+	const auto upper =
+	    BoundBetweenExpression::UpperInclusive(function) ? OperatorLessThanEqualsFun::Name : OperatorLessThanFun::Name;
+	MatchFunction(index_type, lower, {arguments[0], arguments[1]}, optional, result);
+	MatchFunction(index_type, upper, {arguments[0], arguments[2]}, optional, result);
+}
+
+//! The filters of the table scan the index type has a filter strategy for
+vector<IndexScanKey> GetScanKeys(const IndexScanTableInput &input, const IndexType &index_type,
+                                 const BoundIndex &index) {
+	vector<IndexScanKey> result;
+	for (auto &predicate : GetKeyPredicates(input, index)) {
+		MatchPredicate(index_type, *predicate.expression, predicate.optional, result);
+	}
+	return result;
+}
+
 void SortAndDeduplicate(unsafe_vector<row_t> &row_ids) {
 	if (!std::is_sorted(row_ids.begin(), row_ids.end())) {
 		std::sort(row_ids.begin(), row_ids.end());
@@ -329,20 +446,23 @@ void SortAndDeduplicate(unsafe_vector<row_t> &row_ids) {
 	row_ids.erase(std::unique(row_ids.begin(), row_ids.end()), row_ids.end());
 }
 
-//! Appends the row ids of the scan of one index instance. Returns false if there are more than the limit.
-bool ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
-               IndexScanBindData &bind_data, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids) {
-	IndexScanInitInput init_input {input.context, index, index_type.index_info.get(), bind_data, input.row_limit};
+enum class IndexScanResult : uint8_t { COMPLETED, DECLINED, ROW_LIMIT_EXCEEDED };
+
+//! Appends the row ids of the scan of one index instance
+IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
+                          const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids) {
+	IndexScanInitInput init_input {input.context,    index,          index_type.index_info.get(), scan_keys,
+	                               input.table_rows, input.row_limit};
 	auto state = index_type.scan_init(init_input);
 	if (!state) {
-		throw InternalException("Index type \"%s\" did not create a scan state", index_type.name);
+		return IndexScanResult::DECLINED;
 	}
 
-	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), bind_data, *state};
+	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), *state};
 	while (true) {
 		const auto count = index_type.scan(scan_input, scan_row_ids);
 		if (count == 0) {
-			return true;
+			return IndexScanResult::COMPLETED;
 		}
 		if (count > STANDARD_VECTOR_SIZE || scan_row_ids.GetVectorType() != VectorType::FLAT_VECTOR) {
 			throw InternalException("Index type \"%s\" must scan at most one flat vector of row ids at a time",
@@ -355,7 +475,7 @@ bool ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, co
 		}
 		SortAndDeduplicate(row_ids);
 		if (row_ids.size() > input.row_limit) {
-			return false;
+			return IndexScanResult::ROW_LIMIT_EXCEEDED;
 		}
 	}
 }
@@ -363,7 +483,7 @@ bool ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, co
 } // namespace
 
 bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
-	return index_type.scan_match && index_type.scan_init && index_type.scan;
+	return index_type.scan_init && index_type.scan;
 }
 
 bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
@@ -378,36 +498,22 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		return false;
 	}
 
-	auto predicates = GetKeyPredicates(input, index);
-	if (predicates.empty()) {
-		return false;
-	}
-
-	IndexScanMatchInput match_input {
-	    input.context,    index,          index_type.index_info.get(), IndexScanMatchKind::FILTER, predicates,
-	    input.table_rows, input.row_limit};
-	IndexScanMatchOutput match_output;
-	auto bind_data = index_type.scan_match(match_input, match_output);
-	if (!bind_data) {
-		return false;
-	}
-	for (auto claimed : match_output.claimed_predicates) {
-		if (claimed >= predicates.size()) {
-			throw InternalException("Index type \"%s\" claimed a predicate it was not offered", index_type.name);
-		}
-	}
-	if (match_output.estimated_rows.IsValid() && match_output.estimated_rows.GetIndex() > input.row_limit) {
+	const auto scan_keys = GetScanKeys(input, index_type, index);
+	if (scan_keys.empty()) {
 		return false;
 	}
 
 	Vector scan_row_ids(LogicalType::ROW_TYPE);
-	if (!ScanIndex(input, index_type, index, *bind_data, scan_row_ids, row_ids)) {
+	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids) != IndexScanResult::COMPLETED) {
 		return false;
 	}
 	// rows removed for transactions that still see them, and rows added during a checkpoint
 	for (const auto delta_type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
 		auto delta = handle.FindDelta(delta_type);
-		if (delta && !ScanIndex(input, index_type, *delta, *bind_data, scan_row_ids, row_ids)) {
+		if (!delta) {
+			continue;
+		}
+		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids) != IndexScanResult::COMPLETED) {
 			return false;
 		}
 	}

@@ -28,7 +28,24 @@ class ARTKeySection;
 class RowIdVectorOutput;
 class FixedSizeAllocator;
 
-struct ARTScanBindData;
+enum class ARTScanType : uint8_t {
+	//! Equality lookup for one key.
+	EQUALITY,
+	//! Range lookup with one or two bounds.
+	RANGE,
+	//! Equality lookups for multiple keys.
+	BATCH_EQUALITY
+};
+
+//! The scan an ART does for a set of scan keys.
+struct ARTScanData {
+	ARTScanType scan_type;
+	unique_ptr<DataChunk> batch_equality_keys;
+	//! The values to scan: one for point lookups, one or two for range scans.
+	Value values[2];
+	//! The comparisons of the key with the values.
+	ExpressionType expressions[2] = {ExpressionType::INVALID, ExpressionType::INVALID};
+};
 
 struct DeleteIndexInfo {
 	DeleteIndexInfo() : delete_indexes(nullptr) {
@@ -81,13 +98,14 @@ public:
 	StorageVersion storage_version;
 
 public:
-	//! Try to initialize a scan on the ART for predicates over its key, adding the ones it uses to claimed.
-	//! The scan can return a superset of the rows matching the predicates.
-	unique_ptr<IndexScanBindData> TryInitializeScan(const vector<IndexScanPredicate> &predicates,
-	                                                vector<idx_t> &claimed) const;
+	//! Declares the filters an ART can scan for.
+	static void AddFilterStrategies(IndexType &index_type);
+	//! Try to initialize a scan on the ART for scan keys of its filter strategies, or return nullptr.
+	//! The scan can return a superset of the rows matching the scan keys.
+	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys) const;
 	//! Scans the ART and appends matching row IDs to the output collection.
 	//! Returns true on completion, or false if the capacity of the collection is exceeded.
-	bool Scan(IndexScanBindData &bind_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	bool Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -203,8 +221,8 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(IndexScanBindData &bind_data, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanRange(ARTScanBindData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;

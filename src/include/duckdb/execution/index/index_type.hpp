@@ -207,57 +207,27 @@ struct PlanIndexInput {
 typedef unique_ptr<BoundIndex> (*index_create_function_t)(CreateIndexInput &input);
 typedef PhysicalOperator &(*index_build_plan_t)(PlanIndexInput &input);
 
-//! What an index scan is matched against
-enum class IndexScanMatchKind : uint8_t {
-	//! Predicates the table scan applies to its rows
-	FILTER
+//! Declares that an index type can use a filter "function(..., key, ...)" whose other arguments are constants.
+//! BETWEEN arrives as its two comparisons and IN as list_contains(list, key).
+struct IndexFilterStrategy {
+	//! The name of the scalar function, as the bound function carries it (operators are functions: "=", "<", ...)
+	string function_name;
+	//! The position of the index key among the arguments of the function
+	idx_t key_argument;
+	//! Chosen by the index type and handed back in the scan keys; DuckDB does not interpret it
+	idx_t strategy_id;
 };
 
-//! A predicate of the table scan, offered to an index
-struct IndexScanPredicate {
-	//! The predicate over the index keys: a BoundReferenceExpression with index i stands for key expression i.
-	//! A row whose referenced keys are NULL never satisfies it.
-	unique_ptr<Expression> expression;
-	//! Whether the predicate is a hint the table scan may skip; an index scan may still use it
+//! A filter of the table scan that matches a filter strategy of the index type.
+//! The scan keys of a scan hold together (AND); a NULL key never satisfies one.
+struct IndexScanKey {
+	//! The key expression of the index the filter applies to
+	idx_t key_index;
+	idx_t strategy_id;
+	//! The arguments of the function other than the key, in order
+	vector<Value> arguments;
+	//! Whether the filter is a hint the table scan may skip; an index scan may still use it
 	bool optional = false;
-};
-
-//! The scan an index type matched; shared by the scans of the index and of its deltas
-struct IndexScanBindData {
-	DUCKDB_API virtual ~IndexScanBindData() = default;
-
-	template <class TARGET>
-	TARGET &Cast() {
-		DynamicCastCheck<TARGET>(this);
-		return reinterpret_cast<TARGET &>(*this);
-	}
-	template <class TARGET>
-	const TARGET &Cast() const {
-		DynamicCastCheck<TARGET>(this);
-		return reinterpret_cast<const TARGET &>(*this);
-	}
-};
-
-struct IndexScanMatchInput {
-	ClientContext &context;
-	const BoundIndex &index;
-	//! Extra information of the index type, if any
-	optional_ptr<IndexTypeInfo> index_info;
-	IndexScanMatchKind kind;
-	const vector<IndexScanPredicate> &predicates;
-	//! The number of rows in the table
-	idx_t table_rows;
-	//! The index scan is abandoned if it produces more row ids than this
-	idx_t row_limit;
-};
-
-struct IndexScanMatchOutput {
-	//! Indexes into the offered predicates of the ones the scan uses
-	vector<idx_t> claimed_predicates;
-	//! The number of row ids the scan is expected to produce, if known
-	optional_idx estimated_rows;
-	//! Whether the scan produces only rows satisfying the claimed predicates; they are evaluated again regardless
-	bool exact = false;
 };
 
 struct IndexScanInitInput {
@@ -266,8 +236,10 @@ struct IndexScanInitInput {
 	const BoundIndex &index;
 	//! Extra information of the index type, if any
 	optional_ptr<IndexTypeInfo> index_info;
-	IndexScanBindData &bind_data;
-	//! The scan can stop once it has produced more row ids than this
+	const vector<IndexScanKey> &scan_keys;
+	//! The number of rows in the table
+	idx_t table_rows;
+	//! The scan can stop once it has produced more row ids than this, and is abandoned if it does
 	idx_t row_limit;
 };
 
@@ -277,12 +249,11 @@ struct IndexScanInput {
 	const BoundIndex &index;
 	//! Extra information of the index type, if any
 	optional_ptr<IndexTypeInfo> index_info;
-	IndexScanBindData &bind_data;
 	IndexScanState &state;
 };
 
-//! Returns the scan the index can do for the predicates, or nullptr to decline
-typedef unique_ptr<IndexScanBindData> (*index_scan_match_t)(IndexScanMatchInput &input, IndexScanMatchOutput &output);
+//! Returns the state of a scan that may use any of the scan keys, or nullptr to decline: the index cannot use them
+//! or expects more row ids than the row limit
 typedef unique_ptr<IndexScanState> (*index_scan_init_t)(IndexScanInitInput &input);
 //! Writes up to STANDARD_VECTOR_SIZE row ids into the flat vector and returns their count; 0 ends the scan
 typedef idx_t (*index_scan_t)(IndexScanInput &input, Vector &row_ids);
@@ -308,9 +279,10 @@ public:
 	index_build_plan_t create_plan = nullptr;          // escape hatch for creating the physical plan
 	index_create_function_t create_instance = nullptr; // function to create an instance of the index
 
-	//! Scan callbacks: all three or none. The row ids may be a superset of the matching rows and may repeat.
+	//! The filters the index type can scan for. An index is only scanned for filters matching one of them.
+	vector<IndexFilterStrategy> filter_strategies;
+	//! Scan callbacks: both or none. The row ids may be a superset of the matching rows and may repeat.
 	//! Scans of one index may run concurrently with each other, never with a change to the index.
-	index_scan_match_t scan_match = nullptr;
 	index_scan_init_t scan_init = nullptr;
 	index_scan_t scan = nullptr;
 
@@ -318,6 +290,10 @@ public:
 	string extension_name;
 	//! True for the index types DuckDB provides (ART)
 	bool internal = false;
+
+public:
+	//! Declares a filter strategy; a function can be declared once per key position
+	DUCKDB_API void AddFilterStrategy(const string &function_name, idx_t key_argument, idx_t strategy_id);
 };
 
 } // namespace duckdb

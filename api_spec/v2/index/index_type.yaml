@@ -10,22 +10,23 @@ module: index type
 # sees neither expressions nor locks while it maintains an index. `CREATE INDEX` creates an empty index and appends the
 # rows of the table to it.
 #
-# An index type with the three scan callbacks is also read by queries. When a table scan has filters over the keys of
-# an index, the scan match callback is offered them as predicates and decides whether the index can answer them. If it
-# can, the scan init callback sets up a scan and the scan callback produces the row ids of the rows that may satisfy
-# the predicates. DuckDB fetches those rows and evaluates every filter on them again, so a scan may return more rows
-# than match, and may return a row more than once; it must not leave out a row that matches.
+# An index type with the scan callbacks is also read by queries. It declares filter strategies with
+# `[[index_type_add_filter_strategy]]`: the scalar functions it can scan for when one argument is a key of the index
+# and the others are constants, each with a strategy id of its choosing. When a table scan starts with filters over the
+# keys of an index, DuckDB matches them against the strategies. Every match becomes a scan key: the strategy id, the
+# key it applies to, and the constant arguments. With at least one scan key, the scan init callback sets up a scan for
+# them and the scan callback produces the row ids of the rows that may satisfy them. The scan keys hold together, as
+# with AND, and a scan may use any of them or none: DuckDB fetches the rows and evaluates every filter on them again.
+# So a scan may return more rows than match, and may return a row more than once; it must not leave out a row that
+# satisfies all scan keys.
 #
-# Predicates are in key space: they refer to the keys of the index, not to the columns of the table. A node of type
-# `EXPRESSION_TYPE_BOUND_REF` whose `[[expression_bound_ref_get_index]]` is `i` stands for key `i` of the index, the
-# one `[[index_info_get_key_type]]` describes at that index, whatever expression the key is. A predicate has no column
-# references, and its constant subexpressions are folded into `EXPRESSION_TYPE_VALUE_CONSTANT` nodes where DuckDB can
-# evaluate them. A row with a NULL in a key a predicate refers to never satisfies that predicate, which is why an index
-# does not need the rows the append callback leaves out.
+# Scan keys are in key space: a scan key refers to a key of the index by its position, the one
+# `[[index_info_get_key_type]]` describes at that index, whatever expression the key is. A row with a NULL in the key
+# of a scan key never satisfies it, which is why an index does not need the rows the append callback leaves out.
 #
 # Concurrency: DuckDB runs callbacks on any thread, and callbacks on different indexes of the index type concurrently.
 # On one index, the create, append, delete, clear and destroy callbacks never run at the same time as any other
-# callback. The scan callbacks (match, init and scan) of one index may run at the same time as each other, for any
+# callback. The scan callbacks (init and scan) of one index may run at the same time as each other, for any
 # number of scans, and as the size callback, but never while an append, delete or clear callback runs. The state of an
 # index must therefore tolerate concurrent readers, and a scan must keep what it changes in its own scan state.
 #
@@ -60,24 +61,25 @@ handles:
       the user data of the index type and to the state of the index. The create callback sets the state through it with
       `[[index_info_set_state]]`.
 
+  index_scan_keys:
+    description: |
+      A borrowed opaque handle to the scan keys of a scan: the filters of the table scan that match a filter strategy of
+      the index type. Obtained from `[[index_scan_init_info_get_scan_keys]]` and valid only for the duration of the
+      callback that obtained it. Read with `[[index_scan_keys_get_count]]` and the getters that take the index of a scan
+      key.
+
   index_scan_init_info:
     description: |
       A borrowed opaque handle to a scan that is being started, received by the scan init callback and valid only for
-      the duration of that call. Gives the bind state and the row limit of the scan, and takes its scan state via
-      `[[index_scan_init_info_set_scan_state]]`.
+      the duration of that call. Gives the scan keys, the number of rows in the table and the row limit of the scan, and
+      takes its scan state via `[[index_scan_init_info_set_scan_state]]`, or the refusal of the index via
+      `[[index_scan_init_info_decline]]`.
 
   index_scan_info:
     description: |
       A borrowed opaque handle to one step of a scan, received by the scan callback and valid only for the duration of
-      that call. Gives the bind state and the scan state, and the vector to write row ids to via
-      `[[index_scan_info_get_row_ids]]`, and takes the number written via `[[index_scan_info_set_count]]`.
-
-  index_scan_match_info:
-    description: |
-      A borrowed opaque handle to one offer of predicates to an index, received by the scan match callback and valid
-      only for the duration of that call. Lists the predicates, e.g. `[[index_scan_match_get_predicate]]`, and takes the
-      answer of the index: the predicates it uses via `[[index_scan_match_claim_predicate]]` and, to accept the scan, a
-      bind state via `[[index_scan_match_set_bind_state]]`.
+      that call. Gives the scan state, and the vector to write row ids to via `[[index_scan_info_get_row_ids]]`, and
+      takes the number written via `[[index_scan_info_set_count]]`.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -180,25 +182,6 @@ callbacks:
           Borrowed error info handle to report a failure through.
     return_type: void
 
-  index_type_scan_match_callback:
-    parameters:
-      info:
-        type: index_info
-        description: Borrowed opaque handle to the index the callback is invoked for.
-      match:
-        type: index_scan_match_info
-        description: Borrowed opaque handle to the predicates offered and to the answer of the index.
-      context:
-        type: context
-        description: Borrowed handle to the context of the query the scan belongs to.
-      err:
-        type: error_info
-        indirection: 1
-        description: |
-          Borrowed error info handle to report a failure through. A reported error fails the query. A bind state the
-          callback set before reporting is still destroyed.
-    return_type: void
-
   index_type_scan_init_callback:
     parameters:
       info:
@@ -215,7 +198,7 @@ callbacks:
         indirection: 1
         description: |
           Borrowed error info handle to report a failure through. A reported error fails the query. A scan state the
-          callback set before reporting is still destroyed.
+          callback set before reporting or declining is still destroyed.
     return_type: void
 
   index_type_scan_callback:
@@ -473,30 +456,55 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  index_type_set_scan_match_callback:
+  index_type_add_filter_strategy:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Sets the scan match callback of the index type.
+      Declares a filter strategy of the index type: a filter an index of this type can scan for.
 
-      The scan match callback decides whether an index can answer a table scan. It is invoked when a table scan starts
-      that has filters over the keys of the index, with those filters as predicates in key space: a node of type
-      `EXPRESSION_TYPE_BOUND_REF` stands for the key of the index at `[[expression_bound_ref_get_index]]`. The callback
-      reads the predicates, e.g. `[[index_scan_match_get_predicate]]`, marks the ones the scan uses with
-      `[[index_scan_match_claim_predicate]]`, and accepts by setting a bind state with
-      `[[index_scan_match_set_bind_state]]`. Returning without setting a bind state declines: DuckDB then scans the
-      table, or asks another index.
+      A filter of a table scan matches the strategy if it is a call of the scalar function `function_name` whose
+      argument at position `key_argument` is a key of the index and whose other arguments are constants, after DuckDB
+      has folded constant expressions. A match reaches the scan callbacks as a scan key that carries `strategy_id`, the
+      index of the key and the other arguments in order, see `[[index_scan_keys_get_argument]]`. DuckDB does not
+      interpret `strategy_id`: the index type chooses it, and may use one id for several declarations.
 
-      The scan callbacks are optional, but come as three: registration fails for an index type that has only some of the
-      scan match, scan init and scan callbacks, or that has them without a create callback. They may run concurrently
-      with each other on the same index, never with an append, delete or clear callback.
+      The function is named as the bound function is, matched case-insensitively. Operators are functions: `=`, `!=`,
+      `<`, `<=`, `>`, `>=`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`. `key BETWEEN lower AND upper` always arrives as
+      two scan keys, one comparison per bound with the key at position 0: `>=` or `>` for the lower bound and `<=` or
+      `<` for the upper bound, depending on whether the bound is included. So an index type declares the comparison
+      functions and never `__between`: declaring it is not refused, but it never matches. If only one of the two
+      comparisons is declared, only that scan key arrives. A call through an alias carries the name of the alias, so
+      each spelling is declared on its own, and a macro is the functions of its body. A function is declared once per
+      key position, so `<` can map to one id with the key at position 0 and to another with the key at position 1:
+      `constant < key`. Declaring a function and position again fails.
+
+      `key IN (constants)` is not a function call and matches as `list_contains(list, key)`: declare `list_contains`
+      with `key_argument` 1. The scan key has one argument, a LIST of the type of the key holding the constants that are
+      not NULL, which may be none. A call of `list_contains` with a constant list matches the same strategy and passes
+      its list as it is.
+
+      A filter that matches no strategy is not a scan key, and an index is not scanned unless there is at least one.
+      Strategies require the scan init and scan callbacks.
     parameters:
       type:
         type: index_type
-        description: The index type to set the scan match callback of.
-      callback:
-        type: index_type_scan_match_callback
-        description: The scan match callback to set.
+        description: The index type to declare the filter strategy of.
+      strategy_id:
+        type: idx
+        description: The id scan keys of this strategy carry. Any value; not interpreted by DuckDB.
+      function_name:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the scalar function. Borrowed and copied.
+      function_name_length:
+        type: idx
+        description: The length of `function_name` in bytes. `function_name` must be valid UTF-8, need not be
+          null-terminated, and must not be empty.
+      key_argument:
+        type: idx
+        description: The position of the key among the arguments of the function, starting at 0.
       err:
         type: error_info
         indirection: 1
@@ -510,16 +518,22 @@ functions:
     description: |
       Sets the scan init callback of the index type.
 
-      The scan init callback starts a scan the scan match callback accepted. It reads the bind state of the scan with
-      `[[index_scan_init_info_get_bind_state]]` and sets up the scan state with
-      `[[index_scan_init_info_set_scan_state]]`: what the scan callback needs to continue where it stopped. It is
-      invoked once per bind state.
+      The scan init callback starts a scan for the scan keys of `[[index_scan_init_info_get_scan_keys]]`. It works out
+      what to scan for, e.g. the key to look up or a range, from the scan keys it can use, and sets up the scan state
+      with `[[index_scan_init_info_set_scan_state]]`: what the scan callback needs to continue where it stopped. The
+      callback may decline with `[[index_scan_init_info_decline]]`, for example when the index cannot use the scan keys
+      or expects the scan to produce more row ids than `[[index_scan_init_info_get_row_limit]]`: DuckDB then scans the
+      table, or asks another index, and the scan callback is not invoked.
 
-      The bind state lives for one scan: it is destroyed when the scan ends, when the query fails, and when DuckDB drops
-      the scan after the match, e.g. because the estimate is above the row limit. The scan state is destroyed before the
-      bind state: when the scan callback has reported 0 row ids, when a scan callback reports an error, and when DuckDB
-      abandons the scan because it produced more distinct row ids than the row limit. Every state that was set is
-      destroyed exactly once, by its own destructor.
+      It is invoked once per scan of an index. DuckDB may scan more than one instance of an index for a table scan, each
+      with the same scan keys and its own scan state. The scan state is destroyed when the scan callback has reported 0
+      row ids, when a scan callback reports an error, when the index declines, and when DuckDB abandons the scan because
+      it produced more distinct row ids than the row limit. Every state that was set is destroyed exactly once, by its
+      own destructor.
+
+      The scan callbacks are optional, but come as two: registration fails for an index type that has only one of the
+      scan init and scan callbacks, or that has them without a create callback. They may run concurrently with each
+      other on the same index, never with an append, delete or clear callback.
     parameters:
       type:
         type: index_type
@@ -544,8 +558,8 @@ functions:
       vector of `[[index_scan_info_get_row_ids]]`, at most `[[index_scan_info_get_capacity]]` of them, and reporting how
       many with `[[index_scan_info_set_count]]`, until it reports 0 or does not report. The row ids are those the append
       callback received for the rows. They may be in any order, may repeat, and may include rows that do not satisfy the
-      predicates, which DuckDB evaluates again on every row; they must include every row the index holds that satisfies
-      the claimed predicates.
+      scan keys, as DuckDB evaluates every filter again on every row; they must include every row the index holds that
+      satisfies all scan keys.
 
       DuckDB abandons the scan and reads the table instead once the scan has produced more distinct row ids than the row
       limit.
@@ -798,26 +812,26 @@ functions:
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
-  # Scan Match Functions
+  # Scan Key Functions
   #---------------------------------------------------------------------------------------------------------------------
-  index_scan_match_get_predicate_count:
+  index_scan_keys_get_count:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Returns the number of predicates offered to the index. At least one is offered.
+      Returns the number of scan keys. There is at least one.
 
-      Valid indices for `[[index_scan_match_get_predicate]]`, `[[index_scan_match_predicate_is_optional]]` and
-      `[[index_scan_match_claim_predicate]]` are `[0, count)`. The rows the table scan returns satisfy all of the
-      predicates that are not optional.
+      Valid indices for the getters that take the index of a scan key are `[0, count)`. The rows the table scan returns
+      satisfy all scan keys that are not optional. The scan keys may repeat or contradict each other: DuckDB hands over
+      every filter that matches a filter strategy and leaves combining them to the index.
     parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
       count:
         type: idx
         indirection: 1
         kind: OUT
-        description: Receives the number of predicates.
+        description: Receives the number of scan keys.
       err:
         type: error_info
         indirection: 1
@@ -825,27 +839,24 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  index_scan_match_get_predicate:
+  index_scan_keys_get_strategy:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Retrieves the predicate at the given index: a BOOLEAN expression over the keys of the index.
-
-      The predicate is in key space: a node of type `EXPRESSION_TYPE_BOUND_REF` stands for the key of the index at
-      `[[expression_bound_ref_get_index]]`. Every predicate refers to at least one key. Fails if the index is out of
-      bounds. The expression is borrowed and valid only for the duration of the callback.
+      Returns the strategy id of the scan key at the given index: the id the filter strategy it matches was declared
+      with via `[[index_type_add_filter_strategy]]`. Fails if the index is out of bounds.
     parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
       index:
         type: idx
-        description: The index of the predicate.
-      predicate:
-        type: expression
+        description: The index of the scan key.
+      strategy_id:
+        type: idx
         indirection: 1
-        kind: OUT_BORROW
-        description: Receives the borrowed predicate. Valid only for the duration of the callback.
+        kind: OUT
+        description: Receives the strategy id.
       err:
         type: error_info
         indirection: 1
@@ -853,25 +864,50 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  index_scan_match_predicate_is_optional:
+  index_scan_keys_get_key_index:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Reports whether the predicate at the given index is optional: a hint the table scan is free not to apply, such as
-      a filter a join derived at run time. An index may use an optional predicate like any other. Fails if the index is
-      out of bounds.
+      Returns which key of the index the scan key at the given index applies to: an index for
+      `[[index_info_get_key_type]]`. Fails if the index is out of bounds.
     parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
       index:
         type: idx
-        description: The index of the predicate.
+        description: The index of the scan key.
+      key_index:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the index of the key.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  index_scan_keys_is_optional:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Reports whether the scan key at the given index is optional: a hint the table scan is free not to apply, such as a
+      filter a join derived at run time. An index may use an optional scan key like any other. Fails if the index is out
+      of bounds.
+    parameters:
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
+      index:
+        type: idx
+        description: The index of the scan key.
       optional:
         type: bool
         indirection: 1
         kind: OUT
-        description: Receives whether the predicate is optional.
+        description: Receives whether the scan key is optional.
       err:
         type: error_info
         indirection: 1
@@ -879,15 +915,96 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  index_scan_match_get_table_row_count:
+  index_scan_keys_get_argument_count:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Returns the number of rows in the table of the index.
+      Returns the number of arguments of the scan key at the given index: the arguments of the function other than the
+      key, so one for a comparison. Fails if the index is out of bounds.
     parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
+      index:
+        type: idx
+        description: The index of the scan key.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of arguments.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  index_scan_keys_get_argument:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Retrieves an argument of the scan key at the given index.
+
+      The arguments are those of the function other than the key, in the order the function takes them. An argument is a
+      constant of the type the function was bound with, and can be NULL. Fails if either index is out of bounds. The
+      returned value is a copy: it is owned by the caller and must be destroyed via `[[value_destroy]]`.
+    parameters:
+      keys:
+        type: index_scan_keys
+        description: The scan keys handle.
+      index:
+        type: idx
+        description: The index of the scan key.
+      argument_index:
+        type: idx
+        description: The index of the argument, in `[0, count)` of `[[index_scan_keys_get_argument_count]]`.
+      value:
+        type: value
+        indirection: 1
+        kind: OUT
+        description: Receives the argument. Owned by the caller; destroy via `[[value_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Scan Init Functions
+  #---------------------------------------------------------------------------------------------------------------------
+  index_scan_init_info_get_scan_keys:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Retrieves the scan keys of the scan being started.
+    parameters:
+      init:
+        type: index_scan_init_info
+        description: The scan init info handle.
+      keys:
+        type: index_scan_keys
+        indirection: 1
+        kind: OUT_BORROW
+        description: Receives the borrowed scan keys. Valid only for the duration of the callback.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  index_scan_init_info_get_table_row_count:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Returns the number of rows in the table of the index, for an index that estimates how much of the table a scan
+      would produce.
+    parameters:
+      init:
+        type: index_scan_init_info
+        description: The scan init info handle.
       count:
         type: idx
         indirection: 1
@@ -900,149 +1017,13 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  index_scan_match_get_row_limit:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Returns the row limit of the scan: DuckDB abandons an index scan that produces more distinct row ids than this and
-      reads the table instead. An index that knows its scan would produce more can decline right away.
-    parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
-      limit:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the row limit.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  index_scan_match_claim_predicate:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Marks the predicate at the given index as one the scan uses to narrow down its rows.
-
-      DuckDB still evaluates a claimed predicate on the rows of the scan. Claiming a predicate twice is the same as
-      claiming it once. Fails if the index is out of bounds.
-    parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
-      index:
-        type: idx
-        description: The index of the predicate to claim.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  index_scan_match_set_estimated_row_count:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Sets the number of row ids the scan is expected to produce. Optional: without it the number is unknown.
-
-      DuckDB does not start a scan whose estimate is above `[[index_scan_match_get_row_limit]]`. Calling this again
-      replaces the previous estimate.
-    parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
-      count:
-        type: idx
-        description: The expected number of row ids.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  index_scan_match_set_exact:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Sets whether the scan is exact: it produces only rows that satisfy the claimed predicates. A scan is not exact
-      unless this is set.
-
-      DuckDB evaluates the claimed predicates on the rows of the scan either way.
-    parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
-      exact:
-        type: bool
-        description: Whether the scan produces only rows that satisfy the claimed predicates.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  index_scan_match_set_bind_state:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Accepts the scan and sets its bind state: what the scan match callback worked out, such as the key to look up.
-
-      The scan init and scan callbacks receive the pointer. The opaque handle bundles the pointer with an optional
-      destructor, invoked exactly once when the scan is over, also when it fails or is dropped. The pointer may be null:
-      the scan is accepted all the same. The `equals` field is not used. Calling this again destroys and replaces the
-      previous bind state. A scan match callback that returns without calling this declines the scan.
-    parameters:
-      match:
-        type: index_scan_match_info
-        description: The scan match info handle.
-      data:
-        type: opaque
-        indirection: 1
-        description: Opaque handle bundling the bind state pointer plus an optional destructor.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  #---------------------------------------------------------------------------------------------------------------------
-  # Scan Init Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  index_scan_init_info_get_bind_state:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Retrieves the pointer of the bind state the scan match callback set via `[[index_scan_match_set_bind_state]]`.
-    parameters:
-      init:
-        type: index_scan_init_info
-        description: The scan init info handle.
-      state:
-        type: void
-        indirection: 2
-        kind: OUT
-        description: Receives the bind state pointer, or null if the scan match callback set a null pointer.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
   index_scan_init_info_get_row_limit:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Returns the row limit of the scan, as `[[index_scan_match_get_row_limit]]` reported it: DuckDB abandons the scan
-      once it has produced more distinct row ids than this, so a scan can stop once it has.
+      Returns the row limit of the scan: DuckDB abandons the scan once it has produced more distinct row ids than this,
+      so a scan can stop once it has, and an index that expects to produce more can decline right away with
+      `[[index_scan_init_info_decline]]`.
     parameters:
       init:
         type: index_scan_init_info
@@ -1085,23 +1066,19 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  #---------------------------------------------------------------------------------------------------------------------
-  # Scan Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  index_scan_info_get_bind_state:
+  index_scan_init_info_decline:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
     description: |
-      Retrieves the pointer of the bind state the scan match callback set via `[[index_scan_match_set_bind_state]]`.
+      Declines the scan: the index cannot use the scan keys, or does not expect the scan to pay off.
+
+      DuckDB then does not scan the index for this table scan: it scans the table, or asks another index. A scan state
+      that was set is destroyed. Declining is the only way to refuse a scan: a scan init callback that returns without
+      setting a scan state has still started the scan.
     parameters:
-      scan:
-        type: index_scan_info
-        description: The scan info handle.
-      state:
-        type: void
-        indirection: 2
-        kind: OUT
-        description: Receives the bind state pointer, or null if the scan match callback set a null pointer.
+      init:
+        type: index_scan_init_info
+        description: The scan init info handle.
       err:
         type: error_info
         indirection: 1
@@ -1109,6 +1086,9 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
+  #---------------------------------------------------------------------------------------------------------------------
+  # Scan Functions
+  #---------------------------------------------------------------------------------------------------------------------
   index_scan_info_get_scan_state:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-12-10"]
@@ -1210,12 +1190,12 @@ functions:
       Registers the index type on the instance, making it known under its name to every connection.
 
       Registration is not transactional and requires a name. With a create callback, it requires the append, delete and
-      clear callbacks too; without one, `CREATE INDEX ... USING <name>` fails with an error. The scan match, scan init
-      and scan callbacks are set all three or not at all, and only with a create callback. It fails when the name is
-      taken: by an index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index
-      type cannot be unregistered. The index type must have been created through a factory of the same instance. Its
-      user data passes to the registered index type. The caller still owns the handle after registration and must
-      destroy it with `[[index_type_destroy]]`, which does not affect the registered index type.
+      clear callbacks too; without one, `CREATE INDEX ... USING <name>` fails with an error. The scan init and scan
+      callbacks are set both or not at all, and only with a create callback; filter strategies require them. It fails
+      when the name is taken: by an index type DuckDB provides itself, such as `ART`, or by one registered before. A
+      registered index type cannot be unregistered. The index type must have been created through a factory of the same
+      instance. Its user data passes to the registered index type. The caller still owns the handle after registration
+      and must destroy it with `[[index_type_destroy]]`, which does not affect the registered index type.
     role: method
     belongs_to: instance
     parameters:
@@ -1239,11 +1219,11 @@ functions:
 
       The index type is attributed to the extension. Use this from the extension's load callback. Registration is not
       transactional and requires a name. With a create callback, it requires the append, delete and clear callbacks too;
-      without one, `CREATE INDEX ... USING <name>` fails with an error. The scan match, scan init and scan callbacks are
-      set all three or not at all, and only with a create callback. It fails when the name is taken: by an index type
-      DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be
-      unregistered. The index type must have been created through a factory of the same instance. Its user data passes
-      to the registered index type. The caller still owns the handle after registration and must destroy it with
+      without one, `CREATE INDEX ... USING <name>` fails with an error. The scan init and scan callbacks are set both or
+      not at all, and only with a create callback; filter strategies require them. It fails when the name is taken: by
+      an index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot
+      be unregistered. The index type must have been created through a factory of the same instance. Its user data
+      passes to the registered index type. The caller still owns the handle after registration and must destroy it with
       `[[index_type_destroy]]`, which does not affect the registered index type.
     role: method
     belongs_to: extension

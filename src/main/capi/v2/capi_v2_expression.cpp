@@ -40,7 +40,6 @@ CV2_ASSERT_EXPRESSION_TYPE(VALUE_PARAMETER);
 CV2_ASSERT_EXPRESSION_TYPE(BOUND_FUNCTION);
 CV2_ASSERT_EXPRESSION_TYPE(CASE_EXPR);
 CV2_ASSERT_EXPRESSION_TYPE(OPERATOR_COALESCE);
-CV2_ASSERT_EXPRESSION_TYPE(BOUND_REF);
 CV2_ASSERT_EXPRESSION_TYPE(BOUND_COLUMN_REF);
 
 #undef CV2_ASSERT_EXPRESSION_TYPE
@@ -70,7 +69,6 @@ static auto CV2ExpressionGetType(const Expression &expression) -> DUCKDB_V2_EXPR
 	case ExpressionType::BOUND_FUNCTION:
 	case ExpressionType::CASE_EXPR:
 	case ExpressionType::OPERATOR_COALESCE:
-	case ExpressionType::BOUND_REF:
 	case ExpressionType::BOUND_COLUMN_REF:
 		return static_cast<DUCKDB_V2_EXPRESSION_TYPE>(expression.GetExpressionType());
 	default:
@@ -220,17 +218,6 @@ DUCKDB_V2_ERROR duckdb_v2_expression_column_ref_get_index(duckdb_v2_expression_h
 		CV2ExpressionRequireType(node, duckdb::ExpressionType::BOUND_COLUMN_REF,
 		                         "duckdb_v2_expression_column_ref_get_index");
 		*index = node.Cast<duckdb::BoundColumnRefExpression>().Binding().column_index.GetIndex();
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_expression_bound_ref_get_index(duckdb_v2_expression_handle expression, idx_t *index,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(expression);
-	DUCKDB_CHECK_ARG(index);
-	return WithErrorHandler(err, [&]() {
-		const auto &node = *Convert(expression);
-		CV2ExpressionRequireType(node, duckdb::ExpressionType::BOUND_REF, "duckdb_v2_expression_bound_ref_get_index");
-		*index = node.Cast<duckdb::BoundReferenceExpression>().Index();
 	});
 }
 

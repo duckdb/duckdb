@@ -175,30 +175,32 @@ unique_ptr<BoundIndex> ARTBuildFinalize(IndexBuildFinalizeInput &input) {
 // Scan
 //----------------------------------------------------------------------------------------------------------------------
 struct ARTScanState : public IndexScanState {
-	explicit ARTScanState(idx_t capacity) : row_ids(capacity) {
+	ARTScanState(unique_ptr<ARTScanData> scan_data_p, idx_t capacity)
+	    : scan_data(std::move(scan_data_p)), row_ids(capacity) {
 	}
 
+	unique_ptr<ARTScanData> scan_data;
 	RowIdVectorOutput row_ids;
 	bool scanned = false;
 	//! The position of the next row id to return
 	idx_t offset = 0;
 };
 
-unique_ptr<IndexScanBindData> ARTScanMatch(IndexScanMatchInput &input, IndexScanMatchOutput &output) {
-	return input.index.Cast<ART>().TryInitializeScan(input.predicates, output.claimed_predicates);
-}
-
 unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
+	auto scan_data = input.index.Cast<ART>().TryInitializeScan(input.scan_keys);
+	if (!scan_data) {
+		return nullptr;
+	}
 	// one row past the limit shows that the limit is exceeded
 	const auto capacity = input.row_limit == NumericLimits<idx_t>::Maximum() ? input.row_limit : input.row_limit + 1;
-	return make_uniq<ARTScanState>(capacity);
+	return make_uniq<ARTScanState>(std::move(scan_data), capacity);
 }
 
 idx_t ARTScan(IndexScanInput &input, Vector &row_ids) {
 	auto &state = input.state.Cast<ARTScanState>();
 	if (!state.scanned) {
 		// a scan that exceeds its capacity has collected more than the row limit
-		input.index.Cast<ART>().Scan(input.bind_data, state.row_ids);
+		input.index.Cast<ART>().Scan(*state.scan_data, state.row_ids);
 		state.scanned = true;
 	}
 	auto &rows = state.row_ids.Rows();
@@ -227,7 +229,7 @@ IndexType ART::GetARTIndexType() {
 	art_index_type.build_sink = ARTBuildSink;
 	art_index_type.build_combine = ARTBuildCombine;
 	art_index_type.build_finalize = ARTBuildFinalize;
-	art_index_type.scan_match = ARTScanMatch;
+	ART::AddFilterStrategies(art_index_type);
 	art_index_type.scan_init = ARTScanInit;
 	art_index_type.scan = ARTScan;
 	return art_index_type;

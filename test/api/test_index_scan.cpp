@@ -1,15 +1,19 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "test_helpers.hpp"
 
@@ -18,35 +22,53 @@
 
 using namespace duckdb; // NOLINT
 
+//! Requires that the scan key was offered, showing the offered ones if not
+#define REQUIRE_OFFERED(info, scan_key)                                                                                \
+	do {                                                                                                               \
+		INFO((info)->Offered());                                                                                       \
+		REQUIRE((info)->WasOffered(scan_key));                                                                         \
+	} while (0)
+
 namespace {
 
 //! What the tests observe of the index type, and how they steer it
 struct BucketIndexTypeInfo : public IndexTypeInfo {
 	mutex lock;
-	//! Every predicate offered to the index
+	//! Every scan key offered to the index
 	vector<string> offered;
 	atomic<idx_t> scan_count {0};
+	atomic<idx_t> declined_count {0};
 	atomic<idx_t> scanned_rows {0};
-	//! Report the number of rows a scan produces when matching
+	//! Decline a scan that would produce more rows than the row limit
 	atomic<bool> estimate {false};
+	atomic<idx_t> table_rows {0};
 	//! Make every scan wait for a second scan of the index to start
 	atomic<bool> rendezvous {false};
 	atomic<idx_t> arrived {0};
 	atomic<bool> timed_out {false};
 
-	bool WasOffered(const string &fragment) {
+	bool WasOffered(const string &scan_key) {
 		lock_guard<mutex> guard(lock);
-		for (auto &predicate : offered) {
-			if (predicate.find(fragment) != string::npos) {
+		for (auto &offered_key : offered) {
+			if (offered_key == scan_key) {
 				return true;
 			}
 		}
 		return false;
 	}
+	string Offered() {
+		lock_guard<mutex> guard(lock);
+		return StringUtil::Join(offered, " ");
+	}
+	idx_t OfferedCount() {
+		lock_guard<mutex> guard(lock);
+		return offered.size();
+	}
 	void Reset() {
 		lock_guard<mutex> guard(lock);
 		offered.clear();
 		scan_count = 0;
+		declined_count = 0;
 		scanned_rows = 0;
 	}
 };
@@ -142,73 +164,137 @@ public:
 	}
 };
 
-struct BucketScanBindData : public IndexScanBindData {
-	//! Scan the bucket of this key, or every row if there is none
-	bool has_key = false;
-	int32_t key = 0;
-
-	bool Matches(const BucketEntry &entry) const {
-		return !has_key || entry.key / 10 == key / 10;
-	}
+//! The filter strategies of the index type
+enum BucketStrategy : idx_t {
+	//! key = constant
+	BUCKET_EQUAL = 1,
+	//! bucket_equal(constant, key)
+	BUCKET_EQUAL_FLIPPED = 2,
+	//! key > constant: not used to narrow the scan
+	BUCKET_GREATER = 3,
+	//! bucket_between(key, constant, constant)
+	BUCKET_BETWEEN = 4,
+	//! key IN (constants)
+	BUCKET_IN = 5,
+	//! key < constant: declared, but a scan with nothing else is declined
+	BUCKET_LESS = 6,
+	//! key >= constant and key <= constant: not used to narrow the scan
+	BUCKET_GREATER_EQUAL = 7,
+	BUCKET_LESS_EQUAL = 8,
+	//! declared for __between, which never arrives
+	BUCKET_NEVER = 9
 };
 
 struct BucketScanState : public IndexScanState {
+	//! Scan the rows with a key in one of these ranges of buckets, or every row if there is none
+	vector<std::pair<int32_t, int32_t>> buckets;
 	idx_t offset = 0;
 	bool started = false;
+
+	bool Matches(const BucketEntry &entry) const {
+		if (buckets.empty()) {
+			return true;
+		}
+		for (auto &range : buckets) {
+			if (entry.key / 10 >= range.first && entry.key / 10 <= range.second) {
+				return true;
+			}
+		}
+		return false;
+	}
 };
 
-//! Matches "key = constant"
-bool TryGetLookupKey(const Expression &predicate, int32_t &key) {
-	if (predicate.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
-		return false;
+string ScanKeyToString(const IndexScanKey &scan_key) {
+	vector<string> arguments;
+	for (auto &argument : scan_key.arguments) {
+		arguments.push_back(argument.ToString());
 	}
-	auto &comparison = predicate.Cast<BoundFunctionExpression>();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	if (left.GetExpressionClass() != ExpressionClass::BOUND_REF ||
-	    right.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-		return false;
-	}
-	auto &value = right.Cast<BoundConstantExpression>().GetValue();
-	if (value.IsNull() || value.type() != LogicalType::INTEGER) {
-		return false;
-	}
-	key = value.GetValue<int32_t>();
-	return true;
+	return StringUtil::Format("#%llu:%llu(%s)%s", scan_key.key_index, scan_key.strategy_id,
+	                          StringUtil::Join(arguments, ", "), scan_key.optional ? " optional" : "");
 }
 
-unique_ptr<IndexScanBindData> BucketScanMatch(IndexScanMatchInput &input, IndexScanMatchOutput &output) {
-	auto &info = input.index_info->Cast<BucketIndexTypeInfo>();
-	{
-		lock_guard<mutex> guard(info.lock);
-		for (auto &predicate : input.predicates) {
-			info.offered.push_back(predicate.expression->ToString());
+bool IsInteger(const Value &value) {
+	return !value.IsNull() && value.type() == LogicalType::INTEGER;
+}
+
+//! The scan for the first scan key that narrows it, or nullptr if the index declines the scan keys
+unique_ptr<BucketScanState> CreateScanState(const vector<IndexScanKey> &scan_keys) {
+	auto state = make_uniq<BucketScanState>();
+	bool only_less = true;
+	for (auto &scan_key : scan_keys) {
+		only_less = only_less && scan_key.strategy_id == BUCKET_LESS;
+		auto &arguments = scan_key.arguments;
+		switch (scan_key.strategy_id) {
+		case BUCKET_EQUAL:
+		case BUCKET_EQUAL_FLIPPED: {
+			if (arguments.size() != 1 || !IsInteger(arguments[0])) {
+				break;
+			}
+			const auto bucket = arguments[0].GetValue<int32_t>() / 10;
+			state->buckets.emplace_back(bucket, bucket);
+			return state;
 		}
-	}
-	// without a lookup the scan returns every row, which answers any predicate
-	auto bind_data = make_uniq<BucketScanBindData>();
-	idx_t claimed = 0;
-	for (idx_t i = 0; i < input.predicates.size(); i++) {
-		if (TryGetLookupKey(*input.predicates[i].expression, bind_data->key)) {
-			bind_data->has_key = true;
-			claimed = i;
+		case BUCKET_BETWEEN:
+			if (arguments.size() != 2 || !IsInteger(arguments[0]) || !IsInteger(arguments[1])) {
+				break;
+			}
+			state->buckets.emplace_back(arguments[0].GetValue<int32_t>() / 10, arguments[1].GetValue<int32_t>() / 10);
+			return state;
+		case BUCKET_IN: {
+			if (arguments.size() != 1 || arguments[0].type() != LogicalType::LIST(LogicalType::INTEGER) ||
+			    arguments[0].IsNull()) {
+				break;
+			}
+			for (auto &element : ListValue::GetChildren(arguments[0])) {
+				if (!IsInteger(element)) {
+					continue;
+				}
+				const auto bucket = element.GetValue<int32_t>() / 10;
+				state->buckets.emplace_back(bucket, bucket);
+			}
+			if (state->buckets.empty()) {
+				break;
+			}
+			return state;
+		}
+		default:
 			break;
 		}
 	}
-	output.claimed_predicates.push_back(claimed);
-	if (info.estimate) {
-		idx_t estimated_rows = 0;
-		for (auto &entry : input.index.Cast<BucketIndex>().entries) {
-			estimated_rows += bind_data->Matches(entry) ? 1 : 0;
-		}
-		output.estimated_rows = estimated_rows;
+	if (only_less) {
+		return nullptr;
 	}
-	return std::move(bind_data);
+	// without a lookup the scan returns every row, which answers any filter
+	return state;
 }
 
 unique_ptr<IndexScanState> BucketScanInit(IndexScanInitInput &input) {
-	input.index_info->Cast<BucketIndexTypeInfo>().scan_count++;
-	return make_uniq<BucketScanState>();
+	auto &info = input.index_info->Cast<BucketIndexTypeInfo>();
+	{
+		lock_guard<mutex> guard(info.lock);
+		for (auto &scan_key : input.scan_keys) {
+			info.offered.push_back(ScanKeyToString(scan_key));
+		}
+	}
+	info.table_rows = input.table_rows;
+	auto state = CreateScanState(input.scan_keys);
+	if (!state) {
+		info.declined_count++;
+		return nullptr;
+	}
+	if (info.estimate) {
+		// decline a scan that would produce more rows than the limit
+		idx_t estimated_rows = 0;
+		for (auto &entry : input.index.Cast<BucketIndex>().entries) {
+			estimated_rows += state->Matches(entry) ? 1 : 0;
+		}
+		if (estimated_rows > input.row_limit) {
+			info.declined_count++;
+			return nullptr;
+		}
+	}
+	info.scan_count++;
+	return std::move(state);
 }
 
 //! Waits until another scan of the index has started as well
@@ -226,7 +312,6 @@ void Rendezvous(BucketIndexTypeInfo &info) {
 
 idx_t BucketScan(IndexScanInput &input, Vector &row_ids) {
 	auto &info = input.index_info->Cast<BucketIndexTypeInfo>();
-	auto &bind_data = input.bind_data.Cast<BucketScanBindData>();
 	auto &state = input.state.Cast<BucketScanState>();
 	auto &entries = input.index.Cast<BucketIndex>().entries;
 	if (!state.started && info.rendezvous) {
@@ -238,7 +323,7 @@ idx_t BucketScan(IndexScanInput &input, Vector &row_ids) {
 	idx_t count = 0;
 	while (state.offset < entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &entry = entries[state.offset++];
-		if (bind_data.Matches(entry)) {
+		if (state.Matches(entry)) {
 			matches[count++] = entry.row_id;
 		}
 	}
@@ -255,12 +340,46 @@ shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
 	IndexType index_type;
 	index_type.name = BucketIndex::TYPE_NAME;
 	index_type.create_instance = BucketIndex::Create;
-	index_type.scan_match = BucketScanMatch;
 	index_type.scan_init = BucketScanInit;
 	index_type.scan = BucketScan;
+	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
+	index_type.AddFilterStrategy("bucket_equal", 0, BUCKET_EQUAL);
+	index_type.AddFilterStrategy("bucket_equal", 1, BUCKET_EQUAL_FLIPPED);
+	index_type.AddFilterStrategy("IS NOT DISTINCT FROM", 0, BUCKET_EQUAL);
+	index_type.AddFilterStrategy(">", 0, BUCKET_GREATER);
+	index_type.AddFilterStrategy("bucket_between", 0, BUCKET_BETWEEN);
+	index_type.AddFilterStrategy(">=", 0, BUCKET_GREATER_EQUAL);
+	index_type.AddFilterStrategy("<=", 0, BUCKET_LESS_EQUAL);
+	index_type.AddFilterStrategy("__between", 0, BUCKET_NEVER);
+	index_type.AddFilterStrategy("list_contains", 1, BUCKET_IN);
+	index_type.AddFilterStrategy("<", 0, BUCKET_LESS);
 	index_type.index_info = info;
 	DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type);
 	return info;
+}
+
+void BucketEqual(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<int32_t, int32_t, bool>(args.data[0], args.data[1], result, args.size(),
+	                                                [](int32_t left, int32_t right) { return left == right; });
+}
+
+void BucketBetween(DataChunk &args, ExpressionState &, Vector &result) {
+	TernaryExecutor::Execute<int32_t, int32_t, int32_t, bool>(
+	    args.data[0], args.data[1], args.data[2], result, args.size(),
+	    [](int32_t input, int32_t lower, int32_t upper) { return input >= lower && input <= upper; });
+}
+
+//! Registers bucket_equal(a, b) and bucket_between(input, lower, upper)
+void RegisterBucketFunctions(Connection &con) {
+	const auto integer = LogicalType::INTEGER;
+	ScalarFunction equal("bucket_equal", {integer, integer}, LogicalType::BOOLEAN, BucketEqual);
+	ScalarFunction between("bucket_between", {integer, integer, integer}, LogicalType::BOOLEAN, BucketBetween);
+	CreateScalarFunctionInfo equal_info(equal);
+	CreateScalarFunctionInfo between_info(between);
+	con.context->RunFunctionInTransaction([&]() {
+		Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, equal_info);
+		Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, between_info);
+	});
 }
 
 bool IsIndexScan(Connection &con, const string &query) {
@@ -279,13 +398,32 @@ void CreateTable(Connection &con) {
 
 } // namespace
 
-TEST_CASE("Index scan callbacks must be all set or all unset", "[index_scan]") {
+TEST_CASE("Index scan callbacks and filter strategies must fit together", "[index_scan]") {
 	DuckDB db(nullptr);
+	auto &index_types = DBConfig::GetConfig(*db.instance).GetIndexTypes();
 	IndexType index_type;
 	index_type.name = "INCOMPLETE";
 	index_type.create_instance = BucketIndex::Create;
-	index_type.scan_match = BucketScanMatch;
-	REQUIRE_THROWS(DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type));
+
+	// both scan callbacks or none
+	index_type.scan_init = BucketScanInit;
+	REQUIRE_THROWS(index_types.RegisterIndexType(index_type));
+	index_type.scan_init = nullptr;
+	index_type.scan = BucketScan;
+	REQUIRE_THROWS(index_types.RegisterIndexType(index_type));
+
+	// filter strategies only with them
+	index_type.scan = nullptr;
+	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
+	REQUIRE_THROWS(index_types.RegisterIndexType(index_type));
+
+	// a function is declared once per key position
+	REQUIRE_THROWS(index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL_FLIPPED));
+	REQUIRE_NOTHROW(index_type.AddFilterStrategy("=", 1, BUCKET_EQUAL_FLIPPED));
+	REQUIRE(index_type.filter_strategies.size() == 2);
+	index_type.scan_init = BucketScanInit;
+	index_type.scan = BucketScan;
+	REQUIRE_NOTHROW(index_types.RegisterIndexType(index_type));
 }
 
 TEST_CASE("Index scan rechecks the rows of a superset scan", "[index_scan]") {
@@ -299,7 +437,7 @@ TEST_CASE("Index scan rechecks the rows of a superset scan", "[index_scan]") {
 	REQUIRE(CHECK_COLUMN(result, 1, {84}));
 	REQUIRE(info->scan_count == 1);
 	REQUIRE(info->scanned_rows == 10);
-	REQUIRE(info->WasOffered("#0 = 42"));
+	REQUIRE_OFFERED(info, "#0:1(42)");
 	REQUIRE(IsIndexScan(con, "SELECT k, v FROM tbl WHERE k = 42"));
 
 	// the other filters apply to the fetched rows as well
@@ -313,7 +451,7 @@ TEST_CASE("Index scan rechecks the rows of a superset scan", "[index_scan]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 84}));
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 
-	// an index that does not use the predicate returns every row
+	// an index that does not use the scan key returns every row
 	info->Reset();
 	result = con.Query("SELECT k FROM tbl WHERE k > 997");
 	REQUIRE(CHECK_COLUMN(result, 0, {998, 999}));
@@ -339,12 +477,15 @@ TEST_CASE("Index scan falls back to a table scan above the row limit", "[index_s
 	REQUIRE(info->scan_count == 1);
 	REQUIRE(!IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
 
-	// an estimate above the limit declines without scanning
+	// an index that expects more rows than the limit declines without scanning
 	info->estimate = true;
 	info->Reset();
 	result = con.Query("SELECT k FROM tbl WHERE k = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(info->declined_count == 1);
 	REQUIRE(info->scan_count == 0);
+	REQUIRE(info->scanned_rows == 0);
+	REQUIRE(info->table_rows == 1010);
 	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 10"));
 	REQUIRE(IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
 }
@@ -363,24 +504,119 @@ TEST_CASE("Index scan is only offered predicates a NULL key cannot satisfy", "[i
 	REQUIRE(CHECK_COLUMN(result, 0, {11}));
 	result = con.Query("SELECT count(*) FROM tbl WHERE coalesce(k, 42) = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {11}));
-	{
-		lock_guard<mutex> guard(info->lock);
-		REQUIRE(info->offered.empty());
-	}
+	REQUIRE(info->OfferedCount() == 0);
 	REQUIRE(info->scan_count == 0);
 	REQUIRE(!IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k IS NULL"));
 
-	// predicates that do not propagate NULL but still reject it are offered
+	// filters that do not propagate NULL but still reject it are offered
 	result = con.Query("SELECT count(*) FROM tbl WHERE k IS NOT DISTINCT FROM 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	REQUIRE(info->scan_count == 1);
+	REQUIRE_OFFERED(info, "#0:1(42)");
 	result = con.Query("SELECT count(*) FROM tbl WHERE k IN (42, 43, 500)");
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
 	REQUIRE(info->scan_count == 2);
-	REQUIRE(info->WasOffered("IN"));
-	result = con.Query("SELECT count(*) FROM tbl WHERE k IS NOT NULL");
+	REQUIRE_OFFERED(info, "#0:5([42, 43, 500]) optional");
+}
+
+TEST_CASE("Index scan keys follow the filter strategies of the index type", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto info = RegisterBucketIndexType(db);
+	CreateTable(con);
+	// keep the filters as they are written
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'expression_rewriter'"));
+
+	// the position of the key selects the strategy
+	RegisterBucketFunctions(con);
+	auto result = con.Query("SELECT v FROM tbl WHERE bucket_equal(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+	REQUIRE(info->scanned_rows == 10);
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE bucket_equal(42, k)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:2(42)");
+	REQUIRE(info->scanned_rows == 10);
+	// neither argument is a constant
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE bucket_equal(k, k)");
 	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
-	REQUIRE(info->scan_count == 3);
+	REQUIRE(info->OfferedCount() == 0);
+
+	// the arguments other than the key, in order
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE bucket_between(k, 38, 45)");
+	REQUIRE(CHECK_COLUMN(result, 0, {8}));
+	REQUIRE_OFFERED(info, "#0:4(38, 45)");
+	REQUIRE(info->scanned_rows == 20);
+
+	// a BETWEEN is its two comparisons, never __between
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE expr_tbl (k INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO expr_tbl SELECT i FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX expr_idx ON expr_tbl USING BUCKET ((abs(k)))"));
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM expr_tbl WHERE abs(k) BETWEEN 38 AND 45");
+	REQUIRE(CHECK_COLUMN(result, 0, {8}));
+	REQUIRE_OFFERED(info, "#0:7(38)");
+	REQUIRE_OFFERED(info, "#0:8(45)");
+	REQUIRE(info->OfferedCount() == 2);
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM expr_tbl WHERE abs(k) > 38 AND abs(k) < 45");
+	REQUIRE(CHECK_COLUMN(result, 0, {6}));
+	REQUIRE_OFFERED(info, "#0:3(38)");
+	REQUIRE_OFFERED(info, "#0:6(45)");
+	REQUIRE(info->OfferedCount() == 2);
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM expr_tbl WHERE abs(k) >= 38 AND abs(k) < 45");
+	REQUIRE(CHECK_COLUMN(result, 0, {7}));
+	REQUIRE_OFFERED(info, "#0:7(38)");
+	REQUIRE_OFFERED(info, "#0:6(45)");
+	REQUIRE(info->OfferedCount() == 2);
+
+	// an IN list and a call of list_contains are the same strategy
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE k IN (42, NULL, 500)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_OFFERED(info, "#0:5([42, 500])");
+	REQUIRE(info->scanned_rows == 20);
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE list_contains([42, 500], k)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_OFFERED(info, "#0:5([42, 500])");
+	REQUIRE(info->scanned_rows == 20);
+
+	// a macro is the functions of its body
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO is_key(a, b) AS a = b"));
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE is_key(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+
+	// every matching filter is a scan key
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE k > 40 AND k < 45 AND k % 2 = 0");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(info->OfferedCount() == 2);
+	REQUIRE_OFFERED(info, "#0:3(40)");
+	REQUIRE_OFFERED(info, "#0:6(45)");
+	REQUIRE(info->scan_count == 1);
+
+	// no scan without a matching filter
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE k % 2 = 0 AND k != 4 AND k IS NOT NULL");
+	REQUIRE(CHECK_COLUMN(result, 0, {499}));
+	REQUIRE(info->OfferedCount() == 0);
+	REQUIRE(info->scan_count == 0);
+
+	// the index declines scan keys it has a strategy for
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE k < 5");
+	REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	REQUIRE_OFFERED(info, "#0:6(5)");
+	REQUIRE(info->declined_count == 1);
+	REQUIRE(info->scan_count == 0);
+	REQUIRE(!IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k < 5"));
 }
 
 TEST_CASE("Index scan over a struct field and an expression", "[index_scan]") {
@@ -396,7 +632,7 @@ TEST_CASE("Index scan over a struct field and an expression", "[index_scan]") {
 	auto result = con.Query("SELECT s.b FROM tbl WHERE s.a = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {"row42"}));
 	REQUIRE(info->scan_count == 1);
-	REQUIRE(info->WasOffered("#0 = 42"));
+	REQUIRE_OFFERED(info, "#0:1(42)");
 	REQUIRE(IsIndexScan(con, "SELECT s.b FROM tbl WHERE s.a = 42"));
 
 	// the scan reads the whole struct
@@ -404,7 +640,7 @@ TEST_CASE("Index scan over a struct field and an expression", "[index_scan]") {
 	result = con.Query("SELECT id, s FROM tbl WHERE s.a = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(info->scan_count == 1);
-	REQUIRE(info->WasOffered("#0 = 42"));
+	REQUIRE_OFFERED(info, "#0:1(42)");
 
 	// another field is not a key
 	info->Reset();
@@ -420,7 +656,7 @@ TEST_CASE("Index scan over a struct field and an expression", "[index_scan]") {
 	result = con.Query("SELECT k FROM expr_tbl WHERE abs(k) = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(info->scan_count == 1);
-	REQUIRE(info->WasOffered("#0 = 42"));
+	REQUIRE_OFFERED(info, "#0:1(42)");
 	// the column itself is not the key
 	info->Reset();
 	result = con.Query("SELECT k FROM expr_tbl WHERE k = 42");

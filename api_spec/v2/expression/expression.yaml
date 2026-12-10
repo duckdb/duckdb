@@ -12,12 +12,6 @@ module: expression
 # The surface deliberately covers only the node types a filter predicate can be made of. A node of any other type
 # reports `EXPRESSION_TYPE_INVALID`: its children can still be walked, but nothing else about it is exposed, and a
 # callback that meets one should leave the predicate to the engine.
-#
-# A predicate refers to its inputs in one of two ways, depending on who hands it out. A column reference
-# (`EXPRESSION_TYPE_BOUND_COLUMN_REF`) points at a column of an operator. A positional reference
-# (`EXPRESSION_TYPE_BOUND_REF`) points at an input by position, where the positions mean what the module that hands out
-# the expression says: for the predicates offered to an index, the keys of that index (see
-# `[[index_scan_match_get_predicate]]`).
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Enums
@@ -104,11 +98,6 @@ enums:
       EXPRESSION_TYPE_OPERATOR_COALESCE:
         value: 152
         description: '`COALESCE`. One or more children.'
-      EXPRESSION_TYPE_BOUND_REF:
-        value: 227
-        description: A reference to an input by position. No children; read it with
-          `[[expression_bound_ref_get_index]]`. What the positions count is defined by whatever handed out the
-          expression, e.g. the keys of an index for `[[index_scan_match_get_predicate]]`.
       EXPRESSION_TYPE_BOUND_COLUMN_REF:
         value: 228
         description: A reference to a column. No children; read it with `[[expression_column_ref_get_index]]`.
@@ -296,31 +285,6 @@ functions:
         indirection: 1
         kind: OUT
         description: Receives the column index.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  expression_bound_ref_get_index:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-10"]
-    description: |
-      Returns the position a positional reference node points at.
-
-      Fails if the node is not of type `EXPRESSION_TYPE_BOUND_REF`. What the position counts is defined by whatever
-      handed out the expression: in a predicate offered to an index it is the index of a key of that index, see
-      `[[index_scan_match_get_predicate]]`.
-    parameters:
-      expression:
-        type: expression
-        description: The positional reference node.
-      index:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the position.
       err:
         type: error_info
         indirection: 1

@@ -1,9 +1,21 @@
 #include "duckdb/common/exception/catalog_exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 
 namespace duckdb {
+
+void IndexType::AddFilterStrategy(const string &function_name, idx_t key_argument, idx_t strategy_id) {
+	for (auto &strategy : filter_strategies) {
+		if (strategy.key_argument == key_argument && StringUtil::CIEquals(strategy.function_name, function_name)) {
+			throw InvalidInputException(
+			    "Index type \"%s\" already has a filter strategy for argument %llu of function \"%s\"", name,
+			    key_argument, function_name);
+		}
+	}
+	filter_strategies.push_back(IndexFilterStrategy {function_name, key_argument, strategy_id});
+}
 
 IndexTypeSet::IndexTypeSet() {
 	// Register the ART index type by default
@@ -22,10 +34,11 @@ optional_ptr<IndexType> IndexTypeSet::FindByName(const string &name) {
 }
 
 void IndexTypeSet::RegisterIndexType(const IndexType &index_type) {
-	const auto scan_callbacks =
-	    (index_type.scan_match ? 1 : 0) + (index_type.scan_init ? 1 : 0) + (index_type.scan ? 1 : 0);
-	if (scan_callbacks != 0 && scan_callbacks != 3) {
-		throw InvalidInputException("Index type \"%s\" must set all scan callbacks or none", index_type.name);
+	if ((index_type.scan_init == nullptr) != (index_type.scan == nullptr)) {
+		throw InvalidInputException("Index type \"%s\" must set both scan callbacks or none", index_type.name);
+	}
+	if (!index_type.scan_init && !index_type.filter_strategies.empty()) {
+		throw InvalidInputException("Index type \"%s\" has filter strategies but no scan callbacks", index_type.name);
 	}
 	lock_guard<mutex> g(lock);
 	if (functions.find(Identifier(index_type.name)) != functions.end()) {
