@@ -228,6 +228,18 @@ WHERE time_bucket(INTERVAL '68719476736 microseconds', ts, TIMESTAMP '1970-01-01
 
 require parquet
 
+# An OPTIONAL Parquet dictionary can reserve a NULL entry even when no row references it.
+statement ok
+COPY (SELECT CASE WHEN i >= 0 THEN TIMESTAMP '2025-01-01' + (i // 100) * INTERVAL '1 minute' END AS ts
+      FROM range(12000) t(i)) TO '{TEST_DIR}/optional_buckets.parquet' (FORMAT parquet);
+
+query II
+SELECT NOT getvariable('check_dictionary') OR bool_and(vector_type(b) IN ('CONSTANT_VECTOR', 'DICTIONARY_VECTOR')),
+       count(DISTINCT b)
+FROM (SELECT time_bucket(INTERVAL '1 hour', ts) b FROM '{TEST_DIR}/optional_buckets.parquet') t;
+----
+true	2
+
 # These scans deliberately supply incorrect bounds, which the statistics verifier would reject.
 statement ok
 SET debug_verify_stats = false;

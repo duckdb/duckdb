@@ -385,8 +385,7 @@ bool TryUseCompressedTimeBucket(DataChunk &args, ExpressionState &state, Vector 
 	}
 	const auto &bind_data = bind_info->Cast<TimeBucketBindData>();
 	auto values = args.data[1].Values<timestamp_t>();
-	const auto can_have_null = values.CanHaveNull();
-	if (values.size() == 0 || (can_have_null && !bind_data.HasNullSlot())) {
+	if (values.size() == 0) {
 		return false;
 	}
 
@@ -405,17 +404,23 @@ bool TryUseCompressedTimeBucket(DataChunk &args, ExpressionState &state, Vector 
 		set_index(row, index);
 		return true;
 	};
-	if (!can_have_null) {
+	if (!values.CanHaveNull()) {
 		for (auto value : values) {
 			if (!try_set_index(value.GetIndex(), value.GetValue())) {
 				return false;
 			}
 		}
 	} else {
+		const auto has_null_slot = bind_data.HasNullSlot();
 		for (auto value : values) {
 			if (!value.IsValid()) {
+				if (!has_null_slot) {
+					return false;
+				}
 				set_index(value.GetIndex(), bind_data.count);
-			} else if (!try_set_index(value.GetIndex(), value.GetValue())) {
+				continue;
+			}
+			if (!try_set_index(value.GetIndex(), value.GetValue())) {
 				return false;
 			}
 		}
