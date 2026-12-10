@@ -200,28 +200,34 @@ static hugeint_t SafeMidpoint(hugeint_t l, hugeint_t h) {
 
 //! First index in [lo, hi] where `pred` becomes true, assuming pred is false on a prefix and true on
 //! a suffix. Returns false if never true on [lo, hi], or if any probe cannot be evaluated (sets ok=false).
+//! Always probes both endpoints so functions that throw or return NULL at either extreme cause a bail.
 template <class PRED>
 static bool FirstTrueSuffix(PRED pred, hugeint_t lo, hugeint_t hi, hugeint_t &out, bool &ok) {
-	bool v;
-	if (!pred(hi, v, ok) || !ok) {
-		return false;
-	}
-	if (!v) {
+	bool v_hi;
+	if (!pred(hi, v_hi, ok) || !ok) {
 		return false;
 	}
 	if (lo == hi) {
+		if (!v_hi) {
+			return false;
+		}
 		out = lo;
 		return true;
 	}
-	if (!pred(lo, v, ok) || !ok) {
+	bool v_lo;
+	if (!pred(lo, v_lo, ok) || !ok) {
 		return false;
 	}
-	if (v) {
+	if (!v_hi) {
+		return false;
+	}
+	if (v_lo) {
 		out = lo;
 		return true;
 	}
 	hugeint_t l = lo, h = hi; // pred(l) false, pred(h) true
 	while (l + 1 < h) {
+		bool v;
 		hugeint_t mid = SafeMidpoint(l, h);
 		if (!pred(mid, v, ok) || !ok) {
 			return false;
@@ -238,28 +244,34 @@ static bool FirstTrueSuffix(PRED pred, hugeint_t lo, hugeint_t hi, hugeint_t &ou
 
 //! Last index in [lo, hi] where `pred` is true, assuming pred is true on a prefix and false on a
 //! suffix. Returns false if never true on [lo, hi], or if any probe cannot be evaluated (sets ok=false).
+//! Always probes both endpoints so functions that throw or return NULL at either extreme cause a bail.
 template <class PRED>
 static bool LastTruePrefix(PRED pred, hugeint_t lo, hugeint_t hi, hugeint_t &out, bool &ok) {
-	bool v;
-	if (!pred(lo, v, ok) || !ok) {
-		return false;
-	}
-	if (!v) {
+	bool v_lo;
+	if (!pred(lo, v_lo, ok) || !ok) {
 		return false;
 	}
 	if (lo == hi) {
+		if (!v_lo) {
+			return false;
+		}
 		out = hi;
 		return true;
 	}
-	if (!pred(hi, v, ok) || !ok) {
+	bool v_hi;
+	if (!pred(hi, v_hi, ok) || !ok) {
 		return false;
 	}
-	if (v) {
+	if (!v_lo) {
+		return false;
+	}
+	if (v_hi) {
 		out = hi;
 		return true;
 	}
 	hugeint_t l = lo, h = hi; // pred(l) true, pred(h) false
 	while (l + 1 < h) {
+		bool v;
 		hugeint_t mid = SafeMidpoint(l, h);
 		if (!pred(mid, v, ok) || !ok) {
 			return false;
