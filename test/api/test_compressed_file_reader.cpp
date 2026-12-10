@@ -434,3 +434,147 @@ TEST_CASE("CSV compressed buffer manager: decoding past the end first leaves the
 		REQUIRE(buffer->actual_size == expected->actual_size);
 	}
 }
+
+TEST_CASE("Sized decompress of a codec without a sized decompress callback runs its decoder", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCodec(db, "test_identity", false, true);
+	// the SQL function: exact size, one byte short, one byte too long and empty input
+	auto result = con.Query("SELECT system.compression.test_identity_decompress('hello'::BLOB, 5)");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BLOB("hello")}));
+	result = con.Query("SELECT octet_length(system.compression.test_identity_decompress(''::BLOB, 0))");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	const vector<std::pair<string, idx_t>> wrong_sizes {{"hello", 4}, {"hello", 6}, {"", 1}};
+	for (auto &entry : wrong_sizes) {
+		result = con.Query(StringUtil::Format("SELECT system.compression.test_identity_decompress('%s'::BLOB, %llu)",
+		                                      entry.first, entry.second));
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(),
+		                             StringUtil::Format("does not decompress to %llu bytes", entry.second)));
+	}
+	// the executor that readers of blocks of known size, such as Parquet pages, use
+	con.BeginTransaction();
+	auto function = FileCompressionFunction::GetSizedDecompress(*con.context, "test_identity");
+	REQUIRE(function);
+	BlockDecompressionExecutor executor(*con.context, *function);
+	char output[8];
+	for (auto &entry : wrong_sizes) {
+		auto &input = entry.first;
+		executor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(output), input.size());
+		REQUIRE(string(output, input.size()) == input);
+		REQUIRE_THROWS_WITH(
+		    executor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(output), entry.second),
+		    Catch::Contains(StringUtil::Format("does not decompress to %llu bytes", entry.second)));
+	}
+	con.Rollback();
+}
+
+namespace {
+
+idx_t plain_codec_calls = 0;
+
+//! A plain codec function, not created by FileCompressionCodecFunctions: reverses the bytes, returns NULL for "null"
+//! and appends the level if it takes one
+void ReverseBytes(DataChunk &args, ExpressionState &, Vector &result) {
+	plain_codec_calls++;
+	auto data = args.data[0].Values<string_t>();
+	const bool with_level = args.ColumnCount() == 2 && args.data[1].GetType() == LogicalType::INTEGER;
+	auto writer = FlatVector::Writer<string_t>(result, args.size());
+	for (idx_t row = 0; row < args.size(); row++) {
+		auto input = data[row].GetValue().GetString();
+		if (input == "null") {
+			writer.WriteNull();
+			continue;
+		}
+		string output(input.rbegin(), input.rend());
+		if (with_level) {
+			output += std::to_string(args.data[1].Values<int32_t>()[row].GetValue());
+		}
+		writer.WriteValue(string_t(output));
+	}
+}
+
+void RegisterPlainCodec(DuckDB &db, const string &codec) {
+	const Identifier decompress_name(FileCompressionFunction::DecompressName(codec));
+	ScalarFunction decompress(decompress_name, FileCompressionFunction::SizedDecompressArguments(), LogicalType::BLOB,
+	                          ReverseBytes);
+	decompress.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, Value(codec));
+	ScalarFunctionSet decompress_set(decompress_name);
+	decompress_set.AddFunction(std::move(decompress));
+	RegisterFunctionSet(db, std::move(decompress_set));
+
+	const Identifier compress_name(FileCompressionFunction::CompressName(codec));
+	ScalarFunctionSet compress_set(compress_name);
+	for (bool with_level : {false, true}) {
+		vector<LogicalType> arguments {LogicalType::BLOB};
+		if (with_level) {
+			arguments.push_back(LogicalType::INTEGER);
+		}
+		ScalarFunction compress(compress_name, std::move(arguments), LogicalType::BLOB, ReverseBytes);
+		compress.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, Value(codec));
+		compress.GetProperties().SetProperty(FileCompressionFunction::COMPRESS_PROPERTY, Value::BOOLEAN(true));
+		compress_set.AddFunction(std::move(compress));
+	}
+	RegisterFunctionSet(db, std::move(compress_set));
+}
+
+} // namespace
+
+TEST_CASE("Block executors run plain codec functions through their expression", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterPlainCodec(db, "test_plain");
+	con.BeginTransaction();
+	auto decompress_function = FileCompressionFunction::GetSizedDecompress(*con.context, "test_plain");
+	auto compress_function = FileCompressionFunction::GetCompress(*con.context, "test_plain", false);
+	auto level_function = FileCompressionFunction::GetCompress(*con.context, "test_plain", true);
+	REQUIRE(decompress_function);
+	REQUIRE(compress_function);
+	REQUIRE(level_function);
+	BlockDecompressionExecutor decompressor(*con.context, *decompress_function);
+	BlockCompressionExecutor compressor(*con.context, *compress_function, optional<int32_t>());
+	BlockCompressionExecutor level_compressor(*con.context, *level_function, optional<int32_t>(7));
+
+	// a round trip, long enough not to be inlined
+	const string input = "the quick brown fox jumps over the lazy dog";
+	const string reversed(input.rbegin(), input.rend());
+	plain_codec_calls = 0;
+	REQUIRE(compressor.Compress(const_data_ptr_cast(input.data()), input.size()).GetString() == reversed);
+	string output(input.size(), '\0');
+	decompressor.Decompress(const_data_ptr_cast(reversed.data()), reversed.size(), data_ptr_cast(&output[0]),
+	                        output.size());
+	REQUIRE(output == input);
+	REQUIRE(level_compressor.Compress(const_data_ptr_cast(input.data()), input.size()).GetString() == reversed + "7");
+	REQUIRE(plain_codec_calls == 3);
+	compressor.Release();
+	level_compressor.Release();
+
+	// NULL results
+	const string null_input = "null";
+	REQUIRE_THROWS_WITH(compressor.Compress(const_data_ptr_cast(null_input.data()), null_input.size()),
+	                    Catch::Contains("The compress function returned NULL"));
+	REQUIRE_THROWS_WITH(level_compressor.Compress(const_data_ptr_cast(null_input.data()), null_input.size()),
+	                    Catch::Contains("The compress function returned NULL"));
+	REQUIRE_THROWS_WITH(decompressor.Decompress(const_data_ptr_cast(null_input.data()), null_input.size(),
+	                                            data_ptr_cast(&output[0]), null_input.size()),
+	                    Catch::Contains("The decompress function returned NULL"));
+	REQUIRE(plain_codec_calls == 6);
+
+	// a decompressed size that differs from the one asked for, shorter and longer
+	for (idx_t out_size : {input.size() - 1, input.size() + 1}) {
+		string sized_output(out_size, '\0');
+		REQUIRE_THROWS_WITH(
+		    decompressor.Decompress(const_data_ptr_cast(reversed.data()), reversed.size(),
+		                            data_ptr_cast(&sized_output[0]), out_size),
+		    Catch::Contains(StringUtil::Format("returned %llu bytes instead of %llu", input.size(), out_size)));
+	}
+	REQUIRE(plain_codec_calls == 8);
+
+	// the executors keep working after an error
+	decompressor.Decompress(const_data_ptr_cast(reversed.data()), reversed.size(), data_ptr_cast(&output[0]),
+	                        output.size());
+	REQUIRE(output == input);
+	REQUIRE(compressor.Compress(const_data_ptr_cast(input.data()), input.size()).GetString() == reversed);
+	REQUIRE(plain_codec_calls == 10);
+	con.Rollback();
+}

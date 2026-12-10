@@ -583,6 +583,8 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
+	const auto statement_extracts_empty_member_name = binder.ExtractsEmptyMemberName();
+	binder.ResetExtractsEmptyMemberName();
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
@@ -601,6 +603,12 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 				error.Throw();
 			}
 		}
+	}
+	if (db.HasStorageManager()) {
+		db.GetStorageManager().CheckBoundEmptyMemberNamesAreSupported(binder);
+	}
+	if (statement_extracts_empty_member_name) {
+		binder.SetExtractsEmptyMemberName();
 	}
 	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);
