@@ -203,8 +203,8 @@ public:
 
 private:
 	//! Passes the rows that have no NULL key to an append or delete callback
-	template <class CALLBACK>
-	void InvokeWithRows(CALLBACK callback, DataChunk &keys, Vector &row_ids) {
+	template <class FUN>
+	void InvokeWithRows(FUN callback, DataChunk &keys, Vector &row_ids) {
 		const auto count = keys.size();
 		SelectionVector sel(count);
 		const auto valid_count = SelectRowsWithoutNull(keys, sel);
