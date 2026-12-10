@@ -17,6 +17,8 @@ namespace duckdb {
 
 class ParsedExpressionIterator {
 public:
+	enum class TableFunctionTraversal : uint8_t { CALL, CHILDREN };
+
 	static void EnumerateChildren(const ParsedExpression &expression,
 	                              const std::function<void(const ParsedExpression &child)> &callback);
 	static void EnumerateChildren(ParsedExpression &expr, const std::function<void(ParsedExpression &child)> &callback);
@@ -34,7 +36,8 @@ public:
 	//! Also visit expressions in structural clauses and table-reference inputs of a stored query.
 	static void
 	EnumerateAllQueryNodeChildren(QueryNode &node,
-	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                              TableFunctionTraversal table_functions = TableFunctionTraversal::CALL);
 
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,

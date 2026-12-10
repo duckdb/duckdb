@@ -88,6 +88,14 @@ CREATE VIEW v15.reordered AS
 ----
 Named lambda calls with a different legacy argument mapping
 
+# The table call itself uses the table binder, but its arguments can contain scalar lambda calls.
+statement error
+CREATE MACRO v15.unsafe_table_argument() AS TABLE
+    SELECT * FROM range(list_reduce(initial_value := [10, 20],
+                                   "lambda" := lambda a, b: list_append(a, b), list := [1, 2])[1]);
+----
+Named lambda calls with a different legacy argument mapping
+
 statement ok
 CREATE VIEW v15.compatible AS
     SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: a + b, initial_value := 0) AS r,
