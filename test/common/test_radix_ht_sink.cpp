@@ -220,7 +220,7 @@ TEST_CASE("Increasing the reservation preserves an underfull aggregate table", "
 	fixture.Sink();
 	REQUIRE(global.GetThreadLimit() > old_limit);
 	REQUIRE(local.ht->Count() == old_count + STANDARD_VECTOR_SIZE);
-	REQUIRE_FALSE(local.spilling);
+	REQUIRE_FALSE(local.spill_capacity.IsValid());
 }
 
 TEST_CASE("Arena pressure requests enough reservation to keep aggregate states resident", "[radix_ht_sink]") {
@@ -255,7 +255,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		REQUIRE(global.GetThreadLimit() > old_limit);
 		REQUIRE_FALSE(global.StatePressureExceeded(local));
 		REQUIRE_FALSE(global.external);
-		REQUIRE_FALSE(local.spilling);
+		REQUIRE_FALSE(local.spill_capacity.IsValid());
 		REQUIRE(local.abandoned_exported_data.empty());
 		REQUIRE(ht.Count() == STANDARD_VECTOR_SIZE);
 		REQUIRE(ht.GetAdaptivityState().HLLEnabled());
@@ -286,7 +286,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.Sink();
 		REQUIRE(global.temporary_memory_state->GetReservation() < global.temporary_memory_state->GetRemainingSize());
 		REQUIRE(global.external);
-		REQUIRE(local.spilling);
+		REQUIRE(local.spill_capacity.IsValid());
 		REQUIRE_FALSE(local.abandoned_exported_data.empty());
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
 		fixture.Combine(0);
@@ -366,7 +366,7 @@ TEST_CASE("Aggregate reservations without temporary storage cover the current us
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
 	REQUIRE_FALSE(global.external);
-	REQUIRE_FALSE(local.spilling);
+	REQUIRE_FALSE(local.spill_capacity.IsValid());
 	REQUIRE(local.ht->Count() == group_count);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == group_count);
@@ -437,7 +437,7 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 		REQUIRE_FALSE(local.abandoned_exported_data.empty());
 		REQUIRE_FALSE(fixture.Global().external);
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
-		REQUIRE(local.spilling);
+		REQUIRE(local.spill_capacity.IsValid());
 		REQUIRE(local.ht->Capacity() == fixture.Global().config.sink_capacity);
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		for (idx_t offset = 0; offset < 1048576; offset += STANDARD_VECTOR_SIZE) {
@@ -446,7 +446,7 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 		}
 		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
 		REQUIRE(local.ht->GetAdaptivityState().HLLEnabled());
-		REQUIRE_FALSE(local.spilling);
+		REQUIRE_FALSE(local.spill_capacity.IsValid());
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().LookupsSkipped());
 		REQUIRE(local.ht->GetAdaptivityState().GetSinkCount() == 0);
 		REQUIRE(local.ht->GetAdaptivityState().GetCycleInputCount() == 0);
@@ -646,7 +646,7 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 			}
 			REQUIRE(fixture.Global().config.SetRadixBitsToExternal());
 			REQUIRE_NOTHROW(fixture.Sink());
-			REQUIRE(local.spilling);
+			REQUIRE(local.spill_capacity.IsValid());
 			REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 			REQUIRE(local.ht->GetMaterializedCount() == old_materialized + STANDARD_VECTOR_SIZE);
 			REQUIRE(local.local_sink_capacity == local.ht->Capacity());
