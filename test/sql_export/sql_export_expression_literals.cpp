@@ -225,15 +225,29 @@ static void RequireStatementRoundTrip(Connection &connection, const string &quer
 	REQUIRE(rebound->ToString() == native->ToString());
 }
 
+//! The statement runs and EXPLAIN (SQL) refuses it with the message
+static void RequireStatementRefused(Connection &connection, const string &query, const string &message) {
+	CAPTURE(query);
+	REQUIRE_NO_FAIL(connection.Query(query));
+	auto explained = connection.Query("EXPLAIN (SQL) " + query);
+	REQUIRE(explained->HasError());
+	CAPTURE(explained->GetError());
+	REQUIRE(StringUtil::Contains(explained->GetError(), "EXPLAIN (SQL) cannot render this query: " + message));
+}
+
+static void RegisterNamedType(DuckDB &db, const string &name, const LogicalType &type) {
+	CreateTypeInfo info(name, type.WithAlias(name));
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*db.instance).CreateType(CatalogTransaction::GetSystemTransaction(*db.instance), info);
+}
+
 // SQL gives a type no name of its own: a column declared under a CREATE TYPE name is of the type the name stands
 // for. A type keeps its name only when it is registered with one.
 TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_export][bound_expression_sql_export]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
-	CreateTypeInfo info("ci_list", LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")).WithAlias("ci_list"));
-	info.temporary = true;
-	info.internal = true;
-	Catalog::GetSystemCatalog(*db.instance).CreateType(CatalogTransaction::GetSystemTransaction(*db.instance), info);
+	RegisterNamedType(db, "ci_list", LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")));
 	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, v ci_list)"));
 	// a list literal is no cast to the named list for the binder either, a string is
 	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named VALUES (1, '[a]'), (2, '[A]'), (3, NULL)"));
@@ -250,6 +264,24 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	                          "SELECT k, TRY_CAST(coalesce(v, v) AS UNION(item ci_list)) FROM named ORDER BY k", "[a]");
 	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([v] AS UNION(item ci_list)[]) FROM named ORDER BY k",
 	                          "[[a]]");
+	// a typed NULL beside the column, and inside a constant that is not NULL
+	RequireStatementRoundTrip(connection, "SELECT k, CASE WHEN k < 2 THEN v END FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, {'a': CAST(NULL AS ci_list), 'b': 1} FROM named ORDER BY k",
+	                          "{'a': NULL, 'b': 1}");
+
+	// A value of the named list that is not NULL has its constructor alone, cast to the name, and the binder elides
+	// that cast. Such a constant is refused: beside a typed NULL of the name its text would bind to two types.
+	const string constant = "A constant of a named list type requires a SQL representation";
+	for (auto expression :
+	     {"CAST('[z]' AS ci_list)", "CASE WHEN k > 1 THEN CAST('[z]' AS ci_list) ELSE CAST('[y]' AS ci_list) END",
+	      "CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END",
+	      "TRY_CAST(CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END AS UNION(item ci_list))",
+	      "coalesce(v, CAST('[z]' AS ci_list))", "CASE WHEN k > 0 THEN {'a': CAST('[z]' AS ci_list)} END",
+	      "CASE WHEN k > 0 THEN CAST(CAST('[z]' AS ci_list) AS UNION(item ci_list)) END",
+	      "CASE WHEN k > 0 THEN MAP {1: [CAST('[z]' AS ci_list)]} END"}) {
+		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
+		                        constant);
+	}
 }
 
 static BoundCastInfo CastThatReadsTargetCollation(BindCastInput &input, const LogicalType &source,
