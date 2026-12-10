@@ -50,7 +50,7 @@
 
 namespace duckdb {
 #if DUCKDB_AUTOVEC && defined(__x86_64__)
-//! cpuid/xgetbv probe: unlike __builtin_cpu_supports it needs no compiler runtime library (clang-cl extensions)
+//! cpuid/xgetbv probe, needs no compiler runtime library unlike __builtin_cpu_supports (clang-cl extensions)
 inline bool CpuSupportsAvx2() {
 	constexpr uint32_t OSXSAVE_BIT = 1u << 27; // leaf 1 ecx
 	constexpr uint32_t AVX_BIT = 1u << 28;     // leaf 1 ecx
@@ -112,7 +112,7 @@ static inline VEC ShiftLanesImpl(VEC z, VEC v, std::index_sequence<I...>) {
 	constexpr int N = sizeof(VEC) / sizeof(VEC {}[0]);
 	return __builtin_shufflevector(z, v, static_cast<int>(I < SHIFT ? I : N + I - SHIFT)...);
 }
-//! In-register prefix sum: log2(N) shift-and-add steps. Caveat: faster (1.6x) on X86, but slower (0.7x) on ARM.
+//! In-register prefix sum in log2(N) shift-and-add steps. Faster (1.6x) on X86 but slower (0.7x) on ARM.
 //! 16-byte lanes only, so baseline SSE2 code may call it without a CPU check.
 template <class VEC, uint32_t SHIFT = 1>
 static inline VEC PrefixSum(VEC v) {
@@ -138,7 +138,7 @@ DUCKDB_AUTOVEC_TARGET static inline VEC Gather(duckdb_av_u8x16 w0, duckdb_av_u8x
 	return GatherImpl<VEC, WIDTH, BASE, HI>(w0, w1, std::make_index_sequence<sizeof(VEC)> {});
 }
 //! Per-lane constants from offset r = ((BASE+K)*WIDTH)%8; HI_MUL = 2^(LANEBITS-WIDTH-r), 16-bit lanes' only shift.
-enum class LaneOp : uint8_t { LO_SHIFT, HI_SHIFT, HI_MUL };
+enum class LaneOp { LO_SHIFT, HI_SHIFT, HI_MUL };
 template <LaneOp OP, uint32_t LANEBITS, uint32_t WIDTH>
 static constexpr uint64_t LaneVal(uint32_t r) { // r stays a parameter: HI_MUL's shift is negative when unused
 	if constexpr (OP == LaneOp::LO_SHIFT) {
