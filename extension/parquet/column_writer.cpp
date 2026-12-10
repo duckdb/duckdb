@@ -187,17 +187,14 @@ int32_t ColumnWriter::PageHeaderSize(idx_t size, const char *size_name) {
 }
 
 void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
-                                AllocatedData &compressed_buf, unique_ptr<ParquetPageCompressor> &compressor) {
+                                AllocatedData &compressed_buf) {
 	if (writer.GetCodec() == CompressionCodec::UNCOMPRESSED) {
 		compressed_size = temp_writer.GetPosition();
 		compressed_data = temp_writer.GetData();
 		PageHeaderSize(compressed_size, "compressed");
 		return;
 	}
-	if (!compressor) {
-		compressor =
-		    make_uniq<ParquetPageCompressor>(writer.GetContext(), writer.GetCodec(), writer.CompressionLevel());
-	}
+	auto compressor = writer.TakePageCompressor();
 	auto compressed = compressor->Compress(temp_writer.GetData(), temp_writer.GetPosition());
 	compressed_size = compressed.GetSize();
 	PageHeaderSize(compressed_size, "compressed");
@@ -205,6 +202,7 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 	memcpy(compressed_buf.get(), compressed.GetData(), compressed_size);
 	compressed_data = compressed_buf.get();
 	compressor->Release();
+	writer.ReturnPageCompressor(std::move(compressor));
 }
 
 void ColumnWriter::HandleRepeatLevels(ColumnWriterState &state, ColumnWriterState *parent, idx_t count) const {

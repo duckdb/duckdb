@@ -317,8 +317,7 @@ void PrimitiveColumnWriter::FlushPage(PrimitiveColumnWriterState &state) {
 	hdr.uncompressed_page_size = PageHeaderSize(temp_writer.GetPosition(), "uncompressed");
 
 	// compress the data
-	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf,
-	             state.page_compressor);
+	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf);
 	hdr.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (write_info.compressed_buf.IsSet()) {
@@ -649,7 +648,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state, u
 
 	// compress the contents of the dictionary page
 	CompressPage(*write_info.temp_writer, write_info.compressed_size, write_info.compressed_data,
-	             write_info.compressed_buf, state.page_compressor);
+	             write_info.compressed_buf);
 	write_info.page_header.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (write_info.compressed_buf.IsSet()) {
@@ -672,8 +671,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state,
 	// compress the contents of the dictionary page
 	MemoryStream temp_writer(target_data.data.get(), target_data.data.GetSize());
 	temp_writer.SetPosition(target_data.size);
-	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf,
-	             state.page_compressor);
+	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf);
 	write_info.page_header.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (!write_info.compressed_buf.IsSet()) {

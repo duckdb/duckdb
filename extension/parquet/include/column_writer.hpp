@@ -242,9 +242,9 @@ protected:
 	                        const idx_t count, const uint16_t define_value, const uint16_t null_value) const;
 	void HandleRepeatLevels(ColumnWriterState &state_p, ColumnWriterState *parent, idx_t count) const;
 
-	//! Compress a page through the compress function of the codec, creating the compressor on first use
+	//! Compress a page through the compress function of the codec
 	void CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
-	                  AllocatedData &compressed_buf, unique_ptr<ParquetPageCompressor> &compressor);
+	                  AllocatedData &compressed_buf);
 
 	void DecrementMaxDefineRecursive();
 
