@@ -586,8 +586,8 @@ OperatorResultType PipelineExecutor::ExecutePushInternal(DataChunk &input, Execu
 	do {
 		// Note: if input is the final_chunk, we don't do any executing, the chunk just needs to be sinked
 		if (&input != &final_chunk) {
-			final_chunk.Reset();
 			if (pipeline.operators.empty()) {
+				final_chunk.Reset();
 				final_chunk.Reference(input);
 				result = OperatorResultType::NEED_MORE_INPUT;
 			} else {
@@ -758,6 +758,7 @@ void PipelineExecutor::GoToSource(idx_t &current_idx, idx_t initial_idx) {
 
 OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result, idx_t initial_idx) {
 	if (input.size() == 0) { // LCOV_EXCL_START
+		result.Reset();
 		return OperatorResultType::NEED_MORE_INPUT;
 	} // LCOV_EXCL_STOP
 	D_ASSERT(!pipeline.operators.empty());
@@ -766,6 +767,10 @@ OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result
 	GoToSource(current_idx, initial_idx);
 	if (current_idx == initial_idx) {
 		current_idx++;
+	}
+	// Release the previous output before upstream work. When starting at the last operator, the loop resets it.
+	if (current_idx != pipeline.operators.size()) {
+		result.Reset();
 	}
 	if (current_idx > pipeline.operators.size()) {
 		result.Reference(input);

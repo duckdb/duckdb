@@ -184,7 +184,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 				result_type = ExpressionBinder::ExchangeNullType(result_type);
 			}
 		}
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 	}
 
 	if (!need_reorder) {
@@ -376,7 +376,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 					result_type = ExpressionBinder::ExchangeNullType(result_type);
 				}
 			}
-			result.types.push_back(result_type);
+			result.types.push_back(std::move(result_type));
 		}
 	}
 
