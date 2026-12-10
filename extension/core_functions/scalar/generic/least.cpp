@@ -251,7 +251,7 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 	const idx_t count = args.size();
 	const idx_t column_count = args.ColumnCount();
 
-	// stack the arguments, and their keys when they differ from them: row i of argument c is row c * count + i
+	// stack the arguments (and their keys, if collated) with row i of argument c at row c * count + i
 	auto &allocator = Allocator::DefaultAllocator();
 	vector<LogicalType> value_types {result.GetType()};
 	vector<LogicalType> key_types {keys.get().data[0].GetType()};

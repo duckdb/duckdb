@@ -131,7 +131,7 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
-	//! Guards deleted_tables: statements of connections sharing the transaction delete concurrently
+	//! Guards deleted_tables against the concurrent deletes of connections sharing the transaction
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from
 	reference_set_t<DataTableInfo> deleted_tables;

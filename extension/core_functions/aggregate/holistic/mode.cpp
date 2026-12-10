@@ -772,8 +772,7 @@ static void NormalizeIntervals(Vector &vec, idx_t count) {
 	}
 }
 
-//! The update over a nested type that holds intervals: the sort key of an interval follows its stored form, so the
-//! intervals are normalized first and equal intervals share a bucket, as they do in the comparison operators
+//! Buckets nested values with their intervals normalized, so that equal intervals share a bucket as in comparisons
 template <class STATE, class OP>
 static void NormalizedIntervalUpdate(Vector inputs[], AggregateInputData &input_data, idx_t input_count,
                                      Vector &state_vector, idx_t count) {

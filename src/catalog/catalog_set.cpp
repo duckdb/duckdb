@@ -215,7 +215,7 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
 	CheckCatalogEntryInvariants(*value, name);
 
 	if (GetEntry(transaction, name)) {
-		// the name is taken: nothing of the entry is written, not even its dependencies
+		// a taken name leaves the entry and its dependencies unwritten
 		return false;
 	}
 	// Mark this entry as being created by the current active transaction
