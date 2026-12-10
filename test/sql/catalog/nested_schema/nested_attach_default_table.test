@@ -170,6 +170,41 @@ FROM dt
 statement ok
 DETACH dt;
 
+# a single schema component is never stripped, even when it matches the database's name
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS child (DEFAULT_TABLE 'child.t');
+
+query I
+FROM child
+----
+top_level
+
+statement ok
+DETACH child;
+
+# a schema named like the database is reached by repeating the name
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS s1 (DEFAULT_TABLE 's1.child.t');
+
+query I
+FROM s1
+----
+top_level
+
+statement ok
+DETACH s1;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS s1 (DEFAULT_TABLE 's1.s1.child.t');
+
+query I
+FROM s1
+----
+nested
+
+statement ok
+DETACH s1;
+
 # empty components are rejected
 statement error
 ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE '.t');
