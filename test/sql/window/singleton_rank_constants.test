@@ -170,6 +170,77 @@ FROM rank_keys GROUP BY k;
 ----
 Could not convert string
 
+foreach rank_function rank dense_rank row_number
+
+# A false rank filter must still evaluate sibling window expressions.
+statement ok
+CREATE SEQUENCE rank_sibling_{rank_function};
+
+query I
+SELECT sum(nextval('rank_sibling_{rank_function}')) OVER ()
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'rank_sibling_{rank_function}';
+----
+2
+
+statement error
+SELECT sum(v::INTEGER) OVER ()
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Could not convert string
+
+# Frame validation can fail even when the boundary expression cannot throw.
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN (k - 2) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be negative
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN CURRENT ROW AND (k - 2) FOLLOWING)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS FOLLOWING expression cannot be negative
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN NULLIF(k, k) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be NULL
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN CURRENT ROW AND NULLIF(k, k) FOLLOWING)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS FOLLOWING expression cannot be NULL
+
+# Singleton aggregate windows also validate their frame boundaries.
+statement error
+SELECT sum(k) OVER (PARTITION BY k ROWS BETWEEN (k - 2) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be negative
+
+# Scalar subquery cardinality checks belong to the input operator.
+statement error
+SELECT {rank_function}() OVER (
+    PARTITION BY k ORDER BY (SELECT j FROM rank_values vals WHERE vals.k = keys.k)
+)
+FROM rank_keys keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+More than one row returned by a subquery
+
+statement error
+SELECT {rank_function}() OVER (PARTITION BY k ORDER BY (SELECT j FROM rank_values))
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+More than one row returned by a subquery
+
+endloop
+
 # Empty inputs remain empty.
 query I
 SELECT count(*) FROM (

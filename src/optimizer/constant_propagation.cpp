@@ -123,7 +123,7 @@ ConstantPropagation::ExtractConstants(TableIndex table_index, const vector<uniqu
 }
 
 ConstantPropagation::ConstantMap
-ConstantPropagation::GetOutputConstants(LogicalOperator &op, const ConstantMap &constants, bool child_has_effects) {
+ConstantPropagation::GetOutputConstants(LogicalOperator &op, const ConstantMap &constants, bool has_effects) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		auto &projection = op.Cast<LogicalProjection>();
@@ -147,7 +147,7 @@ ConstantPropagation::GetOutputConstants(LogicalOperator &op, const ConstantMap &
 			result.emplace(binding, entry->second);
 		}
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_WINDOW && !child_has_effects) {
+	if (op.type == LogicalOperatorType::LOGICAL_WINDOW && !has_effects) {
 		auto &window = op.Cast<LogicalWindow>();
 		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, &context);
 		for (auto index : ProjectionIndex::GetIndexes(window.expressions.size())) {
@@ -160,7 +160,7 @@ ConstantPropagation::GetOutputConstants(LogicalOperator &op, const ConstantMap &
 			default:
 				continue;
 			}
-			if (ExpressionBarrier::Required(expr) || !properties.IsDistinctOn(*window.children[0], expr.Partitions())) {
+			if (!properties.IsDistinctOn(*window.children[0], expr.Partitions())) {
 				continue;
 			}
 			// A partition containing at most one row always assigns that row rank one.
@@ -180,20 +180,38 @@ ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator 
 		has_effects |= child_has_effects;
 	}
 	// Column references do not carry effects from their producers.
-	const bool child_has_effects = has_effects;
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](unique_ptr<Expression> *expr) { has_effects |= ExpressionBarrier::Required(**expr); });
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+		has_effects |= ExpressionBarrier::Required(**expr);
+		if ((*expr)->GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
+			auto &window = (*expr)->Cast<BoundWindowExpression>();
+			// Frame validation can throw even when its boundary expressions cannot.
+			has_effects |= window.StartExpr() || window.EndExpr();
+		}
+	});
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
 		has_effects |= op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE;
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+		// Scalar subqueries validate their cardinality inside the join.
+		has_effects |= op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
+		break;
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		// A CTE reference can hide effects in its producer.
+		has_effects = true;
+		break;
+	default:
+		break;
 	}
-	// A CTE reference can hide effects in its producer.
-	has_effects |= op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 	if (!CanPropagateConstants(op)) {
 		return {};
 	}
 
 	RewriteExpressions(op, constants);
-	return GetOutputConstants(op, constants, child_has_effects);
+	return GetOutputConstants(op, constants, has_effects);
 }
 
 void ConstantPropagation::Optimize(LogicalOperator &op) {
