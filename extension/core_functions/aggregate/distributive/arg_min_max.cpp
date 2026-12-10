@@ -745,6 +745,9 @@ void ArgMinMaxNUpdate(Vector inputs[], AggregateInputData &aggr_input, idx_t inp
 	STATE::ARG_TYPE::PrepareData(arg_vector, arg_extra_state, arg_format, bind_data.nulls_last);
 
 	n_vector.ToUnifiedFormat(n_format);
+	// a constant n is validated once, on the first row that is not skipped
+	const bool n_is_constant = n_vector.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	idx_t n = 0;
 	state_vector.ToUnifiedFormat(state_format);
 
 	auto states = UnifiedVectorFormat::GetData<STATE *>(state_format);
@@ -766,23 +769,10 @@ void ArgMinMaxNUpdate(Vector inputs[], AggregateInputData &aggr_input, idx_t inp
 		auto &state = *states[state_idx];
 
 		// Every row of a group must use the same n
-		const auto nidx = n_format.sel->get_index(i);
-		if (!n_format.validity.RowIsValid(nidx)) {
-			throw InvalidInputException("Invalid input for arg_min/arg_max: n value cannot be NULL");
+		if (n == 0 || !n_is_constant) {
+			n = MinMaxNOperation::ReadN(n_format, i, "arg_min/arg_max");
 		}
-		const auto nval = UnifiedVectorFormat::GetData<int64_t>(n_format)[nidx];
-		if (nval <= 0) {
-			throw InvalidInputException("Invalid input for arg_min/arg_max: n value must be > 0");
-		}
-		if (nval >= MIN_MAX_N_MAX_VALUE) {
-			throw InvalidInputException("Invalid input for arg_min/arg_max: n value must be < %d", MIN_MAX_N_MAX_VALUE);
-		}
-		const auto n = UnsafeNumericCast<idx_t>(nval);
-		if (!state.is_initialized) {
-			state.Initialize(aggr_input.allocator, n);
-		} else if (state.heap.Capacity() != n) {
-			throw InvalidInputException("Mismatched n values in min/max/arg_min/arg_max");
-		}
+		MinMaxNOperation::InitializeOrCheckN(state, aggr_input.allocator, n);
 
 		// Now add the input to the heap
 		auto arg_val = STATE::ARG_TYPE::Create(arg_format, arg_idx);

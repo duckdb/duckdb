@@ -59,3 +59,20 @@ statement error
 SELECT min(x, n) OVER () FROM t;
 ----
 Mismatched n values
+
+# a cross join gives n as a constant vector that differs between chunks
+statement error
+SELECT min(x, n) FROM range(3) a(x), (VALUES (1), (2)) b(n);
+----
+Mismatched n values
+
+statement error
+SELECT arg_max(x, x, n) FROM range(3) a(x), (VALUES (1), (2)) b(n);
+----
+Mismatched n values
+
+query II
+SELECT n, max(x, n) FROM range(3) a(x), (VALUES (1), (2)) b(n) GROUP BY n ORDER BY n;
+----
+1	[2]
+2	[2, 1]

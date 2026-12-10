@@ -600,6 +600,33 @@ struct MinMaxNOperation {
 		return true;
 	}
 
+	//! Reads the n of a row and checks that it is in range
+	static idx_t ReadN(const UnifiedVectorFormat &n_format, idx_t row, const char *fun_name) {
+		const auto nidx = n_format.sel->get_index(row);
+		if (!n_format.validity.RowIsValid(nidx)) {
+			throw InvalidInputException("Invalid input for %s: n value cannot be NULL", string(fun_name));
+		}
+		const auto nval = UnifiedVectorFormat::GetData<int64_t>(n_format)[nidx];
+		if (nval <= 0) {
+			throw InvalidInputException("Invalid input for %s: n value must be > 0", string(fun_name));
+		}
+		if (nval >= MIN_MAX_N_MAX_VALUE) {
+			throw InvalidInputException("Invalid input for %s: n value must be < %d", string(fun_name),
+			                            MIN_MAX_N_MAX_VALUE);
+		}
+		return UnsafeNumericCast<idx_t>(nval);
+	}
+
+	//! Initializes the state with n, or checks that n matches the n it was initialized with
+	template <class STATE>
+	static void InitializeOrCheckN(STATE &state, ArenaAllocator &allocator, idx_t n) {
+		if (!state.is_initialized) {
+			state.Initialize(allocator, n);
+		} else if (state.heap.Capacity() != n) {
+			throw InvalidInputException("Mismatched n values in min/max/arg_min/arg_max");
+		}
+	}
+
 	//! Exported state: STRUCT(n, entries LIST(entry)) - the heap slots in heap order, NULL if no value was added
 	static AggregateStateLayout GetStateType(AggregateLayoutInput &input, const LogicalType &entry_type) {
 		child_list_t<LogicalType> children;
@@ -612,8 +639,8 @@ struct MinMaxNOperation {
 		return layout;
 	}
 
-	//! States with different n values cannot be combined, so a per-row n cannot export its states. It also cannot
-	//! stream: the streaming window (unlike WINDOW) would never check the n of later rows.
+	//! States with different n values cannot be combined, so a per-row n cannot export its states.
+	//! A per-row n is also kept off the streaming window.
 	static void BindPerRowN(BoundAggregateFunction &function) {
 		function.GetCallbacks().get_state_type = nullptr;
 		function.SetCanStream(false);
