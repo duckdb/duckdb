@@ -114,12 +114,12 @@ bool ForVector::TryStoredConstant(const Vector &vector, uint64_t &value) {
 //===--------------------------------------------------------------------===//
 // Widen
 //===--------------------------------------------------------------------===//
-//! Call fun(stored{}, target{}) for a stored width narrower than the target width
+//! Call fun(stored{}, target{}) for a stored width at most the target width
 template <class FUNC>
 static void DispatchWiden(PhysicalType stored, PhysicalType target, FUNC &&fun) {
 	ForVector::DispatchStored(stored, [&](auto s) {
 		ForVector::DispatchStored(target, [&](auto t) {
-			if constexpr (sizeof(s) < sizeof(t)) {
+			if constexpr (sizeof(s) <= sizeof(t)) {
 				fun(s, t);
 			} else {
 				D_ASSERT(false);
@@ -154,8 +154,10 @@ void ForVector::WidenInPlace(data_ptr_t data, PhysicalType stored, PhysicalType 
 
 void ForVector::WidenInPlace(const LogicalType &type, StandardVectorBuffer &buffer) {
 	auto &payload = buffer.for_payload;
-	WidenInPlace(buffer.GetDataMutable(), payload.stored_type, type.InternalType(), payload.count);
-	payload.cooldown = COOLDOWN; // a reader needed the wide form: the narrow decode did not pay for this column
+	if (GetTypeIdSize(payload.stored_type) < GetTypeIdSize(type.InternalType())) {
+		WidenInPlace(buffer.GetDataMutable(), payload.stored_type, type.InternalType(), payload.count);
+		payload.cooldown = COOLDOWN; // a reader needed the wide form: the narrow decode did not pay for this column
+	}
 	payload.stored_type = PhysicalType::INVALID;
 	buffer.SetVectorTypeOnly(VectorType::FLAT_VECTOR);
 }

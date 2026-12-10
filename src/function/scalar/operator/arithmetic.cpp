@@ -292,12 +292,15 @@ static bool IsAutoVectorizedWidth(PhysicalType type) {
 //===--------------------------------------------------------------------===//
 // FOR arithmetic: + - * read narrow payloads through the executor, and the result stays narrow when its bound allows
 //===--------------------------------------------------------------------===//
-//! Both sides widen to the result type before the operation, so the executor's kernels run on mixed widths
+//! Both sides widen to the result type before the operation, so the executor's kernels run on mixed widths. The
+//! arithmetic is unsigned, so rows the statistics do not cover (dictionary entries no row selects) wrap instead of
+//! overflowing, which makes the kernel total and lets it run densely.
 template <class OP>
 struct ForArithOperator {
 	template <class L, class R, class RES>
 	static inline RES Operation(L left, R right) {
-		return OP::template Operation<RES, RES, RES>(static_cast<RES>(left), static_cast<RES>(right));
+		using U = typename std::make_unsigned<RES>::type;
+		return static_cast<RES>(OP::template Operation<U, U, U>(static_cast<U>(left), static_cast<U>(right)));
 	}
 };
 
@@ -400,20 +403,22 @@ static bool TryForArithmetic(Vector &left, Vector &right, Vector &result, idx_t 
 template <class OP>
 static void ForAwareFunction(DataChunk &input, ExpressionState &state, Vector &result) {
 	if (!TryForArithmetic<OP>(input.data[0], input.data[1], result, input.size())) {
-		ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, OP>(input, state, result);
+		ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, ForArithOperator<OP>>(input, state, result);
 	}
 }
 
-//! The kernel of an operation whose result type cannot overflow: an int64 result reads FOR payloads narrow
+//! The kernel of an operation that cannot overflow on the rows it is bound for. An int64 + - * reads FOR payloads
+//! narrow and wraps, so it is total and may run densely. The other kernels may only when the type holds every result.
 template <class OP>
-static void SetNoOverflowKernel(BoundScalarFunction &function, PhysicalType type) {
-	if (type == PhysicalType::INT64) {
+static void SetNoOverflowKernel(BoundScalarFunction &function, PhysicalType type, bool type_proven) {
+	const bool total = type == PhysicalType::INT64 && !std::is_same<OP, DivideOperator>::value;
+	if (total) {
 		function.SetFunctionCallback(ForAwareFunction<OP>);
 	} else {
 		function.SetFunctionCallback(GetScalarDecimalFunction<OP>(type));
 	}
 	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-	function.SetAutoVectorized(IsAutoVectorizedWidth(type));
+	function.SetAutoVectorized(total || (type_proven && IsAutoVectorizedWidth(type)));
 }
 
 template <class OP, class PROPAGATE, class BASEOP>
@@ -490,7 +495,7 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 		if (input.bind_data) {
 			input.bind_data.write().Cast<DecimalArithmeticBindData>().check_overflow = false;
 		}
-		SetNoOverflowKernel<BASEOP>(expr.FunctionMutable(), expr.GetReturnType().InternalType());
+		SetNoOverflowKernel<BASEOP>(expr.FunctionMutable(), expr.GetReturnType().InternalType(), false);
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
@@ -635,7 +640,7 @@ void DecimalAddSubtractResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(result_type.InternalType()));
 	} else {
 		// the result type holds every result of the operation, so it cannot overflow
-		SetNoOverflowKernel<OP>(bound_function, result_type.InternalType());
+		SetNoOverflowKernel<OP>(bound_function, result_type.InternalType(), true);
 	}
 	if (IS_SUBTRACT) {
 		bound_function.SetStatisticsCallback(
@@ -663,7 +668,7 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
-		SetNoOverflowKernel<OP>(bound_function, return_type.InternalType());
+		SetNoOverflowKernel<OP>(bound_function, return_type.InternalType(), true);
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);
@@ -1457,7 +1462,7 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		    GetScalarDecimalFunction<DecimalMultiplyOverflowCheck>(result_type.InternalType()));
 	} else {
 		// the result type holds every product of the input types, so the operation cannot overflow
-		SetNoOverflowKernel<MultiplyOperator>(bound_function, result_type.InternalType());
+		SetNoOverflowKernel<MultiplyOperator>(bound_function, result_type.InternalType(), true);
 	}
 	bound_function.SetStatisticsCallback(
 	    PropagateNumericStats<TryDecimalMultiply, MultiplyPropagateStatistics, MultiplyOperator>);

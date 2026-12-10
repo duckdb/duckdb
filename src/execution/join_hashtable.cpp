@@ -624,6 +624,13 @@ inline bool JoinHashTable::UseSalt() const {
 	return this->capacity > USE_SALT_THRESHOLD;
 }
 
+//! Narrow key formats hold only while the payload stays FOR, so take them again after any wide reader of the keys
+static void RefreshNarrowKeys(TupleDataChunkState &key_state, DataChunk &keys) {
+	if (key_state.narrow_formats) {
+		TupleDataCollection::ToUnifiedFormat(key_state, keys, true);
+	}
+}
+
 void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_state, ProbeState &state,
                                    optional_ptr<Vector> precomputed_hashes, optional_ptr<const SelectionVector> sel,
                                    idx_t &count, Vector &pointers_result_v, SelectionVector &match_sel, bool has_sel) {
@@ -657,6 +664,7 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
 			Hash(keys, state.hash_executor, hashes);
 		}
 	}
+	RefreshNarrowKeys(key_state, keys);
 	auto entries = GetEntries();
 	if (UseSalt()) {
 		GetRowPointersInternal<true>(keys, key_state, state, hashes, sel, count, *this, entries, pointers_result_v,
@@ -2206,6 +2214,7 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 
 		// we need to only use the vectors with the indices of the columns that are used in the probe phase, namely
 		// the non-equality columns
+		RefreshNarrowKeys(key_state, keys);
 		result_count = matcher->Match(keys, key_state.vector_data, match_sel, this->count, pointers, no_match_sel.get(),
 		                              no_match_count);
 	} else {

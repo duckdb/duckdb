@@ -145,7 +145,7 @@ static bool AutoVecCountPaysOff(idx_t count) {
 //! An auto-vectorized kernel computes the whole (small) dictionary for less than the per-row work it replaces.
 bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression &expr, DataChunk &args,
                                                    ExpressionState &state, Vector &result) {
-	if (!dense_autovec_capable || dictionary_input_indices.empty() || !AutoVecCountPaysOff(args.size())) {
+	if (!dense_autovec_capable || dictionary_input_indices.empty()) {
 		return false;
 	}
 	const auto &first_input = args.data[dictionary_input_indices[0]];
