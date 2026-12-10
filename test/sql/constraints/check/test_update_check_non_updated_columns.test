@@ -146,3 +146,36 @@ query II
 SELECT username, status FROM v_char;
 ----
 alice	inactive
+
+# Multi-column and chained CHECK constraints: updating unrelated vs constrained columns
+statement ok
+CREATE TABLE v_multi (
+    a INTEGER,
+    b INTEGER,
+    c INTEGER,
+    d INTEGER,
+    CHECK (a <= b),
+    CHECK (b <= c)
+);
+
+statement ok
+INSERT INTO v_multi VALUES (1, 2, 3, 10);
+
+# Updating only unrelated column succeeds
+statement ok
+UPDATE v_multi SET d = 20;
+
+# Updating a constrained column to a valid value succeeds (fixpoint pulls in chained CHECK columns)
+statement ok
+UPDATE v_multi SET c = 5;
+
+# Updating a constrained column to violate CHECK(b <= c) fails
+statement error
+UPDATE v_multi SET c = 1;
+----
+CHECK constraint failed on table "v_multi"
+
+query IIII
+SELECT a, b, c, d FROM v_multi;
+----
+1	2	5	20
