@@ -52,9 +52,10 @@ struct DBGenWorkItem {
 
 //! How a refresh set picks the orders that RF2 deletes
 enum class DBGenDeletePattern {
-	//! A contiguous range of orders, as the reference dbgen -U
+	//! A contiguous range of orders, as the reference dbgen -U. From set 1000 on, the keys exist in neither the base
+	//! data nor the inserts.
 	SPEC,
-	//! Orders spread evenly over the whole base population
+	//! Orders spread evenly over the whole base population. Set n + base orders / orders per set repeats set n.
 	SCATTERED
 };
 

@@ -638,7 +638,7 @@ struct TPCHRefreshBindData {
 	idx_t refresh_set = 1;
 	tpch::DBGenDeletePattern pattern = tpch::DBGenDeletePattern::SPEC;
 	//! Owns the distributions and text pool the generated strings point into
-	std::shared_ptr<tpch::DBGenGenerator> generator;
+	std::unique_ptr<tpch::DBGenGenerator> generator;
 
 	bool operator==(const TPCHRefreshBindData &other) const {
 		return deletes == other.deletes && table == other.table && sf == other.sf && refresh_set == other.refresh_set &&
@@ -674,7 +674,7 @@ void BindRefreshSet(TableFunction::BindInput &input, const std::string &function
 		                            std::to_string(tpch::DBGEN_MAX_REFRESH_SET));
 	}
 	data.refresh_set = static_cast<idx_t>(refresh_set);
-	data.generator = std::make_shared<tpch::DBGenGenerator>(data.sf, 1, -1);
+	data.generator = std::make_unique<tpch::DBGenGenerator>(data.sf, 1, -1);
 }
 
 void TPCHRF1Bind(TableFunction::BindInput &input) {
@@ -691,6 +691,10 @@ void TPCHRF1Bind(TableFunction::BindInput &input) {
 	for (idx_t col = 0; col < schema.column_count; col++) {
 		input.AddResultColumn(schema.columns[col], factory.ParseType(schema.types[col]));
 	}
+	// an order has 1 to 7 lines, 4 on average
+	auto orders = data.generator->RefreshOrderCount();
+	auto is_orders = table_name == "orders";
+	input.SetCardinality(is_orders ? orders : 4 * orders, is_orders);
 	input.SetBindData<TPCHRefreshBindData>(std::move(data));
 }
 
@@ -708,6 +712,7 @@ void TPCHRF2Bind(TableFunction::BindInput &input) {
 		                            "\", expected \"spec\" or \"scattered\"");
 	}
 	input.AddResultColumn("o_orderkey", input.GetContext().GetFactory().ParseType("BIGINT"));
+	input.SetCardinality(data.generator->RefreshOrderCount(), true);
 	input.SetBindData<TPCHRefreshBindData>(std::move(data));
 }
 
@@ -923,6 +928,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 
 	auto rf1 = TableFunction::Create(factory);
 	rf1.SetName("tpch_rf1_inserts")
+	    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY)
 	    .SetBindCallback(TPCHRF1Bind)
 	    .SetInitGlobalCallback(TPCHRefreshInitGlobal)
 	    .SetExecCallback(TPCHRefreshExec);
@@ -936,6 +942,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 
 	auto rf2 = TableFunction::Create(factory);
 	rf2.SetName("tpch_rf2_deletes")
+	    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY)
 	    .SetBindCallback(TPCHRF2Bind)
 	    .SetInitGlobalCallback(TPCHRefreshInitGlobal)
 	    .SetExecCallback(TPCHRefreshExec);
@@ -944,8 +951,11 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	named(rf2_signature, "set", "BIGINT", Value::Create(factory, int64_t {1}));
 	named(rf2_signature, "delete_pattern", "VARCHAR", Value::Create(factory, varchar_t("spec")));
 	rf2.GetDocs().SetDescription(
-	    "Returns the order keys the TPC-H refresh function RF2 deletes for a refresh set. With delete_pattern "
-	    "'scattered' they are spread over all base orders instead of the contiguous range of the reference dbgen");
+	    "Returns the order keys the TPC-H refresh function RF2 deletes for a refresh set. Only base orders are "
+	    "deleted. With delete_pattern 'spec' they are a contiguous range, as the reference dbgen -U writes them; from "
+	    "set 1000 on, the keys exist in neither the base data nor the inserts, so those sets delete nothing. With "
+	    "'scattered' they are spread over all base orders: after base orders / orders per set sets (1000 at SF 1 and "
+	    "up) every base order is deleted, and later sets repeat the keys of earlier ones");
 	extension.Register(rf2);
 
 	auto queries = TableFunction::Create(factory);

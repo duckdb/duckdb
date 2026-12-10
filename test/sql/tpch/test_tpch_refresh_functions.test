@@ -116,6 +116,58 @@ FROM tpch_rf2_deletes(sf=0.01, set=2, delete_pattern='scattered');
 ----
 true	true
 
+# values of the reference dbgen -U: an order and a line of set 1 at SF 0.01, and of set 1000 at SF 0.1
+query IIIIIIIII
+SELECT o_orderkey, o_custkey, o_orderstatus, o_totalprice, o_orderdate, o_orderpriority, o_clerk, o_shippriority,
+       o_comment = 'slyly ironic foxes. '
+FROM tpch_rf1_inserts('orders', sf=0.01, set=1) WHERE o_orderkey = 9;
+----
+9	1385	F	179366.58	1994-05-15	5-LOW	Clerk#000000639	0	true
+
+query IIIIIIIIIIIIIIII
+SELECT * FROM tpch_rf1_inserts('lineitem', sf=0.01, set=1) WHERE l_orderkey = 9 AND l_linenumber = 1;
+----
+9	31	57	1	33.00	30723.99	0.07	0.01	R	F	1994-05-17	1994-07-19	1994-05-18	DELIVER IN PERSON	AIR	efully final platelets are slyly
+
+query IIIIIIIII
+SELECT * FROM tpch_rf1_inserts('orders', sf=0.1, set=1000) WHERE o_orderkey = 599411;
+----
+599411	11689	O	61440.50	1997-04-03	1-URGENT	Clerk#000000861	0	ly alongside of the ironic, ironic accounts. fluffily regular instructions
+
+query IIIIIIIIIIIIIIII
+SELECT * FROM tpch_rf1_inserts('lineitem', sf=0.1, set=1000) WHERE l_orderkey = 599411 AND l_linenumber = 1;
+----
+599411	2744	501	1	29.00	47755.46	0.01	0.00	N	O	1997-06-26	1997-06-29	1997-07-18	TAKE BACK RETURN	TRUCK	. quickly final request
+
+query I
+SELECT min(o_orderkey) FROM tpch_rf2_deletes(sf=0.1, set=1000);
+----
+599403
+
+# 'spec' deletes base orders up to set 999; from set 1000 on, as with the reference dbgen -U, its keys exist in neither
+# the base data nor the inserts
+query IIII
+SELECT (SELECT count(*) FROM tpch_rf2_deletes(sf=0.01, set=999) WHERE o_orderkey IN (SELECT o_orderkey FROM orders)),
+       (SELECT count(*) FROM tpch_rf2_deletes(sf=0.01, set=1000) WHERE o_orderkey IN (SELECT o_orderkey FROM orders)),
+       (SELECT count(*) FROM tpch_rf2_deletes(sf=0.01, set=1000)
+        WHERE o_orderkey IN (SELECT o_orderkey FROM tpch_rf1_inserts('orders', sf=0.01, set=999))),
+       (SELECT count(*) FROM tpch_rf2_deletes(sf=0.01, set=1000)
+        WHERE o_orderkey IN (SELECT o_orderkey FROM tpch_rf1_inserts('orders', sf=0.01, set=1000)));
+----
+10	0	0	0
+
+# 'scattered' deletes every base order once over base orders / orders per set sets (1500 at SF 0.01, 1000 at SF 1),
+# after which the sets repeat
+query III
+SELECT (SELECT count(*) FROM (SELECT * FROM tpch_rf2_deletes(sf=0.01, set=1, delete_pattern='scattered')
+                              INTERSECT SELECT * FROM tpch_rf2_deletes(sf=0.01, set=1500, delete_pattern='scattered'))),
+       (SELECT count(*) FROM (SELECT * FROM tpch_rf2_deletes(sf=0.01, set=1, delete_pattern='scattered')
+                              INTERSECT SELECT * FROM tpch_rf2_deletes(sf=0.01, set=1501, delete_pattern='scattered'))),
+       (SELECT count(*) FROM (SELECT * FROM tpch_rf2_deletes(sf=1, set=1, delete_pattern='scattered')
+                              INTERSECT SELECT * FROM tpch_rf2_deletes(sf=1, set=1001, delete_pattern='scattered')));
+----
+0	10	1500
+
 # the output is deterministic
 query I
 SELECT count(*) FROM (
