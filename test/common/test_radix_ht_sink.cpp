@@ -1443,6 +1443,33 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 	}
 }
 
+TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MB");
+	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory = ''"));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	const auto old_capacity = local.ht->Capacity();
+	global.config.SetRadixBitsToExternal(RadixHTSpillReason::SHARED_PRESSURE);
+	const auto target = global.GetSinkCapacity();
+	REQUIRE(old_capacity > target);
+	auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
+	{
+		const auto used = manager.GetUsedMemory();
+		REQUIRE(used < manager.GetMaxMemory());
+		auto competing_allocation = manager.GetBufferAllocator().Allocate(manager.GetMaxMemory() - used);
+		local.PrepareForSpill(global);
+		REQUIRE(local.ht->Capacity() == old_capacity);
+		REQUIRE(local.spilling);
+	}
+
+	fixture.Sink();
+	REQUIRE(local.ht->Capacity() == target);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Destructor-free repartition releases input blocks as it copies", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory = ''"));

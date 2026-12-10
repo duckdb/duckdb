@@ -204,11 +204,11 @@ void RadixHTLocalSinkState::PrepareForSpill(RadixHTGlobalSinkState &gstate) {
 		// Iteration reuse can retain a larger allocation than the logical capacity.
 		try {
 			ht->Resize(capacity);
+			spill_capacity = capacity;
 		} catch (const OutOfMemoryException &) {
-			// Keep the existing table if the temporary replacement allocation cannot fit.
+			// Keep the existing table and retry when more memory is available.
 		}
 		spilling = true;
-		spill_capacity = capacity;
 	}
 	local_sink_capacity = ht->Capacity();
 }
