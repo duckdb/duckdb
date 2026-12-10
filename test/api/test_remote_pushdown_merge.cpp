@@ -88,6 +88,15 @@ double PrepareSeconds(Connection &con, const string &sql) {
 	return duration_cast<duration<double>>(end - start).count();
 }
 
+//! Runs a query that is pushed as a whole, returns the pushed query node
+string PushedNode(Connection &con, const string &sql) {
+	pushed_nodes.clear();
+	auto result = con.Query(sql);
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	return pushed_nodes[0];
+}
+
 } // namespace
 
 TEST_CASE("Every VALUES cell and select list entry is checked by the remote catalog", "[api]") {
@@ -143,6 +152,45 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 	REQUIRE_NO_FAIL(con.Query("DETACH s"));
 	result = con.Query("SELECT count(*) FROM (VALUES (1), (2)) t(x)");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(pushed_nodes.empty());
+}
+
+TEST_CASE("LIMIT BY is kept in the query node that is pushed into a remote catalog", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_tbl AS SELECT range AS i FROM range(5)"));
+
+	// the limit, the offset and the targets of a SELECT are pushed, without the name of the catalog
+	REQUIRE(PushedNode(con, "SELECT i FROM s.tbl ORDER BY s.main.tbl.i LIMIT 2 OFFSET 1 BY s.main.tbl.i % 2") ==
+	        "SELECT i FROM tbl ORDER BY main.tbl.i LIMIT 2 OFFSET 1 BY (main.tbl.i % 2)");
+	// the limit and the offset are constant-folded, a target is not: an integer literal is a position there
+	REQUIRE(PushedNode(con, "SELECT i FROM s.tbl ORDER BY i LIMIT 1 + 1 OFFSET 2 - 1 BY 1, 1 + 1") ==
+	        "SELECT i FROM tbl ORDER BY i LIMIT 2 OFFSET 1 BY 1, (1 + 1)");
+	// in a subquery
+	REQUIRE(PushedNode(con, "SELECT count(*) FROM (SELECT i FROM s.tbl ORDER BY i LIMIT 1 BY i % 2)") ==
+	        "SELECT count_star() FROM (SELECT i FROM tbl ORDER BY i LIMIT 1 BY (i % 2))");
+	// of a set operation
+	REQUIRE(PushedNode(con, "SELECT i FROM s.tbl UNION ALL SELECT i + 10 FROM s.tbl ORDER BY s.main.tbl.i "
+	                        "LIMIT 1 OFFSET 1 BY s.main.tbl.i, i % 2") ==
+	        "(SELECT i FROM tbl) UNION ALL (SELECT (i + 10) FROM tbl) ORDER BY main.tbl.i LIMIT 1 OFFSET 1 BY "
+	        "main.tbl.i, (i % 2)");
+
+	// a MAP in a target blocks pushdown
+	pushed_nodes.clear();
+	auto result = con.Query("SELECT i FROM s.tbl ORDER BY i LIMIT 1 BY i % 2, MAP {1: 2}");
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
+	result = con.Query("SELECT i FROM s.tbl UNION ALL SELECT i FROM s.tbl ORDER BY i LIMIT 1 BY i % 2, MAP {1: 2}");
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
+	REQUIRE(pushed_nodes.empty());
+
+	// a set operation over a remote and a local table is not pushed per child when it has a LIMIT BY
+	result = con.Query("SELECT i FROM s.tbl UNION ALL SELECT i FROM local_tbl ORDER BY i LIMIT 1 BY i % 2");
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
 	REQUIRE(pushed_nodes.empty());
 }
 

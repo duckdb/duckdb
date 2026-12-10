@@ -361,6 +361,19 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(RecursiveCTENode &nod
 			}
 			break;
 		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
+			}
+			break;
+		}
 		case ResultModifierType::DISTINCT_MODIFIER: {
 			auto &distinct_mod = modifier->Cast<DistinctModifier>();
 			for (auto &expr : distinct_mod.distinct_on_targets) {
@@ -420,6 +433,19 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SelectNode &node) {
 			}
 			if (limit_mod.offset) {
 				result = Merge(std::move(result), Rewrite(limit_mod.offset));
+			}
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
 			}
 			break;
 		}
@@ -598,6 +624,20 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SetOperationNode &nod
 				result = Merge(std::move(result), Rewrite(limit_mod.offset));
 				has_expression_modifiers = true;
 			}
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
+			}
+			has_expression_modifiers = true;
 			break;
 		}
 		case ResultModifierType::DISTINCT_MODIFIER: {
@@ -1510,6 +1550,17 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 				}
 				break;
 			}
+			case ResultModifierType::LIMIT_BY_MODIFIER: {
+				auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+				StripCatalogName(*limit_by_mod.limit, catalog_name);
+				if (limit_by_mod.offset) {
+					StripCatalogName(*limit_by_mod.offset, catalog_name);
+				}
+				for (auto &expr : limit_by_mod.targets) {
+					StripCatalogName(*expr, catalog_name);
+				}
+				break;
+			}
 			case ResultModifierType::DISTINCT_MODIFIER: {
 				auto &distinct_mod = modifier->Cast<DistinctModifier>();
 				for (auto &expr : distinct_mod.distinct_on_targets) {
@@ -1683,6 +1734,17 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 				}
 				break;
 			}
+			case ResultModifierType::LIMIT_BY_MODIFIER: {
+				auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+				StripCatalogName(*limit_by_mod.limit, catalog_name);
+				if (limit_by_mod.offset) {
+					StripCatalogName(*limit_by_mod.offset, catalog_name);
+				}
+				for (auto &expr : limit_by_mod.targets) {
+					StripCatalogName(*expr, catalog_name);
+				}
+				break;
+			}
 			case ResultModifierType::DISTINCT_MODIFIER: {
 				auto &distinct_mod = modifier->Cast<DistinctModifier>();
 				for (auto &expr : distinct_mod.distinct_on_targets) {
@@ -1725,6 +1787,17 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 				}
 				if (limit_mod.offset) {
 					StripCatalogName(*limit_mod.offset, catalog_name);
+				}
+				break;
+			}
+			case ResultModifierType::LIMIT_BY_MODIFIER: {
+				auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+				StripCatalogName(*limit_by_mod.limit, catalog_name);
+				if (limit_by_mod.offset) {
+					StripCatalogName(*limit_by_mod.offset, catalog_name);
+				}
+				for (auto &expr : limit_by_mod.targets) {
+					StripCatalogName(*expr, catalog_name);
 				}
 				break;
 			}

@@ -59,6 +59,88 @@ SELECT i + 1 FROM t1 UNION ALL SELECT i + 1 FROM t2 ORDER BY i + 1
 NULL
 NULL
 
+# also next to an expression over the result
+query I
+SELECT i + 1 AS x FROM t1 UNION ALL SELECT i + 1 AS x FROM t2 ORDER BY x + 0 DESC NULLS LAST, i + 1
+----
+4
+4
+3
+2
+NULL
+NULL
+
+query IT
+SELECT i + 1 AS x, s FROM t1 UNION ALL SELECT i + 1 AS x, s FROM t2 ORDER BY x IS NULL, t1.s DESC, i + 1
+----
+3	d
+4	c
+4	c
+2	a
+NULL	e
+NULL	b
+
+# the name of a column of the result comes before a column of a child with that name
+query II
+SELECT -t.i AS i, t.i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 0 AS y ORDER BY i + 1
+----
+-2	3
+-1	2
+0	0
+
+query II
+SELECT -t.i AS i, t.i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 0 AS y ORDER BY y * 0, i + 1
+----
+-2	3
+-1	2
+0	0
+
+# also when the children have several columns with that name
+query I
+SELECT a.i AS i FROM (VALUES (1), (2)) a(i), (VALUES (5)) b(i) UNION ALL SELECT 0 ORDER BY i + 1 DESC
+----
+2
+1
+0
+
+# and when the expression has a collation
+query TT
+SELECT reverse(t.s) AS s, upper(t.s) COLLATE nocase AS y FROM (VALUES ('az'), ('za')) t(s) UNION ALL SELECT 'mm', 'MM' ORDER BY upper(s) COLLATE nocase
+----
+az	ZA
+mm	MM
+za	AZ
+
+query T
+SELECT a.i::VARCHAR AS i FROM (VALUES (1), (2)) a(i), (VALUES (5)) b(i) UNION ALL SELECT '0' ORDER BY (i || 'x') COLLATE nocase
+----
+0
+1
+2
+
+# an expression that a child selects verbatim is that column
+query II
+SELECT -i AS i, i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 0 AS y ORDER BY i + 1
+----
+0	0
+-1	2
+-2	3
+
+# a child that unnests a struct has more columns than select list entries
+query III
+SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (3)) t(i) ORDER BY -i
+----
+0	3	-3
+0	2	-2
+0	1	-1
+
+query III
+SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (1), (2)) t(i) UNION ALL BY NAME SELECT -i AS x, unnest({'b': i, 'a': 0}) FROM (VALUES (3)) t(i) ORDER BY -i
+----
+0	3	-3
+0	2	-2
+0	1	-1
+
 # plain column references and positions keep working
 query IT
 SELECT i, s FROM t1 UNION ALL SELECT i, s FROM t2 ORDER BY 2 DESC, 1

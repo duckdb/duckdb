@@ -16,6 +16,11 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_trigger_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref.hpp"
@@ -735,6 +740,49 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 	if (info.query) {
 		CheckQueryEmptyMemberNamesAreSupported(*info.query->node, check_extract_keys);
+	}
+}
+
+void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads
+	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
+		return;
+	}
+	const std::function<void(QueryNode &)> check_node = [&](QueryNode &node) {
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				throw InvalidInputException(
+				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
+			}
+		}
+	};
+	switch (info.type) {
+	case CatalogType::VIEW_ENTRY: {
+		auto &view = info.Cast<CreateViewInfo>();
+		if (view.query) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, check_node);
+		}
+		break;
+	}
+	case CatalogType::MACRO_ENTRY:
+		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, check_node);
+		}
+		break;
+	case CatalogType::TABLE_MACRO_ENTRY:
+		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, check_node);
+		}
+		break;
+	case CatalogType::TRIGGER_ENTRY: {
+		auto &trigger = info.Cast<CreateTriggerInfo>();
+		if (trigger.trigger_action) {
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, check_node);
+		}
+		break;
+	}
+	default:
+		break;
 	}
 }
 

@@ -200,6 +200,9 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 		switch (current_op.type) {
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_TOP_N:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			// a filter over a window above the select list is a LIMIT BY
 			if (expose_error_flag) {
 				// these modifiers reference or deduplicate the select list column; a struct transport
 				// would leave their references scalar or change DISTINCT semantics (an error-masked

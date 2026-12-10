@@ -134,6 +134,33 @@ unique_ptr<Expression> OrderBinder::BindConstant(ParsedExpression &expr) {
 	return std::move(result);
 }
 
+optional_idx OrderBinder::FindProjection(unique_ptr<ParsedExpression> &expr) {
+	// first bind the table names of this entry
+	for (auto &binder : binders) {
+		ExpressionBinder::QualifyColumnNames(binder.get(), expr);
+	}
+	auto entry = bind_state.projection_map.find(*expr);
+	if (entry == bind_state.projection_map.end()) {
+		return optional_idx();
+	}
+	if (entry->second == DConstants::INVALID_INDEX) {
+		throw BinderException("Ambiguous reference to column");
+	}
+	return entry->second;
+}
+
+optional_idx OrderBinder::TryGetProjection(const ParsedExpression &expr) {
+	// a copy, the lookup qualifies the column names
+	auto copy = expr.Copy();
+	if (copy->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto index = TryGetProjectionReference(*copy);
+		if (index.IsValid()) {
+			return index;
+		}
+	}
+	return FindProjection(copy);
+}
+
 unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	// in the ORDER BY clause we do not bind children
 	// we bind ONLY to the select list
@@ -141,13 +168,13 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	// new expression the new entry will then be bound later during the binding of the SELECT list we also don't do type
 	// resolution here: this only happens after the SELECT list has been bound
 	switch (expr->GetExpressionClass()) {
-	case ExpressionClass::CONSTANT: {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::POSITIONAL_REFERENCE: {
 		// ORDER BY constant
-		// is the ORDER BY expression a constant integer? (e.g. ORDER BY 1)
+		// is the ORDER BY expression a position of the result? (e.g. ORDER BY 1 or ORDER BY #1)
 		return BindConstant(*expr);
 	}
-	case ExpressionClass::COLUMN_REF:
-	case ExpressionClass::POSITIONAL_REFERENCE: {
+	case ExpressionClass::COLUMN_REF: {
 		// COLUMN REF expression
 		// check if we can bind it to an alias in the select list
 		auto index = TryGetProjectionReference(*expr);
@@ -161,10 +188,14 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	}
 	case ExpressionClass::COLLATE: {
 		auto &collation = expr->Cast<CollateExpression>();
-		auto collation_index = TryGetProjectionReference(*collation.ChildMutable());
+		auto &child = *collation.ChildMutable();
+		auto collation_index = TryGetProjectionReference(child);
 		if (collation_index.IsValid()) {
+			// a column reference is an entry of the select list, a constant is a position of the result
+			auto is_projection = child.GetExpressionClass() == ExpressionClass::COLUMN_REF;
 			child_list_t<Value> values;
-			values.emplace_back(make_pair("index", Value::UBIGINT(collation_index.GetIndex())));
+			values.emplace_back(
+			    make_pair(is_projection ? "projection" : "index", Value::UBIGINT(collation_index.GetIndex())));
 			values.emplace_back(make_pair("collation", Value(collation.Collation())));
 			return make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)));
 		}
@@ -174,25 +205,18 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		break;
 	}
 	// general case
-	// first bind the table names of this entry
-	for (auto &binder : binders) {
-		ExpressionBinder::QualifyColumnNames(binder.get(), expr);
-	}
 	// first check if the ORDER BY clause already points to an entry in the projection list
-	auto entry = bind_state.projection_map.find(*expr);
-	if (entry != bind_state.projection_map.end()) {
-		if (entry->second == DConstants::INVALID_INDEX) {
-			throw BinderException("Ambiguous reference to column");
-		}
+	auto index = FindProjection(expr);
+	if (index.IsValid()) {
 		// there is a matching entry in the projection list
 		// just point to that entry
-		return CreateProjectionReference(*expr, entry->second);
+		return CreateProjectionReference(*expr, index.GetIndex());
 	}
 	if (!extra_list) {
 		// no extra list specified: we cannot push an extra ORDER BY clause
-		throw BinderException("Could not ORDER BY column \"%s\": add the expression/function to every SELECT, or move "
+		throw BinderException("Could not %s column \"%s\": add the expression/function to every SELECT, or move "
 		                      "the UNION into a FROM clause.",
-		                      expr->ToString());
+		                      query_component, expr->ToString());
 	}
 	// otherwise we need to push the ORDER BY entry into the select list
 	return CreateExtraReference(std::move(expr));

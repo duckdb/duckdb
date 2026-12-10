@@ -20,7 +20,8 @@ enum class ResultModifierType : uint8_t {
 	LIMIT_MODIFIER = 1,
 	ORDER_MODIFIER = 2,
 	DISTINCT_MODIFIER = 3,
-	LEGACY_LIMIT_PERCENT_MODIFIER = 4
+	LEGACY_LIMIT_PERCENT_MODIFIER = 4,
+	LIMIT_BY_MODIFIER = 5
 };
 
 enum class LimitValueType : uint8_t { ROW_COUNT = 0, PERCENTAGE = 1 };
@@ -107,6 +108,31 @@ public:
 
 	bool UseLegacySerialization() const;
 	void LegacySerialize(Serializer &serializer) const;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<ResultModifier> Deserialize(Deserializer &deserializer);
+};
+
+//! LIMIT ... BY: limits the number of rows for every distinct combination of the targets
+class LimitByModifier : public ResultModifier {
+public:
+	static constexpr const ResultModifierType TYPE = ResultModifierType::LIMIT_BY_MODIFIER;
+
+public:
+	LimitByModifier() : ResultModifier(ResultModifierType::LIMIT_BY_MODIFIER) {
+	}
+
+	//! LIMIT
+	unique_ptr<ParsedExpression> limit;
+	//! OFFSET
+	unique_ptr<ParsedExpression> offset;
+	//! The expressions that follow BY
+	vector<unique_ptr<ParsedExpression>> targets;
+
+public:
+	bool Equals(const ResultModifier &other) const override;
+	unique_ptr<ResultModifier> Copy() const override;
+	string ToString() const;
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<ResultModifier> Deserialize(Deserializer &deserializer);

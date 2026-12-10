@@ -53,6 +53,16 @@ void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 				callback(limit_modifier.offset);
 			}
 		} break;
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_modifier = modifier->Cast<LimitByModifier>();
+			callback(limit_by_modifier.limit);
+			if (limit_by_modifier.offset) {
+				callback(limit_by_modifier.offset);
+			}
+			for (auto &target : limit_by_modifier.targets) {
+				callback(target);
+			}
+		} break;
 		case ResultModifierType::ORDER_MODIFIER: {
 			auto &order_modifier = modifier->Cast<OrderModifier>();
 			for (auto &order : order_modifier.orders) {
@@ -396,6 +406,29 @@ void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
     const std::function<void(TableRef &ref)> &ref_callback, const std::function<void(QueryNode &node)> &node_callback) {
 	QueryExpressionIterator {expr_callback, ref_callback, true, node_callback}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodes(QueryNode &node,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	std::function<void(unique_ptr<ParsedExpression> &)> expr_callback = [&](unique_ptr<ParsedExpression> &expr) {
+		EnumerateQueryNodes(*expr, callback);
+	};
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expression,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			EnumerateQueryNodes(*expr.Cast<SubqueryExpression>().Subquery()->node, callback);
+		}
+		EnumerateChildren(expr, [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(

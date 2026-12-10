@@ -22,6 +22,7 @@ class ActiveCheckpointWrapper;
 class ParsedExpression;
 class Binder;
 class QueryNode;
+struct CreateInfo;
 struct CreateViewInfo;
 class BlockManager;
 class Catalog;
@@ -184,6 +185,10 @@ public:
 	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
+	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
+	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
+	void CheckLimitByIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}
