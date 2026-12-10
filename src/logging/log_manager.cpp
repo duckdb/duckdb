@@ -44,6 +44,7 @@ static string ResolveDeprecatedLogSinkName(DatabaseInstance &db, const string &s
 
 unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, bool thread_safe, bool mutable_settings) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	if (mutable_settings) {
 		return make_uniq<MutableLogger>(*config, RegisterLoggingContextInternal(context), *this);
 	}
@@ -58,12 +59,14 @@ unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, const
 		return CreateLoggerInternal(context, snapshot.config);
 	}
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return CreateLoggerInternal(context, config);
 }
 
 unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, LogConfigSnapshot &snapshot) {
 	if (!snapshot.config || snapshot.version != config_version.load()) {
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		snapshot.config = config;
 		snapshot.version = config_version.load();
 	}
@@ -92,6 +95,7 @@ bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, 
 	// SET logging_sink lowercases its value, so the registered name is lowercase too
 	auto lower_name = StringUtil::Lower(name);
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	// the built-in sinks are created by the LogManager, they cannot be replaced
 	// nor can the name of an enabled or disabled log sink, which would then be reserved for the registered sink
 	if (IsBuiltInLogSinkName(lower_name) || lower_name == LogConfig::DEFAULT_LOG_SINK_NAME ||
@@ -109,6 +113,7 @@ bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, 
 
 vector<RegisteredLogSinkType> LogManager::GetLogSinkTypes() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	vector<RegisteredLogSinkType> result;
 	// the built-in sinks exist without being registered
 	result.push_back(RegisteredLogSinkType {LogConfig::IN_MEMORY_STORAGE_NAME, string(), true});
@@ -132,6 +137,7 @@ shared_ptr<Logger> LogManager::GlobalLoggerReference() {
 
 void LogManager::Flush() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	// a disabled sink was flushed when it was disabled, and receives no log entries
 	if (default_log_sink.filter.enabled) {
 		default_log_sink.sink->FlushAll();
@@ -145,11 +151,13 @@ void LogManager::Flush() {
 
 shared_ptr<LogSink> LogManager::GetDefaultLogSink() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return default_log_sink.sink;
 }
 
 shared_ptr<LogSink> LogManager::GetLogSink(const string &name) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return GetLogSinkInternal(name);
 }
 
@@ -209,6 +217,7 @@ InvalidInputException LogManager::LogSinkDoesNotExistInternal(const string &name
 
 shared_ptr<LogSink> LogManager::GetScannableLogSink(const string &name, LoggingTargetTable table) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto sink = GetLogSinkInternal(name);
 	if (!sink->CanScan(table)) {
 		auto sink_name = name.empty() ? string(LogConfig::DEFAULT_LOG_SINK_NAME) : StringUtil::Lower(name);
@@ -223,6 +232,7 @@ shared_ptr<LogSink> LogManager::GetScannableLogSink(const string &name, LoggingT
 
 shared_ptr<LogSink> LogManager::GetRegisteredLogSink(const string &name) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto entry = registered_log_sinks.find(name);
 	if (entry == registered_log_sinks.end()) {
 		return nullptr;
@@ -232,17 +242,20 @@ shared_ptr<LogSink> LogManager::GetRegisteredLogSink(const string &name) {
 
 bool LogManager::IsLogSinkEnabled(const string &name) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto entry = GetLogSinkEntryInternal(name);
 	return entry && entry->filter.enabled;
 }
 
 bool LogManager::IsLoggingEnabled() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return config->enabled;
 }
 
 bool LogManager::CanScan(LoggingTargetTable table) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return default_log_sink.sink->CanScan(table);
 }
 
@@ -395,6 +408,7 @@ void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogL
 	    log_level == LogLevel::LOG_WARNING && Settings::Get<WarningsAsErrorsSetting>(db_instance);
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		if (!warning_is_error) {
 			if (default_log_sink.filter.Accepts(log_type, log_level)) {
 				default_log_sink.sink->WriteLogEntry(timestamp, log_level, log_type, log_message, context);
@@ -448,11 +462,13 @@ void LogManager::SetConfig(DatabaseInstance &db, const LogConfig &config_p) {
 	// the change is verified before warning about a deprecated name
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		VerifySetConfigInternal(db, sink_type, config_p.enabled);
 	}
 	ResolveDeprecatedLogSinkName(db, config_p.storage);
 
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	VerifySetConfigInternal(db, sink_type, config_p.enabled);
 	if (default_log_sink.type == sink_type && default_log_sink.filter.enabled && !config_p.enabled) {
 		ReleaseLogSinkInternal(default_log_sink);
@@ -480,11 +496,13 @@ void LogManager::VerifySetConfigInternal(DatabaseInstance &db, const string &sin
 
 LogConfigAndSinks LogManager::GetConfigAndSinks() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return LogConfigAndSinks {default_log_sink, named_log_sinks};
 }
 
 void LogManager::RestoreConfig(LogConfigAndSinks previous) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	vector<pair<string, reference<LogSinkEntry>>> previous_entries;
 	previous_entries.emplace_back(LogConfig::DEFAULT_LOG_SINK_NAME, previous.default_log_sink);
 	for (auto &entry : previous.named_log_sinks) {
@@ -538,6 +556,7 @@ void LogManager::RestoreConfig(LogConfigAndSinks previous) {
 
 void LogManager::SetEnableLogging(bool enable) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	if (enable == default_log_sink.filter.enabled) {
 		return;
 	}
@@ -553,12 +572,14 @@ void LogManager::SetEnableLogging(bool enable) {
 
 void LogManager::SetLogMode(LogMode mode) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	default_log_sink.filter.mode = mode;
 	UpdateLoggerConfigInternal();
 }
 
 void LogManager::SetLogLevel(LogLevel level) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	default_log_sink.filter.level = level;
 	default_log_sink.filter.level_is_set = true;
 	UpdateLoggerConfigInternal();
@@ -566,6 +587,7 @@ void LogManager::SetLogLevel(LogLevel level) {
 
 void LogManager::ResetLogLevel() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto &filter = default_log_sink.filter;
 	filter.level_is_set = false;
 	// the default level, as in 2.0.0, unless the selected log types decide it. Mode and log types stay as they are
@@ -590,6 +612,7 @@ void LogManager::ResetLogLevel() {
 
 void LogManager::SetEnabledLogTypes(optional_ptr<unordered_set<string>> enabled_log_types) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	if (enabled_log_types) {
 		default_log_sink.filter.enabled_log_types = *enabled_log_types;
 	} else {
@@ -600,6 +623,7 @@ void LogManager::SetEnabledLogTypes(optional_ptr<unordered_set<string>> enabled_
 
 void LogManager::SetDisabledLogTypes(optional_ptr<unordered_set<string>> disabled_log_types) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	if (disabled_log_types) {
 		default_log_sink.filter.disabled_log_types = *disabled_log_types;
 	} else {
@@ -628,6 +652,7 @@ void LogManager::WarnIfPrintedTwice(DatabaseInstance &db, const string &requeste
 	bool prints_all = false;
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		sink_name = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_name));
 		sink_type = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_type));
 		auto entry = GetLogSinkEntryInternal(sink_name);
@@ -705,6 +730,7 @@ void LogManager::WarnIfPrintedTwice(DatabaseInstance &db, const string &requeste
 bool LogManager::AcceptsWarnings(const string &requested_sink_name, const string &requested_sink_type,
                                  const LogSinkFilterUpdate &filter_update) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto sink_name = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_name));
 	auto sink_type = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_type));
 	auto entry = GetLogSinkEntryInternal(sink_name);
@@ -720,12 +746,14 @@ void LogManager::SetDefaultLogSink(DatabaseInstance &db, const string &requested
 	// the switch is verified before warning about it
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		VerifySetDefaultLogSinkInternal(db, sink_type, default_log_sink.filter.enabled);
 	}
 	ResolveDeprecatedLogSinkName(db, requested_sink_type);
 	WarnIfPrintedTwice(db, LogConfig::DEFAULT_LOG_SINK_NAME, sink_type);
 
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	VerifySetDefaultLogSinkInternal(db, sink_type, default_log_sink.filter.enabled);
 	// as in 2.0.0, the new sink keeps the filter, its level as well
 	SetDefaultLogSinkInternal(db, sink_type, default_log_sink.filter);
@@ -976,7 +1004,6 @@ void LogManager::VerifyLogFilesInternal(const string &sink_name, const LogSink &
 
 void LogManager::VerifyLogFilesWritableInternal(const string &sink_name, const LogSink &sink,
                                                 const vector<LogSinkFile> &files) {
-	SuppressLogEntries suppress;
 	// a file an enabled sink has open is not opened here: closing it would release the lock that sink holds on it
 	unordered_set<string> open_identities;
 	unordered_set<string> open_file_ids;
@@ -1257,6 +1284,7 @@ void LogManager::VerifyEnableLogSink(DatabaseInstance &db, const string &request
 	bool writes_files;
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		writes_files = VerifyEnableLogSinkInternal(db, sink_name, sink_type, sink_config);
 	}
 	// only a valid change of a sink that writes to files resolves the file system of its path
@@ -1268,6 +1296,7 @@ void LogManager::VerifyEnableLogSink(DatabaseInstance &db, const string &request
 void LogManager::VerifyDefaultLogSinkType(DatabaseInstance &db, const string &requested_sink_type) {
 	auto sink_type = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_type));
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	VerifySetDefaultLogSinkInternal(db, sink_type, default_log_sink.filter.enabled);
 }
 
@@ -1281,6 +1310,7 @@ void LogManager::EnableLogSink(DatabaseInstance &db, const string &requested_sin
 	const bool is_default = sink_name == LogConfig::DEFAULT_LOG_SINK_NAME;
 
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	VerifyEnableLogSinkInternal(db, sink_name, sink_type, sink_config);
 	auto entry = GetLogSinkEntryInternal(sink_name);
 	const bool is_new = !entry || entry->type != sink_type;
@@ -1326,6 +1356,7 @@ void LogManager::DisableLogSink(DatabaseInstance &db, const string &requested_si
 	// the sink is verified to exist before warning about a deprecated name
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		if (!GetLogSinkEntryInternal(sink_name)) {
 			throw LogSinkDoesNotExistInternal(requested_sink_name);
 		}
@@ -1333,6 +1364,7 @@ void LogManager::DisableLogSink(DatabaseInstance &db, const string &requested_si
 	ResolveDeprecatedLogSinkName(db, requested_sink_name);
 
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto entry = GetLogSinkEntryInternal(sink_name);
 	if (!entry) {
 		throw LogSinkDoesNotExistInternal(requested_sink_name);
@@ -1360,6 +1392,7 @@ void LogManager::UpdateDefaultLogSinkConfig(DatabaseInstance &db, case_insensiti
 	bool writes_files;
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
+		SuppressLogEntries suppress;
 		writes_files = VerifyDefaultLogSinkConfigInternal(config_value);
 	}
 	// only a valid change of a sink that writes to files resolves the file system of its path
@@ -1367,12 +1400,14 @@ void LogManager::UpdateDefaultLogSinkConfig(DatabaseInstance &db, case_insensiti
 		ResolveLogFileSystem(db, config_value);
 	}
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	VerifyDefaultLogSinkConfigInternal(config_value);
 	UpdateLogSinkConfigInternal(db, LogConfig::DEFAULT_LOG_SINK_NAME, default_log_sink, config_value);
 }
 
 void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	if (!default_log_sink.filter.enabled) {
 		VerifyDefaultLogSinkHasPath(default_log_sink.type, *default_log_sink.sink);
 	}
@@ -1398,6 +1433,7 @@ void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types
 
 void LogManager::TruncateLogSink(const string &name) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	auto sink = GetLogSinkInternal(name);
 	// the files of a disabled sink may be the files of another sink by now
 	auto sink_name = name.empty() ? string(LogConfig::DEFAULT_LOG_SINK_NAME) : StringUtil::Lower(name);
@@ -1434,11 +1470,13 @@ void LogManager::TruncateLogStorage() {
 
 LogConfig LogManager::GetConfig() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return default_log_sink.filter;
 }
 
 optional_ptr<const LogType> LogManager::LookupLogType(const string &type) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	return LookupLogTypeInternal(type);
 }
 
@@ -1489,6 +1527,7 @@ void LogManager::ForgetWrittenLoggingContexts(const string &file_identity) {
 
 void LogManager::RegisterLogType(unique_ptr<LogType> type) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 
 	auto lookup = registered_log_types.find(type->name);
 	if (lookup != registered_log_types.end()) {
@@ -1500,6 +1539,7 @@ void LogManager::RegisterLogType(unique_ptr<LogType> type) {
 
 vector<RegisteredLogType> LogManager::GetLogTypes() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	SuppressLogEntries suppress;
 	vector<RegisteredLogType> result;
 	for (auto &entry : registered_log_types) {
 		auto &type = *entry.second;

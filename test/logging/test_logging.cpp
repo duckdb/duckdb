@@ -1735,6 +1735,7 @@ public:
 	void FileSync(FileHandle &) override {
 	}
 	bool FileExists(Context &, const string &) override {
+		DUCKDB_LOG_DEBUG(db, "exists");
 		return false;
 	}
 	bool DirectoryExists(Context &, const string &) override {
@@ -1742,6 +1743,30 @@ public:
 	}
 	DatabaseInstance &db;
 };
+
+TEST_CASE("Test a file sink reads and truncates its files without logging their probes", "[logging]") {
+	{
+		// reading checks the files while the sink is locked
+		DuckDB db(nullptr);
+		Connection con(db);
+		VirtualFileSystem::Get(*db.instance).RegisterSubSystem(make_uniq<LoggingStatsFileSystem>(*db.instance));
+		REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('f', type := 'file', config := {path: 'memlog://logs'})"));
+		REQUIRE_NO_FAIL(con.Query("SELECT write_log('entry')"));
+		REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('f', level := 'debug')"));
+		REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM duckdb_logs('f')"));
+	}
+	{
+		// truncating checks the files of a closed sink while the LogManager is locked
+		DuckDB db(nullptr);
+		Connection con(db);
+		VirtualFileSystem::Get(*db.instance).RegisterSubSystem(make_uniq<LoggingStatsFileSystem>(*db.instance));
+		REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('f', type := 'file', config := {path: 'memlog://logs'})"));
+		REQUIRE_NO_FAIL(con.Query("SELECT write_log('entry')"));
+		REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('f')"));
+		REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('m', type := 'memory', level := 'debug')"));
+		REQUIRE_NO_FAIL(con.Query("CALL truncate_duckdb_logs('f')"));
+	}
+}
 
 TEST_CASE("Test a file sink closes its files without logging their stats", "[logging]") {
 	DuckDB db(nullptr);

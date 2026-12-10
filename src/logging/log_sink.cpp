@@ -183,12 +183,14 @@ CSVLogSink::CSVLogSink(DatabaseInstance &db, bool normalize, idx_t buffer_size)
 
 void BufferingLogSink::VerifyConfig(const case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	auto cast_config = config;
 	VerifyConfigInternal(cast_config);
 }
 
 void BufferingLogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	// the values are applied as they were verified
 	auto cast_config = config;
 	VerifyConfigInternal(cast_config);
@@ -208,6 +210,7 @@ void BufferingLogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t
 
 case_insensitive_map_t<Value> BufferingLogSink::GetConfig() {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	case_insensitive_map_t<Value> config;
 	GetConfigInternal(config);
 	// a debug option, only shown when it is used
@@ -305,6 +308,7 @@ void FileLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
 
 bool BufferingLogSink::IsEnabled(LoggingTargetTable table) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	return IsEnabledInternal(table);
 }
 
@@ -565,6 +569,7 @@ unique_ptr<BufferedFileWriter> FileLogSink::InitializeFileWriter(DatabaseInstanc
 
 void FileLogSink::Truncate() {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 
 	// Reset buffers
 	ResetAllBuffers();
@@ -607,6 +612,7 @@ void FileLogSink::CloseFile(TableWriter &table_writer) {
 
 void FileLogSink::CloseFiles() {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	// the buffered contexts are written before the file is closed, it then has every context the sink registered
 	bool has_entries = false;
 	for (auto &it : tables) {
@@ -623,7 +629,6 @@ void FileLogSink::CloseFilesInternal() {
 	if (contexts.file_writer && !LoggingContextsForgottenInternal()) {
 		// the contexts in the file are the ones the sink registered, as long as the file stays this version
 		try {
-			LogManager::SuppressLogEntries suppress;
 			contexts.file_writer->Flush();
 			db.GetLogManager().SetWrittenLoggingContextsVersion(contexts.file_identity,
 			                                                    contexts.file_writer->handle->Stats().version_tag);
@@ -656,7 +661,6 @@ shared_ptr<unordered_set<idx_t>> FileLogSink::GetWrittenLoggingContextsInternal(
 	// the context ids start over with each database, so only the contexts that the sinks of this database wrote to the
 	// file count, unless the file changed since: it may no longer have them, e.g. it was truncated or deleted
 	try {
-		LogManager::SuppressLogEntries suppress;
 		auto stats = db.GetFileSystem().GetStatsIfExists(path);
 		auto version_tag = stats ? stats->version_tag : string();
 		return db.GetLogManager().GetWrittenLoggingContexts(GetLogFilePathIdentity(db, path), version_tag);
@@ -764,6 +768,7 @@ void FileLogSink::GetConfigPathInternal(const case_insensitive_map_t<Value> &con
 
 bool FileLogSink::NeedsPath(const case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	string path;
 	bool normalize;
 	GetConfigPathInternal(config, path, normalize);
@@ -903,6 +908,7 @@ unique_ptr<TableRef> FileLogSink::BindReplaceInternal(ClientContext &context, Ta
 unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunctionBindInput &input,
                                               LoggingTargetTable table) {
 	lock_guard<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 
 	// denormalized logs are in a single file, the log entries and the log contexts are read from it as well
 	auto source_table = normalize_contexts ? table : LoggingTargetTable::ALL_LOGS;
@@ -1150,6 +1156,7 @@ static void WriteLoggingContextsToChunk(DataChunk &chunk, const RegisteredLoggin
 void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type,
                                      const string &log_message, const RegisteredLoggingContext &context) {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 
 	auto &log_entries_buffer =
 	    normalize_contexts ? buffers[LoggingTargetTable::LOG_ENTRIES] : buffers[LoggingTargetTable::ALL_LOGS];
@@ -1212,6 +1219,7 @@ void BufferingLogSink::WriteLogEntries(DataChunk &chunk, const RegisteredLogging
 
 void BufferingLogSink::FlushAll() {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	if (!only_flush_on_full_buffer) {
 		FlushAllInternal();
 	}
@@ -1219,6 +1227,7 @@ void BufferingLogSink::FlushAll() {
 
 void BufferingLogSink::Flush(LoggingTargetTable table) {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	if (!only_flush_on_full_buffer) {
 		FlushInternal(table);
 	}
@@ -1226,6 +1235,7 @@ void BufferingLogSink::Flush(LoggingTargetTable table) {
 
 void BufferingLogSink::Truncate() {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	ResetAllBuffers();
 }
 
@@ -1272,6 +1282,7 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 
 bool InMemoryLogSink::CanScan(LoggingTargetTable table) {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	return IsEnabledInternal(table);
 }
 
@@ -1281,17 +1292,20 @@ unique_ptr<LogSinkScanState> InMemoryLogSink::CreateScanState(LoggingTargetTable
 
 bool InMemoryLogSink::Scan(LogSinkScanState &state, DataChunk &result) const {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	auto &in_mem_scan_state = state.Cast<InMemoryLogSinkScanState>();
 	return GetBuffer(in_mem_scan_state.table).Scan(in_mem_scan_state.scan_state, result);
 }
 
 optional_idx InMemoryLogSink::GetScanRowCount(LoggingTargetTable table) const {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	return GetBuffer(table).Count();
 }
 
 void InMemoryLogSink::InitializeScan(LogSinkScanState &state) const {
 	unique_lock<mutex> lck(lock);
+	LogManager::SuppressLogEntries suppress;
 	auto &in_mem_scan_state = state.Cast<InMemoryLogSinkScanState>();
 	GetBuffer(in_mem_scan_state.table)
 	    .InitializeScan(in_mem_scan_state.scan_state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
