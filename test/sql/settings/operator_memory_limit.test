@@ -128,6 +128,23 @@ SELECT i % 10 as g, COUNT(*) FROM range(1000000) t(i) GROUP BY 1 ORDER BY 1
 8	100000
 9	100000
 
+endloop
+
+endloop
+
+statement ok
+RESET max_temp_directory_size
+
+foreach operator_limit 1MB 6MB
+
+statement ok
+SET operator_memory_limit='{operator_limit}'
+
+foreach threads 1 2 3 4 8
+
+statement ok
+SET threads={threads}
+
 # Preserve the minimum working set after the table fills and starts spilling.
 # Keep tuple metadata below the memory limit with small vectors.
 query III
