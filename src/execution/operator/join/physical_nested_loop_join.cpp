@@ -325,7 +325,11 @@ SinkFinalizeType PhysicalNestedLoopJoin::Finalize(Pipeline &pipeline, Event &eve
                                                   OperatorSinkFinalizeInput &input) const {
 	auto &gsink = input.global_state.Cast<NestedLoopJoinGlobalState>();
 	if (filter_pushdown && !gsink.skip_filter_pushdown) {
-		(void)filter_pushdown->Finalize(context, *gsink.global_filter_state, *this);
+		if (gsink.right_payload_data.Count() > 0) {
+			(void)filter_pushdown->Finalize(context, *gsink.global_filter_state, *this);
+		} else if (EmptyResultIfRHSIsEmpty()) {
+			filter_pushdown->FinalizeEmpty(*this);
+		}
 	}
 
 	gsink.right_outer.Initialize(gsink.right_payload_data.Count());
