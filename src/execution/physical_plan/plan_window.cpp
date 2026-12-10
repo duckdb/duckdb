@@ -296,7 +296,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	const auto input_types = types;
 
 	// Identify streaming windows, partitioned windows and degenerate frames (0,1)
-	using Columns = vector<column_t>;
+	using Columns = set<column_t>;
 	const bool enable_optimizer = Settings::Get<EnableOptimizerSetting>(context);
 	const bool can_stream = enable_optimizer && (plan.get().GetSources().size() == 1);
 	vector<idx_t> blocking_windows;
@@ -306,13 +306,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	vector<Columns> partitioned_columns;
 	for (idx_t expr_idx = 0; expr_idx < op.expressions.size(); expr_idx++) {
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
+		vector<column_t> partition_vec;
 		Columns partition_columns;
 		if (HasDegenerateFrame(context, wexpr, uccs, bindings)) {
 			degenerate_frames.emplace_back(expr_idx);
 		} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
 			streaming_windows.push_back(expr_idx);
 		} else if (!wexpr.Partitions().empty() &&
-		           HasSingleValuePartitions(context, wexpr.Partitions(), plan, partition_columns)) {
+		           HasSingleValuePartitions(context, wexpr.Partitions(), plan, partition_vec)) {
+			partition_columns.insert(partition_vec.begin(), partition_vec.end());
 			partitioned_windows.push_back(expr_idx);
 		} else {
 			blocking_windows.push_back(expr_idx);
@@ -433,22 +435,28 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			types.emplace_back(op.types[input_width + expr_idx]);
 		}
 
+		//	Apply the limit to the last window. For now this is always at most the second blocking operator,
+		//	but if we ever make the optimiser smart enough to separate functions,
+		//	we will need to enforce placing the limiting expression in the last window.
+		const auto partition_limit = i + 1 == window_expressions.size() ? op.partition_limit : optional_idx();
+
 		// Chain the new window operator on top of the plan
 		if (i >= special_count) {
-			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    op.partition_limit);
+			auto &window =
+			    Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality, partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		} else if (has_streaming) {
-			auto &window = Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality,
-			                                             op.partition_limit);
+			auto &window =
+			    Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality, partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		} else {
 			const auto expr_idx = matching[0];
 			auto &partitions = partitioned_columns[expr_idx];
+			vector<column_t> partition_vec(partitions.begin(), partitions.end());
 			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    std::move(partitions), op.partition_limit);
+			                                    std::move(partition_vec), partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		}

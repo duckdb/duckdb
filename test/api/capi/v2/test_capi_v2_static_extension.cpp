@@ -40,6 +40,18 @@ TEST_CASE("Test loading a statically linked V2 C API extension", "[capi_v2]") {
 	REQUIRE(CHECK_COLUMN(sinks, 0, {false}));
 	REQUIRE(CHECK_COLUMN(sinks, 1, {"cpp_api_static_demo"}));
 
+	// The replacement scan it registered through duckdb_v2_extension_register_replacement_scan is attributed too.
+	// V2 scans carry no name, so the row is found by position, it was registered last.
+	auto scans = con.Query("SELECT name, internal, extension_name FROM duckdb_replacement_scans() "
+	                       "WHERE position = (SELECT max(position) FROM duckdb_replacement_scans())");
+	REQUIRE(CHECK_COLUMN(scans, 0, {Value()}));
+	REQUIRE(CHECK_COLUMN(scans, 1, {false}));
+	REQUIRE(CHECK_COLUMN(scans, 2, {"cpp_api_static_demo"}));
+
+	// The listed scan is the one the binder consults, it claims cpp_demo_scan_target
+	auto claimed = con.Query("SELECT answer FROM cpp_demo_scan_target");
+	REQUIRE(CHECK_COLUMN(claimed, 0, {42}));
+
 	// Loading it a second time is a no-op rather than an error
 	db.LoadStaticCAPIExtensionV2("cpp_api_static_demo", cpp_api_static_demo_init_c_api_v2);
 }

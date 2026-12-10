@@ -61,6 +61,9 @@ struct ReplacementScan {
 	explicit ReplacementScan(replacement_scan_t function, unique_ptr<ReplacementScanData> data_p = nullptr)
 	    : function(function), data(std::move(data_p)) {
 	}
+	ReplacementScan(string name_p, replacement_scan_t function, unique_ptr<ReplacementScanData> data_p = nullptr)
+	    : name(std::move(name_p)), function(function), data(std::move(data_p)) {
+	}
 
 	static bool CanReplace(const string &table_name, const vector<string> &extensions) {
 		auto lower_name = StringUtil::Lower(table_name);
@@ -106,6 +109,12 @@ struct ReplacementScan {
 		return GetFullPath(input.name);
 	}
 
+	//! Optional name of the replacement scan, for introspection; empty when the registrant gave none
+	string name;
+	//! Extension that registered the replacement scan through its loader, else empty
+	string extension_name;
+	//! True for the replacement scans DuckDB provides (read_csv, read_duckdb)
+	bool internal = false;
 	replacement_scan_t function;
 	unique_ptr<ReplacementScanData> data;
 };
