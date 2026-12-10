@@ -38,7 +38,7 @@ public:
 	//! Minimum work for either orientation, excluding work an enclosing filter can avoid.
 	double ComputeCostLowerBound(const DPJoinNode &left, const DPJoinNode &right, double output_rows);
 	CardinalityEstimator &GetCardinalityEstimator();
-	void InitializeScanCosts(ClientContext &context, RelationManager &relations);
+	void InitializeScanCosts(ClientContext &context, RelationManager &relations, const JoinPredicateModel &predicates);
 	void InitializeLeafScanCost(DPJoinNode &node);
 	void UpdateScanCost(DPJoinNode &result, const DPJoinNode &left, const DPJoinNode &right);
 	void InitializeRecursiveMemory(ClientContext &context, RelationManager &relations);
@@ -50,6 +50,7 @@ private:
 	double FilterTargetRows(const DPJoinNode &node, const vector<reference<JoinPredicate>> &predicates) const;
 	double ScanBuildSize(const DPJoinNode &node);
 	double MaxBuildSourceRows(const DPJoinNode &node) const;
+	bool HasFilteringBuild(const DPJoinNode &node) const;
 
 private:
 	CardinalityEstimator &cardinality_estimator;
@@ -61,6 +62,8 @@ private:
 	unordered_map<TableIndex, double> scan_rows;
 	reference_map_t<JoinRelationSet, double> scan_row_widths;
 	vector<double> relation_source_rows;
+	vector<bool> filtering_relations;
+	vector<bool> scan_predicates;
 };
 
 } // namespace duckdb
