@@ -164,9 +164,28 @@ bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gsta
 	if (!live_memory || gstate.external || gstate.any_combined) {
 		return false;
 	}
-	const auto demand = UpdateLiveMemory(live_memory_bytes + additional_bytes);
-	const auto grant = gstate.temporary_memory_state->GetReservation() / 10 * 8;
-	return live_memory->tables > gstate.number_of_threads && demand > grant;
+	auto &memory = *gstate.temporary_memory_state;
+	const auto under_pressure = [&](idx_t demand) {
+		return live_memory->tables > gstate.number_of_threads && demand > memory.GetReservation() / 10 * 8;
+	};
+	if (!under_pressure(UpdateLiveMemory(live_memory_bytes + additional_bytes))) {
+		return false;
+	}
+
+	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	const auto demand = live_memory->bytes.load();
+	if (gstate.external || gstate.any_combined || !under_pressure(demand)) {
+		return false;
+	}
+	if (demand > gstate.memory_limit / 10 * 8) {
+		return true;
+	}
+	// Include the reservation headroom and grow from current demand to amortize updates.
+	const auto required = ((demand + 7) / 8) * 10;
+	const auto request = required + MinValue(required, gstate.memory_limit - required);
+	memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
+	                                            MaxValue(request, memory.GetRemainingSize()));
+	return under_pressure(live_memory->bytes.load());
 }
 
 void RadixHTLocalSinkState::ReleaseLiveMemory() {
