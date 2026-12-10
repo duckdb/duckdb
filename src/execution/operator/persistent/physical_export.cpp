@@ -5,6 +5,10 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -28,6 +32,70 @@ PhysicalExport::PhysicalExport(PhysicalPlan &physical_plan, vector<LogicalType> 
       function(std::move(function)), info(std::move(info)), exported_tables(std::move(exported_tables)) {
 }
 
+//! Writes the comments of an entry (and of its columns) as COMMENT ON statements
+static void WriteCatalogEntryComments(stringstream &ss, CatalogEntry &entry, CreateInfo &info) {
+	switch (entry.type) {
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+	case CatalogType::INDEX_ENTRY:
+	case CatalogType::SEQUENCE_ENTRY:
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		break;
+	default:
+		return;
+	}
+	// the catalog is implied by the database the export is imported into - keep only the schema path
+	auto qualified_name = info.GetQualifiedName();
+	qualified_name.StripCatalog();
+	if (!info.comment.IsNull()) {
+		SetCommentInfo comment_info(entry.type, qualified_name, info.comment, OnEntryNotFound::THROW_EXCEPTION);
+		ss << comment_info.ToString() << '\n';
+	}
+	if (entry.type == CatalogType::TABLE_ENTRY) {
+		for (auto &column : info.Cast<CreateTableInfo>().columns.Logical()) {
+			if (column.Comment().IsNull()) {
+				continue;
+			}
+			SetColumnCommentInfo column_comment_info(qualified_name, column.Name(), column.Comment(),
+			                                         OnEntryNotFound::THROW_EXCEPTION);
+			ss << column_comment_info.ToString() << '\n';
+		}
+	} else if (entry.type == CatalogType::VIEW_ENTRY) {
+		auto &view_info = info.Cast<CreateViewInfo>();
+		// The comments are stored by the column names of the query, COMMENT ON COLUMN takes the names of the view.
+		// Write them in a fixed order, the map is unordered.
+		vector<pair<Identifier, Value>> column_comments;
+		for (auto &comment_entry : view_info.column_comments_map) {
+			if (comment_entry.second.IsNull()) {
+				continue;
+			}
+			if (view_info.aliases.empty()) {
+				column_comments.emplace_back(comment_entry.first, comment_entry.second);
+				continue;
+			}
+			// Without the names of the query the column alias cannot be found, the comment is not exported.
+			for (idx_t i = 0; i < view_info.names.size(); i++) {
+				if (view_info.names[i] == comment_entry.first) {
+					auto &visible_name = i < view_info.aliases.size() ? view_info.aliases[i] : view_info.names[i];
+					column_comments.emplace_back(visible_name, comment_entry.second);
+					break;
+				}
+			}
+		}
+		std::sort(column_comments.begin(), column_comments.end(),
+		          [](const pair<Identifier, Value> &left, const pair<Identifier, Value> &right) {
+			          return left.first.GetIdentifierName() < right.first.GetIdentifierName();
+		          });
+		for (auto &column_comment : column_comments) {
+			SetColumnCommentInfo column_comment_info(qualified_name, column_comment.first, column_comment.second,
+			                                         OnEntryNotFound::THROW_EXCEPTION);
+			ss << column_comment_info.ToString() << '\n';
+		}
+	}
+}
+
 static void WriteCatalogEntries(stringstream &ss, catalog_entry_vector_t &entries) {
 	for (auto &entry : entries) {
 		if (entry.get().internal) {
@@ -43,6 +111,7 @@ static void WriteCatalogEntries(stringstream &ss, catalog_entry_vector_t &entrie
 			ss << entry.get().ToSQL();
 		}
 		ss << '\n';
+		WriteCatalogEntryComments(ss, entry.get(), *create_info);
 	}
 	ss << '\n';
 }

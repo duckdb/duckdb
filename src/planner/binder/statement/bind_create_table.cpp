@@ -95,7 +95,11 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	// Bind the constraints by first looking into the same catalog/schema as the table.
+	// The expressions of a table must not depend on the search path of the statement that modifies it.
+	auto constraint_binder =
+	    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema().GetSchemaPath());
+	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -389,7 +393,9 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 		schema_path.emplace_back(DEFAULT_SCHEMA);
 	}
 
-	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
+	// the DEFAULT expressions are stored in the table: in a non-temporary table they never resolve to an entry of the
+	// temporary catalog of the connection that happens to bind them
+	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path, false);
 
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
@@ -792,7 +798,18 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		if (AnyConstraintReferencesGeneratedColumn(base)) {
 			throw BinderException("Constraints on generated columns are not supported yet");
 		}
-		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
+		// Bind the constraints by first looking into the same catalog/schema as the table.
+		// If this binder does not search the temporary catalog (the stored expressions of an altered table are bound
+		// again), the constraints are not looked up there either.
+		// A catalog that binds its tables before it is registered (while it is being attached) cannot be looked up
+		// by name yet: its constraints are bound with the search path of this binder.
+		shared_ptr<Binder> constraint_binder;
+		if (Catalog::GetCatalogEntry(entry_retriever, catalog.GetName())) {
+			constraint_binder = CreateBinderWithSearchPath(catalog.GetName(), schema.GetSchemaPath(),
+			                                               entry_retriever.GetSearchPath().IncludesTemp());
+		}
+		auto &binder = constraint_binder ? *constraint_binder : *this;
+		bound_constraints = binder.BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}

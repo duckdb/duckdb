@@ -70,7 +70,9 @@ public:
 	          OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
 
 	const CatalogSearchPath &GetSearchPath() const;
-	void SetSearchPath(vector<CatalogSearchEntry> entries);
+	//! Search the provided entries before the search path of the client. If "include_temp" is false, unqualified names
+	//! are not looked up in the temporary catalog (which is otherwise searched first).
+	void SetSearchPath(vector<CatalogSearchEntry> entries, bool include_temp = true);
 
 	void SetCallback(catalog_entry_callback_t callback);
 	catalog_entry_callback_t GetCallback();
