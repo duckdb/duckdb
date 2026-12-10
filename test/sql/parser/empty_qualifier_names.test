@@ -177,3 +177,59 @@ query I
 SELECT t."".x FROM (SELECT {'x': 1} AS "") t;
 ----
 1
+
+# an empty secret storage is rejected rather than read as unspecified
+statement ok
+CREATE TEMPORARY SECRET s (TYPE http);
+
+statement error
+DROP SECRET s FROM "";
+----
+Empty secret storage name not supported
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name = 's';
+----
+1
+
+statement ok
+DROP SECRET s;
+
+# an empty pivot enum is rejected rather than read as automatic pivoting
+statement error
+PIVOT (SELECT 'a' AS k, 1 AS v) ON k IN "" USING sum(v);
+----
+Empty enum name not supported
+
+# empty trigger transition table names are rejected rather than dropped
+statement ok
+CREATE TABLE src(i INTEGER);
+
+statement ok
+CREATE TABLE dst(i INTEGER);
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON src REFERENCING NEW TABLE AS "" FOR EACH STATEMENT INSERT INTO dst VALUES (1);
+----
+Empty table alias name not supported
+
+statement error
+CREATE TRIGGER tr AFTER DELETE ON src REFERENCING OLD TABLE AS "" FOR EACH STATEMENT INSERT INTO dst VALUES (1);
+----
+Empty table alias name not supported
+
+query I
+SELECT count(*) FROM duckdb_triggers();
+----
+0
+
+# COLUMNS("".*) and COLUMNS(*) are different star expressions
+statement error
+SELECT coalesce(COLUMNS(*), COLUMNS("".*)) FROM (SELECT {'x': 1} AS "", 2 AS y) t;
+----
+Multiple different STAR/COLUMNS in the same expression are not supported
+
+query I
+SELECT coalesce(COLUMNS("".*), COLUMNS("".*)) FROM (SELECT {'x': 1} AS "", 2 AS y) t;
+----
+1

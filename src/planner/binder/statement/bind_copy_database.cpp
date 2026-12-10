@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -23,6 +24,8 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
 
@@ -52,6 +55,33 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			if (trigger_info.trigger_action) {
 				CheckTrampolineStorageVersion(target_catalog, trigger_info.temporary, *trigger_info.trigger_action,
 				                              "trigger");
+			}
+		}
+		auto &target_attached = target_catalog.GetAttached();
+		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
+		    target_attached.GetStorageManager().GetStorageVersion() <
+		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+			// copied views and index keys bypass the CREATE binder, check their empty names here
+			auto &storage_manager = target_attached.GetStorageManager();
+			if (create_info->type == CatalogType::VIEW_ENTRY) {
+				auto &view_info = create_info->Cast<CreateViewInfo>();
+				storage_manager.CheckViewEmptyMemberNamesAreSupported(view_info);
+				if (view_info.query) {
+					// bind against the source database, where the view's tables live until they are copied
+					vector<LogicalType> types;
+					vector<Identifier> names;
+					BindView(context, *view_info.query, from_database.GetName(),
+					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
+					         storage_manager);
+				}
+			} else if (create_info->type == CatalogType::INDEX_ENTRY) {
+				auto &index_info = create_info->Cast<CreateIndexInfo>();
+				for (auto &expr : index_info.expressions) {
+					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
+				}
+				for (auto &expr : index_info.parsed_expressions) {
+					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
+				}
 			}
 		}
 		LegacyCase::Normalize(target_catalog, *create_info);
