@@ -503,7 +503,8 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list,
                                   optional_ptr<const star_dependency_callback_t> collect_dependency,
-                                  optional_ptr<vector<idx_t>> unknown_output_names) {
+                                  optional_ptr<vector<idx_t>> unknown_output_names,
+                                  optional_ptr<FixedColumnRanges> fixed_column_ranges) {
 	TryTransformStarLike(expr);
 
 	StarExpression *star = nullptr;
@@ -521,7 +522,8 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	vector<unique_ptr<ParsedExpression>> star_list;
 	StarExpansionInfo expansion_info;
 	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
-	    *star, star_list, unknown_output_names || !star->ReplaceList().empty() ? &expansion_info : nullptr);
+	    *star, star_list,
+	    unknown_output_names || fixed_column_ranges || !star->ReplaceList().empty() ? &expansion_info : nullptr);
 	auto bind_dependency = [&](unique_ptr<ParsedExpression> dependency) {
 		if (collect_dependency) {
 			(*collect_dependency)(std::move(dependency));
@@ -549,8 +551,10 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 
 	auto set_filtered_columns = [&](vector<unique_ptr<ParsedExpression>> filtered) {
 		auto &unknown_names = expansion_info.unknown_column_name_positions;
-		if (unknown_output_names && !unknown_names.empty()) {
+		if ((unknown_output_names && !unknown_names.empty()) || (fixed_column_ranges && has_unknown_column_count)) {
 			vector<idx_t> filtered_unknown_names;
+			FixedColumnRanges filtered_ranges;
+			const auto &original_ranges = expansion_info.fixed_column_ranges;
 			idx_t output_position = 0;
 			for (idx_t i = 0; i < star_list.size(); i++) {
 				// Filtering moves the retained columns out of the original list in order.
@@ -558,10 +562,13 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 					if (std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
 						filtered_unknown_names.push_back(output_position);
 					}
+					filtered_ranges.prefix += i < original_ranges.prefix;
+					filtered_ranges.suffix += i >= star_list.size() - original_ranges.suffix;
 					output_position++;
 				}
 			}
 			unknown_names = std::move(filtered_unknown_names);
+			expansion_info.fixed_column_ranges = filtered_ranges;
 		}
 		star_list = std::move(filtered);
 	};
@@ -704,16 +711,34 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		}
 		new_select_list.push_back(std::move(new_expr));
 	}
+	if (fixed_column_ranges && has_unknown_column_count) {
+		*fixed_column_ranges = expansion_info.fixed_column_ranges;
+	}
 	return has_unknown_column_count;
 }
 
 bool Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
                                    vector<unique_ptr<ParsedExpression>> &new_select_list,
-                                   optional_ptr<vector<idx_t>> unknown_output_names) {
+                                   optional_ptr<vector<idx_t>> unknown_output_names,
+                                   optional_ptr<FixedColumnRanges> fixed_column_ranges) {
 	bool has_unknown_column_count = false;
 	for (auto &select_element : select_list) {
-		has_unknown_column_count |=
-		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names);
+		const auto start = new_select_list.size();
+		FixedColumnRanges item_ranges;
+		const bool variable_width =
+		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names,
+		                         fixed_column_ranges ? &item_ranges : nullptr);
+		if (fixed_column_ranges) {
+			if (variable_width) {
+				if (!has_unknown_column_count) {
+					fixed_column_ranges->prefix = start + item_ranges.prefix;
+				}
+				fixed_column_ranges->suffix = item_ranges.suffix;
+			} else if (has_unknown_column_count) {
+				fixed_column_ranges->suffix += new_select_list.size() - start;
+			}
+		}
+		has_unknown_column_count |= variable_width;
 	}
 	return has_unknown_column_count;
 }

@@ -17,7 +17,32 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/common/enum_util.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
+
+//! Map a chosen set-operation column to the corresponding provisional child column.
+static idx_t PositionalSetOpColumn(const BoundStatement &child, idx_t column, idx_t width) {
+	const auto child_width = child.names.size();
+	if (!child.has_unknown_column_count) {
+		return column;
+	}
+	const auto &ranges = child.fixed_column_ranges;
+	if (column < ranges.prefix) {
+		return column;
+	}
+	const auto distance_from_end = width - column;
+	if (distance_from_end <= ranges.suffix) {
+		return child_width - distance_from_end;
+	}
+	return column < child_width - ranges.suffix ? column : DConstants::INVALID_INDEX;
+}
+
+static bool IsFixedSetOpColumn(const BoundStatement &child, idx_t child_column) {
+	const auto &ranges = child.fixed_column_ranges;
+	return !child.has_unknown_column_count || child_column < ranges.prefix ||
+	       child_column >= child.names.size() - ranges.suffix;
+}
 
 struct SetOpAliasGatherer {
 public:
@@ -107,12 +132,16 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 		}
 	} else {
 		for (auto &child : bound_children) {
-			if (child.names.size() == reorder_idx.size()) {
+			if (!child.has_unknown_column_count) {
 				GatherAliases(child, reorder_idx);
 			} else {
-				// A wildcard in name extraction may expose a different placeholder width.
-				auto child_reorder_idx = reorder_idx;
-				child_reorder_idx.resize(child.names.size(), DConstants::INVALID_INDEX);
+				vector<idx_t> child_reorder_idx(child.names.size(), DConstants::INVALID_INDEX);
+				for (idx_t i = 0; i < reorder_idx.size(); i++) {
+					auto child_column = PositionalSetOpColumn(child, i, reorder_idx.size());
+					if (child_column != DConstants::INVALID_INDEX) {
+						child_reorder_idx[child_column] = reorder_idx[i];
+					}
+				}
 				GatherAliases(child, child_reorder_idx);
 			}
 		}
@@ -354,26 +383,51 @@ bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
 		}
 	}
 
-	// An unknown operand does not constrain the width or types. Its bound shape is only enough to continue binding.
+	// An unknown operand does not constrain width. Its fixed columns can contribute types at known positions.
 	auto &shape = result.bound_children[known_width_child.IsValid() ? known_width_child.GetIndex() : widest_child];
 	auto result_columns = shape.types.size();
-	result.names = result.bound_children[0].names;
-	auto first_column_count = result.names.size();
-	result.names.resize(result_columns);
-	for (idx_t i = first_column_count; i < result_columns; i++) {
-		result.names[i] = shape.names[i];
+	const auto &first = result.bound_children.front();
+	if (first.has_unknown_column_count) {
+		result.names.reserve(result_columns);
+		identifier_set_t fixed_names;
+		vector<idx_t> placeholder_columns;
+		for (idx_t i = 0; i < result_columns; i++) {
+			auto child_column = PositionalSetOpColumn(first, i, result_columns);
+			result.names.push_back(child_column == DConstants::INVALID_INDEX ? shape.names[i]
+			                                                                 : first.names[child_column]);
+			if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(first, child_column)) {
+				placeholder_columns.push_back(i);
+			} else {
+				fixed_names.insert(result.names.back());
+			}
+		}
+		// A placeholder must not take an anchored name when a parent deduplicates column names.
+		for (auto column : placeholder_columns) {
+			if (fixed_names.find(result.names[column]) == fixed_names.end()) {
+				continue;
+			}
+			auto dummy_name = "__dummy_col" + to_string(column);
+			while (std::find(result.names.begin(), result.names.end(), Identifier(dummy_name)) != result.names.end()) {
+				dummy_name += "_";
+			}
+			result.names[column] = Identifier(dummy_name);
+		}
+	} else {
+		result.names = first.names;
 	}
 	result.types.reserve(result_columns);
 	for (idx_t i = 0; i < result_columns; i++) {
 		LogicalType type = LogicalType::SQLNULL;
 		if (known_width_child.IsValid()) {
-			type = shape.types[i];
-			for (idx_t child_idx = known_width_child.GetIndex() + 1; child_idx < result.bound_children.size();
-			     child_idx++) {
-				auto &child = result.bound_children[child_idx];
-				if (!child.has_unknown_column_count) {
-					type = LogicalType::ForceMaxLogicalType(context, type, child.types[i]);
+			bool has_type = false;
+			for (auto &child : result.bound_children) {
+				auto child_column = PositionalSetOpColumn(child, i, result_columns);
+				if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(child, child_column)) {
+					continue;
 				}
+				const auto &child_type = child.types[child_column];
+				type = has_type ? LogicalType::ForceMaxLogicalType(context, type, child_type) : child_type;
+				has_type = true;
 			}
 		}
 		if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
@@ -457,16 +511,21 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	if (result.setop_type != SetOperationType::UNION_BY_NAME) {
 		const auto &first = result.bound_children.front();
 		auto &unknown_names = result_statement.unknown_column_name_positions;
-		const auto result_width = result_statement.names.size();
-		for (auto position : first.unknown_column_name_positions) {
-			if (position >= result_width) {
-				break;
-			}
-			unknown_names.push_back(position);
+		if (has_unknown_column_count) {
+			result_statement.fixed_column_ranges = first.fixed_column_ranges;
 		}
-		// Names used to pad the first operand's schema are also placeholders.
-		for (idx_t i = first.names.size(); i < result_width; i++) {
-			unknown_names.push_back(i);
+		if (first.has_unknown_column_count) {
+			const auto result_width = result_statement.names.size();
+			const auto &first_unknown_names = first.unknown_column_name_positions;
+			for (idx_t i = 0; i < result_width; i++) {
+				auto child_column = PositionalSetOpColumn(first, i, result_width);
+				if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(first, child_column) ||
+				    std::binary_search(first_unknown_names.begin(), first_unknown_names.end(), child_column)) {
+					unknown_names.push_back(i);
+				}
+			}
+		} else {
+			unknown_names = first.unknown_column_name_positions;
 		}
 	}
 	result_statement.extra_info.setop_type = statement.setop_type;

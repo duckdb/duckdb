@@ -539,6 +539,36 @@ TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") 
 	}
 }
 
+TEST_CASE("GetTableNames preserves trailing columns in a positional UNION", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (42); "
+	                          "CREATE TABLE other_table(v INTEGER); "
+	                          "CREATE MACRO keep_second(x, y, z) AS y; CREATE MACRO keep_third(x, y, z) AS z; "
+	                          "CREATE MACRO typed_dep(x INTEGER) AS (SELECT max(v) FROM other_table), "
+	                          "(x VARCHAR) AS (SELECT max(v) FROM extra_table)"));
+	const string cte = "WITH changed AS (UPDATE missing_target SET a = 7 RETURNING *) ";
+	const string union_suffix = " UNION ALL SELECT 1, 2, 3) q";
+	const string direct = "(SELECT *, 0 AS tail FROM changed" + union_suffix;
+	const string forwarded = "(SELECT * FROM (SELECT *, 0 AS tail FROM changed) s" + union_suffix;
+	const string conflicting_name = "(SELECT *, 0 AS tail FROM changed UNION ALL SELECT 1 AS x, 2 AS tail, 3 AS z) q";
+	const string replacement = "(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS tail))) FROM ";
+	const string typed = "(SELECT *, 'tail' AS tail FROM changed" + union_suffix;
+	const unordered_set<string> target {"missing_target"};
+	const unordered_set<string> with_replacement {"missing_target", "extra_table"};
+	for (bool qualified : {false, true}) {
+		for (const auto &source : {direct, forwarded, conflicting_name}) {
+			CHECK(con.GetTableNames(cte + "SELECT keep_second" + replacement + source, qualified) == target);
+			CHECK(con.GetTableNames(cte + "SELECT keep_third" + replacement + source, qualified) == with_replacement);
+		}
+		CHECK(con.GetTableNames(cte + "SELECT typed_dep(tail) FROM " + typed, qualified) == with_replacement);
+	}
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE missing_target(a INTEGER, b INTEGER); INSERT INTO missing_target VALUES (1, 2)"));
+	auto result = con.Query(cte + "SELECT keep_third" + replacement + direct);
+	REQUIRE(CHECK_COLUMN(result, 0, {42, 42}));
+}
+
 TEST_CASE("Test GetTableNames", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

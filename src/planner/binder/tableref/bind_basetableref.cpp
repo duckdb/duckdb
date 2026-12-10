@@ -182,9 +182,11 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.has_unknown_column_count = ctebinding->has_unknown_column_count;
+		result.fixed_column_ranges = ctebinding->fixed_column_ranges;
 		result.unknown_column_name_positions = BindContext::UnaliasedUnknownColumns(
 		    ctebinding->unknown_column_name_positions, ref.column_name_alias.size());
 		if (result.has_unknown_column_count && ref.column_name_alias.size() > cte_names.size()) {
+			result.fixed_column_ranges.suffix = 0;
 			result.names = BindContext::AliasColumnNames(alias, ref.column_name_alias, {});
 			// Place extra discovery columns above the reference so its width still matches the CTE.
 			auto cte_ref =
@@ -202,7 +204,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, result.names, is_recurring);
 		}
 		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count,
-		                               result.unknown_column_name_positions);
+		                               result.unknown_column_name_positions, result.fixed_column_ranges);
 		return result;
 	}
 

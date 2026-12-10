@@ -607,11 +607,13 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	// visit the select list and expand any "*" statements
 	vector<unique_ptr<ParsedExpression>> new_select_list;
 	vector<idx_t> unknown_column_name_positions;
+	FixedColumnRanges fixed_column_ranges;
 	const auto binding_mode = GetBindingMode();
 	const bool extract_names =
 	    binding_mode == BindingMode::EXTRACT_NAMES || binding_mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
 	auto has_unknown_column_count = ExpandStarExpressions(statement.select_list, new_select_list,
-	                                                      extract_names ? &unknown_column_name_positions : nullptr);
+	                                                      extract_names ? &unknown_column_name_positions : nullptr,
+	                                                      extract_names ? &fixed_column_ranges : nullptr);
 
 	if (new_select_list.empty()) {
 		throw BinderException("SELECT list is empty after resolving * expressions!");
@@ -755,7 +757,17 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	vector<idx_t> group_by_all_indexes;
 	vector<Identifier> new_names;
 	vector<idx_t> bound_unknown_column_names;
+	FixedColumnRanges bound_fixed_column_ranges;
 	vector<LogicalType> internal_sql_types;
+	auto record_bound_columns = [&](idx_t position, idx_t count) {
+		if (has_unknown_column_count) {
+			if (position < fixed_column_ranges.prefix) {
+				bound_fixed_column_ranges.prefix += count;
+			} else if (position >= result.column_count - fixed_column_ranges.suffix) {
+				bound_fixed_column_ranges.suffix += count;
+			}
+		}
+	};
 
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
 		bool is_window = statement.select_list[i]->IsWindow();
@@ -793,6 +805,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				internal_sql_types.push_back(struct_expr->GetReturnType());
 				result.select_list.push_back(std::move(struct_expr));
 			}
+			record_bound_columns(i, struct_expressions.size());
 			bind_state.AddExpandedColumn(struct_expressions.size());
 			continue;
 		}
@@ -823,6 +836,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 		result.select_list.push_back(std::move(expr));
 		if (is_original_column) {
+			record_bound_columns(i, 1);
 			if (std::binary_search(unknown_column_name_positions.begin(), unknown_column_name_positions.end(), i)) {
 				bound_unknown_column_names.push_back(new_names.size());
 			}
@@ -949,6 +963,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.plan = CreatePlan(result);
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
 	result_statement.has_unknown_column_count = has_unknown_column_count;
+	result_statement.fixed_column_ranges = bound_fixed_column_ranges;
 	result_statement.unknown_column_name_positions = std::move(bound_unknown_column_names);
 	return result_statement;
 }

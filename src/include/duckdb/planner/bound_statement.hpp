@@ -29,6 +29,12 @@ struct ExtraBoundInfo {
 	vector<unique_ptr<ParsedExpression>> original_expressions;
 };
 
+//! Columns anchored before the first or after the last variable-width expansion.
+struct FixedColumnRanges {
+	idx_t prefix = 0;
+	idx_t suffix = 0;
+};
+
 struct BoundStatement {
 	unique_ptr<LogicalOperator> plan;
 	vector<LogicalType> types;
@@ -36,6 +42,7 @@ struct BoundStatement {
 	ExtraBoundInfo extra_info;
 	//! A wildcard in table-name extraction used a schema with an unknown column count.
 	bool has_unknown_column_count = false;
+	FixedColumnRanges fixed_column_ranges;
 	//! Sorted positions whose names are placeholders during table-name extraction.
 	vector<idx_t> unknown_column_name_positions;
 };

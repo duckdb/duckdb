@@ -40,6 +40,7 @@ struct StarExpansionInfo {
 	vector<unique_ptr<ParsedExpression>> unmatched_replacements;
 	vector<idx_t> uncertain_replacement_positions;
 	vector<idx_t> unknown_column_name_positions;
+	FixedColumnRanges fixed_column_ranges;
 };
 
 enum class ColumnBindType { EXPAND_GENERATED_COLUMNS, DO_NOT_EXPAND_GENERATED_COLUMNS };
@@ -123,11 +124,12 @@ public:
 	//! Adds a binding to a catalog entry with a given alias to the BindContext.
 	void AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
 	                     const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count = false,
-	                     vector<idx_t> unknown_column_name_positions = {});
+	                     vector<idx_t> unknown_column_name_positions = {}, FixedColumnRanges fixed_column_ranges = {});
 	//! Adds a base table with the given alias to the BindContext.
 	void AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
 	                       const vector<LogicalType> &types, bool has_unknown_column_count = false,
-	                       vector<idx_t> unknown_column_name_positions = {});
+	                       vector<idx_t> unknown_column_name_positions = {},
+	                       FixedColumnRanges fixed_column_ranges = {});
 
 	//! Registers an alternative name for a column of the binding with the given index
 	//! The alias can be bound like a regular column, but is not emitted by *

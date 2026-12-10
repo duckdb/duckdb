@@ -40,6 +40,7 @@ struct Binding {
 
 	//! Table-name extraction may bind the available columns without knowing the full shape.
 	bool has_unknown_column_count = false;
+	FixedColumnRanges fixed_column_ranges;
 	//! Sorted positions whose names are placeholders during table-name extraction.
 	vector<idx_t> unknown_column_name_positions;
 

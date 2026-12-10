@@ -217,6 +217,7 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 	result.types = child.types;
 	result.names = child.names;
 	result.has_unknown_column_count = child.has_unknown_column_count;
+	result.fixed_column_ranges = child.fixed_column_ranges;
 	result.unknown_column_name_positions = std::move(child.unknown_column_name_positions);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);

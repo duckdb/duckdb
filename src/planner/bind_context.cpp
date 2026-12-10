@@ -580,6 +580,22 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 	}
 	StarBindState star_state(new_select_list);
 	bool has_unknown_column_count = false;
+	const auto expansion_start = new_select_list.size();
+	optional_idx first_variable_column;
+	idx_t last_variable_column_end = 0;
+	auto mark_width_boundaries = [&](const Binding &binding, idx_t column, idx_t column_count) {
+		if (!expansion_info || !binding.has_unknown_column_count) {
+			return;
+		}
+		const auto &ranges = binding.fixed_column_ranges;
+		D_ASSERT(ranges.prefix + ranges.suffix <= column_count);
+		if (column == ranges.prefix && !first_variable_column.IsValid()) {
+			first_variable_column = new_select_list.size();
+		}
+		if (column == column_count - ranges.suffix) {
+			last_variable_column_end = new_select_list.size();
+		}
+	};
 	auto append_column = [&](unique_ptr<ParsedExpression> column, const Binding &binding,
 	                         optional_idx column_idx = optional_idx()) {
 		if (expansion_info) {
@@ -607,6 +623,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			auto &column_names = binding.GetColumnNames();
 			auto &binding_alias = binding.GetBindingAlias();
 			for (idx_t column_idx = 0; column_idx < column_names.size(); column_idx++) {
+				mark_width_boundaries(binding, column_idx, column_names.size());
 				auto &column_name = column_names[column_idx];
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_column(binding_alias, column_name);
@@ -653,6 +670,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					append_column(std::move(new_expr), binding, column_idx);
 				}
 			}
+			mark_width_boundaries(binding, column_names.size(), column_names.size());
 		}
 	} else {
 		// SELECT tbl.* case
@@ -711,6 +729,7 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		} else {
 			has_unknown_column_count = binding->has_unknown_column_count;
 			for (idx_t column_idx = 0; column_idx < column_names.size(); column_idx++) {
+				mark_width_boundaries(*binding, column_idx, column_names.size());
 				auto &column_name = column_names[column_idx];
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_name(binding_alias, column_name);
@@ -723,7 +742,12 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					append_column(std::move(new_expr), *binding, column_idx);
 				}
 			}
+			mark_width_boundaries(*binding, column_names.size(), column_names.size());
 		}
+	}
+	if (first_variable_column.IsValid()) {
+		expansion_info->fixed_column_ranges.prefix = first_variable_column.GetIndex() - expansion_start;
+		expansion_info->fixed_column_ranges.suffix = new_select_list.size() - last_variable_column_end;
 	}
 
 	auto mode = binder.GetBindingMode();
@@ -849,14 +873,16 @@ vector<idx_t> BindContext::UnaliasedUnknownColumns(const vector<idx_t> &position
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
 	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count,
-	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
+	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()),
+	                  subquery.fixed_column_ranges);
 }
 
 void BindContext::AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
                                   const vector<LogicalType> &types, StandardEntry &entry, bool has_unknown_column_count,
-                                  vector<idx_t> unknown_column_name_positions) {
+                                  vector<idx_t> unknown_column_name_positions, FixedColumnRanges fixed_column_ranges) {
 	auto binding = make_uniq<EntryBinding>(alias, types, names, index, entry);
 	binding->has_unknown_column_count = has_unknown_column_count;
+	binding->fixed_column_ranges = fixed_column_ranges;
 	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }
@@ -865,21 +891,25 @@ void BindContext::AddView(TableIndex index, const Identifier &alias, SubqueryRef
                           ViewCatalogEntry &view) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
 	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>(), subquery.has_unknown_column_count,
-	                UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
+	                UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()),
+	                subquery.fixed_column_ranges);
 }
 
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, TableFunctionRef &ref,
                               BoundStatement &subquery) {
 	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
 	AddGenericBinding(index, alias, names, subquery.types, subquery.has_unknown_column_count,
-	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()));
+	                  UnaliasedUnknownColumns(subquery.unknown_column_name_positions, ref.column_name_alias.size()),
+	                  subquery.fixed_column_ranges);
 }
 
 void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
                                     const vector<LogicalType> &types, bool has_unknown_column_count,
-                                    vector<idx_t> unknown_column_name_positions) {
+                                    vector<idx_t> unknown_column_name_positions,
+                                    FixedColumnRanges fixed_column_ranges) {
 	auto binding = make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index);
 	binding->has_unknown_column_count = has_unknown_column_count;
+	binding->fixed_column_ranges = fixed_column_ranges;
 	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }
