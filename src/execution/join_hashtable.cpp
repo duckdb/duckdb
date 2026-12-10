@@ -2628,11 +2628,7 @@ void ScanStructure::NextSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data, D
 	auto result_count = MATCH ? true_count : keys.size() - true_count;
 	// construct the final result
 	if (result_count > 0) {
-		// extract only OUTPUT columns from probe_data
-		for (idx_t i = 0; i < ht.lhs_output_in_probe.size(); i++) {
-			idx_t probe_col_idx = ht.lhs_output_in_probe[i];
-			result.data[i].Slice(probe_data.data[probe_col_idx], sel, result_count);
-		}
+		ProjectProbeColumns(probe_data, sel, result_count, result, result_count == probe_data.size());
 	} else {
 		D_ASSERT(result.size() == 0);
 	}
