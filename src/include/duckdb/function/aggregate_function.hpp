@@ -80,6 +80,10 @@ public:
 	bool ArgumentsCollated() const {
 		return arguments_collated;
 	}
+	//! Records the collation of the ordering key that becomes argument "argument_index" and pushes it
+	DUCKDB_API bool PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index);
+	//! Records the collation of an ordering key that is collated already
+	DUCKDB_API void RecordKeyCollation(const LogicalType &key_type, idx_t argument_index);
 
 private:
 	BoundAggregateFunction &bound_function;
@@ -1044,6 +1048,13 @@ public:
 	//! Sizes an aggregate state by constructing an AggregateStateInput and invoking the state-size callback
 	DUCKDB_API idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const;
 
+	//! The type with collations of each input (the arguments, then the ORDER BY keys) that is an ordering key, or
+	//! INVALID for the other inputs
+	const vector<LogicalType> &GetKeyCollations() const {
+		return key_collations;
+	}
+	DUCKDB_API void SetKeyCollation(idx_t input_index, LogicalType collated_type);
+
 private:
 	void SetLogicalArguments(vector<LogicalType> arguments_p) {
 		logical_arguments = std::move(arguments_p);
@@ -1054,6 +1065,8 @@ private:
 	shared_ptr<const AggregateFunction> definition;
 	vector<LogicalType> logical_arguments;
 	LogicalType logical_return_type;
+	//! Recorded by exported states, because collated keys only combine with keys of the same collation
+	vector<LogicalType> key_collations;
 
 	friend class FunctionSerializer;
 	friend class FunctionBinder;

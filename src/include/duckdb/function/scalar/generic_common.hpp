@@ -35,9 +35,11 @@ struct ExportAggregateFunctionBindData : public FunctionData {
 struct ExportAggregateFunction {
 	static unique_ptr<BoundAggregateExpression> Bind(unique_ptr<BoundAggregateExpression> child_aggregate);
 	static void SetStateExport(BoundAggregateExpression &aggregate, LogicalType state_layout);
+	//! The type of the value that StateToSQL writes a state of the given type with
+	static LogicalType GetStateStorageType(const LogicalType &state_type);
 	static unique_ptr<ParsedExpression> StateToSQL(const LogicalType &type, unique_ptr<ParsedExpression> value);
-	//! The type of the state that combines states of the left and right type
-	static LogicalType GetCombinedStateType(const LogicalType &left, const LogicalType &right);
+	//! The type of the state that holds both states combined, false if they cannot be combined
+	static bool TryCombineStateTypes(const LogicalType &left, const LogicalType &right, LogicalType &result);
 	//! The per-key (column, modifiers) of the AGGREGATE_STATE type of an ordered aggregate
 	static void GetSortedStateOrders(const LogicalType &state_type, vector<SortedAggregateStateOrder> &orders);
 	//! The serializer of the aggregate whose states a bound combine_aggr accumulates. Returns nullptr for any other

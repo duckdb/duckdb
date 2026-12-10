@@ -6,6 +6,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/cast_rules.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
@@ -119,12 +120,15 @@ CollationBinding &CollationBinding::Get(DatabaseInstance &db) {
 BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const LogicalType &target,
                                                GetCastFunctionInput &get_input) {
 	// a state is only meaningful to the aggregate that produced it
-	if (source.IsAggregateState() && target.IsAggregateState() && !source.EqualsIncludingCollation(target)) {
+	LogicalType combined_state;
+	const bool both_states = source.IsAggregateState() && target.IsAggregateState();
+	if (both_states && !ExportAggregateFunction::TryCombineStateTypes(source, target, combined_state)) {
 		throw TypeMismatchException(get_input.query_location, source, target,
 		                            "Cannot cast an aggregate state to the state of a different aggregate");
 	}
-	if (source == target) {
-		BoundCastInfo result(DefaultCasts::NopCast);
+	if (source == target || both_states) {
+		// states that combine differ only in collations, which do not change the values they hold
+		BoundCastInfo result(source == target ? DefaultCasts::NopCast : DefaultCasts::ReinterpretCast);
 		result.SetStatisticsCallback(CastStatistics::Propagate);
 		return result;
 	}

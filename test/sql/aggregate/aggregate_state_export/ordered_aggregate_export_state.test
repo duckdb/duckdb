@@ -354,3 +354,19 @@ query I
 SELECT finalize(combine(ordered_default.s, ordered_nocase.s)) FROM ordered_default, ordered_nocase;
 ----
 2
+
+# nor through the type of a UNION ALL
+statement error
+SELECT finalize(combine_aggr(s)) FROM (SELECT s FROM ordered_default UNION ALL SELECT s FROM ordered_binary);
+----
+<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
+
+# states that differ only in the collation of a value combine through UNION ALL in either order
+statement ok
+CREATE TEMP TABLE ordered_values AS SELECT list(k ORDER BY v) EXPORT_STATE AS p, list(k COLLATE nocase ORDER BY v) EXPORT_STATE AS q FROM (VALUES (1, 'B'), (2, 'a')) t(v, k);
+
+query TT
+SELECT (SELECT finalize(combine_aggr(x)) FROM (SELECT p x FROM ordered_values UNION ALL SELECT q FROM ordered_values)),
+       (SELECT finalize(combine_aggr(x)) FROM (SELECT q x FROM ordered_values UNION ALL SELECT p FROM ordered_values));
+----
+[B, B, a, a]	[B, B, a, a]

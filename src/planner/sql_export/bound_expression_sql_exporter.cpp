@@ -372,7 +372,7 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const B
 		return child;
 	}
 	if (expression.GetReturnType().IsAggregateState()) {
-		auto storage_type = expression.GetReturnType().WithAlias("").WithExtensionInfo(nullptr);
+		auto storage_type = ExportAggregateFunction::GetStateStorageType(expression.GetReturnType());
 		auto &source_type = expression.GetChildren()[0]->GetReturnType();
 		// the export reinterprets the storage value, which bypasses a registered cast to the aggregate state
 		if (BoundCastExpression::IsTryCast(expression) || !context.client_context ||

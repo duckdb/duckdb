@@ -71,7 +71,7 @@ struct ArgMinMaxState {
 	static constexpr const char *STATE_NAMES[] = {"arg", "by"};
 	//! Both values are exported with the corresponding runtime types of the bound function - e.g. the argument
 	//! can be a DATE or BLOB value instead of the physical type it is stored as
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateTypedValue<A, StateInputType<0>>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateTypedValue<A, StateReturnType>>,
 	                                                     OptionalStateType<StateTypedValue<B, StateInputType<1>>>>>;
 
 	A arg;
@@ -96,10 +96,10 @@ struct ArgMinMaxState {
 };
 
 //! State for the vector arg_min/arg_max variants: the argument is stored as a binary sort key, while the "by"
-//! value is typed - exported with the first and the second argument type of the bound function respectively.
+//! value is typed - exported with the return type and the second argument type of the bound function respectively.
 template <OrderType ORDER, class B>
 struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateInputType<0>, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
 	                                                     OptionalStateType<StateTypedValue<B, StateInputType<1>>>>>;
 };
 
@@ -107,15 +107,17 @@ struct ArgMinMaxVectorState : ArgMinMaxState<string_t, B> {
 //! sort keys.
 template <OrderType ORDER>
 struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
-	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateInputType<0>, ORDER>>,
+	using STATE_TYPE = OptionalStateType<StructStateType<OptionalStateType<StateSortKey<StateReturnType, ORDER>>,
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
 
 //! Collates the "by" argument, unless it is the collation key of an earlier bind
 static void PushKeyCollation(BindAggregateFunctionInput &input) {
-	if (!input.ArgumentsCollated()) {
-		ExpressionBinder::PushStoredCollation(input.GetClientContext(), input.GetArguments()[1],
-		                                      CollationType::ALL_COLLATIONS);
+	auto &key = input.GetArguments()[1];
+	if (input.ArgumentsCollated()) {
+		input.RecordKeyCollation(key->GetReturnType(), 1);
+	} else {
+		input.PushKeyCollation(key, 1);
 	}
 }
 

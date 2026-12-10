@@ -16,9 +16,11 @@ static bool CombineNoAliasTypes(LogicalTypeResolver &logical_type_resolver, cons
 	if (left.IsAggregateState() != right.IsAggregateState()) {
 		return false;
 	}
-	// unequal states are cast to the left one, which rejects states of a different aggregate
-	if (left.IsAggregateState() && left == right) {
-		result = ExportAggregateFunction::GetCombinedStateType(left, right);
+	if (left.IsAggregateState()) {
+		// states that cannot be combined are cast to the left one, which rejects them
+		if (!ExportAggregateFunction::TryCombineStateTypes(left, right, result)) {
+			result = left;
+		}
 		return true;
 	}
 	// we always prefer aliased types
