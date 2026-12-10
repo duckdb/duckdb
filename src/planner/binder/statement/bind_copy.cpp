@@ -732,7 +732,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 }
 
 vector<Value> BindCopyOption(ClientContext &context, Binder &binder, const Identifier &name,
-                             unique_ptr<ParsedExpression> &expr,
+                             optional_ptr<const ParsedExpression> expr,
                              TableFunctionBinder::IdentifierConversionPolicy conversion_policy) {
 	vector<Value> result;
 	if (!expr) {
@@ -785,7 +785,7 @@ string ExtractFormat(const string &file_path) {
 void Binder::BindCopyFormat(CopyInfo &info) {
 	const auto conversion_policy = TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
 	if (info.file_path_expression) {
-		auto inputs = BindCopyOption(context, *this, "filename", info.file_path_expression, conversion_policy);
+		auto inputs = BindCopyOption(context, *this, "filename", info.file_path_expression.get(), conversion_policy);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {
 			throw BinderException("Unsupported parameter type for filename: expected e.g. TARGET 'file.parquet'");
 		}
@@ -798,7 +798,7 @@ void Binder::BindCopyFormat(CopyInfo &info) {
 	}
 	auto format_entry = info.parsed_options.find("format");
 	if (format_entry != info.parsed_options.end()) {
-		auto inputs = BindCopyOption(context, *this, "format", format_entry->second, conversion_policy);
+		auto inputs = BindCopyOption(context, *this, "format", format_entry->second.get(), conversion_policy);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {
 			throw ParserException("Unsupported parameter type for FORMAT: expected e.g. FORMAT 'csv', 'parquet'");
 		}
@@ -830,7 +830,7 @@ void Binder::BindCopyOptions(CopyInfo &info, const CopyFunction &function) {
 		    copy_option != copy_options.end() && copy_option->second.type == LogicalType::LIST(LogicalType::VARCHAR);
 		auto conversion_policy = is_column_list ? TableFunctionBinder::IdentifierConversionPolicy::ALLOW
 		                                        : TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
-		info.options[option_name] = BindCopyOption(context, *this, option_name, option_expr, conversion_policy);
+		info.options[option_name] = BindCopyOption(context, *this, option_name, option_expr.get(), conversion_policy);
 	}
 	info.parsed_options.clear();
 	if (partition_path) {
