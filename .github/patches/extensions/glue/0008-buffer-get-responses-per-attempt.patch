@@ -22,13 +22,21 @@ diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
  					    return true;
  				    });
  				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-@@ -205,6 +211,9 @@
- 				aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+@@ -206,12 +212,15 @@
  				aws_response->SetClientErrorMessage(response->GetError().c_str());
  				return aws_response;
-+			}
+ 			}
 +			if (!response_body.empty()) {
 +				aws_response->GetResponseBody().write(response_body.data(), NumericCast<int64_t>(response_body.size()));
- 			}
++			}
  			aws_response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(static_cast<int>(response->status)));
  			for (const auto &header : response->headers) {
+ 				aws_response->AddHeader(header.first.c_str(), header.second.c_str());
+ 			}
+-			// Bodies that did not stream through a handler (PUT / HEAD / DELETE) are copied here
+-			if (!response->body.empty() && request->GetMethod() != Aws::Http::HttpMethod::HTTP_GET &&
++			// Bodies that did not stream through a handler are copied here
++			if (!response->body.empty() && response_body.empty() &&
+ 			    request->GetMethod() != Aws::Http::HttpMethod::HTTP_POST) {
+ 				aws_response->GetResponseBody().write(response->body.data(),
+ 				                                      NumericCast<int64_t>(response->body.size()));
