@@ -1000,6 +1000,68 @@ TEST_CASE("GetTableNames aliases unknown-width CTE references", "[api]") {
 	REQUIRE_NO_FAIL(con.Query(string(known_wide_update) + "SELECT * FROM changed AS c(a, b)"));
 }
 
+TEST_CASE("GetTableNames preserves aliases on unknown-width CTE definitions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE text_dep(v INTEGER); INSERT INTO text_dep VALUES (42); "
+	                          "CREATE MACRO alias_dependency(p INTEGER) AS 0, "
+	                          "(p VARCHAR) AS (SELECT max(v) FROM text_dep)"));
+	const string writable =
+	    "WITH changed(a, b) AS (UPDATE missing_target SET a = 1 RETURNING *) SELECT COLUMNS('^b$') FROM changed";
+	const string materialized =
+	    "WITH pending(a, b) AS MATERIALIZED (SELECT * FROM missing_target) SELECT COLUMNS('^b$') FROM pending";
+	const string recursive = "WITH RECURSIVE pending(a, b) AS (SELECT * FROM missing_target UNION ALL "
+	                         "SELECT a, COLUMNS('^b$') FROM pending WHERE false) SELECT COLUMNS('^b$') FROM pending";
+	const string prelude = "WITH changed AS (UPDATE missing_target SET a = 7 RETURNING *), "
+	                       "pending(a, b) AS (SELECT *, 0 AS tail FROM changed) ";
+	const string wide_union =
+	    prelude + "SELECT COLUMNS('^tail$') FROM (SELECT * FROM pending UNION ALL SELECT 1, 2, 3) u";
+	const string narrow_union = prelude + "SELECT COLUMNS('^b$') FROM (SELECT * FROM pending UNION ALL SELECT 1, 2) u";
+	const string hidden_tail =
+	    prelude + "SELECT COLUMNS('^tail$') FROM (SELECT * FROM pending UNION ALL SELECT 1, 2) u";
+	const string reference_tail = "WITH pending AS (SELECT *, 0 AS tail FROM missing_target) "
+	                              "SELECT COLUMNS('^tail$') FROM (SELECT * FROM pending p(a, b) "
+	                              "UNION ALL SELECT 1, 2, 3) u";
+	const string typed_alias = "WITH pending(a, b) AS (SELECT *, 'text' AS tail FROM missing_target) "
+	                           "SELECT alias_dependency(b) FROM (SELECT * FROM pending UNION ALL SELECT 1, 2) u";
+	const string forwarded_type = "SELECT alias_dependency(tail) FROM (SELECT * FROM "
+	                              "(SELECT *, 'text' AS tail FROM missing_target) q UNION ALL SELECT 1, 2) u";
+	const string speculative_type = "WITH p(a, b) AS (SELECT l.*, 'text' AS marker, r.*, 0 AS tail "
+	                                "FROM missing_left l, missing_right r) SELECT alias_dependency(b) "
+	                                "FROM (SELECT * FROM p UNION ALL SELECT 1, 2, 3, 4, 5) u";
+	const string duplicate_suffix = "WITH p(a, tail) AS (SELECT *, 0 AS tail, 1 AS tail FROM missing_target) "
+	                                "SELECT COLUMNS('^tail_1$') FROM (SELECT * FROM p UNION ALL SELECT 1, 2, 3) u";
+	const unordered_set<string> missing_tables {"missing_left", "missing_right"};
+	const unordered_set<string> missing {"missing_target"};
+	const unordered_set<string> suffix_dependency {"missing_target", "text_dep"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(writable, qualified) == missing);
+		CHECK(con.GetTableNames(materialized, qualified) == missing);
+		CHECK(con.GetTableNames(recursive, qualified) == missing);
+		CHECK(con.GetTableNames(wide_union, qualified) == missing);
+		CHECK(con.GetTableNames(narrow_union, qualified) == missing);
+		CHECK(con.GetTableNames(reference_tail, qualified) == missing);
+		CHECK(con.GetTableNames(typed_alias, qualified) == suffix_dependency);
+		CHECK(con.GetTableNames(forwarded_type, qualified) == suffix_dependency);
+		const unordered_set<string> expected_tables =
+		    qualified ? unordered_set<string> {"missing_left AS l", "missing_right AS r"} : missing_tables;
+		CHECK(con.GetTableNames(speculative_type, qualified) == expected_tables);
+		CHECK(con.GetTableNames(duplicate_suffix, qualified) == missing);
+		CHECK_THROWS_WITH(con.GetTableNames(hidden_tail, qualified), Catch::Contains("No matching columns"));
+	}
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE missing_target(a INTEGER, b INTEGER); INSERT INTO missing_target VALUES (9, 10); "
+	              "CREATE TABLE only_one(a INTEGER); INSERT INTO only_one VALUES (5)"));
+	auto updated = con.Query(writable);
+	REQUIRE(CHECK_COLUMN(updated, 0, {10}));
+	auto recursive_result = con.Query(recursive);
+	REQUIRE(CHECK_COLUMN(recursive_result, 0, {10}));
+	auto with_tail = con.Query(wide_union);
+	REQUIRE(CHECK_COLUMN(with_tail, 0, {0, 3}));
+	auto surplus = con.Query("WITH pending(a, b) AS (SELECT * FROM only_one) SELECT * FROM pending");
+	REQUIRE(CHECK_COLUMN(surplus, 0, {5}));
+	REQUIRE(surplus->ColumnCount() == 1);
+}
 TEST_CASE("GetTableNames keeps FILTER replacements inside their macro argument", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -613,6 +613,14 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				}
 				new_list.push_back(std::move(expanded_expr));
 			}
+			const auto &unknown_names = expansion_info.unknown_column_name_positions;
+			if (new_list.empty() && !has_unknown_column_count && !unknown_names.empty()) {
+				// The input width is fixed, but a missing input can still determine the column name.
+				for (auto position : unknown_names) {
+					new_list.push_back(std::move(star_list[position]));
+				}
+				has_unknown_column_count = true;
+			}
 			if (new_list.empty()) {
 				vector<string> candidates;
 				for (auto &expanded_expr : star_list) {

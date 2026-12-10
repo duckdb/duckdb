@@ -7,6 +7,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/query_node/bind_cte_aliases.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
@@ -32,22 +33,18 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	auto left_binder = Binder::CreateBinder(context, this);
 	auto left = left_binder->BindNode(*statement.left);
+	ApplyCTEColumnAliases(*left_binder, left, statement.aliases);
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
 	result.types = left.types;
 	result.has_unknown_column_count = left.has_unknown_column_count;
 	result.fixed_column_ranges = left.fixed_column_ranges;
-	result.unknown_column_name_positions =
-	    BindContext::UnaliasedUnknownColumns(left.unknown_column_name_positions, statement.aliases.size());
+	result.unknown_column_name_positions = left.unknown_column_name_positions;
 	vector<LogicalType> internal_types = left.types;
 	vector<unique_ptr<Expression>> key_targets, payload_aggregates;
 
-	// names are picked from the LHS, unless aliases are explicitly specified
 	result.names = left.names;
-	for (idx_t i = 0; i < statement.aliases.size() && i < result.names.size(); i++) {
-		result.names[i] = statement.aliases[i];
-	}
 
 	// This allows the right side to reference the CTE recursively
 	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types,

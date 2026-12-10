@@ -16,6 +16,8 @@
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 unique_ptr<ParsedExpression> ExpressionBinder::GetSQLValueFunction(const Identifier &column_name) {
@@ -90,12 +92,20 @@ static LogicalType ExtractColumnType(BindContext &context, const ColumnRefExpres
 		if (column.IsQualified() && binding->GetAlias() != names[0]) {
 			continue;
 		}
-		if (binding->has_unknown_column_count) {
+		if (binding->has_unknown_column_count && !column.IsQualified()) {
 			return LogicalType::SQLNULL;
 		}
 		column_t index;
 		if (!binding->TryGetBindingIndex(column.GetColumnName(), index) || index >= binding->GetColumnCount()) {
 			continue;
+		}
+		if (binding->has_unknown_column_count) {
+			const auto &ranges = binding->fixed_column_ranges;
+			const auto &unknown_names = binding->unknown_column_name_positions;
+			const bool fixed = index < ranges.prefix || index >= binding->GetColumnCount() - ranges.suffix;
+			if (!fixed || std::binary_search(unknown_names.begin(), unknown_names.end(), index)) {
+				return LogicalType::SQLNULL;
+			}
 		}
 		if (type) {
 			return LogicalType::SQLNULL;

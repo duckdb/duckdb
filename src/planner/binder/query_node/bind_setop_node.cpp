@@ -22,17 +22,19 @@
 namespace duckdb {
 
 //! Map a chosen set-operation column to the corresponding provisional child column.
-static idx_t PositionalSetOpColumn(const BoundStatement &child, idx_t column, idx_t width) {
+static idx_t PositionalSetOpColumn(const BoundStatement &child, idx_t column, idx_t width, bool for_type = false) {
 	const auto child_width = child.names.size();
 	if (!child.has_unknown_column_count) {
 		return column;
 	}
 	const auto &ranges = child.fixed_column_ranges;
-	if (column < ranges.prefix) {
+	const auto distance_from_end = width - column;
+	const bool in_suffix = distance_from_end <= ranges.suffix;
+	// A CTE alias overrides the name at its ordinal even if a suffix supplies the type.
+	if (column < ranges.prefix && (!for_type || !in_suffix)) {
 		return column;
 	}
-	const auto distance_from_end = width - column;
-	if (distance_from_end <= ranges.suffix) {
+	if (in_suffix) {
 		return child_width - distance_from_end;
 	}
 	return column < child_width - ranges.suffix ? column : DConstants::INVALID_INDEX;
@@ -421,7 +423,7 @@ bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
 		if (known_width_child.IsValid()) {
 			bool has_type = false;
 			for (auto &child : result.bound_children) {
-				auto child_column = PositionalSetOpColumn(child, i, result_columns);
+				auto child_column = PositionalSetOpColumn(child, i, result_columns, true);
 				if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(child, child_column)) {
 					continue;
 				}
