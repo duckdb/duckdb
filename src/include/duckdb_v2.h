@@ -5260,523 +5260,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_identifier_render_quoted(const char *name
 /* --- Struct definitions for identifier --- */
 
 /* ============================================================================
- * MODULE: index type
- * ============================================================================ */
-
-/* --- Enums for index type --- */
-
-/* --- Struct forward declarations for index type --- */
-
-/* --- Types for index type --- */
-
-/*!
- * An owned opaque handle to an index type being built. Created with `duckdb_v2_index_type_create()`, configured with
- * `duckdb_v2_index_type_set_name()`, `duckdb_v2_index_type_set_create_callback()` and the other setters, made available
- * with `duckdb_v2_instance_register_index_type()` or `duckdb_v2_extension_register_index_type()`, and destroyed with
- * `duckdb_v2_index_type_destroy()`.
- */
-typedef struct _duckdb_v2_index_type {
-	void *internal_ptr;
-} * duckdb_v2_index_type_handle;
-
-/*!
- * A borrowed opaque handle to one index of an index type, received by every callback of the index type and valid only
- * for the duration of that call. Describes the index, e.g. `duckdb_v2_index_info_get_key_type()`, and gives access to
- * the user data of the index type and to the state of the index. The create callback sets the state through it with
- * `duckdb_v2_index_info_set_state()`.
- */
-typedef struct _duckdb_v2_index_info {
-	void *internal_ptr;
-} * duckdb_v2_index_info_handle;
-
-/* --- Constants for index type --- */
-
-/* --- Function pointer typedefs for index type --- */
-
-typedef void (*duckdb_v2_index_type_create_callback_fn)(duckdb_v2_index_info_handle info,
-                                                        duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_index_type_destroy_callback_fn)(duckdb_v2_index_info_handle info);
-
-typedef void (*duckdb_v2_index_type_append_callback_fn)(duckdb_v2_index_info_handle info,
-                                                        duckdb_v2_data_chunk_handle keys,
-                                                        duckdb_v2_vector_handle row_ids,
-                                                        duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_index_type_delete_callback_fn)(duckdb_v2_index_info_handle info,
-                                                        duckdb_v2_data_chunk_handle keys,
-                                                        duckdb_v2_vector_handle row_ids,
-                                                        duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_index_type_clear_callback_fn)(duckdb_v2_index_info_handle info,
-                                                       duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_index_type_size_callback_fn)(duckdb_v2_index_info_handle info, idx_t *size,
-                                                      duckdb_v2_error_info_handle *err);
-
-/* --- Functions for index type --- */
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Creates a new index type through a factory.
- *
- * The index type starts out empty: configure it with `duckdb_v2_index_type_set_name()` and the other setters, then make
- * it available with `duckdb_v2_instance_register_index_type()` or `duckdb_v2_extension_register_index_type()`. The
- * caller owns the returned handle and must destroy it with `duckdb_v2_index_type_destroy()`, also after registration.
- *
- * The index type can only be registered on the instance the factory belongs to.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param factory The factory to create the index type through.
- * @param type On success, receives the newly created index type. Owned by the caller.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_create(duckdb_v2_factory_handle factory,
-                                                         duckdb_v2_index_type_handle *type,
-                                                         duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the name of the index type.
- *
- * This is the name `CREATE INDEX ... USING <name>` refers to the index type by, matched case-insensitively, and the
- * name `duckdb_index_types()` lists it under. The name is borrowed and copied. Calling this again replaces the previous
- * name. A name must be set before registration.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the name of.
- * @param name The name to set. Borrowed and copied.
- * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
- * NULL only when this is 0.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_name(duckdb_v2_index_type_handle type, const char *name,
-                                                           idx_t name_length, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets arbitrary user data on the index type.
- *
- * Associates an opaque pointer with the index type, retrievable from every callback via
- * `duckdb_v2_index_info_get_user_data()`. The opaque handle bundles the pointer with an optional destructor, invoked
- * when the data is no longer needed: once the handle is destroyed and, if the index type was registered, the instance
- * is. Calling this again replaces the previous user data.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the user data of.
- * @param data Opaque handle bundling the user data pointer plus an optional destructor.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_user_data(duckdb_v2_index_type_handle type,
-                                                                duckdb_v2_opaque *data,
-                                                                duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the create callback of the index type.
- *
- * The create callback is invoked once for every index `CREATE INDEX ... USING <name>` creates, before any row is added
- * to it. It reads what the statement asks for, e.g. `duckdb_v2_index_info_get_key_type()`, reports an error for what
- * the index type does not support, and sets the state of the index with `duckdb_v2_index_info_set_state()`.
- *
- * An index type without a create callback cannot create indexes. With one, the append, delete and clear callbacks are
- * required too.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the create callback of.
- * @param callback The create callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_create_callback(duckdb_v2_index_type_handle type,
-                                                                      duckdb_v2_index_type_create_callback_fn callback,
-                                                                      duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the destroy callback of the index type.
- *
- * The destroy callback releases the state of an index. It is invoked exactly once for every index the create callback
- * succeeded for, whether or not that set a state with `duckdb_v2_index_info_set_state()`: after the index was dropped,
- * when the instance is destroyed, and when a later step of `CREATE INDEX` fails. It is also invoked once when the
- * create callback set a state and then reported an error. It is not invoked when the create callback failed without
- * setting a state. Without a state, `duckdb_v2_index_info_get_state()` yields null. It cannot fail. Optional.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the destroy callback of.
- * @param callback The destroy callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_destroy_callback(
-    duckdb_v2_index_type_handle type, duckdb_v2_index_type_destroy_callback_fn callback,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the append callback of the index type.
- *
- * The append callback adds rows to an index: the rows the table already holds when the index is created, and from then
- * on the rows committed to the table. Rows that have a NULL in any key are not passed.
- *
- * DuckDB never runs two callbacks on the same index at the same time, but it runs them on any thread, and it runs
- * callbacks on different indexes of the index type concurrently.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the append callback of.
- * @param callback The append callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_append_callback(duckdb_v2_index_type_handle type,
-                                                                      duckdb_v2_index_type_append_callback_fn callback,
-                                                                      duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the delete callback of the index type.
- *
- * The delete callback removes rows from an index, each identified by the keys and the row id it was appended with. A
- * row can be appended again after it was deleted, when the transaction that deleted it rolls back. Rows that have a
- * NULL in any key are not passed.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the delete callback of.
- * @param callback The delete callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_delete_callback(duckdb_v2_index_type_handle type,
-                                                                      duckdb_v2_index_type_delete_callback_fn callback,
-                                                                      duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the clear callback of the index type.
- *
- * The clear callback removes every row from an index, leaving its state in place. It is invoked before DuckDB appends
- * the rows of the table anew, and before the destroy callback: when the index or its table is dropped, and when the
- * instance is destroyed. An error it reports is ignored.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the clear callback of.
- * @param callback The clear callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_clear_callback(duckdb_v2_index_type_handle type,
-                                                                     duckdb_v2_index_type_clear_callback_fn callback,
-                                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the size callback of the index type.
- *
- * The size callback reports the in-memory size of an index: the number of bytes of memory it holds. Optional: without
- * one, an index reports 0 bytes.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to set the size callback of.
- * @param callback The size callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_size_callback(duckdb_v2_index_type_handle type,
-                                                                    duckdb_v2_index_type_size_callback_fn callback,
-                                                                    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the user data set via `duckdb_v2_index_type_set_user_data()`. Valid in every callback.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param data Receives the user data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_user_data(duckdb_v2_index_info_handle info, void **data,
-                                                                duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the state of the index being created.
- *
- * The state is what the other callbacks of the index type find the index by, via `duckdb_v2_index_info_get_state()`.
- * DuckDB only carries the pointer: the destroy callback releases what it points to, once, also when the create callback
- * reports an error after setting it. Valid in the create callback only, and fails in every other one. Calling this
- * again replaces the previous pointer, which the destroy callback then never sees.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param state The state pointer. May be null.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_set_state(duckdb_v2_index_info_handle info, void *state,
-                                                            duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the state of the index, set by the create callback via `duckdb_v2_index_info_set_state()`.
- *
- * Valid in every callback. In the create callback it is null until the callback sets it.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param state Receives the state pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_state(duckdb_v2_index_info_handle info, void **state,
-                                                            duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the name of the index. Valid in every callback.
- *
- * The name is borrowed and valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param name Receives a borrowed pointer to the index name. Valid only for the duration of the callback.
- * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_index_name(duckdb_v2_index_info_handle info, const char **name,
-                                                                 idx_t *name_length, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of keys of the index: the number of expressions between the parentheses of `CREATE INDEX`. Valid
- * in every callback. Valid indices for `duckdb_v2_index_info_get_key_type()` are `[0, count)`.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param count Receives the number of keys.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_key_count(duckdb_v2_index_info_handle info, idx_t *count,
-                                                                duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the type of the key at the given index. Valid in every callback.
- *
- * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
- * `duckdb_v2_logical_type_destroy()`.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param index The index of the key.
- * @param type Receives the key type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_key_type(duckdb_v2_index_info_handle info, idx_t index,
-                                                               duckdb_v2_logical_type_handle *type,
-                                                               duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of options the `WITH` clause of `CREATE INDEX` passed. Valid in every callback.
- *
- * Valid indices for `duckdb_v2_index_info_get_option_name()` and `duckdb_v2_index_info_get_option_value()` are `[0,
- * count)`. The options are ordered by name.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param count Receives the number of options.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_count(duckdb_v2_index_info_handle info, idx_t *count,
-                                                                   duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the name of the option at the given index. Valid in every callback.
- *
- * Option names are SQL identifiers, matched case-insensitively. Fails if the index is out of bounds. The name is
- * borrowed and valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param index The index of the option to get the name of.
- * @param name Receives a borrowed pointer to the option name. Valid only for the duration of the callback.
- * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_name(duckdb_v2_index_info_handle info, idx_t index,
-                                                                  const char **name, idx_t *name_length,
-                                                                  duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the value of the option at the given index. Valid in every callback.
- *
- * Fails if the index is out of bounds. The returned value is owned by the caller and must be destroyed via
- * `duckdb_v2_value_destroy()`.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param info The index info handle.
- * @param index The index of the option.
- * @param value Receives the option's value. Owned by the caller; destroy via `duckdb_v2_value_destroy()`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_value(duckdb_v2_index_info_handle info, idx_t index,
-                                                                   duckdb_v2_value_handle *value,
-                                                                   duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Registers the index type on the instance, making it known under its name to every connection.
- *
- * Registration is not transactional and requires a name. With a create callback, it requires the append, delete and
- * clear callbacks too; without one, `CREATE INDEX ... USING <name>` fails with an error. It fails when the name is
- * taken: by an index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index type
- * cannot be unregistered. The index type must have been created through a factory of the same instance. Its user data
- * passes to the registered index type. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param instance The instance to register on.
- * @param type The index type to register.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_instance_register_index_type(duckdb_v2_instance_handle instance,
-                                                                    duckdb_v2_index_type_handle type,
-                                                                    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Registers the index type on the loading extension's instance, making it known under its name to every connection.
- *
- * The index type is attributed to the extension. Use this from the extension's load callback. Registration is not
- * transactional and requires a name. With a create callback, it requires the append, delete and clear callbacks too;
- * without one, `CREATE INDEX ... USING <name>` fails with an error. It fails when the name is taken: by an index type
- * DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be unregistered.
- * The index type must have been created through a factory of the same instance. Its user data passes to the registered
- * index type. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param extension The loading extension.
- * @param type The index type to register.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_index_type(duckdb_v2_extension_handle extension,
-                                                                     duckdb_v2_index_type_handle type,
-                                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Destroys the index type, releasing its resources.
- *
- * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
- * double-destruction. Destroying the handle after registration does not affect the registered index type.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param type The index type to destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_destroy(duckdb_v2_index_type_handle *type);
-#endif
-
-/* --- Struct definitions for index type --- */
-
-/* ============================================================================
  * MODULE: instance
  * ============================================================================ */
 
@@ -11627,6 +11110,13 @@ typedef enum DUCKDB_V2_EXPRESSION_TYPE {
 	//! `COALESCE`. One or more children.
 	DUCKDB_V2_EXPRESSION_TYPE_OPERATOR_COALESCE = 152,
 
+	/*!
+	 * A reference to an input by position. No children; read it with `duckdb_v2_expression_bound_ref_get_index()`. What
+	 * the positions count is defined by whatever handed out the expression, e.g. the keys of an index for
+	 * `duckdb_v2_index_scan_match_get_predicate()`.
+	 */
+	DUCKDB_V2_EXPRESSION_TYPE_BOUND_REF = 227,
+
 	//! A reference to a column. No children; read it with `duckdb_v2_expression_column_ref_get_index()`.
 	DUCKDB_V2_EXPRESSION_TYPE_BOUND_COLUMN_REF = 228,
 	DUCKDB_V2_EXPRESSION_TYPE_MAX_ENUM = 0x7FFFFFFF,
@@ -11798,6 +11288,27 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_expression_constant_get_value(duckdb_v2_e
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_expression_column_ref_get_index(duckdb_v2_expression_handle expression,
                                                                        idx_t *index, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the position a positional reference node points at.
+ *
+ * Fails if the node is not of type `EXPRESSION_TYPE_BOUND_REF`. What the position counts is defined by whatever handed
+ * out the expression: in a predicate offered to an index it is the index of a key of that index, see
+ * `duckdb_v2_index_scan_match_get_predicate()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param expression The positional reference node.
+ * @param index Receives the position.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_expression_bound_ref_get_index(duckdb_v2_expression_handle expression,
+                                                                      idx_t *index, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -17933,6 +17444,997 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_destroy(duckdb_v2_cast_func
 #endif
 
 /* --- Struct definitions for cast --- */
+
+/* ============================================================================
+ * MODULE: index type
+ * ============================================================================ */
+
+/* --- Enums for index type --- */
+
+/* --- Struct forward declarations for index type --- */
+
+/* --- Types for index type --- */
+
+/*!
+ * An owned opaque handle to an index type being built. Created with `duckdb_v2_index_type_create()`, configured with
+ * `duckdb_v2_index_type_set_name()`, `duckdb_v2_index_type_set_create_callback()` and the other setters, made available
+ * with `duckdb_v2_instance_register_index_type()` or `duckdb_v2_extension_register_index_type()`, and destroyed with
+ * `duckdb_v2_index_type_destroy()`.
+ */
+typedef struct _duckdb_v2_index_type {
+	void *internal_ptr;
+} * duckdb_v2_index_type_handle;
+
+/*!
+ * A borrowed opaque handle to one index of an index type, received by every callback of the index type and valid only
+ * for the duration of that call. Describes the index, e.g. `duckdb_v2_index_info_get_key_type()`, and gives access to
+ * the user data of the index type and to the state of the index. The create callback sets the state through it with
+ * `duckdb_v2_index_info_set_state()`.
+ */
+typedef struct _duckdb_v2_index_info {
+	void *internal_ptr;
+} * duckdb_v2_index_info_handle;
+
+/*!
+ * A borrowed opaque handle to a scan that is being started, received by the scan init callback and valid only for the
+ * duration of that call. Gives the bind state and the row limit of the scan, and takes its scan state via
+ * `duckdb_v2_index_scan_init_info_set_scan_state()`.
+ */
+typedef struct _duckdb_v2_index_scan_init_info {
+	void *internal_ptr;
+} * duckdb_v2_index_scan_init_info_handle;
+
+/*!
+ * A borrowed opaque handle to one step of a scan, received by the scan callback and valid only for the duration of that
+ * call. Gives the bind state and the scan state, and the vector to write row ids to via
+ * `duckdb_v2_index_scan_info_get_row_ids()`, and takes the number written via `duckdb_v2_index_scan_info_set_count()`.
+ */
+typedef struct _duckdb_v2_index_scan_info {
+	void *internal_ptr;
+} * duckdb_v2_index_scan_info_handle;
+
+/*!
+ * A borrowed opaque handle to one offer of predicates to an index, received by the scan match callback and valid only
+ * for the duration of that call. Lists the predicates, e.g. `duckdb_v2_index_scan_match_get_predicate()`, and takes the
+ * answer of the index: the predicates it uses via `duckdb_v2_index_scan_match_claim_predicate()` and, to accept the
+ * scan, a bind state via `duckdb_v2_index_scan_match_set_bind_state()`.
+ */
+typedef struct _duckdb_v2_index_scan_match_info {
+	void *internal_ptr;
+} * duckdb_v2_index_scan_match_info_handle;
+
+/* --- Constants for index type --- */
+
+/* --- Function pointer typedefs for index type --- */
+
+typedef void (*duckdb_v2_index_type_create_callback_fn)(duckdb_v2_index_info_handle info,
+                                                        duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_destroy_callback_fn)(duckdb_v2_index_info_handle info);
+
+typedef void (*duckdb_v2_index_type_append_callback_fn)(duckdb_v2_index_info_handle info,
+                                                        duckdb_v2_data_chunk_handle keys,
+                                                        duckdb_v2_vector_handle row_ids,
+                                                        duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_delete_callback_fn)(duckdb_v2_index_info_handle info,
+                                                        duckdb_v2_data_chunk_handle keys,
+                                                        duckdb_v2_vector_handle row_ids,
+                                                        duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_clear_callback_fn)(duckdb_v2_index_info_handle info,
+                                                       duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_size_callback_fn)(duckdb_v2_index_info_handle info, idx_t *size,
+                                                      duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_scan_match_callback_fn)(duckdb_v2_index_info_handle info,
+                                                            duckdb_v2_index_scan_match_info_handle match,
+                                                            duckdb_v2_context_handle context,
+                                                            duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_scan_init_callback_fn)(duckdb_v2_index_info_handle info,
+                                                           duckdb_v2_index_scan_init_info_handle init,
+                                                           duckdb_v2_context_handle context,
+                                                           duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_index_type_scan_callback_fn)(duckdb_v2_index_info_handle info,
+                                                      duckdb_v2_index_scan_info_handle scan,
+                                                      duckdb_v2_context_handle context,
+                                                      duckdb_v2_error_info_handle *err);
+
+/* --- Functions for index type --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Creates a new index type through a factory.
+ *
+ * The index type starts out empty: configure it with `duckdb_v2_index_type_set_name()` and the other setters, then make
+ * it available with `duckdb_v2_instance_register_index_type()` or `duckdb_v2_extension_register_index_type()`. The
+ * caller owns the returned handle and must destroy it with `duckdb_v2_index_type_destroy()`, also after registration.
+ *
+ * The index type can only be registered on the instance the factory belongs to.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param factory The factory to create the index type through.
+ * @param type On success, receives the newly created index type. Owned by the caller.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_create(duckdb_v2_factory_handle factory,
+                                                         duckdb_v2_index_type_handle *type,
+                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the name of the index type.
+ *
+ * This is the name `CREATE INDEX ... USING <name>` refers to the index type by, matched case-insensitively, and the
+ * name `duckdb_index_types()` lists it under. The name is borrowed and copied. Calling this again replaces the previous
+ * name. A name must be set before registration.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the name of.
+ * @param name The name to set. Borrowed and copied.
+ * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+ * NULL only when this is 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_name(duckdb_v2_index_type_handle type, const char *name,
+                                                           idx_t name_length, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets arbitrary user data on the index type.
+ *
+ * Associates an opaque pointer with the index type, retrievable from every callback via
+ * `duckdb_v2_index_info_get_user_data()`. The opaque handle bundles the pointer with an optional destructor, invoked
+ * when the data is no longer needed: once the handle is destroyed and, if the index type was registered, the instance
+ * is. Calling this again replaces the previous user data.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the user data of.
+ * @param data Opaque handle bundling the user data pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_user_data(duckdb_v2_index_type_handle type,
+                                                                duckdb_v2_opaque *data,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the create callback of the index type.
+ *
+ * The create callback is invoked once for every index `CREATE INDEX ... USING <name>` creates, before any row is added
+ * to it. It reads what the statement asks for, e.g. `duckdb_v2_index_info_get_key_type()`, reports an error for what
+ * the index type does not support, and sets the state of the index with `duckdb_v2_index_info_set_state()`.
+ *
+ * An index type without a create callback cannot create indexes. With one, the append, delete and clear callbacks are
+ * required too.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the create callback of.
+ * @param callback The create callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_create_callback(duckdb_v2_index_type_handle type,
+                                                                      duckdb_v2_index_type_create_callback_fn callback,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the destroy callback of the index type.
+ *
+ * The destroy callback releases the state of an index. It is invoked exactly once for every index the create callback
+ * succeeded for, whether or not that set a state with `duckdb_v2_index_info_set_state()`: after the index was dropped,
+ * when the instance is destroyed, and when a later step of `CREATE INDEX` fails. It is also invoked once when the
+ * create callback set a state and then reported an error. It is not invoked when the create callback failed without
+ * setting a state. Without a state, `duckdb_v2_index_info_get_state()` yields null. It cannot fail. Optional.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the destroy callback of.
+ * @param callback The destroy callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_destroy_callback(
+    duckdb_v2_index_type_handle type, duckdb_v2_index_type_destroy_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the append callback of the index type.
+ *
+ * The append callback adds rows to an index: the rows the table already holds when the index is created, and from then
+ * on the rows committed to the table. Rows that have a NULL in any key are not passed.
+ *
+ * DuckDB never runs another callback on the same index while an append callback runs, but it runs callbacks on any
+ * thread, and it runs callbacks on different indexes of the index type concurrently.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the append callback of.
+ * @param callback The append callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_append_callback(duckdb_v2_index_type_handle type,
+                                                                      duckdb_v2_index_type_append_callback_fn callback,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the delete callback of the index type.
+ *
+ * The delete callback removes rows from an index, each identified by the keys and the row id it was appended with. A
+ * row can be appended again after it was deleted, when the transaction that deleted it rolls back. Rows that have a
+ * NULL in any key are not passed.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the delete callback of.
+ * @param callback The delete callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_delete_callback(duckdb_v2_index_type_handle type,
+                                                                      duckdb_v2_index_type_delete_callback_fn callback,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the clear callback of the index type.
+ *
+ * The clear callback removes every row from an index, leaving its state in place. It is invoked before DuckDB appends
+ * the rows of the table anew, and before the destroy callback: when the index or its table is dropped, and when the
+ * instance is destroyed. An error it reports is ignored.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the clear callback of.
+ * @param callback The clear callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_clear_callback(duckdb_v2_index_type_handle type,
+                                                                     duckdb_v2_index_type_clear_callback_fn callback,
+                                                                     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the size callback of the index type.
+ *
+ * The size callback reports the in-memory size of an index: the number of bytes of memory it holds. Optional: without
+ * one, an index reports 0 bytes.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the size callback of.
+ * @param callback The size callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_size_callback(duckdb_v2_index_type_handle type,
+                                                                    duckdb_v2_index_type_size_callback_fn callback,
+                                                                    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scan match callback of the index type.
+ *
+ * The scan match callback decides whether an index can answer a table scan. It is invoked when a table scan starts that
+ * has filters over the keys of the index, with those filters as predicates in key space: a node of type
+ * `EXPRESSION_TYPE_BOUND_REF` stands for the key of the index at `duckdb_v2_expression_bound_ref_get_index()`. The
+ * callback reads the predicates, e.g. `duckdb_v2_index_scan_match_get_predicate()`, marks the ones the scan uses with
+ * `duckdb_v2_index_scan_match_claim_predicate()`, and accepts by setting a bind state with
+ * `duckdb_v2_index_scan_match_set_bind_state()`. Returning without setting a bind state declines: DuckDB then scans the
+ * table, or asks another index.
+ *
+ * The scan callbacks are optional, but come as three: registration fails for an index type that has only some of the
+ * scan match, scan init and scan callbacks, or that has them without a create callback. They may run concurrently with
+ * each other on the same index, never with an append, delete or clear callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the scan match callback of.
+ * @param callback The scan match callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_scan_match_callback(
+    duckdb_v2_index_type_handle type, duckdb_v2_index_type_scan_match_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scan init callback of the index type.
+ *
+ * The scan init callback starts a scan the scan match callback accepted. It reads the bind state of the scan with
+ * `duckdb_v2_index_scan_init_info_get_bind_state()` and sets up the scan state with
+ * `duckdb_v2_index_scan_init_info_set_scan_state()`: what the scan callback needs to continue where it stopped. It is
+ * invoked once per bind state.
+ *
+ * The bind state lives for one scan: it is destroyed when the scan ends, when the query fails, and when DuckDB drops
+ * the scan after the match, e.g. because the estimate is above the row limit. The scan state is destroyed before the
+ * bind state: when the scan callback has reported 0 row ids, when a scan callback reports an error, and when DuckDB
+ * abandons the scan because it produced more distinct row ids than the row limit. Every state that was set is destroyed
+ * exactly once, by its own destructor.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the scan init callback of.
+ * @param callback The scan init callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_scan_init_callback(
+    duckdb_v2_index_type_handle type, duckdb_v2_index_type_scan_init_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scan callback of the index type.
+ *
+ * The scan callback produces the row ids of a scan. It is invoked repeatedly, each time writing row ids to the vector
+ * of `duckdb_v2_index_scan_info_get_row_ids()`, at most `duckdb_v2_index_scan_info_get_capacity()` of them, and
+ * reporting how many with `duckdb_v2_index_scan_info_set_count()`, until it reports 0 or does not report. The row ids
+ * are those the append callback received for the rows. They may be in any order, may repeat, and may include rows that
+ * do not satisfy the predicates, which DuckDB evaluates again on every row; they must include every row the index holds
+ * that satisfies the claimed predicates.
+ *
+ * DuckDB abandons the scan and reads the table instead once the scan has produced more distinct row ids than the row
+ * limit.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to set the scan callback of.
+ * @param callback The scan callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_scan_callback(duckdb_v2_index_type_handle type,
+                                                                    duckdb_v2_index_type_scan_callback_fn callback,
+                                                                    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the user data set via `duckdb_v2_index_type_set_user_data()`. Valid in every callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param data Receives the user data pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_user_data(duckdb_v2_index_info_handle info, void **data,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the state of the index being created.
+ *
+ * The state is what the other callbacks of the index type find the index by, via `duckdb_v2_index_info_get_state()`.
+ * DuckDB only carries the pointer: the destroy callback releases what it points to, once, also when the create callback
+ * reports an error after setting it. Valid in the create callback only, and fails in every other one. Calling this
+ * again replaces the previous pointer, which the destroy callback then never sees.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param state The state pointer. May be null.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_set_state(duckdb_v2_index_info_handle info, void *state,
+                                                            duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the state of the index, set by the create callback via `duckdb_v2_index_info_set_state()`.
+ *
+ * Valid in every callback. In the create callback it is null until the callback sets it.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param state Receives the state pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_state(duckdb_v2_index_info_handle info, void **state,
+                                                            duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the name of the index. Valid in every callback.
+ *
+ * The name is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param name Receives a borrowed pointer to the index name. Valid only for the duration of the callback.
+ * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_index_name(duckdb_v2_index_info_handle info, const char **name,
+                                                                 idx_t *name_length, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of keys of the index: the number of expressions between the parentheses of `CREATE INDEX`. Valid
+ * in every callback. Valid indices for `duckdb_v2_index_info_get_key_type()` are `[0, count)`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param count Receives the number of keys.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_key_count(duckdb_v2_index_info_handle info, idx_t *count,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the type of the key at the given index. Valid in every callback.
+ *
+ * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+ * `duckdb_v2_logical_type_destroy()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param index The index of the key.
+ * @param type Receives the key type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_key_type(duckdb_v2_index_info_handle info, idx_t index,
+                                                               duckdb_v2_logical_type_handle *type,
+                                                               duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of options the `WITH` clause of `CREATE INDEX` passed. Valid in every callback.
+ *
+ * Valid indices for `duckdb_v2_index_info_get_option_name()` and `duckdb_v2_index_info_get_option_value()` are `[0,
+ * count)`. The options are ordered by name.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param count Receives the number of options.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_count(duckdb_v2_index_info_handle info, idx_t *count,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the name of the option at the given index. Valid in every callback.
+ *
+ * Option names are SQL identifiers, matched case-insensitively. Fails if the index is out of bounds. The name is
+ * borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param index The index of the option to get the name of.
+ * @param name Receives a borrowed pointer to the option name. Valid only for the duration of the callback.
+ * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_name(duckdb_v2_index_info_handle info, idx_t index,
+                                                                  const char **name, idx_t *name_length,
+                                                                  duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the value of the option at the given index. Valid in every callback.
+ *
+ * Fails if the index is out of bounds. The returned value is owned by the caller and must be destroyed via
+ * `duckdb_v2_value_destroy()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The index info handle.
+ * @param index The index of the option.
+ * @param value Receives the option's value. Owned by the caller; destroy via `duckdb_v2_value_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_value(duckdb_v2_index_info_handle info, idx_t index,
+                                                                   duckdb_v2_value_handle *value,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of predicates offered to the index. At least one is offered.
+ *
+ * Valid indices for `duckdb_v2_index_scan_match_get_predicate()`, `duckdb_v2_index_scan_match_predicate_is_optional()`
+ * and `duckdb_v2_index_scan_match_claim_predicate()` are `[0, count)`. The rows the table scan returns satisfy all of
+ * the predicates that are not optional.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param count Receives the number of predicates.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_get_predicate_count(
+    duckdb_v2_index_scan_match_info_handle match, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the predicate at the given index: a BOOLEAN expression over the keys of the index.
+ *
+ * The predicate is in key space: a node of type `EXPRESSION_TYPE_BOUND_REF` stands for the key of the index at
+ * `duckdb_v2_expression_bound_ref_get_index()`. Every predicate refers to at least one key. Fails if the index is out
+ * of bounds. The expression is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param index The index of the predicate.
+ * @param predicate Receives the borrowed predicate. Valid only for the duration of the callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_get_predicate(duckdb_v2_index_scan_match_info_handle match,
+                                                                      idx_t index,
+                                                                      duckdb_v2_expression_handle *predicate,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports whether the predicate at the given index is optional: a hint the table scan is free not to apply, such as a
+ * filter a join derived at run time. An index may use an optional predicate like any other. Fails if the index is out
+ * of bounds.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param index The index of the predicate.
+ * @param optional Receives whether the predicate is optional.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_predicate_is_optional(
+    duckdb_v2_index_scan_match_info_handle match, idx_t index, bool *optional, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of rows in the table of the index.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param count Receives the number of rows in the table.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_get_table_row_count(
+    duckdb_v2_index_scan_match_info_handle match, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the row limit of the scan: DuckDB abandons an index scan that produces more distinct row ids than this and
+ * reads the table instead. An index that knows its scan would produce more can decline right away.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param limit Receives the row limit.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_get_row_limit(duckdb_v2_index_scan_match_info_handle match,
+                                                                      idx_t *limit, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Marks the predicate at the given index as one the scan uses to narrow down its rows.
+ *
+ * DuckDB still evaluates a claimed predicate on the rows of the scan. Claiming a predicate twice is the same as
+ * claiming it once. Fails if the index is out of bounds.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param index The index of the predicate to claim.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_claim_predicate(duckdb_v2_index_scan_match_info_handle match,
+                                                                        idx_t index, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the number of row ids the scan is expected to produce. Optional: without it the number is unknown.
+ *
+ * DuckDB does not start a scan whose estimate is above `duckdb_v2_index_scan_match_get_row_limit()`. Calling this again
+ * replaces the previous estimate.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param count The expected number of row ids.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_set_estimated_row_count(
+    duckdb_v2_index_scan_match_info_handle match, idx_t count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets whether the scan is exact: it produces only rows that satisfy the claimed predicates. A scan is not exact unless
+ * this is set.
+ *
+ * DuckDB evaluates the claimed predicates on the rows of the scan either way.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param exact Whether the scan produces only rows that satisfy the claimed predicates.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_set_exact(duckdb_v2_index_scan_match_info_handle match,
+                                                                  bool exact, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Accepts the scan and sets its bind state: what the scan match callback worked out, such as the key to look up.
+ *
+ * The scan init and scan callbacks receive the pointer. The opaque handle bundles the pointer with an optional
+ * destructor, invoked exactly once when the scan is over, also when it fails or is dropped. The pointer may be null:
+ * the scan is accepted all the same. The `equals` field is not used. Calling this again destroys and replaces the
+ * previous bind state. A scan match callback that returns without calling this declines the scan.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param match The scan match info handle.
+ * @param data Opaque handle bundling the bind state pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_match_set_bind_state(duckdb_v2_index_scan_match_info_handle match,
+                                                                       duckdb_v2_opaque *data,
+                                                                       duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the pointer of the bind state the scan match callback set via
+ * `duckdb_v2_index_scan_match_set_bind_state()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param init The scan init info handle.
+ * @param state Receives the bind state pointer, or null if the scan match callback set a null pointer.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_bind_state(duckdb_v2_index_scan_init_info_handle init,
+                                                                           void **state,
+                                                                           duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the row limit of the scan, as `duckdb_v2_index_scan_match_get_row_limit()` reported it: DuckDB abandons the
+ * scan once it has produced more distinct row ids than this, so a scan can stop once it has.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param init The scan init info handle.
+ * @param limit Receives the row limit.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_row_limit(duckdb_v2_index_scan_init_info_handle init,
+                                                                          idx_t *limit,
+                                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scan state of the scan being started.
+ *
+ * The scan callback finds it via `duckdb_v2_index_scan_info_get_scan_state()`. The opaque handle bundles the pointer
+ * with an optional destructor, invoked exactly once when the scan ends, also when it fails or is abandoned, and also
+ * when the scan init callback reports an error after setting it. The `equals` field is not used. Calling this again
+ * destroys and replaces the previous scan state. A scan init callback that does not call this leaves the scan without a
+ * scan state: the scan callback then finds a null pointer.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param init The scan init info handle.
+ * @param data Opaque handle bundling the scan state pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_set_scan_state(duckdb_v2_index_scan_init_info_handle init,
+                                                                           duckdb_v2_opaque *data,
+                                                                           duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the pointer of the bind state the scan match callback set via
+ * `duckdb_v2_index_scan_match_set_bind_state()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scan The scan info handle.
+ * @param state Receives the bind state pointer, or null if the scan match callback set a null pointer.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_get_bind_state(duckdb_v2_index_scan_info_handle scan,
+                                                                      void **state, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the pointer of the scan state the scan init callback set via
+ * `duckdb_v2_index_scan_init_info_set_scan_state()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scan The scan info handle.
+ * @param state Receives the scan state pointer, or null if the scan init callback set none.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_get_scan_state(duckdb_v2_index_scan_info_handle scan,
+                                                                      void **state, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the vector to write the row ids of this step to.
+ *
+ * It is a flat BIGINT vector with room for `duckdb_v2_index_scan_info_get_capacity()` row ids, borrowed for the
+ * duration of the callback. Write the row ids from position 0 through the pointer of
+ * `duckdb_v2_vector_get_data_mutable()`, and report how many with `duckdb_v2_index_scan_info_set_count()`. The vector
+ * must stay flat: the scan fails otherwise. Its size and validity are not read.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scan The scan info handle.
+ * @param row_ids Receives the borrowed row id vector. Valid only for the duration of the callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_get_row_ids(duckdb_v2_index_scan_info_handle scan,
+                                                                   duckdb_v2_vector_handle *row_ids,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of row ids the vector of `duckdb_v2_index_scan_info_get_row_ids()` has room for, which is the
+ * standard vector size.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scan The scan info handle.
+ * @param capacity Receives the capacity of the row id vector.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_get_capacity(duckdb_v2_index_scan_info_handle scan,
+                                                                    idx_t *capacity, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the number of row ids the scan callback wrote to the vector of `duckdb_v2_index_scan_info_get_row_ids()`.
+ *
+ * A count of 0 ends the scan, and so does returning without calling this. A scan callback that returns with a count
+ * above `duckdb_v2_index_scan_info_get_capacity()` fails the query. Calling this again replaces the previous count.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scan The scan info handle.
+ * @param count The number of row ids written.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_set_count(duckdb_v2_index_scan_info_handle scan, idx_t count,
+                                                                 duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers the index type on the instance, making it known under its name to every connection.
+ *
+ * Registration is not transactional and requires a name. With a create callback, it requires the append, delete and
+ * clear callbacks too; without one, `CREATE INDEX ... USING <name>` fails with an error. The scan match, scan init and
+ * scan callbacks are set all three or not at all, and only with a create callback. It fails when the name is taken: by
+ * an index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be
+ * unregistered. The index type must have been created through a factory of the same instance. Its user data passes to
+ * the registered index type. The caller still owns the handle after registration and must destroy it with
+ * `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param instance The instance to register on.
+ * @param type The index type to register.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_instance_register_index_type(duckdb_v2_instance_handle instance,
+                                                                    duckdb_v2_index_type_handle type,
+                                                                    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers the index type on the loading extension's instance, making it known under its name to every connection.
+ *
+ * The index type is attributed to the extension. Use this from the extension's load callback. Registration is not
+ * transactional and requires a name. With a create callback, it requires the append, delete and clear callbacks too;
+ * without one, `CREATE INDEX ... USING <name>` fails with an error. The scan match, scan init and scan callbacks are
+ * set all three or not at all, and only with a create callback. It fails when the name is taken: by an index type
+ * DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be unregistered.
+ * The index type must have been created through a factory of the same instance. Its user data passes to the registered
+ * index type. The caller still owns the handle after registration and must destroy it with
+ * `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param extension The loading extension.
+ * @param type The index type to register.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_index_type(duckdb_v2_extension_handle extension,
+                                                                     duckdb_v2_index_type_handle type,
+                                                                     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the index type, releasing its resources.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction. Destroying the handle after registration does not affect the registered index type.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The index type to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_destroy(duckdb_v2_index_type_handle *type);
+#endif
+
+/* --- Struct definitions for index type --- */
 
 /* ============================================================================
  * MODULE: prepared_statement

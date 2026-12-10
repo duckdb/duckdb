@@ -5,8 +5,8 @@
 
 // ---------------------------------------------------------------------------
 // V2 index type tests: register an index type under a name and find it in
-// duckdb_index_types(). An index type has no behaviour yet, so creating an
-// index with it fails.
+// duckdb_index_types(). Without callbacks an index type has no behaviour, so
+// creating an index with it fails.
 // ---------------------------------------------------------------------------
 
 namespace test_capi_v2 {
@@ -671,6 +671,478 @@ TEST_CASE("V2 index type: what an index type with callbacks refuses", "[capi_v2]
 	ExecSQL(fx.conn, "CREATE TEMPORARY TABLE temp_tbl (i INTEGER)");
 	ExecSQL(fx.conn, "CREATE INDEX temp_idx ON temp_tbl USING recording (i)");
 	REQUIRE(record.creates == 1);
+}
+
+// ---------------------------------------------------------------------------
+// An index type with scan callbacks: a lookup index answers "key = constant".
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// How the tests steer the lookup index type, and what its callbacks saw. It is the user data of the index type.
+struct LookupRecord {
+	bool decline = false;
+	// Scan every row whose key is in the same ten as the key looked up.
+	bool superset = false;
+	bool fail_match = false;
+	bool fail_init = false;
+	bool fail_scan = false;
+	// Leave the scan without a scan state.
+	bool skip_scan_state = false;
+	// Set the scan state twice.
+	bool replace_scan_state = false;
+	// Report more row ids than the vector has room for.
+	bool overreport = false;
+	idx_t scans_without_state = 0;
+	idx_t bind_states = 0;
+	idx_t bind_destroys = 0;
+	idx_t scan_states = 0;
+	idx_t scan_destroys = 0;
+	idx_t scanned_rows = 0;
+	idx_t predicate_count = 0;
+	idx_t table_rows = 0;
+	idx_t row_limit = 0;
+	idx_t init_row_limit = 0;
+	bool claimed_optional = true;
+	bool saw_context = false;
+	DUCKDB_V2_ERROR claim_out_of_bounds = DUCKDB_V2_ERROR_NONE;
+};
+
+// The state of one lookup index: its rows.
+struct LookupIndex {
+	std::vector<IndexRow> rows;
+};
+
+struct LookupBind {
+	LookupRecord *record;
+	int32_t key;
+};
+
+struct LookupCursor {
+	LookupRecord *record;
+	idx_t offset;
+};
+
+LookupRecord &LookupRecordOf(duckdb_v2_index_info_handle info) {
+	void *data = nullptr;
+	duckdb_v2_index_info_get_user_data(info, &data, nullptr);
+	return *static_cast<LookupRecord *>(data);
+}
+
+LookupIndex &LookupIndexOf(duckdb_v2_index_info_handle info) {
+	void *state = nullptr;
+	duckdb_v2_index_info_get_state(info, &state, nullptr);
+	return *static_cast<LookupIndex *>(state);
+}
+
+void LookupCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *) {
+	duckdb_v2_index_info_set_state(info, new LookupIndex(), nullptr);
+}
+
+void LookupDestroy(duckdb_v2_index_info_handle info) {
+	delete &LookupIndexOf(info);
+}
+
+void LookupAppend(duckdb_v2_index_info_handle info, duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids,
+                  duckdb_v2_error_info_handle *) {
+	auto &rows = LookupIndexOf(info).rows;
+	for (auto &row : ReadIndexRows(keys, row_ids)) {
+		rows.push_back(row);
+	}
+}
+
+void LookupDelete(duckdb_v2_index_info_handle info, duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids,
+                  duckdb_v2_error_info_handle *) {
+	auto &rows = LookupIndexOf(info).rows;
+	for (auto &row : ReadIndexRows(keys, row_ids)) {
+		rows.erase(std::remove(rows.begin(), rows.end(), row), rows.end());
+	}
+}
+
+void LookupClear(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *) {
+	LookupIndexOf(info).rows.clear();
+}
+
+DUCKDB_V2_EXPRESSION_TYPE ExpressionTypeOf(duckdb_v2_expression_handle expression) {
+	auto type = DUCKDB_V2_EXPRESSION_TYPE_INVALID;
+	duckdb_v2_expression_get_type(expression, &type, nullptr);
+	return type;
+}
+
+// Matches "key 0 = INTEGER constant".
+bool TryGetLookupKey(duckdb_v2_expression_handle predicate, int32_t &key) {
+	if (ExpressionTypeOf(predicate) != DUCKDB_V2_EXPRESSION_TYPE_COMPARE_EQUAL) {
+		return false;
+	}
+	duckdb_v2_expression_handle left = nullptr;
+	duckdb_v2_expression_handle right = nullptr;
+	duckdb_v2_expression_get_child(predicate, 0, &left, nullptr);
+	duckdb_v2_expression_get_child(predicate, 1, &right, nullptr);
+	if (ExpressionTypeOf(left) != DUCKDB_V2_EXPRESSION_TYPE_BOUND_REF ||
+	    ExpressionTypeOf(right) != DUCKDB_V2_EXPRESSION_TYPE_VALUE_CONSTANT) {
+		return false;
+	}
+	idx_t key_index = 1;
+	duckdb_v2_expression_bound_ref_get_index(left, &key_index, nullptr);
+	if (key_index != 0) {
+		return false;
+	}
+	duckdb_v2_value_handle value = nullptr;
+	duckdb_v2_expression_constant_get_value(right, &value, nullptr);
+	auto rc = GetTypedValue(value, &key);
+	duckdb_v2_value_destroy(&value);
+	return rc == DUCKDB_V2_ERROR_NONE;
+}
+
+void DestroyLookupBind(void *data) {
+	auto bind = static_cast<LookupBind *>(data);
+	bind->record->bind_destroys++;
+	delete bind;
+}
+
+void DestroyLookupCursor(void *data) {
+	auto cursor = static_cast<LookupCursor *>(data);
+	cursor->record->scan_destroys++;
+	delete cursor;
+}
+
+void LookupScanMatch(duckdb_v2_index_info_handle info, duckdb_v2_index_scan_match_info_handle match,
+                     duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	auto &record = LookupRecordOf(info);
+	record.saw_context = context != nullptr;
+	duckdb_v2_index_scan_match_get_predicate_count(match, &record.predicate_count, nullptr);
+	duckdb_v2_index_scan_match_get_table_row_count(match, &record.table_rows, nullptr);
+	duckdb_v2_index_scan_match_get_row_limit(match, &record.row_limit, nullptr);
+	record.claim_out_of_bounds = duckdb_v2_index_scan_match_claim_predicate(match, record.predicate_count, nullptr);
+	if (record.decline) {
+		return;
+	}
+	for (idx_t i = 0; i < record.predicate_count; i++) {
+		duckdb_v2_expression_handle predicate = nullptr;
+		duckdb_v2_index_scan_match_get_predicate(match, i, &predicate, nullptr);
+		int32_t key = 0;
+		if (!TryGetLookupKey(predicate, key)) {
+			continue;
+		}
+		duckdb_v2_index_scan_match_predicate_is_optional(match, i, &record.claimed_optional, nullptr);
+		duckdb_v2_index_scan_match_claim_predicate(match, i, nullptr);
+		duckdb_v2_index_scan_match_set_exact(match, !record.superset, nullptr);
+		duckdb_v2_opaque bind_state {new LookupBind {&record, key}, DestroyLookupBind, nullptr};
+		duckdb_v2_index_scan_match_set_bind_state(match, &bind_state, nullptr);
+		record.bind_states++;
+		break;
+	}
+	if (record.fail_match) {
+		FailIndexCallback(err, "the index cannot match");
+	}
+}
+
+void LookupScanInit(duckdb_v2_index_info_handle, duckdb_v2_index_scan_init_info_handle init, duckdb_v2_context_handle,
+                    duckdb_v2_error_info_handle *err) {
+	void *bind_state = nullptr;
+	duckdb_v2_index_scan_init_info_get_bind_state(init, &bind_state, nullptr);
+	auto &record = *static_cast<LookupBind *>(bind_state)->record;
+	duckdb_v2_index_scan_init_info_get_row_limit(init, &record.init_row_limit, nullptr);
+	if (record.skip_scan_state) {
+		return;
+	}
+	const idx_t state_count = record.replace_scan_state ? 2 : 1;
+	for (idx_t i = 0; i < state_count; i++) {
+		duckdb_v2_opaque scan_state {new LookupCursor {&record, 0}, DestroyLookupCursor, nullptr};
+		duckdb_v2_index_scan_init_info_set_scan_state(init, &scan_state, nullptr);
+		record.scan_states++;
+	}
+	if (record.fail_init) {
+		FailIndexCallback(err, "the index cannot start a scan");
+	}
+}
+
+void LookupScan(duckdb_v2_index_info_handle info, duckdb_v2_index_scan_info_handle scan, duckdb_v2_context_handle,
+                duckdb_v2_error_info_handle *err) {
+	void *bind_state = nullptr;
+	duckdb_v2_index_scan_info_get_bind_state(scan, &bind_state, nullptr);
+	auto &bind = *static_cast<LookupBind *>(bind_state);
+	auto &record = *bind.record;
+	void *scan_state = nullptr;
+	duckdb_v2_index_scan_info_get_scan_state(scan, &scan_state, nullptr);
+	if (!scan_state) {
+		// Without a scan state the scan reports nothing, which ends it.
+		record.scans_without_state++;
+		return;
+	}
+	auto &cursor = *static_cast<LookupCursor *>(scan_state);
+	if (record.fail_scan) {
+		FailIndexCallback(err, "the index cannot scan");
+		return;
+	}
+	auto &rows = LookupIndexOf(info).rows;
+	duckdb_v2_vector_handle row_ids = nullptr;
+	duckdb_v2_index_scan_info_get_row_ids(scan, &row_ids, nullptr);
+	idx_t capacity = 0;
+	duckdb_v2_index_scan_info_get_capacity(scan, &capacity, nullptr);
+	void *data = nullptr;
+	duckdb_v2_vector_get_data_mutable(row_ids, &data, nullptr);
+	auto row_id_data = static_cast<int64_t *>(data);
+	idx_t written = 0;
+	while (cursor.offset < rows.size() && written < capacity) {
+		auto &row = rows[cursor.offset++];
+		const bool matches = record.superset ? row.first / 10 == bind.key / 10 : row.first == bind.key;
+		if (matches) {
+			row_id_data[written++] = row.second;
+		}
+	}
+	record.scanned_rows += written;
+	duckdb_v2_index_scan_info_set_count(scan, record.overreport ? capacity + 1 : written, nullptr);
+}
+
+// An index type that maintains a lookup index, without scan callbacks yet.
+duckdb_v2_index_type_handle MakeLookupIndexType(EnvFixture &fx, const char *name, LookupRecord &record) {
+	auto type = MakeIndexType(fx.factory, name);
+	duckdb_v2_opaque user_data {&record, nullptr, nullptr};
+	REQUIRE(duckdb_v2_index_type_set_user_data(type, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_create_callback(type, LookupCreate, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_destroy_callback(type, LookupDestroy, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_append_callback(type, LookupAppend, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_delete_callback(type, LookupDelete, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_clear_callback(type, LookupClear, nullptr) == DUCKDB_V2_ERROR_NONE);
+	return type;
+}
+
+// Registers the lookup index type and creates a table `tbl` with a lookup index on `k`, and its copy `plain` without.
+void CreateLookupTables(EnvFixture &fx, LookupRecord &record) {
+	auto type = MakeLookupIndexType(fx, "lookup", record);
+	REQUIRE(duckdb_v2_index_type_set_scan_match_callback(type, LookupScanMatch, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_scan_init_callback(type, LookupScanInit, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_type_set_scan_callback(type, LookupScan, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&type);
+
+	ExecSQL(fx.conn, "CREATE TABLE tbl (k INTEGER, v INTEGER)");
+	ExecSQL(fx.conn, "INSERT INTO tbl SELECT i, i * 2 FROM range(100) t(i)");
+	ExecSQL(fx.conn, "INSERT INTO tbl VALUES (NULL, -1)");
+	ExecSQL(fx.conn, "CREATE TABLE plain AS SELECT * FROM tbl");
+	ExecSQL(fx.conn, "CREATE INDEX lookup_idx ON tbl USING lookup (k)");
+}
+
+// The sorted values of `v` in the rows of a table that pass a filter.
+std::vector<int32_t> LookupValues(duckdb_v2_connection_handle conn, const char *table, const std::string &filter) {
+	duckdb_v2_result_handle result = nullptr;
+	REQUIRE(Query(conn, "SELECT v FROM " + std::string(table) + " WHERE " + filter, &result) == DUCKDB_V2_ERROR_NONE);
+	std::vector<int32_t> values;
+	while (auto chunk = StepChunk(result)) {
+		idx_t count = 0;
+		duckdb_v2_data_chunk_get_size(chunk, &count, nullptr);
+		duckdb_v2_vector_handle vector = nullptr;
+		duckdb_v2_data_chunk_get_vector(chunk, 0, &vector, nullptr);
+		duckdb_v2_vector_view view {};
+		duckdb_v2_vector_get_view(vector, &view, nullptr);
+		for (idx_t i = 0; i < count; i++) {
+			values.push_back(static_cast<const int32_t *>(view.data)[SelAt(view.sel, i)]);
+		}
+		duckdb_v2_data_chunk_destroy(&chunk);
+	}
+	duckdb_v2_result_destroy(&result);
+	std::sort(values.begin(), values.end());
+	return values;
+}
+
+} // namespace
+
+TEST_CASE("V2 index type: a scan answers an equality on its key", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	const char *filter = "k = 42";
+
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
+
+	// The index was offered the predicate in key space, and its scan produced the one row.
+	REQUIRE(record.bind_states == 2);
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(record.scanned_rows == 2);
+	REQUIRE(record.predicate_count == 1);
+	REQUIRE_FALSE(record.claimed_optional);
+	REQUIRE(record.table_rows == 101);
+	REQUIRE(record.row_limit > 0);
+	REQUIRE(record.init_row_limit == record.row_limit);
+	REQUIRE(record.saw_context);
+	REQUIRE(record.claim_out_of_bounds == DUCKDB_V2_ERROR_INPUT_INVALID);
+	// Both states of a scan are destroyed when it ends.
+	REQUIRE(record.bind_destroys == 2);
+	REQUIRE(record.scan_destroys == 2);
+
+	// The index follows the table.
+	ExecSQL(fx.conn, "INSERT INTO tbl VALUES (42, 1)");
+	ExecSQL(fx.conn, "DELETE FROM tbl WHERE v = 84");
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {1});
+	REQUIRE(record.scan_states == 3);
+}
+
+TEST_CASE("V2 index type: the rows of a superset scan are checked again", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	record.superset = true;
+	const char *filter = "k = 42";
+
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.scanned_rows == 10);
+
+	// So are the filters the index was not offered.
+	const char *other_filter = "k = 42 AND v = 0";
+	REQUIRE(LookupValues(fx.conn, "tbl", other_filter).empty());
+	REQUIRE(record.scan_states == 2);
+}
+
+TEST_CASE("V2 index type: a scan match callback declines", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+
+	// By choice.
+	record.decline = true;
+	const char *filter = "k = 42";
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
+	REQUIRE(record.predicate_count == 1);
+	record.decline = false;
+
+	// For a predicate it has no use for.
+	const char *range_filter = "k > 97";
+	REQUIRE(LookupValues(fx.conn, "tbl", range_filter) == LookupValues(fx.conn, "plain", range_filter));
+	REQUIRE(record.bind_states == 0);
+	REQUIRE(record.scan_states == 0);
+}
+
+TEST_CASE("V2 index type: scan callback errors fail the query", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	const char *query = "SELECT v FROM tbl WHERE k = 42";
+	std::string error_text;
+
+	// The match callback, after it set its bind state.
+	record.fail_match = true;
+	REQUIRE(RunIndexSql(fx.conn, query, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error_text.find("the index cannot match") != std::string::npos);
+	REQUIRE(record.bind_states == 1);
+	REQUIRE(record.bind_destroys == 1);
+	REQUIRE(record.scan_states == 0);
+	record.fail_match = false;
+
+	// The init callback, after it set its scan state.
+	record.fail_init = true;
+	REQUIRE(RunIndexSql(fx.conn, query, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error_text.find("the index cannot start a scan") != std::string::npos);
+	REQUIRE(record.bind_destroys == 2);
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.scan_destroys == 1);
+	record.fail_init = false;
+
+	// The scan callback.
+	record.fail_scan = true;
+	REQUIRE(RunIndexSql(fx.conn, query, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error_text.find("the index cannot scan") != std::string::npos);
+	REQUIRE(record.bind_destroys == 3);
+	REQUIRE(record.scan_destroys == 2);
+	record.fail_scan = false;
+
+	// The index still answers.
+	REQUIRE(RunIndexSql(fx.conn, query, error_text) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(record.bind_states == 4);
+	REQUIRE(record.bind_destroys == 4);
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(record.scan_destroys == 3);
+}
+
+TEST_CASE("V2 index type: a scan above the row limit is abandoned", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	ExecSQL(fx.conn, "SET index_scan_percentage = 0");
+	ExecSQL(fx.conn, "SET index_scan_max_count = 5");
+	// The scan produces the ten rows around the key.
+	record.superset = true;
+	const char *filter = "k = 42";
+
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
+	REQUIRE(record.row_limit == 5);
+	REQUIRE(record.scanned_rows == 10);
+	REQUIRE(record.bind_states == 1);
+	REQUIRE(record.bind_destroys == 1);
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.scan_destroys == 1);
+}
+
+TEST_CASE("V2 index type: the scan state and the count of a scan", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	const char *filter = "k = 42";
+
+	// A scan state that is replaced is destroyed, and so is the one that replaced it.
+	record.replace_scan_state = true;
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(record.scan_destroys == 2);
+	record.replace_scan_state = false;
+
+	// A count above the capacity fails the query.
+	record.overreport = true;
+	std::string error_text;
+	const char *query = "SELECT v FROM tbl WHERE k = 42";
+	REQUIRE(RunIndexSql(fx.conn, query, error_text) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error_text.find("more than") != std::string::npos);
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(record.scan_destroys == 3);
+	record.overreport = false;
+
+	// Without a scan state the scan callback finds null; without a count the scan ends.
+	record.skip_scan_state = true;
+	REQUIRE(LookupValues(fx.conn, "tbl", filter).empty());
+	REQUIRE(record.scans_without_state == 1);
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(record.bind_states == 3);
+	REQUIRE(record.bind_destroys == 3);
+}
+
+TEST_CASE("V2 index type: scan callbacks come as three", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	const char *refusal = "all three or not at all";
+
+	// Only some of them.
+	{
+		auto type = MakeLookupIndexType(fx, "match_only", record);
+		REQUIRE(duckdb_v2_index_type_set_scan_match_callback(type, LookupScanMatch, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_error_info_handle err = nullptr;
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(ConsumeIndexTypeError(err).find(refusal) != std::string::npos);
+
+		REQUIRE(duckdb_v2_index_type_set_scan_callback(type, LookupScan, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(ConsumeIndexTypeError(err).find(refusal) != std::string::npos);
+
+		// All three register.
+		REQUIRE(duckdb_v2_index_type_set_scan_init_callback(type, LookupScanInit, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_index_type_destroy(&type);
+	}
+	// All three, without a create callback.
+	{
+		auto type = MakeIndexType(fx.factory, "scan_only");
+		REQUIRE(duckdb_v2_index_type_set_scan_match_callback(type, LookupScanMatch, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_index_type_set_scan_init_callback(type, LookupScanInit, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_index_type_set_scan_callback(type, LookupScan, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_index_type_destroy(&type);
+	}
+	REQUIRE(duckdb_v2_index_type_set_scan_match_callback(nullptr, LookupScanMatch, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_scan_match_get_predicate_count(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_scan_init_info_get_row_limit(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_scan_info_set_count(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 
 } // namespace test_capi_v2
