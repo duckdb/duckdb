@@ -571,3 +571,29 @@ TEST_CASE("to_aggregate_state keeps a constant only where a call selects the ove
 	// the strict bind callback of the overload of the signature is not handed the BOOLEAN: it is cast to the BIGINT
 	RequireBigint(con, from_text("true::VARIANT, 2::BIGINT::VARIANT"), 9006);
 }
+
+// No aggregate in the tree has an overload with a template inside a named STRUCT parameter.
+TEST_CASE("to_aggregate_state casts a constant whose call raises in template inference", "[api][aggregate_function]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	AggregateFunctionSet functions(Identifier("inferred_const_sum"));
+	functions.AddFunction(ConstSumFunction<ConstSumKind::STRICT>("inferred_const_sum", {LogicalType::VARCHAR}));
+	functions.AddFunction(ConstSumFunction<ConstSumKind::TEMPLATED>(
+	    "inferred_const_sum", {LogicalType::STRUCT({{"a", LogicalType::TEMPLATE("T")}})}));
+	RegisterConstSum(con, std::move(functions));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT * FROM (VALUES (1), (2), (3)) t(v)"));
+	auto from_text = [](const string &constant) {
+		return "SELECT finalize(to_aggregate_state(inferred_const_sum(v, 'x'::VARCHAR) EXPORT_STATE, "
+		       "'inferred_const_sum', ['BIGINT', 'VARCHAR'], list_value(NULL::VARIANT, " +
+		       constant + "))) FROM numbers";
+	};
+
+	RequireBigint(con, "SELECT inferred_const_sum(v, 'x'::VARCHAR) FROM numbers", 3006);
+	RequireBigint(con, from_text("'x'::VARCHAR::VARIANT"), 3006);
+	// a call with a STRUCT constant reaches the template of the second overload, which is not implemented
+	auto result = con.Query("SELECT inferred_const_sum(v, {'a': 1}) FROM numbers");
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetErrorType() == ExceptionType::NOT_IMPLEMENTED);
+	// such a call does not bind, so the STRUCT is cast to the VARCHAR of the signature
+	RequireBigint(con, from_text("{'a': 1}::VARIANT"), 3006);
+}

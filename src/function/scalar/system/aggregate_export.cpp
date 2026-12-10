@@ -1004,18 +1004,12 @@ bool BindsAsSignature(ClientContext &context, const string &function_name, const
 			}
 		}
 		return true;
-	} catch (const std::exception &ex) {
-		// Matching raises where the types of the arguments have no common type, e.g. two DECIMAL constants of one
-		// template within the width limit: the call does not bind. Any other failure is not about the call
-		switch (ErrorData(ex).Type()) {
-		case ExceptionType::INTERNAL:
-		case ExceptionType::FATAL:
-		case ExceptionType::OUT_OF_MEMORY:
-		case ExceptionType::INTERRUPT:
-			throw;
-		default:
-			return false;
-		}
+	} catch (const OutOfRangeException &) {
+		// the DECIMAL arguments of one template have no common type within the width limit
+		return false;
+	} catch (const NotImplementedException &) {
+		// template inference does not support a UNION or a named STRUCT parameter
+		return false;
 	}
 }
 
