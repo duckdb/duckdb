@@ -1326,6 +1326,11 @@ unique_ptr<TableRef> RemotePushdownOptimizer::CreateRemoteFunctionRef(CatalogPus
 //! Drop the catalog qualifier from a name. A two-part name (e.g. "rpc.t") parses as schema.name, so the
 //! catalog being pushed to can sit in either slot
 static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_name) {
+	if (name.Catalog() == catalog_name && (name.Schema() == "frontier" || name.Schema() == "recurring")) {
+		// the two-part frontier.<name> and recurring.<name> are CTE qualifiers when such a CTE is in
+		// scope, so stripping would rebind this table read to the trampoline frontier or the recurring table
+		return;
+	}
 	if (name.Catalog() == catalog_name) {
 		name.StripCatalog();
 	} else if (name.Catalog().empty() && name.Schema() == catalog_name) {
