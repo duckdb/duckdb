@@ -27,7 +27,7 @@ z	va	NULL
 z	vb	4
 
 query TTI
-UNPIVOT (FROM l FULL JOIN r USING (key)) ON va, vb INTO NAME side VALUE v ORDER BY ALL;
+UNPIVOT l FULL JOIN r USING (key) ON va, vb INTO NAME side VALUE v ORDER BY ALL;
 ----
 x	va	1
 x	vb	1
@@ -43,3 +43,70 @@ SELECT va, name, value FROM l FULL JOIN r USING (key) UNPIVOT (value FOR name IN
 2	key	y
 NULL	key	z
 NULL	vb	4
+
+# star expansion that skips the USING column
+query TTI
+FROM l FULL JOIN r USING (key) UNPIVOT (v FOR side IN (COLUMNS(* EXCLUDE (key)))) ORDER BY ALL;
+----
+x	va	1
+x	vb	1
+y	va	2
+z	vb	4
+
+statement ok
+CREATE TABLE s AS SELECT * FROM (VALUES ('x', 7), ('w', 8)) t(key, vc);
+
+# chained FULL JOIN: the USING column is a three-way COALESCE
+query TTI
+FROM l FULL JOIN r USING (key) FULL JOIN s USING (key) UNPIVOT (v FOR side IN (va, vb, vc)) ORDER BY ALL;
+----
+w	vc	8
+x	va	1
+x	vb	1
+x	vc	7
+y	va	2
+z	vb	4
+
+statement ok
+CREATE TABLE li AS SELECT * FROM (VALUES (1, 10), (2, 20)) t(key, va);
+
+statement ok
+CREATE TABLE ri AS SELECT * FROM (VALUES (1, 11), (3, 33)) t(key, vb);
+
+# star expansion that includes the USING column
+query TI
+FROM li FULL JOIN ri USING (key) UNPIVOT (v FOR side IN (COLUMNS(*))) ORDER BY ALL;
+----
+key	1
+key	2
+key	3
+va	10
+va	20
+vb	11
+vb	33
+
+query TI
+FROM li NATURAL FULL JOIN ri UNPIVOT (v FOR side IN (COLUMNS(*))) ORDER BY ALL;
+----
+key	1
+key	2
+key	3
+va	10
+va	20
+vb	11
+vb	33
+
+query ITI
+SELECT vb, side, v FROM li FULL JOIN ri USING (key) UNPIVOT (v FOR side IN (COLUMNS('key|va'))) ORDER BY ALL;
+----
+11	key	1
+11	va	10
+33	key	3
+NULL	key	2
+NULL	va	20
+
+# an explicit COALESCE still references two columns
+statement error
+FROM li FULL JOIN ri USING (key) UNPIVOT (v FOR side IN (COALESCE(va, vb)));
+----
+contains multiple

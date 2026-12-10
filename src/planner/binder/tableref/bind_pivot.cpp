@@ -790,6 +790,28 @@ struct UnpivotEntry {
 	vector<unique_ptr<ParsedExpression>> expressions;
 };
 
+//! Whether the expression is the COALESCE(l.col, r.col, ...) that star expansion emits for a USING column
+static bool IsUsingColumnCoalesce(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+		return false;
+	}
+	auto &children = expr.Cast<OperatorExpression>().GetChildren();
+	if (children.size() < 2) {
+		return false;
+	}
+	for (auto &child : children) {
+		if (child->GetExpressionType() != ExpressionType::COLUMN_REF) {
+			return false;
+		}
+		auto &colref = child->Cast<ColumnRefExpression>();
+		if (!colref.IsQualified() ||
+		    !(colref.GetColumnName() == children[0]->Cast<ColumnRefExpression>().GetColumnName())) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry,
                                    vector<UnpivotEntry> &unpivot_entries) {
 	// Try to bind the entry expression as values - but only when it is composed purely of column
@@ -839,6 +861,14 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	child_binder.ExpandStarExpression(std::move(entry.expr), star_columns);
 
 	for (auto &expr : star_columns) {
+		if (IsUsingColumnCoalesce(*expr)) {
+			// a USING column without a primary binding expands to COALESCE(l.col, r.col)
+			// refer to it by its unqualified name so it binds to the merged USING column
+			auto &colref = expr->Cast<OperatorExpression>().GetChildren()[0]->Cast<ColumnRefExpression>();
+			auto using_column = make_uniq<ColumnRefExpression>(colref.GetColumnName());
+			using_column->SetAlias(expr->GetAlias());
+			expr = std::move(using_column);
+		}
 		// create one pivot entry per result column
 		UnpivotEntry unpivot_entry;
 		if (expr->HasAlias()) {
@@ -912,7 +942,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 		if (!column_entry) {
 			throw InternalException("Unexpected child of pivot source - not a ColumnRef");
 		}
-		auto column_name = column_entry->Cast<ColumnRefExpression>().GetColumnName();
+		auto &column_name = column_entry->Cast<ColumnRefExpression>().GetColumnName();
 		auto entry = handled_columns.find(column_name);
 		if (entry == handled_columns.end()) {
 			// not handled - add to the set of regularly selected columns
