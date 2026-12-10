@@ -1,0 +1,355 @@
+# name: test/sql/parser/recovery_rules/dml.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/dml.gram
+# group: [recovery_rules]
+
+# ValuesWithoutParentheses
+
+statement error
+INSERT INTO t VALUES 1, 2
+----
+each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement error
+INSERT INTO s.t (a, b) VALUES 'x', 'y'
+----
+each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement error
+SELECT * FROM (VALUES 1, 2) AS v
+----
+each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement error
+INSERT INTO t VALUES (1), (2)
+----
+Table with name t does not exist
+
+# InsertColumnListAfterValues
+
+statement error
+INSERT INTO t VALUES (1, 2) (a, b)
+----
+the column list comes before VALUES: INSERT INTO table (columns) VALUES (...)
+
+statement error
+INSERT INTO s.t VALUES (1, 'x'), (2, 'y') (a, b);
+----
+the column list comes before VALUES: INSERT INTO table (columns) VALUES (...)
+
+# a second row follows after a comma
+
+statement error
+INSERT INTO t VALUES (1, 2), (a, b)
+----
+Table with name t does not exist
+
+# InsertValuesWithoutKeyword
+
+statement error
+INSERT INTO t (a, b) (1, 'x')
+----
+the keyword VALUES is missing in front of the values: INSERT INTO table (columns) VALUES (...)
+
+statement error
+INSERT INTO s.t (a) (1), (2)
+----
+the keyword VALUES is missing in front of the values: INSERT INTO table (columns) VALUES (...)
+
+# a query in parentheses follows the column list
+
+statement error
+INSERT INTO t (a, b) (SELECT 1, 'x')
+----
+Table with name t does not exist
+
+# InsertWithoutTable
+
+statement error
+INSERT INTO VALUES (1)
+----
+the table name is missing: INSERT INTO table VALUES (...)
+
+statement error
+INSERT INTO VALUES ('x', 2), ('y', 3);
+----
+the table name is missing: INSERT INTO table VALUES (...)
+
+# a table named values
+
+statement error
+INSERT INTO "values" VALUES (1)
+----
+Table with name values does not exist
+
+# InsertValuesWhere
+
+statement error
+INSERT INTO t VALUES (1, 'x') WHERE a = 1
+----
+INSERT ... VALUES takes no WHERE: to insert only under a condition use INSERT INTO ... SELECT ... WHERE; to change existing rows use UPDATE
+
+statement error
+INSERT INTO s.t (a, b) VALUES (1, 'x'), (2, 'y') WHERE NOT EXISTS (SELECT 1 FROM t)
+----
+INSERT ... VALUES takes no WHERE: to insert only under a condition use INSERT INTO ... SELECT ... WHERE; to change existing rows use UPDATE
+
+# VALUES as a table of a query takes a WHERE clause after its alias
+
+statement error
+INSERT INTO t SELECT * FROM (VALUES (1, 'x')) AS v (a, b) WHERE a = 1
+----
+Table with name t does not exist
+
+# InsertInOrTo
+
+statement error
+INSERT IN t1 VALUES (1, 'x')
+----
+INSERT is followed by INTO, write INSERT INTO
+
+statement error
+INSERT TO t1 VALUES (1, 'x')
+----
+INSERT is followed by INTO, write INSERT INTO
+
+statement error
+INSERT IN main.t (a) SELECT a FROM u
+----
+INSERT is followed by INTO, write INSERT INTO
+
+statement error
+INSERT INTO t VALUES (1, 'x')
+----
+Table with name t does not exist
+
+# InsertIntoTable
+
+statement error
+INSERT INTO TABLE t VALUES (1, 'x')
+----
+INSERT INTO is followed by the table name, without TABLE
+
+statement error
+INSERT INTO TABLE s.t (a) SELECT * FROM u
+----
+INSERT INTO is followed by the table name, without TABLE
+
+statement error
+INSERT INTO "table" VALUES (1, 'x')
+----
+Table with name table does not exist
+
+# ValuesStatementWithoutParentheses
+
+statement error
+VALUES 1, 2
+----
+each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement error
+VALUES 'x'
+----
+each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement ok
+VALUES (1), (2)
+
+# UpdateRepeatedSet
+
+statement error
+UPDATE t SET a = 1, SET b = 'x'
+----
+SET is written once in UPDATE: SET a = 1, b = 2
+
+statement error
+UPDATE s.t AS x SET a = 1 SET b = 2 WHERE c
+----
+SET is written once in UPDATE: SET a = 1, b = 2
+
+# a column named set
+
+statement error
+UPDATE t SET a = 1, "set" = 2
+----
+Table with name t does not exist
+
+# UpdateSetInParentheses
+
+statement error
+UPDATE t SET (a = 1, b = 'x')
+----
+the assignments of SET are written without parentheses: SET a = 1, b = 2
+
+statement error
+UPDATE s.t AS x SET (a = 1) WHERE b
+----
+the assignments of SET are written without parentheses: SET a = 1, b = 2
+
+# a list of columns set from a row
+
+statement error
+UPDATE t SET (a, b) = (1, 2)
+----
+Table with name t does not exist
+
+# UpdateFromBeforeSet
+
+statement error
+UPDATE t FROM t2 SET a = t2.a WHERE t.a = t2.a
+----
+FROM comes after SET in UPDATE: UPDATE table SET ... FROM ... WHERE ...
+
+statement error
+UPDATE s.t AS x FROM t2 SET a = t2.a
+----
+FROM comes after SET in UPDATE: UPDATE table SET ... FROM ... WHERE ...
+
+statement error
+UPDATE t SET a = t2.a FROM t2 WHERE t.a = t2.a
+----
+Table with name t does not exist
+
+# UpdateWithJoin
+
+statement error
+UPDATE t JOIN t2 ON t.a = t2.a SET t.b = t2.b
+----
+the table of UPDATE is not joined: further tables go in FROM, after SET, and the join condition in WHERE: UPDATE table SET ... FROM other_table WHERE ...
+
+statement error
+UPDATE t AS x LEFT JOIN t2 USING (a) SET b = 1
+----
+the table of UPDATE is not joined: further tables go in FROM, after SET, and the join condition in WHERE: UPDATE table SET ... FROM other_table WHERE ...
+
+statement error
+UPDATE s.t INNER JOIN t2 ON t.a = t2.a SET b = 1
+----
+the table of UPDATE is not joined: further tables go in FROM, after SET, and the join condition in WHERE: UPDATE table SET ... FROM other_table WHERE ...
+
+statement error
+UPDATE t SET b = t2.b FROM t2 JOIN t3 USING (a) WHERE t.a = t2.a
+----
+Table with name t does not exist
+
+# UpdateOrderByOrLimit
+
+statement error
+UPDATE t SET a = 1 ORDER BY b LIMIT 5
+----
+UPDATE takes no ORDER BY or LIMIT: select the rows to change in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... ORDER BY ... LIMIT n)
+
+statement error
+UPDATE t SET a = 1 FROM u WHERE t.b = u.b LIMIT 5
+----
+UPDATE takes no ORDER BY or LIMIT: select the rows to change in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... ORDER BY ... LIMIT n)
+
+# ORDER BY and LIMIT in a subquery of the condition
+
+statement error
+UPDATE t SET a = 1 WHERE rowid IN (SELECT rowid FROM t ORDER BY b LIMIT 5)
+----
+Table with name t does not exist
+
+# DeleteStar
+
+statement error
+DELETE * FROM t
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement error
+DELETE * FROM s.t WHERE a = 1
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement error
+DELETE FROM t WHERE a * 2 = 4
+----
+Table with name t does not exist
+
+# DeleteColumnList
+
+statement error
+DELETE a, b FROM t
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement error
+DELETE a, b, c FROM s.t WHERE a = 1
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement error
+DELETE FROM t USING u, v WHERE t.a = u.a
+----
+Table with name t does not exist
+
+# DeleteTableFrom
+
+statement error
+DELETE t FROM t JOIN t2 ON t.a = t2.a
+----
+DELETE is followed directly by FROM: DELETE FROM table WHERE ...; rows that match another table are deleted with DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE x FROM s.t AS x WHERE x.a = 1
+----
+DELETE is followed directly by FROM: DELETE FROM table WHERE ...; rows that match another table are deleted with DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM t USING t2 WHERE t.a = t2.a
+----
+Table with name t does not exist
+
+# DeleteWithJoin
+
+statement error
+DELETE FROM t JOIN t2 ON t.a = t2.a WHERE t2.c = 1
+----
+the table of DELETE is not joined: further tables go in USING and the join condition in WHERE: DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM s.t AS x LEFT JOIN t2 USING (a)
+----
+the table of DELETE is not joined: further tables go in USING and the join condition in WHERE: DELETE FROM table USING other_table WHERE ...
+
+# a join in USING
+
+statement error
+DELETE FROM t USING t2 JOIN t3 USING (a) WHERE t.a = t2.a
+----
+Table with name t does not exist
+
+# DeleteTop
+
+statement error
+DELETE TOP (5) FROM t
+----
+DELETE takes no TOP or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)
+
+statement error
+DELETE TOP 5 FROM s.t WHERE a = 1
+----
+DELETE takes no TOP or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)
+
+statement error
+DELETE FROM top WHERE a = 1
+----
+Table with name top does not exist
+
+# DeleteLimit
+
+statement error
+DELETE FROM t LIMIT 5
+----
+DELETE takes no ORDER BY or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)
+
+statement error
+DELETE FROM s.t AS x USING u WHERE x.a = u.a ORDER BY x.a LIMIT 5
+----
+DELETE takes no ORDER BY or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)
+
+statement error
+DELETE FROM t WHERE rowid IN (SELECT rowid FROM t LIMIT 5)
+----
+Table with name t does not exist

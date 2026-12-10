@@ -181,6 +181,13 @@ struct FlatVector {
 		validity.Initialize(new_validity);
 	}
 	static void CopyValidity(Vector &vector, const Vector &source, idx_t count);
+	//! Drops the validity masks of the vector and its nested children that mark every row valid. Leaves non-flat
+	//! vectors alone.
+	DUCKDB_API static void DropAllValidMasks(Vector &vector);
+	//! Prepares a vector whose values are about to be overwritten. A vector borrowing its values (a view of shared
+	//! child storage) gets a fresh uninitialized buffer of 'capacity' rows instead, without copying the discarded
+	//! values and without changing other vectors that share the old buffer. Other vectors are left as they are
+	DUCKDB_API static void PrepareForOverwrite(Vector &vector, idx_t capacity);
 	DUCKDB_API static void SetNull(Vector &vector, idx_t idx, bool is_null);
 	static inline bool IsNull(const Vector &vector, idx_t idx) {
 		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR);

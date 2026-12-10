@@ -1,0 +1,41 @@
+# name: test/sql/storage/corrupt/wal_row_group_block_id.test
+# description: Reject WAL row group data that refers to a block the database file does not hold
+# group: [corrupt]
+
+require vector_size 2048
+
+# the database file holds two blocks, the first data pointer of the ROW_GROUP_DATA entry of the WAL refers to block 2^40
+unzip data/storage/corrupt/wal_row_group_block_id.db.gz {TEST_DIR}/wal_row_group_block_id_out_of_range.db
+
+unzip data/storage/corrupt/wal_row_group_block_id_out_of_range.db.wal.gz {TEST_DIR}/wal_row_group_block_id_out_of_range.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_block_id_out_of_range.db' AS corrupt_db
+----
+block id 1099511627776 of a row group is outside of the 2 blocks of the database file
+
+# the first block past the end of the file
+unzip data/storage/corrupt/wal_row_group_block_id.db.gz {TEST_DIR}/wal_row_group_block_id_past_the_end.db
+
+unzip data/storage/corrupt/wal_row_group_block_id_past_the_end.db.wal.gz {TEST_DIR}/wal_row_group_block_id_past_the_end.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_block_id_past_the_end.db' AS corrupt_db
+----
+block id 2 of a row group is outside of the 2 blocks of the database file
+
+# a negative block id
+unzip data/storage/corrupt/wal_row_group_block_id.db.gz {TEST_DIR}/wal_row_group_block_id_negative.db
+
+unzip data/storage/corrupt/wal_row_group_block_id_negative.db.wal.gz {TEST_DIR}/wal_row_group_block_id_negative.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_row_group_block_id_negative.db' AS corrupt_db
+----
+block id -5 of a row group is outside of the 2 blocks of the database file
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

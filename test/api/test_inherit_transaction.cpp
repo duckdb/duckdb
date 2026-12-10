@@ -189,6 +189,29 @@ TEST_CASE("Test a connection that inherits the transaction of another connection
 		child = Connection(db);
 		RequireValue(con, "SELECT SUM(i) FROM tbl", 5);
 	}
+	SECTION("a transaction is planned without table statistics only while an inheriting connection is open") {
+		auto plan_prunes = [&]() {
+			auto result = con.Query("EXPLAIN SELECT * FROM tbl WHERE i > 100");
+			REQUIRE_NO_FAIL(*result);
+			return StringUtil::Contains(result->ToString(), "Empty Result");
+		};
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		REQUIRE(plan_prunes());
+		{
+			auto child = Connection::CreateInTransaction(*con.context);
+			REQUIRE(!plan_prunes());
+			RequireValue(child, "SELECT SUM(i) FROM tbl", 1);
+		}
+		REQUIRE(plan_prunes());
+		{
+			auto child = Connection::CreateInTransaction(*con.context);
+			REQUIRE_NO_FAIL(child.Query("INSERT INTO tbl VALUES (200)"));
+		}
+		// the rows the connection wrote are in the statistics of the transaction
+		REQUIRE(!plan_prunes());
+		RequireValue(con, "SELECT COUNT(*) FROM tbl WHERE i > 100", 1);
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	}
 	SECTION("closing the inheriting connection leaves the transaction, also while one of its results is open") {
 		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
 		unique_ptr<QueryResult> result;

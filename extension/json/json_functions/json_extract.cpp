@@ -1,4 +1,5 @@
 #include "json_executors.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
 
@@ -20,6 +21,32 @@ static inline optional<string_t> ExtractStringFromVal(yyjson_val *val, yyjson_al
 
 static void ExtractFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	JSONExecutors::BinaryExecute<string_t>(args, state, result, ExtractFromVal);
+}
+
+static void SubscriptFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
+	auto alc = local_state.json_allocator->GetYYAlc();
+	BinaryExecutor::Execute<string_t, string_t, string_t>(
+	    args.data[0], args.data[1], result, args.size(), [&](string_t input, string_t key) -> optional<string_t> {
+		    auto root = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc)->root;
+		    optional_ptr<yyjson_val> value;
+		    uint32_t index;
+		    if (yyjson_is_obj(root)) {
+			    value = yyjson_obj_getn(root, key.GetData(), key.GetSize());
+		    } else if (yyjson_is_arr(root) && TryCast::Operation<string_t, uint32_t>(key, index)) {
+			    value = yyjson_arr_get(root, index);
+		    }
+		    return value ? ExtractFromVal(value.get(), alc, result) : nullopt;
+	    });
+	JSONAllocator::AddBuffer(result, alc);
+}
+
+ScalarFunctionSet JSONFunctions::GetSubscriptFunction() {
+	ScalarFunction function("__internal_json_subscript", {}, LogicalType::JSON(), SubscriptFunction, nullptr, nullptr,
+	                        JSONFunctionLocalState::Init);
+	function.GetSignature().AddParameter("json", LogicalType::JSON()).AddParameter("key", LogicalType::VARCHAR);
+	function.SetFallible();
+	return ScalarFunctionSet(std::move(function));
 }
 
 static void ExtractManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {

@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/parser/statement/copy_database_statement.hpp"
 #include "duckdb/catalog/catalog_entry/list.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -27,6 +28,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
                                                            const Identifier &target_database_name) {
 	catalog_entry_vector_t catalog_entries;
 	catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
+	VerifyExportedTables(context, catalog_entries);
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	auto &target_catalog = Catalog::GetCatalog(context, target_database_name);
@@ -38,6 +40,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			// this path bypasses the CREATE binder, enforce the storage-version gate here
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
 		}
+		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
 		                                                                  : OnCreateConflict::ERROR_ON_CONFLICT;
 		// Update all the dependencies of the entry to point to the newly created entries on the target database
@@ -47,7 +50,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			altered_dep.catalog = target_database_name;
 			altered_dependencies.AddDependency(altered_dep);
 		}
-		create_info->dependencies = altered_dependencies;
+		create_info->dependencies = std::move(altered_dependencies);
 		create_info->on_conflict = on_conflict;
 		info->entries.push_back(std::move(create_info));
 	}
@@ -77,6 +80,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
+		select_list.reserve(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
 		}
@@ -137,6 +141,8 @@ BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
 
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::NOTHING;
+	// the plan holds the entries of the source catalog
+	properties.RegisterDBRead(source_catalog, context);
 
 	DatabaseModificationType modification;
 	modification |= DatabaseModificationType::INSERT_DATA;

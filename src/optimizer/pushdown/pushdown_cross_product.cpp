@@ -57,8 +57,8 @@ static bool HasTransitiveJoinBounds(const vector<unique_ptr<Filter>> &filters) {
 
 unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->children.size() > 1);
-	FilterPushdown left_pushdown(optimizer, projection_mode);
-	FilterPushdown right_pushdown(optimizer, projection_mode);
+	auto left_pushdown = CreateChildPushdown();
+	auto right_pushdown = CreateChildPushdown();
 	vector<unique_ptr<Expression>> join_expressions;
 	vector<unique_ptr<Expression>> deferred_filters;
 	auto join_ref_type = JoinRefType::REGULAR;
@@ -84,6 +84,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 		// now check the set of filters
 		for (auto &f : filters) {
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);
+			if (f->filter->IsVolatile()) {
+				// Keep volatile filters on the complete cross-product input.
+				deferred_filters.push_back(std::move(f->filter));
+				continue;
+			}
 			if (side == JoinSide::LEFT) {
 				// bindings match left side: push into left
 				left_pushdown.filters.push_back(std::move(f));

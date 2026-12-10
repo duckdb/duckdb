@@ -1155,24 +1155,25 @@ static bool TryCastTimestampBase(const SRC &input, DST &result, bool strict = tr
 	}
 }
 
-template <typename SRC, typename DST>
-static DST CastTimestampOperation(const SRC &input, const string &error_message) {
+template <typename SRC, typename DST, typename MSG>
+static DST CastTimestampOperation(const SRC &input, const MSG &make_error_msg) {
 	DST result;
 	if (!TryCast::Operation(input, result)) {
-		throw ConversionException(error_message);
+		throw ConversionException(make_error_msg());
 	}
 	return result;
 }
 
 template <typename SRC, typename DST>
 static DST CastTimestampPrecisionOperation(const SRC &input) {
-	return CastTimestampOperation<SRC, DST>(input, "Could not convert Timestamp to higher precision.");
+	return CastTimestampOperation<SRC, DST>(input, [] { return "Could not convert Timestamp to higher precision."; });
 }
 
 template <typename SRC, typename DST>
 static DST CastTimestampTargetOperation(const SRC &input) {
-	return CastTimestampOperation<SRC, DST>(
-	    input, StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>())));
+	return CastTimestampOperation<SRC, DST>(input, [] {
+		return StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>()));
+	});
 }
 
 template <typename SRC>

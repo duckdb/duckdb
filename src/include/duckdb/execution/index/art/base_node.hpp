@@ -52,22 +52,6 @@ public:
 		return handle;
 	}
 
-	//! Replace the child at byte.
-	static void ReplaceChild(BaseNode &n, const uint8_t byte, const NodePtr child_ptr) {
-		D_ASSERT(n.count != 0);
-		for (uint8_t i = 0; i < n.count; i++) {
-			if (n.key[i] == byte) {
-				auto status = n.children[i].GetGateStatus();
-				n.children[i] = child_ptr;
-
-				if (status == GateStatus::GATE_SET && child_ptr.HasMetadata()) {
-					n.children[i].SetGateStatus(status);
-				}
-				return;
-			}
-		}
-	}
-
 	//! Get the child node at byte, if it exists.
 	static OptionalNodePtr GetChildNode(const BaseNode &n, const uint8_t byte) {
 		for (uint8_t i = 0; i < n.count; i++) {
@@ -103,17 +87,6 @@ public:
 				if (!unsafe && !n.children[i].HasMetadata()) {
 					throw InternalException("empty child i = %d for byte %d in BaseNode::GetChild", i, byte);
 				}
-				return &n.children[i];
-			}
-		}
-		return nullptr;
-	}
-
-	//! Get the first child greater than or equal to the byte.
-	static unsafe_optional_ptr<NodePtr> GetNextChild(BaseNode &n, uint8_t &byte) {
-		for (uint8_t i = 0; i < n.count; i++) {
-			if (n.key[i] >= byte) {
-				byte = n.key[i];
 				return &n.children[i];
 			}
 		}

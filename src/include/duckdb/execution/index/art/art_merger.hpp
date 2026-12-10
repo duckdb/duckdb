@@ -73,7 +73,6 @@ private:
 
 	ARTConflictType MergeNodeAndInlined(NodePtr &left_ptr, NodeEntry &entry);
 
-	array_ptr<uint8_t> GetBytes(NodePtr &leaf_ptr);
 	void MergeLeaves(NodePtr &left_ptr, NodeEntry &entry);
 
 	NodeChildren ExtractChildren(NodePtr &node_ptr);

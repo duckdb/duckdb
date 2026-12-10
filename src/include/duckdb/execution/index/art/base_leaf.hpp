@@ -54,27 +54,12 @@ public:
 		return false;
 	}
 
-	//! Returns a pointer to the bytes in the leaf.
-	//! The pointer data is valid as long as the arena is valid.
-	array_ptr<uint8_t> GetBytes(ArenaAllocator &arena) const {
-		auto mem = arena.AllocateAligned(sizeof(uint8_t) * count);
-		array_ptr<uint8_t> bytes(mem, count);
+	//! Copies the bytes of the leaf into bytes in ascending order, and returns their count.
+	idx_t GetBytes(array_ptr<uint8_t> bytes) const {
 		for (uint8_t i = 0; i < count; i++) {
 			bytes[i] = key[i];
 		}
-		return bytes;
-	}
-
-	//! Get the first byte greater than or equal to the byte.
-	//! Returns true, if such a byte exists, else false.
-	bool GetNextByte(uint8_t &byte) const {
-		for (uint8_t i = 0; i < count; i++) {
-			if (key[i] >= byte) {
-				byte = key[i];
-				return true;
-			}
-		}
-		return false;
+		return count;
 	}
 
 private:

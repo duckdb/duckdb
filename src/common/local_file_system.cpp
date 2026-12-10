@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <queue>
 #include <sys/stat.h>
 #include <type_traits>
 
@@ -230,7 +231,7 @@ struct UnixFileHandle : public FileHandle {
 public:
 	UnixFileHandle(BaseFileSystem &file_system, string path, int fd, FileOpenFlags flags,
 	               optional_ptr<DatabaseInstance> db)
-	    : FileHandle(file_system, std::move(path), std::move(flags)), fd(fd), db(db) {
+	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
 	}
 	~UnixFileHandle() override {
 		UnixFileHandle::Close();
@@ -952,8 +953,19 @@ bool LocalFileSystem::IsPathAbsolute(const string &path) {
 }
 
 string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &home_directory) {
-	auto parsed = Path::FromString(FileSystem::ExpandPathWithHome(path_p, home_directory));
-	return (parsed.IsAbsolute() ? parsed : Path::FromString(FileSystem::GetWorkingDirectory()).Join(parsed)).ToString();
+	auto path = FileSystem::ExpandPathWithHome(path_p, home_directory);
+	// the '..' are left to the OS, after a symlink 'link/..' is the parent of its target. A URI is absolute as well
+	if (Path::FromString(path).IsAbsolute()) {
+		return path;
+	}
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	if (path.empty()) {
+		return working_directory;
+	}
+	if (StringUtil::EndsWith(working_directory, "/")) {
+		return working_directory + path;
+	}
+	return working_directory + "/" + path;
 }
 
 //===----------------------------------------------------------------------===//
@@ -974,7 +986,7 @@ private:
 
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
                                            idx_t size_p)
-    : MemoryMappedFile(std::move(path_p), std::move(flags_p), data_p, size_p), fd(fd_p) {
+    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1501,12 +1513,13 @@ timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	// seek to the location
-	SetFilePointer(handle, new_size);
-	// now set the end of file position
-	if (!SetEndOfFile(hFile)) {
+	// truncate by explicit size: SetFilePointer + SetEndOfFile would cut at the handle's file pointer,
+	// which is shared per handle and moved by concurrent reads
+	FILE_END_OF_FILE_INFO file_size_info;
+	file_size_info.EndOfFile.QuadPart = new_size;
+	if (!SetFileInformationByHandle(hFile, FileEndOfFileInfo, &file_size_info, sizeof(file_size_info))) {
 		auto error = LocalFileSystem::GetLastErrorAsString();
-		throw IOException("Failure in SetEndOfFile call on file \"%s\": %s", handle.path, error);
+		throw IOException("Failure in SetFileInformationByHandle call on file \"%s\": %s", handle.path, error);
 	}
 }
 

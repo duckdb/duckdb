@@ -1,0 +1,31 @@
+# name: test/sql/json/test_json_serialize_sql_lateral.test
+# description: Whether a FROM subquery was written with LATERAL survives a JSON round trip
+# group: [json]
+
+require json
+
+foreach version v2.0.0 latest
+
+statement ok
+SET storage_compatibility_version='{version}'
+
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT * FROM t, (SELECT 1) s'));
+----
+SELECT * FROM t , (SELECT 1) AS s
+
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT * FROM t, LATERAL (SELECT 1) s'));
+----
+SELECT * FROM t , LATERAL (SELECT 1) AS s
+
+endloop
+
+# below v2.0.0 the format is kept, so a subquery that may have been written with LATERAL is printed with it
+statement ok
+SET storage_compatibility_version='v1.4.0'
+
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT * FROM t, (SELECT 1) s'));
+----
+SELECT * FROM t , LATERAL (SELECT 1) AS s

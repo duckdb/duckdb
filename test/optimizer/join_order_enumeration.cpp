@@ -8,6 +8,8 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 
 #include <algorithm>
 
@@ -368,6 +370,73 @@ static double VerifySelectedCost(const DPJoinNode &node,
 	CAPTURE(node.set.ToString());
 	REQUIRE(node.cost == Approx(cost));
 	return cost;
+}
+
+TEST_CASE("Scalar cross-product planning matches exhaustive costs", "[optimizer][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto represented_one = CardinalityValue(10) / CardinalityValue(10);
+	vector<pair<vector<CardinalityValue>, bool>> cases {{{1, 1, 1, 1}, true},
+	                                                    {{1, 1, 1, 17}, true},
+	                                                    {{1, 1, 1, 1.25}, true},
+	                                                    {{1, 1, 1, 0}, false},
+	                                                    {{1, 1, 1, 0.25}, false},
+	                                                    {{1, 1, 2, 17}, false},
+	                                                    {{1, 1, represented_one, represented_one}, false}};
+	for (auto &test : cases) {
+		auto &cardinalities = test.first;
+		std::sort(cardinalities.begin(), cardinalities.end());
+		do {
+			JoinOrderOptimizer optimizer(*connection.context);
+			unique_ptr<LogicalOperator> plan;
+			for (idx_t i = 0; i < cardinalities.size(); i++) {
+				TableIndex definition(10 + i);
+				RelationStats stats;
+				stats.stats_initialized = true;
+				stats.cardinality = cardinalities[i];
+				stats.columns.emplace_back(ColumnBinding(definition, ProjectionIndex(0)),
+				                           DistinctCount(cardinalities[i], DistinctCountSource::CARDINALITY), "i");
+				optimizer.AddMaterializedCTEStats(definition, std::move(stats));
+				unique_ptr<LogicalOperator> input =
+				    make_uniq<LogicalCTERef>(TableIndex(20 + i), definition, vector<LogicalType> {LogicalType::BIGINT},
+				                             vector<Identifier> {"i"});
+				plan = plan ? LogicalCrossProduct::Create(std::move(plan), std::move(input)) : std::move(input);
+			}
+			QueryGraphManager graph(*connection.context);
+			REQUIRE(graph.Build(optimizer, *plan));
+			REQUIRE(graph.relation_manager.NumRelations() == cardinalities.size());
+			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CostModel costs(estimator);
+			PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
+			enumerator.InitLeafPlans();
+			for (idx_t i = 0; i < cardinalities.size(); i++) {
+				auto &leaf = graph.set_manager.GetJoinRelation(RelationIndex(i));
+				REQUIRE(enumerator.GetPlans().at(leaf)->cardinality.HasSameRepresentation(cardinalities[i]));
+			}
+			REQUIRE(enumerator.SolveJoinOrder());
+			auto &plans = enumerator.GetPlans();
+			if (test.second) {
+				REQUIRE(plans.size() == 2 * cardinalities.size() - 1);
+			} else {
+				REQUIRE(plans.size() > 2 * cardinalities.size() - 1);
+			}
+			graph.ActivateRequiredCrossProducts();
+			auto alternatives = EnumerateAlternatives(graph, estimator, costs, 15);
+			REQUIRE(!alternatives.empty());
+			auto &root = graph.set_manager.GetJoinRelation(
+			    {RelationIndex(0), RelationIndex(1), RelationIndex(2), RelationIndex(3)});
+			double minimum = NumericLimits<double>::Maximum();
+			for (auto &alternative : alternatives) {
+				minimum = MinValue(minimum, alternative->cost);
+			}
+			REQUIRE(plans.at(root)->cost == Approx(minimum));
+			if (test.second) {
+				VerifySelectedCost(*plans.at(root), plans);
+			}
+		} while (std::next_permutation(cardinalities.begin(), cardinalities.end()));
+	}
+	connection.Rollback();
 }
 
 TEST_CASE("Equivalent mixed join plans share estimates and the cheapest plan survives", "[optimizer][join_order]") {

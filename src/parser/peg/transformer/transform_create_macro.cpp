@@ -56,7 +56,7 @@ unique_ptr<MacroFunction> PEGTransformerFactory::TransformMacroDefinition(
 	bool default_value_found = false;
 	identifier_set_t parameter_names;
 	for (auto &parameter : *macro_parameters) {
-		D_ASSERT(!parameter.name.empty());
+		D_ASSERT(parameter.name.IsSet());
 		if (parameter_names.find(parameter.name) != parameter_names.end()) {
 			throw ParserException("Duplicate parameter %s in macro definition", parameter.name);
 		}

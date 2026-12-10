@@ -124,7 +124,8 @@ enum class RequestType : uint8_t {
 	HEAD_REQUEST,
 	DELETE_REQUEST,
 	POST_REQUEST,
-	OPTIONS_REQUEST
+	OPTIONS_REQUEST,
+	PATCH_REQUEST
 };
 
 enum class HTTPClientCachePolicy : uint8_t { DEFAULT, BYPASS_CACHE };
@@ -181,6 +182,40 @@ private:
 	header_map_t headers;
 };
 
+enum class HTTPRequestErrorType : uint8_t {
+	//! No request failure
+	NONE,
+	//! Unclassified request failure, not necessarily a transport failure
+	UNKNOWN,
+	//! Connecting or transferring took too long
+	TIMEOUT,
+	//! Resolving or connecting to the host or proxy failed
+	CONNECT,
+	//! The TLS handshake or peer certificate verification failed
+	TLS,
+	//! Known transport failure not classified as TIMEOUT, CONNECT or TLS
+	TRANSPORT
+};
+
+class HTTPRequestError {
+public:
+	HTTPRequestError() = default;
+	DUCKDB_API HTTPRequestError(HTTPRequestErrorType type, string message);
+
+public:
+	HTTPRequestErrorType GetType() const {
+		return type;
+	}
+	const string &GetMessage() const {
+		return message;
+	}
+	DUCKDB_API string ToString() const;
+
+private:
+	HTTPRequestErrorType type = HTTPRequestErrorType::NONE;
+	string message;
+};
+
 struct HTTPResponse {
 	explicit HTTPResponse(HTTPStatusCode code);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
@@ -189,7 +224,7 @@ struct HTTPResponse {
 	HTTPStatusCode status;
 	string url;
 	string body;
-	string request_error;
+	HTTPRequestError request_error;
 	string reason;
 	HTTPHeaders headers;
 	bool success = true;
@@ -201,8 +236,8 @@ public:
 	bool Success() const;
 
 	bool HasRequestError() const;
-	const string &GetRequestError() const;
-	const string &GetError() const;
+	const HTTPRequestError &GetRequestError() const;
+	string GetError() const;
 
 	bool ShouldRetry() const;
 };
@@ -220,7 +255,7 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Whether or not to return failed requests (instead of throwing)
+	//! Whether to return failed request results instead of throwing. Exceptions from attempts still propagate.
 	bool try_request = false;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
@@ -232,7 +267,7 @@ struct BaseRequest {
 	// Monotonic clock start and end timestamp
 	TimePoint request_monotonic_start;
 	TimePoint request_monotonic_end;
-	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST.
+	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST/PATCH.
 	idx_t request_body_length = 0;
 
 	//! Optional per-request network measurements, populated by clients that measure them.
@@ -323,6 +358,20 @@ struct PostRequestInfo : public BaseRequest {
 	bool send_post_as_get_request = false;
 };
 
+struct PatchRequestInfo : public BaseRequest {
+	PatchRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params, const_data_ptr_t buffer_in,
+	                 idx_t buffer_in_len, const string &content_type)
+	    : BaseRequest(RequestType::PATCH_REQUEST, path, headers, params), buffer_in(buffer_in),
+	      buffer_in_len(buffer_in_len), content_type(content_type) {
+		request_body_length = buffer_in_len;
+	}
+	DUCKDB_API ~PatchRequestInfo();
+
+	const_data_ptr_t buffer_in;
+	idx_t buffer_in_len;
+	string content_type;
+};
+
 class HTTPClient {
 public:
 	HTTPClient() = default;
@@ -335,12 +384,16 @@ public:
 	//! Must account for connection-affecting state not represented by HTTPTransportConfig.
 	DUCKDB_API virtual bool CanReuse(const HTTPParams &http_params) const;
 
+	//! Request methods must return a response or throw, never null.
+	//! Report transport failures through HTTPResponse::request_error.
 	virtual unique_ptr<HTTPResponse> Get(GetRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Put(PutRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Post(PostRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
+	//! Defaults to NotImplemented so providers that predate PATCH keep compiling.
+	DUCKDB_API virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info);
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
@@ -413,8 +466,8 @@ public:
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
 
-	//! Whether a failed request should be retried. Judges received responses and statuses a handler turned into an
-	//! exception alike; core knows only the generic statuses (IsRetryableStatus), a provider adds what its service
+	//! Whether a returned response or request error should be retried. Exceptions from attempts are terminal.
+	//! Core knows only request errors and generic statuses (IsRetryableStatus), a provider adds what its service
 	//! says in the body (e.g. an S3 error document whose code is retryable behind a final-looking status).
 	DUCKDB_API virtual bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
@@ -426,7 +479,7 @@ public:
 	//! Hosts remembered for retry quotas; past this the host unused for longest makes room.
 	static constexpr idx_t MAX_RETRY_QUOTAS = 1024;
 
-	//! Whether replaying this request is safe. POST is the only method we cannot assume is idempotent.
+	//! Whether replaying this request is safe. POST and PATCH are the methods we cannot assume are idempotent.
 	DUCKDB_API static bool IsIdempotent(RequestType type);
 
 	static void ParseHTTPProxyHost(string &proxy_value, string &hostname_out, idx_t &port_out, idx_t default_port = 80);
@@ -450,6 +503,7 @@ private:
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
 
 public:
+	//! Exceptions and null responses from attempts are terminal, even with try_request.
 	static duckdb::unique_ptr<HTTPResponse>
 	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
 	                    const std::function<void(void)> &retry_cb);

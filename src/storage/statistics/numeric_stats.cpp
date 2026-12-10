@@ -373,9 +373,14 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 }
 
 template <class T>
-static bool ZeroSignsMatch(const BaseStatistics &stats) {
+static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
 	auto min = NumericStats::GetMinUnsafe<T>(stats);
 	auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	if (Value::IsNan(max)) {
+		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+		return false;
+	}
 	return min != T(0) || std::signbit(min) == std::signbit(max);
 }
 
@@ -384,11 +389,12 @@ bool NumericStats::IsConstant(const BaseStatistics &stats) {
 		return false;
 	}
 	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+	// NaN == NaN for every sign and payload, so a NaN range is never constant
 	switch (stats.GetType().InternalType()) {
 	case PhysicalType::FLOAT:
-		return ZeroSignsMatch<float>(stats);
+		return FloatBoundsAreConstant<float>(stats);
 	case PhysicalType::DOUBLE:
-		return ZeroSignsMatch<double>(stats);
+		return FloatBoundsAreConstant<double>(stats);
 	default:
 		return true;
 	}

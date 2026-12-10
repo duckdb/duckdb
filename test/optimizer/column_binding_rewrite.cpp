@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -112,6 +113,80 @@ static unique_ptr<LogicalOperator> CreateBoundaryTestPlan(TableIndex child_index
 	return std::move(filter);
 }
 
+TEST_CASE("Output binding replacement preserves repeated identities", "[optimizer][bindings]") {
+	auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto b = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+	auto x = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto y = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(10)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(20)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(10)));
+	unique_ptr<LogicalOperator> plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->ResolveOperatorTypesFromChildren();
+
+	BindingReplacementGraph replacements;
+	ColumnBindingRewrite::ReplaceOutputBindings(plan, {a, b, a}, replacements);
+
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
+	vector<ProjectionIndex> selection {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(0)};
+	REQUIRE(plan->Cast<LogicalFilter>().projection_map == selection);
+	vector<ColumnBinding> expected_bindings {x, y, x};
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
+	vector<LogicalType> expected_types {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::INTEGER};
+	REQUIRE(plan->types == expected_types);
+	REQUIRE(replacements.Resolve(a) == x);
+	REQUIRE(replacements.Resolve(b) == y);
+
+	// Already repeated output identities need no additional selection.
+	reference<LogicalOperator> selected = *plan;
+	BindingReplacementGraph repeated;
+	ColumnBindingRewrite::ReplaceOutputBindings(plan, {a, b, a}, repeated);
+	REQUIRE(RefersToSameObject(selected.get(), *plan));
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
+}
+
+class RecordingLayoutRewriter : public LayoutPreservingRewriter {
+public:
+	vector<reference<LogicalOperator>> entered;
+	vector<reference<LogicalOperator>> rewritten;
+
+protected:
+	bool EnterOperator(LogicalOperator &op) override {
+		entered.push_back(op);
+		return true;
+	}
+
+	void RewriteOperator(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements) override {
+		rewritten.push_back(*op);
+		REQUIRE(!op->types.empty());
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(std::move(op));
+		filter->ResolveOperatorTypesFromChildren();
+		op = std::move(filter);
+	}
+};
+
+TEST_CASE("Layout rewrites visit original operators once in postorder", "[optimizer][bindings]") {
+	auto left = CreateBoundaryTestPlan(TableIndex(0), ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+	auto right = CreateBoundaryTestPlan(TableIndex(1), ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	auto plan = LogicalCrossProduct::Create(std::move(left), std::move(right));
+	vector<reference<LogicalOperator>> preorder {*plan, *plan->children[0], *plan->children[0]->children[0],
+	                                             *plan->children[1], *plan->children[1]->children[0]};
+	vector<reference<LogicalOperator>> postorder {preorder[2], preorder[1], preorder[4], preorder[3], preorder[0]};
+	auto expected_bindings = plan->GetColumnBindings();
+	RecordingLayoutRewriter rewriter;
+	rewriter.RewritePlan(plan);
+
+	REQUIRE(rewriter.entered.size() == preorder.size());
+	REQUIRE(rewriter.rewritten.size() == postorder.size());
+	for (idx_t index = 0; index < preorder.size(); index++) {
+		REQUIRE(RefersToSameObject(rewriter.entered[index], preorder[index]));
+		REQUIRE(RefersToSameObject(rewriter.rewritten[index], postorder[index]));
+	}
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
+}
+
 TEST_CASE("Binding rewrites stop at child output boundaries", "[optimizer][bindings]") {
 	auto table_a = TableIndex(0);
 	auto table_b = TableIndex(1);
@@ -197,6 +272,64 @@ TEST_CASE("Binding replacement graph scopes to an output boundary", "[optimizer]
 	// Edges departing from a boundary binding keep their continuation for enclosing boundaries
 	REQUIRE(scoped_mid.Find(binding_b));
 	REQUIRE(scoped_mid.Find(binding_b)->new_binding == binding_c);
+}
+
+TEST_CASE("Binding replacement caches follow growing chains", "[optimizer][bindings]") {
+	auto binding = [](idx_t index) {
+		return ColumnBinding(TableIndex(index), ProjectionIndex(0));
+	};
+	for (bool reverse : {false, true}) {
+		BindingReplacementGraph graph;
+		for (idx_t i = 0; i < 128; i++) {
+			auto from = reverse ? 127 - i : i;
+			auto type = from % 2 == 0 ? LogicalType::BIGINT : LogicalType::VARCHAR;
+			graph.Add(ReplacementBinding(binding(from), binding(from + 1), type));
+			auto result = graph.ResolveReplacement(binding(reverse ? from : 0));
+			REQUIRE(result.new_binding == binding(reverse ? 128 : i + 1));
+			REQUIRE(result.replace_type);
+			REQUIRE(result.new_type == (reverse ? LogicalType::VARCHAR : type));
+			REQUIRE(graph.Find(binding(from))->new_binding == binding(from + 1));
+		}
+	}
+}
+
+TEST_CASE("Binding replacement caches preserve type and boundary provenance", "[optimizer][bindings]") {
+	auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto c = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	auto d = ColumnBinding(TableIndex(3), ProjectionIndex(0));
+	auto e = ColumnBinding(TableIndex(4), ProjectionIndex(0));
+	auto f = ColumnBinding(TableIndex(5), ProjectionIndex(0));
+	BindingReplacementGraph graph;
+	graph.Add(ReplacementBinding(a, c, LogicalType::BIGINT));
+	graph.Add(ReplacementBinding(b, c, LogicalType::VARCHAR));
+	graph.Add(c, d);
+	REQUIRE(graph.ResolveReplacement(a).new_type == LogicalType::BIGINT);
+	REQUIRE(graph.ResolveReplacement(b).new_type == LogicalType::VARCHAR);
+	REQUIRE_FALSE(graph.ResolveReplacement(c).replace_type);
+
+	auto nested_type = LogicalType::LIST(LogicalType::INTEGER);
+	REQUIRE(graph.TryAdd(ReplacementBinding(c, d, nested_type)));
+	REQUIRE(graph.ResolveReplacement(a).new_type == nested_type);
+	REQUIRE(graph.ResolveReplacement(b).new_type == nested_type);
+	REQUIRE_FALSE(graph.TryAdd(ReplacementBinding(c, d, LogicalType::DOUBLE)));
+
+	auto scoped = graph.ScopedToBoundary({c});
+	REQUIRE(scoped.Resolve(a) == c);
+	REQUIRE(scoped.ResolveReplacement(a).new_type == LogicalType::BIGINT);
+	REQUIRE(scoped.ResolveReplacement(b).new_type == LogicalType::VARCHAR);
+	REQUIRE(graph.Find(a)->new_binding == c);
+
+	auto copy = graph;
+	graph.Add(ReplacementBinding(d, e, LogicalType::DOUBLE));
+	REQUIRE(graph.Resolve(a) == e);
+	REQUIRE(graph.ResolveReplacement(a).new_type == LogicalType::DOUBLE);
+	REQUIRE_FALSE(graph.TryAdd(ReplacementBinding(e, a)));
+	REQUIRE(copy.Resolve(a) == d);
+	REQUIRE(copy.ResolveReplacement(a).new_type == nested_type);
+	copy.Add(d, f);
+	REQUIRE(copy.Resolve(b) == f);
+	REQUIRE(copy.ResolveReplacement(b).new_type == nested_type);
 }
 
 TEST_CASE("Indexed column binding replacer matches sequential application", "[optimizer][bindings]") {

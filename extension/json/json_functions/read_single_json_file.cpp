@@ -11,6 +11,11 @@ namespace duckdb {
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
 
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
 	//! Hand over the reader that detected the schema during the bind, if it has not been claimed yet
 	shared_ptr<JSONReader> TakeBindReader() const {
 		lock_guard<mutex> guard(bind_reader_lock);

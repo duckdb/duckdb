@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/optimizer/recursive_join_planning.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
@@ -52,7 +54,9 @@ static void GetRowidBindings(LogicalOperator &op, vector<ColumnBinding> &binding
 	}
 }
 
-BuildProbeSideOptimizer::BuildProbeSideOptimizer(ClientContext &context, LogicalOperator &op) : context(context) {
+BuildProbeSideOptimizer::BuildProbeSideOptimizer(ClientContext &context, LogicalOperator &op)
+    : context(context),
+      statistics(context, [this](TableIndex index) { return cte_scope ? cte_scope->Find(index) : nullptr; }) {
 	vector<ColumnBinding> updating_columns, current_op_bindings;
 	auto bindings = op.GetColumnBindings();
 	vector<ColumnBinding> row_id_bindings;
@@ -131,29 +135,86 @@ static idx_t MaxDynamicFilterTargetCardinality(LogicalOperator &op, const Expres
 	return result;
 }
 
+static double EstimateFilterMatchFraction(const RelationColumnStats &probe, const RelationColumnStats &build,
+                                          CardinalityValue build_row_retention) {
+	auto build_domain = build.GetSupportedSemiAntiDomainSize();
+	// Row retention describes filtering since the latest source; grouping establishes a new source.
+	if (!build_domain && build_row_retention < 1) {
+		build_domain = build.current_domain.distinct_count;
+	}
+	auto total_domain = RelationStatisticsHelper::SelectTotalDomain({probe.total_domain, build.total_domain});
+	if (!build_domain || !total_domain || !total_domain->CanEstimateCoverage() ||
+	    total_domain->distinct_count.IsZero()) {
+		return 1;
+	}
+	auto probe_domain = total_domain->distinct_count;
+	auto probe_bound = probe.semi_anti_join_domain_evidence.GetDomainBound();
+	if (probe_bound.IsValid()) {
+		probe_domain = MinValue(probe_domain, CardinalityValue(probe_bound.GetIndex()));
+	}
+	if (probe_domain.IsZero()) {
+		return 1;
+	}
+	return MinValue(CardinalityValue(1), *build_domain / probe_domain).GetDouble();
+}
+
 static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t probe_idx, const idx_t build_idx,
-                                      const idx_t build_cardinality) {
+                                      const idx_t build_cardinality, RelationStatsExtractor &statistics) {
 	if (!JoinFilterPushdownOptimizer::IsFiltering(join.children[build_idx])) {
 		return 1;
 	}
-
-	idx_t max_target_cardinality = 0;
+	const bool filtered_input =
+	    JoinFilterPushdownOptimizer::IsFiltering(join.children[build_idx], GroupingTraversal::STOP);
+	optional_ptr<const RelationStats> probe;
+	optional_ptr<const RelationStats> build;
+	double max_avoided_rows = 0;
 	for (auto &cond : join.conditions) {
 		if (!cond.IsComparison() || cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 			continue;
 		}
 		auto &probe_expr = probe_idx == 0 ? cond.GetLHS() : cond.GetRHS();
-		max_target_cardinality =
-		    MaxValue(max_target_cardinality, MaxDynamicFilterTargetCardinality(*join.children[probe_idx], probe_expr));
+		auto &build_expr = build_idx == 0 ? cond.GetLHS() : cond.GetRHS();
+		auto target_rows = MaxDynamicFilterTargetCardinality(*join.children[probe_idx], probe_expr);
+		if (target_rows < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY ||
+		    build_cardinality > target_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+			continue;
+		}
+		// Preserve the existing bonus for filters outside grouped inputs.
+		if (filtered_input) {
+			max_avoided_rows = MaxValue(max_avoided_rows, static_cast<double>(target_rows));
+			continue;
+		}
+		if (probe_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    build_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			continue;
+		}
+		if (!probe) {
+			probe = statistics.Extract(*join.children[probe_idx]);
+			build = statistics.Extract(*join.children[build_idx]);
+			if (!probe || !build) {
+				return 1;
+			}
+		}
+		auto probe_column = probe->GetColumnStats(probe_expr.Cast<BoundColumnRefExpression>().Binding());
+		auto build_column = build->GetColumnStats(build_expr.Cast<BoundColumnRefExpression>().Binding());
+		if (!probe_column || !build_column) {
+			continue;
+		}
+		auto match_fraction = EstimateFilterMatchFraction(*probe_column, *build_column, build->row_retention);
+		if (match_fraction >= 1) {
+			continue;
+		}
+		// A single-key estimate avoids multiplying selectivities of correlated keys.
+		max_avoided_rows = MaxValue(max_avoided_rows, static_cast<double>(target_rows) * (1 - match_fraction));
 	}
-	if (max_target_cardinality < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY) {
+	if (max_avoided_rows < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY) {
 		return 1;
 	}
-	if (build_cardinality > 0 &&
-	    build_cardinality > max_target_cardinality / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+	if (build_cardinality > 0 && static_cast<double>(build_cardinality) >
+	                                 max_avoided_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 		return 1;
 	}
-	return static_cast<double>(max_target_cardinality) / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
+	return max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
 }
 
 static idx_t MaxDynamicFilterTargetCardinality(LogicalComparisonJoin &join, const idx_t probe_idx) {
@@ -234,7 +295,7 @@ idx_t BuildProbeSideOptimizer::ChildHasJoins(LogicalOperator &op) {
 	return ChildHasJoins(*op.children[0]);
 }
 
-bool BuildProbeSideOptimizer::TryFlipJoinChildren(LogicalOperator &op) const {
+bool BuildProbeSideOptimizer::TryFlipJoinChildren(LogicalOperator &op) {
 	auto recursive_preference = GetRecursiveProbeSidePreference(op);
 	if (recursive_preference != RecursiveProbeSidePreference::NONE) {
 		if (recursive_preference == RecursiveProbeSidePreference::SWAP) {
@@ -260,11 +321,11 @@ bool BuildProbeSideOptimizer::TryFlipJoinChildren(LogicalOperator &op) const {
 	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (JoinFilterPushdownUtil::JoinTypeIsSupported(join.join_type)) {
-			right_side_build_cost /= DynamicFilterBuildBonus(join, 0, 1, rhs_cardinality);
+			right_side_build_cost /= DynamicFilterBuildBonus(join, 0, 1, rhs_cardinality, statistics);
 		}
 		if (HasInverseJoinType(join.join_type) &&
 		    JoinFilterPushdownUtil::JoinTypeIsSupported(InverseJoinType(join.join_type))) {
-			left_side_build_cost /= DynamicFilterBuildBonus(join, 1, 0, lhs_cardinality);
+			left_side_build_cost /= DynamicFilterBuildBonus(join, 1, 0, lhs_cardinality, statistics);
 		}
 		if (join.join_type == JoinType::SEMI && JoinFilterPushdownOptimizer::IsFiltering(join.children[0])) {
 			// SEMI joins often have a filtered domain on the LHS and a larger RHS with residual filters. If flipping
@@ -397,6 +458,18 @@ static optional_ptr<LogicalOperator> FindCorrelatedDomainAttachment(LogicalCTE &
 }
 
 void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		auto &cte = op.Cast<LogicalMaterializedCTE>();
+		VisitOperator(*cte.children[0]);
+		CTEDefinitionScope outer_scope(cte_scope);
+		CTEDefinitionScope scope(outer_scope, cte.table_index, *cte.children[0]);
+		auto outer = cte_scope;
+		cte_scope = scope;
+		VisitOperator(*cte.children[1]);
+		cte_scope = outer;
+		statistics.Invalidate(op);
+		return;
+	}
 	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 		auto &cte = op.Cast<LogicalCTE>();
 		auto domain_attachment = FindCorrelatedDomainAttachment(cte);
@@ -470,6 +543,7 @@ void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op) {
 	default:
 		break;
 	}
+	statistics.Invalidate(op);
 }
 
 } // namespace duckdb

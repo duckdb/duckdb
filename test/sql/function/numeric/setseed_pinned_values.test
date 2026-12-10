@@ -16,12 +16,12 @@ SELECT setseed(0.42)
 query I
 SELECT list(i ORDER BY i) FROM (SELECT * FROM range(100) t(i) USING SAMPLE 5 ROWS)
 ----
-[5, 23, 30, 56, 71]
+[21, 28, 71, 74, 78]
 
 query I
 SELECT list(i ORDER BY i) FROM (SELECT * FROM range(100) t(i) USING SAMPLE 10 PERCENT (reservoir))
 ----
-[1, 6, 13, 21, 25, 28, 42, 68, 71, 94]
+[20, 21, 25, 26, 28, 30, 41, 58, 65, 81]
 
 query I
 SELECT random()

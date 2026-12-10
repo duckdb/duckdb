@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
 #include "duckdb/parser/peg/matcher/optional_matcher.hpp"
@@ -69,8 +70,8 @@ static MatcherResult MakeEmptyOptionalResult(MatchState &state) {
 	if (state.rule) {
 		return state.AllocateParseResult<OptionalParseResult>();
 	}
-	static OptionalParseResult shared_empty;
-	return MatcherResult::Success(&shared_empty);
+	static NoDestructor<OptionalParseResult> shared_empty;
+	return MatcherResult::Success(shared_empty.Get());
 }
 
 static MatcherResult MakeChoiceResult(MatchState &state, const MatcherResult &child, idx_t index,
