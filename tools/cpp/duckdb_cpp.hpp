@@ -631,6 +631,8 @@ private:
 /// The events of one connection arrive one at a time, but a state is reached from the threads of a query too: guard
 /// what they share. Unstable API.
 class ContextState {
+	friend class Context;
+
 public:
 	/// Receives the text a state adds to the profile of a query. Borrowed, valid only for the profiling event.
 	class ProfileWriter {
@@ -681,6 +683,16 @@ public:
 	virtual void OnProfile(ProfileWriter &writer) {
 		(void)writer;
 	}
+
+private:
+	template <class T>
+	static auto TypeTag() -> const void * {
+		static const char tag = 0;
+		return &tag;
+	}
+
+	/// The type the state was registered as, standing in for RTTI.
+	const void *type_tag = nullptr;
 };
 
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
@@ -751,25 +763,35 @@ public:
 	/// when there is none. `T` must derive from `ContextState`. The state lives until `RemoveState` or until the
 	/// connection is destroyed. When threads race to create the same key each may run `create`, but only one state is
 	/// registered, and all of them receive it. Valid for as long as the state is registered.
-	/// @param key The key of the state, which has to be used with one type only.
+	/// @param key The key of the state, which has to be used with one type only: the state is registered as exactly
+	/// `T`, and only `T` finds it again, not a base or another derived class.
 	/// @param create Makes a new state, run outside the lock of the connection's states, so it may use the context.
-	/// @throws InvalidInputException When the key holds a state of another type than `T`, or `create` returns null.
+	/// @throws InvalidInputException When the key holds a state registered as another type than `T`, or `create`
+	/// returns null.
 	template <class T, class CREATE>
 	auto GetOrCreateState(std::string_view key, CREATE &&create) const -> T & {
 		std::function<std::unique_ptr<ContextState>(Context &)> factory = [&create](Context &context) {
-			return std::unique_ptr<ContextState>(create(context));
+			std::unique_ptr<ContextState> state(create(context));
+			if (state) {
+				state->type_tag = ContextState::TypeTag<T>();
+			}
+			return state;
 		};
-		auto *state = dynamic_cast<T *>(&GetOrCreateStateInternal(key, factory));
-		if (!state) {
+		auto &state = GetOrCreateStateInternal(key, factory);
+		if (state.type_tag != ContextState::TypeTag<T>()) {
 			throw InvalidInputException("the state under this key is not of the requested type");
 		}
-		return *state;
+		return static_cast<T &>(state);
 	}
 	/// Gets the state registered under a key on this context's connection.
-	/// @return The state, or null when there is none or it is not a `T`.
+	/// @return The state, or null when there is none or it was registered as another type than exactly `T`.
 	template <class T>
 	auto GetState(std::string_view key) const -> T * {
-		return dynamic_cast<T *>(GetStateInternal(key));
+		auto *state = GetStateInternal(key);
+		if (!state || state->type_tag != ContextState::TypeTag<T>()) {
+			return nullptr;
+		}
+		return static_cast<T *>(state);
 	}
 	/// Unregisters and destroys the state under a key; nothing happens when there is none. Do not remove a state
 	/// from one of its own callbacks.
