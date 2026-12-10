@@ -485,19 +485,19 @@ optional<RelationStats> RelationStatsExtractor::ExtractInternal(LogicalOperator 
 }
 
 optional<RelationStats> RelationStatsExtractor::ExtractJoinStats(LogicalOperator &op) {
-	QueryGraphManager graph(context);
-	if (!graph.BuildForEstimation(*this, op)) {
+	auto graph = make_uniq<QueryGraphManager>(context);
+	if (!graph->BuildForEstimation(*this, op)) {
 		return {};
 	}
-	CardinalityEstimator estimator(graph);
-	estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
-	                     graph.relation_manager.GetColumnSources());
+	CardinalityEstimator estimator(*graph);
+	estimator.Initialize(graph->relation_manager.GetRelationStats(), graph->GetJoinOperators(),
+	                     graph->relation_manager.GetColumnSources());
 	unordered_set<RelationIndex> relations;
-	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {
+	for (idx_t i = 0; i < graph->relation_manager.NumRelations(); i++) {
 		relations.insert(RelationIndex(i));
 	}
-	auto &set = graph.set_manager.GetJoinRelation(relations);
-	return graph.ProjectRetainedStats(estimator, set, op);
+	auto &set = graph->set_manager.GetJoinRelation(relations);
+	return graph->ProjectRetainedStats(estimator, set, op);
 }
 
 const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {
