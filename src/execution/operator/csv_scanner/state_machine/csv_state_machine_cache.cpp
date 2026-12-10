@@ -516,18 +516,6 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 			transition_array[delimiter_first_byte][from] = CSVState::DELIMITER;
 		}
 	};
-	// A line break listed in new_line ends the record from 'state'; an excluded break keeps the state's own reading
-	auto end_record_on_line_break = [&](CSVState state) {
-		const auto from = static_cast<uint8_t>(state);
-		if (accepts_n) {
-			transition_array[static_cast<uint8_t>('\n')][from] = CSVState::RECORD_SEPARATOR;
-		}
-		if (pair_cr) {
-			transition_array[static_cast<uint8_t>('\r')][from] = CSVState::CARRIAGE_RETURN;
-		} else if (accepts_r) {
-			transition_array[static_cast<uint8_t>('\r')][from] = CSVState::RECORD_SEPARATOR;
-		}
-	};
 	// A line break listed in new_line ends the record from inside quotes or behind an escape; the pending '\r' of a
 	// listed '\r\n' pair waits for its line feed and an excluded break keeps the state's own reading, so both stay data
 	auto end_record_in_quotes = [&](CSVState state, CSVState pending = CSVState::QUOTED_CARRIAGE_RETURN) {
