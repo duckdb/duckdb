@@ -37,6 +37,15 @@ WITH RECURSIVE w(k, depth) AS (
 ----
 3	3
 
+# Seeds 6, 7 and 8 all reach k = 8 while retaining their original root.
+query III
+WITH RECURSIVE w(root, k, depth) AS (
+    SELECT root, root, 0 FROM seeds UNION ALL
+    SELECT root, k + 1, depth + 1 FROM w WHERE depth < 2
+) SELECT count(*), sum(w.root), sum(depth) FROM w JOIN wanted b ON w.k = b.root WHERE b.keep;
+----
+3	21	3
+
 # The second reader needs seed 9 to produce a descendant of seed 8.
 query II
 WITH RECURSIVE w(k, depth) AS (
