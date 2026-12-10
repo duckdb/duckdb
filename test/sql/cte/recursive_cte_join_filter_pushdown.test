@@ -37,6 +37,15 @@ WITH RECURSIVE w(k, depth) AS (
 ----
 3	3
 
+# The second reader needs seed 9 to produce a descendant of seed 8.
+query II
+WITH RECURSIVE w(k, depth) AS (
+    SELECT root, 0 FROM seeds UNION ALL
+    SELECT a.k, a.depth + 1 FROM w a JOIN w b ON a.k + 1 = b.k WHERE a.depth = 0 AND b.depth = 0
+) SELECT count(*), sum(depth) FROM w JOIN wanted b ON w.k = b.root WHERE b.keep;
+----
+2	1
+
 statement ok
 UPDATE wanted SET keep = false;
 
@@ -85,3 +94,31 @@ EXPLAIN (ANALYZE, FORMAT JSON) WITH RECURSIVE w(a, b, depth) AS (
 ) SELECT count(*) FROM w JOIN wanted x ON w.a = x.root JOIN wanted y ON w.b = y.root WHERE x.keep AND y.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]pairs"[^}]*},\s*"intermediate_rows": 1,.*
+
+statement ok
+UPDATE wanted SET keep = root IS NULL OR root = 7;
+
+query II
+SELECT count(*), sum(depth) FROM walk w JOIN wanted b ON w.root IS NOT DISTINCT FROM b.root WHERE b.keep;
+----
+9	9
+
+# The NULL-safe filter retains both NULL seeds and seed 7.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk w JOIN wanted b ON w.root IS NOT DISTINCT FROM b.root WHERE b.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seeds"[^}]*},\s*"intermediate_rows": 3,.*
+
+statement ok
+UPDATE wanted SET keep = root IN (3, 500, 997);
+
+query II
+EXECUTE selected;
+----
+9	4500
+
+# The scan admits only the three build keys, even though their range spans almost every seed.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk JOIN wanted USING (root) WHERE wanted.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seeds"[^}]*},\s*"intermediate_rows": 3,.*
