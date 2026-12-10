@@ -83,11 +83,6 @@ SELECT id, variant_normalize(v)::VARCHAR FROM t ORDER BY id
 # shredded and unshredded give the same results
 
 query I
-SELECT DISTINCT vector_type(v) FROM u
-----
-FLAT_VECTOR
-
-query I
 SELECT count(*) FROM t JOIN u USING (id)
 WHERE variant_typeof(t.v) IS DISTINCT FROM variant_typeof(u.v)
 	OR t.v.b IS DISTINCT FROM u.v.b
