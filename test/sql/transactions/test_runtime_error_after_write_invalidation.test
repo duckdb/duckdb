@@ -160,3 +160,40 @@ query I
 SELECT count(*) FROM written;
 ----
 0
+
+# a failing SELECT that used a sequence wrote nothing, a rollback would not undo the sequence usage either
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE json_rows AS SELECT CASE WHEN range = 1 THEN '{}' ELSE json_serialize_sql('SELECT 1')::VARCHAR END AS s FROM range(2);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tbl VALUES (-2, 'before');
+
+statement error
+SELECT nextval('seq'), json_deserialize_sql(s::JSON) FROM json_rows;
+----
+Parser Error: Error parsing json: no statements array
+
+query I
+SELECT count(*) FROM tbl;
+----
+2
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM tbl;
+----
+2
+
+# the sequence usage of the failed statement stays
+query I
+SELECT nextval('seq');
+----
+3
