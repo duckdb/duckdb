@@ -3013,16 +3013,10 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 	// Single pass - no state machine needed.
 	D_ASSERT(!ht.chains_longer_than_one.load(std::memory_order_relaxed));
 
-	// First scan for key matches
-	ScanKeyMatches(keys, probe_data);
-	// Should always be 0 after scanning key matches once when !ht.chains_longer_than_one
-	D_ASSERT(this->count == 0);
-
-	// Build result_sel from found_match so we know which positions to gather RHS data from.
-	SelectionVector result_sel(STANDARD_VECTOR_SIZE);
-	const idx_t probe_size = probe_data.size();
-	auto result_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, probe_size,
-	                                                       array_ptr<sel_t>(result_sel.data(), result_sel.Capacity()));
+	// Each probe row has at most one candidate. Gather the matches directly into their original positions.
+	const auto match_count = count ? ResolvePredicates(keys, probe_data, chain_match_sel_vector, nullptr) : 0;
+	count = 0;
+	const auto probe_size = probe_data.size();
 
 	// Reference the columns of the left side from the result (zero-copy).
 	D_ASSERT(ht.lhs_output_in_probe.size() > 0);
@@ -3031,7 +3025,7 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 		result.data[i].Reference(probe_data.data[probe_col_idx]);
 	}
 
-	const JoinBuildSelection build_selection(result_sel, result_count, result_sel, probe_size);
+	const JoinBuildSelection build_selection(chain_match_sel_vector, match_count, chain_match_sel_vector, probe_size);
 	ht.GatherRHS(pointers, build_selection, result, ht.lhs_output_in_probe.size(), dictionary_gather_state);
 
 	// single pass - done
