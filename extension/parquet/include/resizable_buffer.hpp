@@ -11,7 +11,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/allocator.hpp"
 
-#include <exception>
+#include <stdexcept>
 
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -104,8 +104,16 @@ public:
 		}
 	}
 
-	// Out of line so the throw does not stop Available from inlining.
-	[[noreturn]] static void ThrowOutOfBuffer();
+	// Keep the throw from preventing Available from inlining.
+	[[noreturn]]
+#if defined(_MSC_VER)
+	__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+	__attribute__((noinline))
+#endif
+	    static void ThrowOutOfBuffer() {
+		throw std::runtime_error("Out of buffer");
+	}
 
 	bool CheckAvailable(const idx_t req_len) const {
 		return req_len <= len - offset;
