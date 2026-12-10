@@ -136,11 +136,12 @@ TEST_CASE("The client thread runs the tasks of a task executor of its query", "[
 }
 
 TEST_CASE("A stream with a blocked result collector drains while task executors run", "[api][task_executor]") {
+	const auto row_count = MinValue<idx_t>(500000, 4096 * STANDARD_VECTOR_SIZE);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='16KB'"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(500000)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(" + std::to_string(row_count) + ")"));
 	std::atomic<bool> lost_work {false};
 	RegisterProbe(con, "te_work", [&](ExpressionState &state) {
 		std::atomic<idx_t> work {0};
@@ -157,7 +158,8 @@ TEST_CASE("A stream with a blocked result collector drains while task executors 
 		}
 	});
 
-	for (auto query : {"SELECT te_work(i) FROM t", "SELECT te_work(i) FROM range(500000) t(i)"}) {
+	for (auto query :
+	     {string("SELECT te_work(i) FROM t"), "SELECT te_work(i) FROM range(" + std::to_string(row_count) + ") t(i)"}) {
 		auto stream = OpenStream(con, query);
 		DrainWatchdog watchdog(con);
 		int64_t expected = 0;
@@ -172,8 +174,9 @@ TEST_CASE("A stream with a blocked result collector drains while task executors 
 				std::this_thread::sleep_for(std::chrono::milliseconds(2));
 			}
 		}
+		INFO((stream->HasError() ? stream->GetError() : ""));
 		REQUIRE(!stream->HasError());
-		REQUIRE(expected == 500000);
+		REQUIRE(expected == row_count);
 	}
 	REQUIRE(!lost_work);
 }
