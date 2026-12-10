@@ -286,6 +286,23 @@ SELECT count(*), sum(v) FROM (
 ----
 logical_opt	<REGEX>:.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*
 
+# A GROUP BY without aggregate functions under a Top-N does not match the expanded signature of another aggregate.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.k), sum(y.largest)
+FROM (SELECT k FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k;
+----
+logical_opt	<REGEX>:.*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.k), sum(y.largest)
+FROM (SELECT k FROM grouped_plan GROUP BY k ORDER BY k LIMIT 2) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
 # The same Top-N over the same aggregate is shared as a whole, and keeps the Top-N over the aggregate.
 query II
 EXPLAIN (FORMAT JSON)
@@ -376,3 +393,81 @@ FROM (SELECT s, sum(a) total FROM grouped_plan_union GROUP BY s) x
 JOIN (SELECT s, max(a) largest FROM grouped_plan_union GROUP BY s) y ON x.s = y.s;
 ----
 logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
+
+# A join whose keys come from elsewhere filters the scan of the aggregate it probes: such aggregates stay apart.
+statement ok
+CREATE TABLE grouped_plan_dim AS SELECT i::INTEGER AS k, (i % 2)::INTEGER AS region FROM range(5) t(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.total), sum(y.largest)
+FROM grouped_plan_dim d
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = d.k
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON y.k = d.k
+WHERE d.region = 0;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.total), sum(y.largest)
+FROM grouped_plan_dim d
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = d.k
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON y.k = d.k
+WHERE d.region = 0;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.total), sum(y.largest)
+FROM grouped_plan_dim d
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = d.k
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON y.k = x.k
+WHERE d.region = 0;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.total), sum(y.largest)
+FROM grouped_plan_dim d
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k < d.k
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON y.k < d.k
+WHERE d.region = 0;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+# One of the siblings joined with such keys keeps the other from reading a shared aggregate as well.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(total) FROM (
+  SELECT x.k, x.total FROM grouped_plan_dim d JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = d.k
+  WHERE d.region = 0
+  UNION ALL
+  SELECT k, max(b) FROM grouped_plan GROUP BY k);
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+# Equal aggregates are shared as a whole, as before.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x.total), sum(y.total)
+FROM grouped_plan_dim d
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = d.k
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) y ON y.k = d.k
+WHERE d.region = 0;
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+# An outer join with the aggregate on the outer side generates no join filter: the aggregates are shared.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(total) FROM (
+  SELECT x.k, x.total FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+  LEFT JOIN grouped_plan_dim d ON x.k = d.k AND d.region = 0
+  UNION ALL
+  SELECT y.k, y.largest FROM (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y
+  LEFT JOIN grouped_plan_dim d ON y.k = d.k AND d.region = 0);
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*

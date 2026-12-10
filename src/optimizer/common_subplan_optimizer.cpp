@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -675,7 +676,8 @@ private:
 public:
 	static optional_ptr<const PlanSignature> Create(PlanSignatureCreateState &state, LogicalOperator &op,
 	                                                vector<reference<const PlanSignature>> &&child_signatures,
-	                                                const vector<vector<ColumnBinding>> &positional_inputs = {});
+	                                                const vector<vector<ColumnBinding>> &positional_inputs = {},
+	                                                bool expanded_expressions = false);
 
 	PlanSignature(PlanSignature &&) = default;
 	PlanSignature(const PlanSignature &) = delete;
@@ -876,7 +878,8 @@ private:
 
 optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState &state, LogicalOperator &op,
                                                         vector<reference<const PlanSignature>> &&child_signatures,
-                                                        const vector<vector<ColumnBinding>> &positional_inputs) {
+                                                        const vector<vector<ColumnBinding>> &positional_inputs,
+                                                        bool expanded_expressions) {
 	if (!OperatorIsSupported(op)) {
 		return nullptr;
 	}
@@ -887,6 +890,8 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 	const auto offset = state.stream.GetPosition();
 	state.serializer.Begin();
 	state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
+	// Tells an aggregate matched as a whole from the expanded form of one without aggregate functions
+	state.serializer.WriteProperty(101, "expanded_expressions", expanded_expressions);
 	state.serializer.End();
 	can_materialize = state.SerializeOperator(op) && can_materialize;
 	const auto length = state.stream.GetPosition() - offset;
@@ -974,7 +979,9 @@ private:
 //===--------------------------------------------------------------------===//
 class CommonSubplanFinder {
 public:
-	explicit CommonSubplanFinder(ClientContext &context) : state(context) {
+	explicit CommonSubplanFinder(ClientContext &context,
+	                             reference_set_t<const LogicalOperator> unexpanded_aggregates_p = {})
+	    : state(context), unexpanded_aggregates(std::move(unexpanded_aggregates_p)) {
 	}
 
 private:
@@ -1087,6 +1094,148 @@ public:
 		FilterSubplans(subplan_stats);
 	}
 
+	//! Grouped aggregates that would be shared although a join filters their scan with keys from outside the siblings
+	reference_set_t<const LogicalOperator> FindProbedAggregates(unique_ptr<LogicalOperator> &root) {
+		reference_map_t<const PlanSignature, idx_t> occurrences;
+		for (auto &entry : operator_infos) {
+			if (entry.second.signature) {
+				occurrences[*entry.second.signature]++;
+			}
+		}
+		reference_set_t<const PlanSignature> probed;
+		CollectProbedAggregates(root, occurrences, probed);
+		// Every aggregate of a probed signature is matched as a whole, so that equal ones still match
+		reference_set_t<const LogicalOperator> result;
+		for (auto &entry : operator_infos) {
+			if (entry.second.signature && probed.find(*entry.second.signature) != probed.end()) {
+				result.insert(*entry.first.get());
+			}
+		}
+		return result;
+	}
+
+private:
+	//! The grouped aggregate whose group a join key is, read through projections and filters only
+	static optional_ptr<LogicalOperator> GroupKeySource(LogicalOperator &op, const Expression &key) {
+		JoinFilterPushdownColumn column;
+		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(key, column)) {
+			return nullptr;
+		}
+		reference<LogicalOperator> current = op;
+		while (true) {
+			const auto binding = column.probe_column_index;
+			switch (current.get().type) {
+			case LogicalOperatorType::LOGICAL_PROJECTION: {
+				auto &projection = current.get().Cast<LogicalProjection>();
+				column = JoinFilterPushdownColumn();
+				if (binding.table_index != projection.table_index ||
+				    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(projection.GetExpression(binding), column)) {
+					return nullptr;
+				}
+				break;
+			}
+			case LogicalOperatorType::LOGICAL_FILTER:
+			case LogicalOperatorType::LOGICAL_ORDER_BY:
+				break;
+			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+				if (binding.table_index == current.get().Cast<LogicalAggregate>().group_index) {
+					return current.get();
+				}
+				return nullptr;
+			default:
+				return nullptr;
+			}
+			current = *current.get().children[0];
+		}
+	}
+
+	//! The grouped aggregates through whose groups a join filter reaches one of the scans
+	static bool CollectAggregatesOverScans(unique_ptr<LogicalOperator> &op,
+	                                       const reference_set_t<const LogicalOperator> &scans,
+	                                       vector<reference<unique_ptr<LogicalOperator>>> &aggregates) {
+		if (op->type == LogicalOperatorType::LOGICAL_GET) {
+			return scans.find(*op) != scans.end();
+		}
+		bool found = false;
+		for (auto &child : op->children) {
+			found |= CollectAggregatesOverScans(child, scans, aggregates);
+		}
+		if (found && op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			aggregates.push_back(op);
+		}
+		return found;
+	}
+
+	optional_ptr<const PlanSignature> InputSignature(LogicalOperator &op) {
+		auto entry = operator_infos.find(op.children[0]);
+		return entry == operator_infos.end() ? nullptr : entry->second.signature;
+	}
+
+	void CollectProbedAggregates(unique_ptr<LogicalOperator> &op,
+	                             const reference_map_t<const PlanSignature, idx_t> &occurrences,
+	                             reference_set_t<const PlanSignature> &probed) {
+		for (auto &child : op->children) {
+			CollectProbedAggregates(child, occurrences, probed);
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return;
+		}
+		auto &join = op->Cast<LogicalComparisonJoin>();
+		if (!JoinFilterPushdownOptimizer::CanGenerateJoinFilters(join)) {
+			return;
+		}
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison()) {
+				continue;
+			}
+			switch (condition.GetComparisonType()) {
+			case ExpressionType::COMPARE_EQUAL:
+			case ExpressionType::COMPARE_LESSTHAN:
+			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			case ExpressionType::COMPARE_GREATERTHAN:
+			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+				break;
+			default:
+				continue;
+			}
+			vector<JoinFilterPushdownColumn> columns(1);
+			if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(condition.GetLHS(), columns[0])) {
+				continue;
+			}
+			vector<PushdownFilterTarget> targets;
+			JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*join.children[0], columns, targets,
+			                                                      EqualityPropagation::ENABLED, true);
+			reference_set_t<const LogicalOperator> scans;
+			for (auto &target : targets) {
+				scans.insert(target.get);
+			}
+			vector<reference<unique_ptr<LogicalOperator>>> aggregates;
+			CollectAggregatesOverScans(join.children[0], scans, aggregates);
+			if (aggregates.empty()) {
+				continue;
+			}
+			auto key_source = GroupKeySource(*join.children[1], condition.GetRHS());
+			auto key_signature = key_source ? InputSignature(*key_source) : nullptr;
+			for (auto &aggregate : aggregates) {
+				auto info = operator_infos.find(aggregate);
+				if (info == operator_infos.end() || !info->second.signature) {
+					continue;
+				}
+				auto count = occurrences.find(*info->second.signature);
+				if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate.get())) {
+					continue;
+				}
+				// The groups of a sibling over the same input cover those of this aggregate, leaving nothing to filter
+				auto input_signature = InputSignature(*aggregate.get());
+				if (key_signature && input_signature && RefersToSameObject(*key_signature, *input_signature)) {
+					continue;
+				}
+				probed.insert(*info->second.signature);
+			}
+		}
+	}
+
 private:
 	//! GroupByTopKey needs the LIMIT or Top-N right over the aggregate, with projections and the ORDER BY between
 	void MarkLimitedAggregates(const LogicalOperator &op) {
@@ -1102,7 +1251,7 @@ private:
 			child = *child.get().children[0];
 		}
 		if (child.get().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			limited_aggregates.insert(child);
+			unexpanded_aggregates.insert(child);
 		}
 	}
 
@@ -1421,8 +1570,9 @@ private:
 			if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
 				return false;
 			}
-			// Readers that order or limit the groups keep the Top-N over the aggregate itself
-			if (!aggregate.groups.empty() && limited_aggregates.find(op) != limited_aggregates.end()) {
+			// Readers that order or limit the groups keep the Top-N over the aggregate itself, and a join whose
+			// keys come from elsewhere keeps filtering the scan of the aggregate it probes
+			if (!aggregate.groups.empty() && unexpanded_aggregates.find(op) != unexpanded_aggregates.end()) {
 				return false;
 			}
 			// Equal aggregates of one node are computed once, which holds for aggregates over groups too
@@ -1521,7 +1671,7 @@ private:
 		if (CanExpandExpressionOutputs(*op)) {
 			// Match the row domain separately from the expandable expression outputs.
 			auto expressions = std::move(op->expressions);
-			auto signature = PlanSignature::Create(state, *op, std::move(child_signatures), positional_inputs);
+			auto signature = PlanSignature::Create(state, *op, std::move(child_signatures), positional_inputs, true);
 			op->expressions = std::move(expressions);
 			return signature;
 		}
@@ -1782,8 +1932,8 @@ private:
 	column_binding_map_t<ColumnBinding> generated_binding_map;
 	//! Output expressions in canonical input bindings, indexed by canonical output column.
 	unordered_map<TableIndex, vector<unique_ptr<Expression>>> canonical_expressions;
-	//! Grouped aggregates whose readers order or limit the groups
-	reference_set_t<const LogicalOperator> limited_aggregates;
+	//! Grouped aggregates that are matched only as a whole
+	reference_set_t<const LogicalOperator> unexpanded_aggregates;
 	//! The first CTE generated by this optimizer
 	TableIndex first_cte_index;
 };
@@ -2405,11 +2555,17 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalO
 	CommonJoinFilters join_filters(optimizer.context);
 	join_filters.Normalize(op);
 	// Bottom-up identification of identical subplans
-	CommonSubplanFinder finder(optimizer.context);
-	finder.FindCommonSubplans(op);
-	finder.ConvertSubplansToCTEs(optimizer, op);
+	auto finder = make_uniq<CommonSubplanFinder>(optimizer.context);
+	finder->FindCommonSubplans(op);
+	// Join filters do not reach the scan of a shared aggregate, so probed aggregates are matched only as a whole
+	auto probed_aggregates = finder->FindProbedAggregates(op);
+	if (!probed_aggregates.empty()) {
+		finder = make_uniq<CommonSubplanFinder>(optimizer.context, std::move(probed_aggregates));
+		finder->FindCommonSubplans(op);
+	}
+	finder->ConvertSubplansToCTEs(optimizer, op);
 	// Readers of one shared aggregate that are joined on its groups read it once
-	SharedAggregateJoins shared_aggregate_joins(optimizer, finder.FirstGeneratedCTE());
+	SharedAggregateJoins shared_aggregate_joins(optimizer, finder->FirstGeneratedCTE());
 	shared_aggregate_joins.Optimize(op);
 	return op;
 }

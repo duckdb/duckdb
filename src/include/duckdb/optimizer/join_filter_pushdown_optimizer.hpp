@@ -55,12 +55,12 @@ public:
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
+	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
 
 private:
 	class CTEFilterCollector;
 	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
-	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
 	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
 	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
 
