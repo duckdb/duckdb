@@ -248,9 +248,11 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	DuckDB db(nullptr);
 	Connection connection(db);
 	RegisterNamedType(db, "ci_list", LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, v ci_list)"));
+	RegisterNamedType(db, "ci_text", LogicalType::VARCHAR_COLLATION("nocase"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, v ci_list, t ci_text, s VARCHAR)"));
 	// a list literal is no cast to the named list for the binder either, a string is
-	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named VALUES (1, '[a]'), (2, '[A]'), (3, NULL)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named VALUES (1, '[a]', 'a', 'a'), (2, '[A]', 'A', 'A'), "
+	                                 "(3, NULL, NULL, NULL)"));
 	// each expression is restated over a witness of a type that holds the named list
 	RequireStatementRoundTrip(connection, "SELECT k, {'a': v} FROM named ORDER BY k", "{'a': [a]}");
 	RequireStatementRoundTrip(connection, "SELECT k, coalesce(v, v) FROM named ORDER BY k", "[a]");
@@ -282,6 +284,18 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
 		                        constant);
 	}
+
+	// COLLATE does not bind over a VARCHAR registered under a name, so an operand that holds one with a collation
+	// has no text that binds to its type, and a TRY_CAST over it stays refused. Other operands are cast to the name.
+	const string cast = "This cast cannot preserve nested collations through SQL";
+	for (auto expression : {"TRY_CAST(coalesce(t, t) AS UNION(item ci_text))", "TRY_CAST([t] AS ci_text[1])",
+	                        "TRY_CAST({'a': t} AS STRUCT(a UNION(item ci_text)))",
+	                        "TRY_CAST([CAST(coalesce(t, t) AS VARCHAR)] AS VARCHAR('nocase')[1])",
+	                        "TRY_CAST([s, t] AS VARCHAR('nocase')[2])"}) {
+		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression), cast);
+	}
+	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([s] AS ci_text[1]) FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([k] AS ci_text[]) FROM named ORDER BY k", "[1]");
 }
 
 static BoundCastInfo CastThatReadsTargetCollation(BindCastInput &input, const LogicalType &source,

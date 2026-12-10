@@ -29,6 +29,7 @@
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -353,6 +354,20 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportFunction(con
 	}
 }
 
+//! Whether the expression or one below it is of a type that holds a VARCHAR registered under a name with a collation.
+//! COLLATE does not bind over such a VARCHAR, so neither does the text that restates its type.
+static bool HoldsNamedCollation(const Expression &expression) {
+	if (TypeVisitor::Contains(expression.GetReturnType(), [](const LogicalType &type) {
+		    return type.id() == LogicalTypeId::VARCHAR && type.HasAlias() && !StringType::GetCollation(type).empty();
+	    })) {
+		return true;
+	}
+	bool result = false;
+	ExpressionIterator::EnumerateChildren(
+	    expression, [&](const Expression &child) { result = result || HoldsNamedCollation(child); });
+	return result;
+}
+
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const BoundFunctionExpression &expression,
                                                                          const LogicalPlanVerificationPath &path) {
 	D_ASSERT(expression.GetExpressionType() == ExpressionType::OPERATOR_CAST);
@@ -399,12 +414,13 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const B
 		// The binder elides a cast between two types that differ in their collations alone, and between two lists of
 		// one child type, whatever the name of the target: the text would bind to the type of the operand.
 		// cast_to_type has no TRY form: a TRY_CAST is written to the text of its type, which states nested collations
-		// but no aggregate state.
+		// but no aggregate state. It answers NULL where its operand binds to another type than the plan holds, and
+		// an operand that holds a named collated VARCHAR has no text that binds.
 		auto &operand = *expression.GetChildren()[0];
 		const bool has_type_text = !TypeVisitor::Contains(
 		    expression.GetReturnType(), [](const LogicalType &type) { return type.IsAggregateState(); });
 		if (BoundCastExpression::CastIsElided(operand.GetReturnType(), expression.GetReturnType()) ||
-		    (BoundCastExpression::IsTryCast(expression) && !has_type_text)) {
+		    (BoundCastExpression::IsTryCast(expression) && (!has_type_text || HoldsNamedCollation(operand)))) {
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 			    path, "nested_result_collation", "This cast cannot preserve nested collations through SQL")});
 		}
