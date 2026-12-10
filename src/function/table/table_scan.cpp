@@ -1167,7 +1167,7 @@ static ExpressionType FlipComparison(ExpressionType type) {
 
 // Fraction of the column domain a bound comparison keeps, from numeric min/max.
 static bool ComparisonFraction(BaseStatistics &stats, ExpressionType comparison, const Value &constant,
-                              double &fraction) {
+                               double &fraction) {
 	switch (constant.type().id()) {
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
@@ -1284,10 +1284,9 @@ static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats
 }
 
 // Expected number of rows the filter on this ART's column matches.
-static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duck_table,
-                                     const ColumnList &column_list, TableFunctionInitInput &input,
-                                     TableFilterSet &filter_set, const IndexReadHandle<ART> &index, idx_t total_rows,
-                                     idx_t &matches) {
+static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duck_table, const ColumnList &column_list,
+                                     TableFunctionInitInput &input, TableFilterSet &filter_set,
+                                     const IndexReadHandle<ART> &index, idx_t total_rows, idx_t &matches) {
 	if (total_rows == 0) {
 		return false;
 	}
@@ -1328,10 +1327,10 @@ static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duc
 
 // Scan one single-column ART per filtered column and intersect the row-ID sets.
 // The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
-static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck_table,
-                                    const TableIndexList &indexes, const ColumnList &column_list,
-                                    TableFunctionInitInput &input, TableFilterSet &filter_set, idx_t max_count,
-                                    idx_t total_rows, VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
+static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck_table, const TableIndexList &indexes,
+                                    const ColumnList &column_list, TableFunctionInitInput &input,
+                                    TableFilterSet &filter_set, idx_t max_count, idx_t total_rows,
+                                    VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
 	bool found = false;
 	unordered_set<string> scanned_expressions;
 	// A candidate fetch costs several index emits, so an ART is worth probing while
