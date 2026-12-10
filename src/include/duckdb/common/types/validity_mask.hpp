@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/types.hpp"
@@ -23,23 +24,26 @@ struct TemplatedValidityData {
 	static constexpr const V MAX_ENTRY = V(~V(0));
 
 public:
-	inline explicit TemplatedValidityData(idx_t count) {
-		auto entry_count = EntryCount(count);
-		owned_data = make_unsafe_uniq_array_uninitialized<V>(entry_count);
-		for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
-			owned_data[entry_idx] = MAX_ENTRY;
-		}
+	inline explicit TemplatedValidityData(idx_t count) : owned_data(Allocate(count)) {
+		memset(owned_data.get(), 0xff, EntryCount(count) * sizeof(V));
 	}
-	inline TemplatedValidityData(const V *validity_mask, idx_t count) {
+	inline TemplatedValidityData(const V *validity_mask, idx_t count) : owned_data(Allocate(count)) {
 		D_ASSERT(validity_mask);
-		auto entry_count = EntryCount(count);
-		owned_data = make_unsafe_uniq_array_uninitialized<V>(entry_count);
-		for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
-			owned_data[entry_idx] = validity_mask[entry_idx];
-		}
+		memcpy(owned_data.get(), validity_mask, EntryCount(count) * sizeof(V));
 	}
 
-	unsafe_unique_array<V> owned_data;
+	V *GetData() {
+		return reinterpret_cast<V *>(owned_data.get());
+	}
+	idx_t GetSize() const {
+		return owned_data.GetSize();
+	}
+
+private:
+	static AllocatedData Allocate(idx_t count) {
+		return Allocator::DefaultAllocator().Allocate(MaxValue<idx_t>(EntryCount(count), 1) * sizeof(V));
+	}
+	AllocatedData owned_data;
 
 public:
 	static inline idx_t EntryCount(idx_t count) {
@@ -72,6 +76,18 @@ public:
 	}
 	inline explicit TemplatedValidityMask(V *ptr, idx_t capacity) : validity_mask(ptr), capacity(capacity) {
 	}
+	TemplatedValidityMask(const TemplatedValidityMask &other) {
+		Initialize(other);
+	}
+	TemplatedValidityMask &operator=(const TemplatedValidityMask &other) {
+		if (this != &other) {
+			Initialize(other);
+		}
+		return *this;
+	}
+	TemplatedValidityMask(TemplatedValidityMask &&) noexcept = default;
+	TemplatedValidityMask &operator=(TemplatedValidityMask &&) noexcept = default;
+
 	inline TemplatedValidityMask(const TemplatedValidityMask &original, idx_t count) {
 		Copy(original, count);
 	}
@@ -342,11 +358,14 @@ public:
 		return false;
 	}
 
+	idx_t GetDataSize() const {
+		return validity_mask ? ValidityMaskSize(capacity) : 0;
+	}
 	idx_t GetAllocationSize() const {
-		if (!validity_mask) {
-			return 0;
+		if (validity_data) {
+			return validity_data->GetSize();
 		}
-		return EntryCount(capacity) * sizeof(V);
+		return GetDataSize();
 	}
 
 public:
@@ -357,13 +376,25 @@ public:
 	}
 	inline void Initialize(const TemplatedValidityMask &other) {
 		validity_mask = other.validity_mask;
-		validity_data = other.validity_data;
+		if (validity_mask) {
+			validity_data = other.validity_data;
+		} else {
+			// An all-valid view does not need to hold on to the source's spare bitmap.
+			validity_data.reset();
+		}
 		capacity = other.capacity;
 	}
 	inline void Initialize(idx_t count) {
 		capacity = count;
-		validity_data = make_buffer<ValidityBuffer>(count);
-		validity_mask = validity_data->owned_data.get();
+		const auto bytes = ValidityMaskSize(count);
+		// A retained slice shares the bitmap. Acquire the last other owner's release before overwriting it.
+		if (!validity_mask && validity_data && bytes <= validity_data->GetSize() &&
+		    validity_data.use_count(std::memory_order_acquire) == 1) {
+			memset(validity_data->GetData(), 0xff, bytes);
+		} else {
+			validity_data = make_buffer<ValidityBuffer>(count);
+		}
+		validity_mask = validity_data->GetData();
 	}
 	inline void Initialize() {
 		Initialize(capacity);
@@ -375,7 +406,7 @@ public:
 			validity_mask = nullptr;
 		} else {
 			validity_data = make_buffer<ValidityBuffer>(other.validity_mask, count);
-			validity_mask = validity_data->owned_data.get();
+			validity_mask = validity_data->GetData();
 		}
 	}
 
@@ -397,6 +428,14 @@ public:
 	}
 
 public:
+	//! Reset the logical mask while retaining at most one vector-sized allocation for the next batch.
+	void ResetForCache(idx_t target_count) {
+		validity_mask = nullptr;
+		capacity = target_count;
+		if (validity_data && validity_data->GetSize() > STANDARD_MASK_SIZE) {
+			validity_data.reset();
+		}
+	}
 	DUCKDB_API void Resize(idx_t new_size);
 	DUCKDB_API idx_t Capacity() const;
 	DUCKDB_API void SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count);

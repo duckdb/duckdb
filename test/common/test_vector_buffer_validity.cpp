@@ -2,6 +2,7 @@
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
@@ -43,6 +44,56 @@ TEST_CASE("StandardVectorBuffer validity capacity covers all entries", "[vector_
 		REQUIRE(buffer.GetValidityMask().GetAllocationSize() == 0);
 		REQUIRE(buffer.GetValidityMask().RowIsValid(count - 1));
 	}
+}
+
+TEST_CASE("Cached vectors reuse validity without changing retained slices", "[vector_buffer]") {
+	VectorCache cache(Allocator::DefaultAllocator(), LogicalType::BIGINT);
+	Vector data(cache);
+	auto &mask = FlatVector::ValidityMutable(data);
+	REQUIRE(mask.CannotHaveNull());
+	REQUIRE(mask.GetAllocationSize() == 0);
+	const auto all_valid_size = data.GetDataSize(4);
+	mask.SetInvalid(1);
+	auto first_bitmap = mask.GetData();
+	// Reset releases this in-place prefix before the next write.
+	FlatVector::SetSize(data, count_t(4));
+	data.Slice(data, 0, 3);
+	REQUIRE(FlatVector::Validity(data).GetData() == first_bitmap);
+	data.ResetFromCache(cache);
+	REQUIRE(mask.CannotHaveNull());
+	REQUIRE(mask.GetAllocationSize() == ValidityMask::STANDARD_MASK_SIZE);
+	REQUIRE(data.GetDataSize(4) == all_valid_size);
+	ValidityMask all_valid_copy = mask;
+	REQUIRE(all_valid_copy.GetAllocationSize() == 0);
+	mask.SetInvalid(2);
+	REQUIRE(mask.GetData() == first_bitmap);
+	REQUIRE(mask.RowIsValid(1));
+
+	FlatVector::SetSize(data, count_t(4));
+	Vector prefix(data, 0, 3);
+	data.ResetFromCache(cache);
+	REQUIRE(mask.CannotHaveNull());
+	mask.SetInvalid(1);
+	REQUIRE(mask.RowIsValid(2));
+	const auto &previous = FlatVector::Validity(prefix);
+	REQUIRE(previous.RowIsValid(1));
+	REQUIRE_FALSE(previous.RowIsValid(2));
+}
+
+TEST_CASE("Cache reset releases oversized validity and detaches borrowed masks", "[vector_buffer]") {
+	ValidityMask oversize(2 * STANDARD_VECTOR_SIZE);
+	oversize.SetInvalid(STANDARD_VECTOR_SIZE);
+	oversize.ResetForCache(STANDARD_VECTOR_SIZE);
+	REQUIRE(oversize.GetAllocationSize() == 0);
+	oversize.SetInvalid(0);
+	REQUIRE(oversize.GetAllocationSize() == ValidityMask::STANDARD_MASK_SIZE);
+
+	validity_t external = 0;
+	ValidityMask borrowed(&external, ValidityMask::BITS_PER_VALUE);
+	borrowed.ResetForCache(ValidityMask::BITS_PER_VALUE);
+	borrowed.SetInvalid(0);
+	REQUIRE(borrowed.RowIsValid(1));
+	REQUIRE(external == 0);
 }
 
 TEST_CASE("Constant slices keep a single physical validity entry", "[vector_buffer]") {
