@@ -1159,7 +1159,7 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
 
 	// Reference only the fetched indexed columns into the table-shaped chunk. Non-indexed columns stay
-	// unreferenced: index expressions only read indexed columns (see ApplyBufferedReplays).
+	// unreferenced because index expressions only read indexed columns (see ApplyBufferedReplays).
 	DataChunk result_chunk;
 	result_chunk.InitializeEmpty(types);
 	for (idx_t i = 0; i < column_ids.size(); i++) {
