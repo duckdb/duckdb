@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/parser/statement/copy_database_statement.hpp"
@@ -21,6 +23,8 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
 
@@ -39,6 +43,33 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
 			// this path bypasses the CREATE binder, enforce the storage-version gate here
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
+		}
+		auto &target_attached = target_catalog.GetAttached();
+		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
+		    target_attached.GetStorageManager().GetStorageVersion() <
+		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+			// copied views and index keys bypass the CREATE binder, check their empty names here
+			auto &storage_manager = target_attached.GetStorageManager();
+			if (create_info->type == CatalogType::VIEW_ENTRY) {
+				auto &view_info = create_info->Cast<CreateViewInfo>();
+				storage_manager.CheckViewEmptyMemberNamesAreSupported(view_info);
+				if (view_info.query) {
+					// bind against the source database, where the view's tables live until they are copied
+					vector<LogicalType> types;
+					vector<Identifier> names;
+					BindView(context, *view_info.query, from_database.GetName(),
+					         create_info->GetQualifiedName().SchemaPath(), nullptr, view_info.aliases, types, names,
+					         storage_manager);
+				}
+			} else if (create_info->type == CatalogType::INDEX_ENTRY) {
+				auto &index_info = create_info->Cast<CreateIndexInfo>();
+				for (auto &expr : index_info.expressions) {
+					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
+				}
+				for (auto &expr : index_info.parsed_expressions) {
+					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
+				}
+			}
 		}
 		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
