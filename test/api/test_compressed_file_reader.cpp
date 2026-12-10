@@ -434,3 +434,37 @@ TEST_CASE("CSV compressed buffer manager: decoding past the end first leaves the
 		REQUIRE(buffer->actual_size == expected->actual_size);
 	}
 }
+
+TEST_CASE("Sized decompress of a codec without a sized decompress callback runs its decoder", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterCodec(db, "test_identity", false, true);
+	// the SQL function: exact size, one byte short, one byte too long and empty input
+	auto result = con.Query("SELECT system.compression.test_identity_decompress('hello'::BLOB, 5)");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BLOB("hello")}));
+	result = con.Query("SELECT octet_length(system.compression.test_identity_decompress(''::BLOB, 0))");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	const vector<std::pair<string, idx_t>> wrong_sizes {{"hello", 4}, {"hello", 6}, {"", 1}};
+	for (auto &entry : wrong_sizes) {
+		result = con.Query(StringUtil::Format("SELECT system.compression.test_identity_decompress('%s'::BLOB, %llu)",
+		                                      entry.first, entry.second));
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(),
+		                             StringUtil::Format("does not decompress to %llu bytes", entry.second)));
+	}
+	// the executor that readers of blocks of known size, such as Parquet pages, use
+	con.BeginTransaction();
+	auto function = FileCompressionFunction::GetSizedDecompress(*con.context, "test_identity");
+	REQUIRE(function);
+	BlockDecompressionExecutor executor(*con.context, *function);
+	char output[8];
+	for (auto &entry : wrong_sizes) {
+		auto &input = entry.first;
+		executor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(output), input.size());
+		REQUIRE(string(output, input.size()) == input);
+		REQUIRE_THROWS_WITH(
+		    executor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(output), entry.second),
+		    Catch::Contains(StringUtil::Format("does not decompress to %llu bytes", entry.second)));
+	}
+	con.Rollback();
+}
