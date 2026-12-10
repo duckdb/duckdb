@@ -2222,8 +2222,14 @@ private:
 				return;
 			}
 			compared.push_back(definition_bindings[column]);
-			if (comparison == ExpressionType::COMPARE_EQUAL &&
-			    std::find(not_null_columns.begin(), not_null_columns.end(), column) == not_null_columns.end()) {
+			if (comparison != ExpressionType::COMPARE_EQUAL) {
+				continue;
+			}
+			if (left.ref->chunk_types[column].id() == LogicalTypeId::UNION) {
+				// An active NULL member fails equality but passes IS NOT NULL on the union.
+				return;
+			}
+			if (std::find(not_null_columns.begin(), not_null_columns.end(), column) == not_null_columns.end()) {
 				not_null_columns.push_back(column);
 			}
 		}

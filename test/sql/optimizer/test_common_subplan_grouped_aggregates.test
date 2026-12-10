@@ -475,6 +475,16 @@ statement ok
 CREATE TABLE volatile_t AS
 SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE (i % 50)::INTEGER END AS k, i::INTEGER AS a FROM range(5000) r(i);
 
+# A UNION whose active member is NULL is not NULL itself, but is not equal to itself either.
+statement ok
+CREATE TABLE union_keyed (u UNION(a INTEGER, b VARCHAR), v INTEGER);
+
+statement ok
+INSERT INTO union_keyed VALUES (union_value(a := NULL::INTEGER), 1), (union_value(b := 'x'), 2);
+
+statement ok
+CREATE TABLE union_in_struct AS SELECT {'u': u, 'n': v % 2} AS s, v FROM union_keyed;
+
 foreach disabled common_subplan regex_range
 
 statement ok
@@ -516,6 +526,41 @@ JOIN (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_input GROUP BY k) 
   ON x.k IS NOT DISTINCT FROM y.k AND x.f = y.f;
 ----
 1	127	1	127
+
+# Joined with = on a UNION group: the group with the NULL member finds no partner.
+query III
+SELECT x.u, x.s, y.m
+FROM (SELECT u, sum(v) AS s FROM union_keyed GROUP BY u) x
+JOIN (SELECT u, max(v) AS m FROM union_keyed GROUP BY u) y ON x.u = y.u;
+----
+x	2	2
+
+query IIII
+SELECT x.u, x.v, x.s, y.m
+FROM (SELECT u, v, sum(v) AS s FROM union_keyed GROUP BY u, v) x
+JOIN (SELECT u, v, max(v) AS m FROM union_keyed GROUP BY u, v) y ON x.u = y.u AND x.v = y.v;
+----
+x	2	2	2
+
+# IS NOT DISTINCT FROM keeps it.
+query III
+SELECT x.u, x.s, y.m
+FROM (SELECT u, sum(v) AS s FROM union_keyed GROUP BY u) x
+JOIN (SELECT u, max(v) AS m FROM union_keyed GROUP BY u) y ON x.u IS NOT DISTINCT FROM y.u
+ORDER BY ALL;
+----
+NULL	1	1
+x	2	2
+
+# Nested in a STRUCT, the NULL member compares equal, as NULLs within nested values do.
+query III
+SELECT x.s, x.total, y.m
+FROM (SELECT s, sum(v) AS total FROM union_in_struct GROUP BY s) x
+JOIN (SELECT s, max(v) AS m FROM union_in_struct GROUP BY s) y ON x.s = y.s
+ORDER BY ALL;
+----
+{'u': NULL, 'n': 1}	1	1
+{'u': x, 'n': 0}	2	2
 
 endloop
 
