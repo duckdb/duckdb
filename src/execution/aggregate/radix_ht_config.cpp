@@ -43,7 +43,7 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 	const auto required = RadixPartitioning::NumberOfPartitions(reserve_bits) * PartitioningBytesPerPartition();
 	auto &memory = *sink.temporary_memory_state;
 	const auto should_reserve = [&](const idx_t bits) {
-		return reserve_bits > bits && !sink.any_combined && !sink.external && required > memory.GetRemainingSize();
+		return reserve_bits > bits && !sink.any_combined && !sink.IsExternal() && required > memory.GetRemainingSize();
 	};
 	auto available_bits = ExternalRadixBits(true);
 	if (should_reserve(available_bits)) {
@@ -55,11 +55,11 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 			available_bits = ExternalRadixBits(true);
 		}
 	}
-	SetRadixBitsInternal(MinValue(requested_bits, available_bits), false);
+	SetRadixBitsInternal(MinValue(requested_bits, available_bits), RadixHTSinkMode::NATIVE);
 }
 
 void RadixHTConfig::ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht) {
-	if (sink.external || sink.any_combined) {
+	if (sink.IsExternal() || sink.any_combined) {
 		return;
 	}
 	const auto rows = ht.GetMaterializedCount();
@@ -76,7 +76,7 @@ void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht, optional_pt
 		data_size = ht.GetMaterializedSize();
 	}
 	GrowForSize(data_size);
-	if (!sink.external && !sink.any_combined) {
+	if (!sink.IsExternal() && !sink.any_combined) {
 		GrowForParallelism(ht.GetRadixBits(), pipeline);
 	}
 }
@@ -141,20 +141,19 @@ idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const id
 	return target;
 }
 
-bool RadixHTConfig::SetRadixBitsToExternal(bool compact) {
-	SetRadixBitsInternal(ExternalRadixBits(true), true, compact);
-	if (!sink.external && sink.any_combined && !sink.iteration_reused &&
-	    sink.radix_ht.GetLayout().GetAggregates().empty() &&
+bool RadixHTConfig::SetRadixBitsToExternal(RadixHTSpillReason reason) {
+	const auto mode =
+	    reason == RadixHTSpillReason::SHARED_PRESSURE ? RadixHTSinkMode::COMPACT_EXTERNAL : RadixHTSinkMode::EXTERNAL;
+	SetRadixBitsInternal(ExternalRadixBits(true), mode);
+	if (!sink.IsExternal() && sink.any_combined && sink.CanSpillAfterCombine() &&
 	    BufferManager::GetBufferManager(sink.context).HasTemporaryDirectory()) {
 		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
-		if (!sink.external) {
+		if (!sink.IsExternal()) {
 			// Producers must keep the combined width, but plain group rows can still spill.
-			sink.compact_external = true;
-			sink.late_external = true;
-			sink.external = true;
+			sink.sink_mode = RadixHTSinkMode::LATE_EXTERNAL;
 		}
 	}
-	return sink.external;
+	return sink.IsExternal();
 }
 
 idx_t RadixHTConfig::GetRadixBits() const {
@@ -165,7 +164,8 @@ idx_t RadixHTConfig::GetMaximumSinkRadixBits() const {
 	return maximum_sink_radix_bits;
 }
 
-void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external, bool compact) {
+void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, RadixHTSinkMode requested_mode) {
+	const auto external = requested_mode != RadixHTSinkMode::NATIVE;
 	if ((!external && sink_radix_bits > radix_bits_p) || sink.any_combined) {
 		return;
 	}
@@ -180,9 +180,6 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 		const auto partition_multiplier =
 		    RadixPartitioning::NumberOfPartitions(radix_bits) / RadixPartitioning::NumberOfPartitions(sink_radix_bits);
 		sink.minimum_reservation = sink.minimum_reservation * partition_multiplier;
-		if (compact) {
-			sink.compact_external = true;
-		}
 	} else if (sink.iteration_reused && radix_bits > sink_radix_bits) {
 		// A recursive iteration can restart below the maximum partition count: growing the partitions
 		// grows the working set, so the reservation floor must cover the new configuration again.
@@ -199,9 +196,9 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 	}
 
 	sink_radix_bits = radix_bits;
-	if (external) {
-		// Publish the new width and table capacity before other tasks observe the transition.
-		sink.external = true;
+	if (requested_mode == RadixHTSinkMode::COMPACT_EXTERNAL || (external && !sink.IsExternal())) {
+		// Publish the new width before other tasks observe the external mode.
+		sink.sink_mode = requested_mode;
 	}
 }
 

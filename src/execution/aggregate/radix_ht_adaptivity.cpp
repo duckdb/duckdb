@@ -19,10 +19,10 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 		MaybeSkipLookups(gstate, ht);
 	}
 
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.IsExternal()) {
 		// Keep the materialized rows for Combine.
 		gstate.any_abandoned = true;
-		ht.Abandon(gstate.external && gstate.compact_external);
+		ht.Abandon(gstate.UsesCompactTables());
 		MaybeResumeLookups(ht);
 		return SinkResult::ABANDONED;
 	}
@@ -30,7 +30,7 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 }
 
 bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
-	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.IsExternal()) {
 		return false;
 	}
 	auto &ht = *lstate.ht;

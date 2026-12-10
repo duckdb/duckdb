@@ -147,7 +147,7 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		}
 	}
 	auto &global = fixture.Global();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	for (idx_t worker = 0; worker < 4; worker++) {
 		REQUIRE(fixture.Local(worker).ht->Capacity() > global.config.sink_capacity);
 	}
@@ -165,7 +165,7 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 			}
 		}
 	}
-	REQUIRE(global.external);
+	REQUIRE(global.IsExternal());
 	REQUIRE(spilled_below_threshold);
 	for (idx_t worker = 0; worker < 4; worker++) {
 		auto &local = fixture.Local(worker);
@@ -197,7 +197,7 @@ TEST_CASE("A stateful aggregate stays within its table growth budget after combi
 			REQUIRE(doubled_size <= global.GetThreadLimit());
 		}
 	}
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == group_count);
 }
@@ -209,7 +209,7 @@ TEST_CASE("Plain groups can spill at the combined partition width", "[radix_ht_s
 	fixture.Combine(1);
 	auto &global = fixture.Global();
 	const auto combined_bits = global.config.GetRadixBits();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.config.SetRadixBitsToExternal());
 	REQUIRE(global.config.GetRadixBits() == combined_bits);
 
@@ -270,7 +270,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		fixture.Sink();
 		REQUIRE(global.GetThreadLimit() > old_limit);
 		REQUIRE_FALSE(global.StatePressureExceeded(local));
-		REQUIRE_FALSE(global.external);
+		REQUIRE_FALSE(global.IsExternal());
 		REQUIRE_FALSE(local.spill_capacity.IsValid());
 		REQUIRE(local.abandoned_exported_data.empty());
 		REQUIRE(ht.Count() == STANDARD_VECTOR_SIZE);
@@ -301,7 +301,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		fixture.Sink();
 		REQUIRE(global.temporary_memory_state->GetReservation() < global.temporary_memory_state->GetRemainingSize());
-		REQUIRE(global.external);
+		REQUIRE(global.IsExternal());
 		REQUIRE(local.spill_capacity.IsValid());
 		REQUIRE_FALSE(local.abandoned_exported_data.empty());
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
@@ -342,11 +342,11 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	fixture.Sink();
 	REQUIRE(global.GetThreadLimit() == thread_limit);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(local.abandoned_exported_data.empty());
 	// Once this thread spills, the arena gets half of the thread limit
 	local.PrepareForSpill(global);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.StatePressureExceeded(local));
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
@@ -361,7 +361,7 @@ TEST_CASE("A reduced reservation does not prevent external aggregation", "[radix
 	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), 1);
 	global.config.SetRadixBits(1);
 	REQUIRE(global.config.GetRadixBits() == radix_bits);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.config.SetRadixBitsToExternal());
 	REQUIRE(global.config.GetRadixBits() == radix_bits);
 	REQUIRE(global.minimum_reservation == minimum_reservation);
@@ -381,7 +381,7 @@ TEST_CASE("Aggregate reservations without temporary storage cover the current us
 	}
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE_FALSE(local.spill_capacity.IsValid());
 	REQUIRE(local.ht->Count() == group_count);
 	fixture.Combine(0);
@@ -451,7 +451,7 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 			fixture.Sink();
 		}
 		REQUIRE_FALSE(local.abandoned_exported_data.empty());
-		REQUIRE_FALSE(fixture.Global().external);
+		REQUIRE_FALSE(fixture.Global().IsExternal());
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 		REQUIRE(local.spill_capacity.IsValid());
 		REQUIRE(local.ht->Capacity() == fixture.Global().config.sink_capacity);
@@ -518,7 +518,7 @@ TEST_CASE("Aggregate lookup history tolerates short unique runs and decays", "[r
 	}
 	REQUIRE(state.LookupsSkipped());
 	REQUIRE_FALSE(state.HLLEnabled());
-	REQUIRE_FALSE(fixture.Global().external);
+	REQUIRE_FALSE(fixture.Global().IsExternal());
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }
@@ -558,7 +558,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 		}
 	}
 	CAPTURE(ht.GetAdaptivityState().GetSinkCount(), ht.GetSizeInBytes(), fixture.Global().GetThreadLimit(),
-	        fixture.Global().external.load());
+	        fixture.Global().IsExternal());
 	REQUIRE(ht.GetAdaptivityState().LookupsSkipped());
 	REQUIRE(ht.GetAdaptivityState().HLLEnabled() == hll_enabled);
 	REQUIRE(ht.Count() == 0);
@@ -590,7 +590,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 		sink();
 	}
 	REQUIRE_FALSE(ht.GetAdaptivityState().LookupsSkipped());
-	REQUIRE(fixture.Global().external == external);
+	REQUIRE(fixture.Global().IsExternal() == external);
 	REQUIRE(ht.GetAdaptivityState().HLLEnabled() == hll_enabled);
 	if (hll_enabled) {
 		REQUIRE(ht.GetAdaptivityState().GetHLLUpperBound() == estimate);
@@ -625,7 +625,7 @@ TEST_CASE("Aggregate growth converges when cardinality is just above an occupanc
 		fixture.Sink();
 		const auto capacity = fixture.Local().ht->Capacity();
 		if (capacity != previous_capacity) {
-			REQUIRE_FALSE(fixture.Global().external);
+			REQUIRE_FALSE(fixture.Global().IsExternal());
 			REQUIRE(capacity > previous_capacity);
 			previous_capacity = capacity;
 			growth_count++;
@@ -846,7 +846,7 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 		}
 		fixture.Local().local_sink_capacity = ht.Capacity();
 		fixture.Sink();
-		REQUIRE_FALSE(fixture.Global().external);
+		REQUIRE_FALSE(fixture.Global().IsExternal());
 		REQUIRE(ht.Count() == group_count);
 		REQUIRE(ht.GetMaterializedCount() == 33 * group_count);
 		auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
@@ -902,7 +902,7 @@ TEST_CASE("Aggregate partition growth uses shared work without counting it twice
 	}
 	append(16384, 49152);
 	observe();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	// Each local input is below the size trigger; their combined work justifies more partitions.
 	REQUIRE(fixture.Local().ht->GetMaterializedSize() < (idx_t(1) << initial_bits) * global.block_alloc_size / 2);
 	REQUIRE(config.GetRadixBits() > initial_bits);
@@ -957,7 +957,7 @@ TEST_CASE("Aggregate finalization sizes overlapping partial groups from complete
 		}
 		REQUIRE(fixture.ScanGroupCount() == distinct);
 		auto &global = fixture.Global();
-		REQUIRE_FALSE(global.external);
+		REQUIRE_FALSE(global.IsExternal());
 		if (incomplete && iteration == 0) {
 			REQUIRE(global.estimated_groups_per_partition == DConstants::INVALID_INDEX);
 		} else {
@@ -1066,7 +1066,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	};
 
 	sink(0, group_count, false);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.config.GetRadixBits() > initial_bits);
 	for (idx_t worker = 0; worker < worker_count; worker++) {
 		const auto &ht = *fixture.Local(worker).ht;
@@ -1078,7 +1078,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	}
 	SECTION("External mode after growth") {
 		REQUIRE(global.config.SetRadixBitsToExternal());
-		REQUIRE(global.external);
+		REQUIRE(global.IsExternal());
 	}
 	sink(0, group_count, true);
 	for (const auto bits : combined_bits) {

@@ -32,6 +32,7 @@ enum class SpillPhase {
 	NATIVE_COMBINE_STARTED
 };
 
+//! Counts and charges local hash tables, including those retained by parked tasks.
 struct RadixHTLiveMemory {
 	atomic<idx_t> tables {0};
 	atomic<idx_t> bytes {0};
@@ -56,6 +57,15 @@ public:
 		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
 	}
 	idx_t GetSinkCapacity() const;
+	bool IsExternal() const {
+		return sink_mode != RadixHTSinkMode::NATIVE;
+	}
+	bool UsesCompactTables() const {
+		const auto mode = sink_mode.load();
+		return mode == RadixHTSinkMode::COMPACT_EXTERNAL || mode == RadixHTSinkMode::LATE_EXTERNAL;
+	}
+	//! Whether the sink can enter external mode after the producer width is frozen.
+	bool CanSpillAfterCombine() const;
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
@@ -69,12 +79,8 @@ public:
 
 	//! Whether we've called Finalize
 	bool finalized;
-	//! Whether we are doing an external aggregation
-	atomic<bool> external;
-	//! Spill began after Combine froze the native partition width.
-	bool late_external DUCKDB_GUARDED_BY(lock) = false;
-	//! Use smaller external hash tables when live local states outnumber workers.
-	atomic<bool> compact_external {false};
+	//! Native, ordinary external, or compact external with optional finalize repartition.
+	atomic<RadixHTSinkMode> sink_mode {RadixHTSinkMode::NATIVE};
 	//! Whether the recursive runtime reset this sink for reuse across iterations
 	atomic<bool> iteration_reused;
 	//! Threads that have called Sink
@@ -85,6 +91,7 @@ public:
 	const idx_t memory_limit;
 	//! Block size (from BufferManager)
 	const idx_t block_alloc_size;
+	//! Live table accounting for this sink and its local states.
 	shared_ptr<RadixHTLiveMemory> live_memory;
 	//! If any thread has called combine
 	atomic<bool> any_combined;

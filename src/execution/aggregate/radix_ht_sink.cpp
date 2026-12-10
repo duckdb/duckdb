@@ -22,7 +22,7 @@ namespace duckdb {
 RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const RadixPartitionedHashTable &radix_ht_p)
     : context(context_p),
       temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
-      finalized(false), external(false), iteration_reused(false), active_threads(0),
+      finalized(false), iteration_reused(false), active_threads(0),
       number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()),
@@ -119,12 +119,22 @@ RadixHTLocalSinkState::~RadixHTLocalSinkState() {
 }
 
 idx_t RadixHTGlobalSinkState::GetSinkCapacity() const {
-	return external && compact_external ? GroupedAggregateHashTable::InitialCapacity() : config.sink_capacity;
+	return UsesCompactTables() ? GroupedAggregateHashTable::InitialCapacity() : config.sink_capacity;
+}
+
+bool RadixHTGlobalSinkState::CanSpillAfterCombine() const {
+	return !iteration_reused && radix_ht.GetLayout().GetAggregates().empty();
+}
+
+static bool NativeCombineEndsTracking(const RadixHTGlobalSinkState &gstate) {
+	return gstate.any_combined && !gstate.CanSpillAfterCombine();
 }
 
 bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
-	if (!gstate.live_memory || gstate.iteration_reused ||
-	    (gstate.external ? gstate.compact_external.load() : gstate.any_combined.load())) {
+	const auto mode = gstate.sink_mode.load();
+	if (!gstate.live_memory || gstate.iteration_reused || mode == RadixHTSinkMode::COMPACT_EXTERNAL ||
+	    mode == RadixHTSinkMode::LATE_EXTERNAL ||
+	    (mode == RadixHTSinkMode::NATIVE && NativeCombineEndsTracking(gstate))) {
 		ReleaseLiveMemory();
 		return false;
 	}
@@ -132,13 +142,14 @@ bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
 		live_memory = gstate.live_memory;
 		live_memory->tables++;
 	}
-	if (!gstate.external) {
+	if (!gstate.IsExternal()) {
 		return true;
 	}
 	PublishLiveMemory(0);
 	// The external capacity can shrink without changing the radix width used by Combine.
 	if (live_memory->tables > gstate.number_of_threads) {
-		gstate.compact_external = true;
+		auto expected = RadixHTSinkMode::EXTERNAL;
+		gstate.sink_mode.compare_exchange_strong(expected, RadixHTSinkMode::COMPACT_EXTERNAL);
 		ReleaseLiveMemory();
 	}
 	return false;
@@ -162,7 +173,7 @@ void RadixHTLocalSinkState::PublishLiveMemory(idx_t size) {
 }
 
 bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes) {
-	if (!live_memory || gstate.external || gstate.any_combined) {
+	if (!live_memory || gstate.IsExternal() || NativeCombineEndsTracking(gstate)) {
 		return false;
 	}
 	auto &memory = *gstate.temporary_memory_state;
@@ -175,7 +186,7 @@ bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gsta
 
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	const auto demand = live_memory->bytes.load();
-	if (gstate.external || gstate.any_combined || !under_pressure(demand)) {
+	if (gstate.IsExternal() || NativeCombineEndsTracking(gstate) || !under_pressure(demand)) {
 		return false;
 	}
 	if (demand > gstate.memory_limit / 10 * 8) {
@@ -204,7 +215,7 @@ bool RadixHTLocalSinkState::NeedsSpillPreparation(idx_t capacity) const {
 void RadixHTLocalSinkState::PrepareForSpill(RadixHTGlobalSinkState &gstate) {
 	ht->EnableHLL(false);
 	gstate.any_abandoned = true;
-	ht->Abandon(gstate.external && gstate.compact_external);
+	ht->Abandon(gstate.UsesCompactTables());
 	const auto capacity = gstate.GetSinkCapacity();
 	if (NeedsSpillPreparation(capacity)) {
 		// Shrink a reused table or release excess capacity when local tables overlap.
@@ -257,8 +268,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.Destroy();
 	gstate.ResetConfigForNewIteration(context, scheduled_workers);
 	gstate.finalized = false;
-	gstate.external = false;
-	gstate.compact_external = false;
+	gstate.sink_mode = RadixHTSinkMode::NATIVE;
 	gstate.active_threads = 0;
 	gstate.any_combined = false;
 	gstate.any_abandoned = false;
@@ -267,7 +277,6 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	{
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		gstate.spill_phase = SpillPhase::NATIVE_ALLOWED;
-		gstate.late_external = false;
 		gstate.combined_hll = HyperLogLogP<8>();
 		gstate.combined_hll_complete = true;
 	}
@@ -285,7 +294,7 @@ void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, G
                                                        const idx_t scheduled_workers) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (gstate.active_threads != 0 || gstate.any_combined || gstate.uncombined_data || gstate.external) {
+	if (gstate.active_threads != 0 || gstate.any_combined || gstate.uncombined_data || gstate.IsExternal()) {
 		// data already flowed into this sink, so the configuration can no longer be replaced
 		return;
 	}
@@ -482,7 +491,7 @@ bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &l
 	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || !lstate.abandoned_exported_data.empty()) {
 		return true;
 	}
-	if (!gstate.external) {
+	if (!gstate.IsExternal()) {
 		return false;
 	}
 	return arena_size >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
@@ -516,7 +525,7 @@ bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstat
 	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Preserve growth opportunities when spilling rows would reclaim little compared with the arena.
 	const auto growth_limit =
-	    gstate.external || spillable_size > arena_size / 4 ? SpillableLimit(gstate, ht) : thread_limit;
+	    gstate.IsExternal() || spillable_size > arena_size / 4 ? SpillableLimit(gstate, ht) : thread_limit;
 	return spillable_size > lstate.size_after_abandon + growth_limit / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
 }
 
@@ -525,11 +534,11 @@ void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstat
 	auto &ht = *lstate.ht;
 	// Include the headroom required by the arena's export threshold.
 	const auto required_size = gstate.spill_plan ? MaxValue(total_size, ArenaDemand(lstate)) : total_size;
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	if (required_size <= gstate.GetThreadLimit() || gstate.IsExternal()) {
 		return;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	if (required_size <= gstate.GetThreadLimit() || gstate.IsExternal()) {
 		return;
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
@@ -545,19 +554,24 @@ void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstat
 	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context.GetContext(), remaining_size);
 }
 
-void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
-                      const bool combine, optional_ptr<Pipeline> pipeline = nullptr, bool shared_pressure = false) {
+enum class RadixHTSinkPhase { SINK, COMBINE };
+
+static void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
+                             RadixHTSinkPhase phase, optional_ptr<Pipeline> pipeline = nullptr,
+                             RadixHTSpillReason reason = RadixHTSpillReason::LOCAL_PRESSURE) {
 	auto &config = gstate.config;
 	auto &ht = *lstate.ht;
 	// The next chunk may double the pointer table, the old one stays allocated during the resize
-	const auto resize_size =
-	    !combine && ht.ResizeRequired(STANDARD_VECTOR_SIZE) ? ht.GetResizeCapacity() * sizeof(ht_entry_t) : 0;
+	const auto resize_size = phase == RadixHTSinkPhase::SINK && ht.ResizeRequired(STANDARD_VECTOR_SIZE)
+	                             ? ht.GetResizeCapacity() * sizeof(ht_entry_t)
+	                             : 0;
 	const auto total_size = ht.GetSizeInBytes() + resize_size;
 	UpdateSinkReservation(context, gstate, lstate, total_size);
 	config.ObserveMaterializedRows(lstate.partitioning, ht);
 
-	if (shared_pressure || gstate.SpillableSize(ht) + resize_size > SpillableLimit(gstate, ht)) {
-		if (gstate.config.SetRadixBitsToExternal(shared_pressure)) {
+	if (reason == RadixHTSpillReason::SHARED_PRESSURE ||
+	    gstate.SpillableSize(ht) + resize_size > SpillableLimit(gstate, ht)) {
+		if (gstate.config.SetRadixBitsToExternal(reason)) {
 			lstate.PrepareForSpill(gstate);
 			// We're approaching the memory limit, unpin the data
 			const auto external_radix_bits = config.GetRadixBits();
@@ -578,7 +592,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	}
 
 	// We can go external when there are few threads, but we shouldn't repartition here
-	if (!combine && gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (phase == RadixHTSinkPhase::SINK && gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		return;
 	}
 
@@ -619,15 +633,16 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	const auto tracking = lstate.TrackLiveMemory(gstate);
 	if (tracking && lstate.ReserveLiveGrowth(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()))) {
 		if (lstate.ht) {
-			MaybeRepartition(context.client, gstate, lstate, false, context.pipeline, true);
+			MaybeRepartition(context.client, gstate, lstate, RadixHTSinkPhase::SINK, context.pipeline,
+			                 RadixHTSpillReason::SHARED_PRESSURE);
 		} else {
-			gstate.config.SetRadixBitsToExternal(true);
+			gstate.config.SetRadixBitsToExternal(RadixHTSpillReason::SHARED_PRESSURE);
 		}
 	}
 	if (!lstate.ht) {
 		lstate.local_sink_capacity = gstate.GetSinkCapacity();
 		lstate.ht = CreateHT(context.client, lstate.local_sink_capacity, gstate.config.GetRadixBits());
-		if (!gstate.external && gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		if (!gstate.IsExternal() && gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 			lstate.ht->EnableHLL(true);
 		}
 	}
@@ -640,14 +655,14 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	PopulateGroupChunk(group_chunk, chunk);
 
 	auto &ht = *lstate.ht;
-	if (gstate.external && lstate.NeedsSpillPreparation(gstate.GetSinkCapacity())) {
+	if (gstate.IsExternal() && lstate.NeedsSpillPreparation(gstate.GetSinkCapacity())) {
 		lstate.PrepareForSpill(gstate);
 	}
 	ht.AddChunk(group_chunk, payload_input, filter);
 
 	// Row width and aggregate state size can increase without filling the pointer table.
 	const auto total_size = ht.GetSizeInBytes();
-	const auto track_native = tracking && !gstate.external;
+	const auto track_native = tracking && !gstate.IsExternal();
 	if (tracking) {
 		lstate.PublishLiveMemory(track_native ? total_size : 0);
 	}
@@ -661,7 +676,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	const auto adaptivity_result = lstate.adaptivity.HandleSinkBoundary(gstate, lstate, memory_pressure);
 	if (adaptivity_result == RadixHTAdaptivity::SinkResult::GROWN) {
 		if (track_native) {
-			lstate.PublishLiveMemory(gstate.external ? 0 : ht.GetSizeInBytes());
+			lstate.PublishLiveMemory(gstate.IsExternal() ? 0 : ht.GetSizeInBytes());
 		}
 		return;
 	}
@@ -669,7 +684,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 
 	// Check if we need to repartition
 	const auto radix_bits_before = ht.GetRadixBits();
-	MaybeRepartition(context.client, gstate, lstate, false, context.pipeline);
+	MaybeRepartition(context.client, gstate, lstate, RadixHTSinkPhase::SINK, context.pipeline);
 	const auto repartitioned = radix_bits_before != ht.GetRadixBits();
 
 	if (repartitioned && ht.Count() != 0) {
@@ -677,7 +692,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		gstate.any_abandoned = true;
 		ht.Abandon();
 		abandoned = true;
-		if (gstate.external) {
+		if (gstate.IsExternal()) {
 			ht.Resize(lstate.local_sink_capacity);
 		}
 	}
@@ -685,7 +700,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
 		// Move everything the HT has abandoned out of it, export the states, and free the arena,
 		// so that the state payloads can spill with the rest of the data
-		if (!gstate.external) {
+		if (!gstate.IsExternal()) {
 			// State pressure also makes the sink external: the finalize phase processes one
 			// partition at a time, so the partitions must shrink to fit their states in memory
 			gstate.config.SetRadixBitsToExternal();
@@ -710,7 +725,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.size_after_abandon = gstate.SpillableSize(ht);
 	}
 	if (track_native) {
-		lstate.PublishLiveMemory(gstate.external ? 0 : ht.GetSizeInBytes());
+		lstate.PublishLiveMemory(gstate.IsExternal() ? 0 : ht.GetSizeInBytes());
 	}
 
 	// TODO: combine early and often
@@ -729,14 +744,14 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		gstate.any_combined = true;
 	}
-	MaybeRepartition(context.client, gstate, lstate, true);
+	MaybeRepartition(context.client, gstate, lstate, RadixHTSinkPhase::COMBINE);
 
 	auto &ht = *lstate.ht;
 	auto lstate_data = ht.AcquirePartitionedData();
 	if (lstate.abandoned_data) {
 		// Data is abandoned when the sink goes external, and also when aggregate state pressure
 		// forces the states to be exported without the sink being external
-		D_ASSERT(gstate.external || gstate.spill_plan);
+		D_ASSERT(gstate.IsExternal() || gstate.spill_plan);
 		// The global radix bits may have grown after we last sized abandoned_data - grow it to match before combining
 		GrowAbandonedDataToRadixBits(context.client, gstate, lstate, gstate.config.GetRadixBits());
 		D_ASSERT(lstate.abandoned_data->PartitionCount() == lstate.ht->GetPartitionedData().PartitionCount());
@@ -876,9 +891,8 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		gstate.uncombined_exported_data.clear();
 	} else if (gstate.uncombined_data) {
 		gstate.count_before_combining = gstate.uncombined_data->Count();
-		if (gstate.late_external) {
-			D_ASSERT(gstate.external && !gstate.iteration_reused && GetLayout().GetAggregates().empty() &&
-			         gstate.uncombined_exported_data.empty());
+		if (gstate.sink_mode == RadixHTSinkMode::LATE_EXTERNAL) {
+			D_ASSERT(gstate.CanSpillAfterCombine() && gstate.uncombined_exported_data.empty());
 			RepartitionForFinalize(gstate);
 		}
 		auto &uncombined_data = *gstate.uncombined_data;
@@ -887,7 +901,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		// If true there is no need to combine, it was all done by a single thread in a single HT.
 		// This is the case when only one thread contributed data and the HT never overflowed its
 		// capacity (which would have caused Abandon() to be called, creating duplicates) or exported states.
-		const auto single_ht = !gstate.external && gstate.active_threads == 1 && !gstate.any_abandoned &&
+		const auto single_ht = !gstate.IsExternal() && gstate.active_threads == 1 && !gstate.any_abandoned &&
 		                       gstate.uncombined_exported_data.empty();
 
 		auto &uncombined_partition_data = uncombined_data.GetPartitions();
@@ -921,7 +935,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	}
 
 	gstate.estimated_groups_per_partition = DConstants::INVALID_INDEX;
-	if (gstate.combined_hll_complete && !gstate.external && !gstate.partitions.empty()) {
+	if (gstate.combined_hll_complete && !gstate.IsExternal() && !gstate.partitions.empty()) {
 		const auto estimate =
 		    std::ceil(RadixHTGlobalSinkState::FINALIZE_DISTINCT_HEADROOM *
 		              static_cast<double>(gstate.combined_hll.Count()) / static_cast<double>(gstate.partitions.size()));

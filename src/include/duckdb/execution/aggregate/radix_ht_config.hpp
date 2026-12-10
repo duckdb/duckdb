@@ -18,6 +18,12 @@ class PartitionedTupleData;
 class RadixHTGlobalSinkState;
 class Pipeline;
 
+//! Aggregate sink modes determine lookup capacity and whether finalize can repartition.
+enum class RadixHTSinkMode { NATIVE, EXTERNAL, COMPACT_EXTERNAL, LATE_EXTERNAL };
+
+//! Shared pressure comes from overlapping local tables.
+enum class RadixHTSpillReason { LOCAL_PRESSURE, SHARED_PRESSURE };
+
 //! Shared partitioning policy, memory limits and observations for a radix HT sink.
 struct RadixHTConfig {
 public:
@@ -34,7 +40,7 @@ public:
 	//! Choose a partition count from the local data size and shared combine work.
 	void AdaptToData(const GroupedAggregateHashTable &ht, optional_ptr<Pipeline> pipeline = nullptr);
 	void SetRadixBits(const idx_t &radix_bits_p);
-	bool SetRadixBitsToExternal(bool compact = false);
+	bool SetRadixBitsToExternal(RadixHTSpillReason reason = RadixHTSpillReason::LOCAL_PRESSURE);
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
 	idx_t FinalizeRadixBits(const PartitionedTupleData &data, idx_t reservation) const;
@@ -44,7 +50,7 @@ private:
 	void GrowForParallelism(idx_t local_radix_bits, optional_ptr<Pipeline> pipeline);
 	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
 	idx_t PartitioningBytesPerPartition() const;
-	void SetRadixBitsInternal(idx_t radix_bits_p, bool external, bool compact = false);
+	void SetRadixBitsInternal(idx_t radix_bits_p, RadixHTSinkMode requested_mode);
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;
 	idx_t ExternalRadixBits(bool dynamic) const;
 	idx_t MaximumSinkRadixBits() const;
