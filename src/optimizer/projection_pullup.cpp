@@ -76,7 +76,9 @@ void ProjectionPullup::InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, 
 void ProjectionPullup::ClearParentProjectionMaps() {
 	// Removing or moving a projection changes the output layout of every ancestor on the pull-up path, but their
 	// projection maps still select positions in the old layouts. Clear them so the continued pass reads consistent
-	// outputs; the COLUMN_LIFETIME pass regenerates the pruning afterwards.
+	// outputs. An empty map selects all columns, so clearing only widens the outputs; the pruning it drops is only
+	// regenerated where the later COLUMN_LIFETIME pass emits projection maps (filters, orders, and comparison joins
+	// with an equality condition unless prefer_range_joins is set), so other operators keep the wider output.
 	for (auto &parent : parents) {
 		auto &parent_op = parent.get();
 		for (idx_t child_idx = 0; child_idx < parent_op.children.size(); child_idx++) {

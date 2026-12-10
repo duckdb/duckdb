@@ -1,0 +1,32 @@
+# name: test/sql/trigger/trigger_after_delete_two_merge_bodies.test
+# description: Two AFTER DELETE triggers whose bodies are MERGE statements (issue #27631)
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE t4 (id INT);
+
+statement ok
+CREATE TABLE t5 (id INT);
+
+statement ok
+INSERT INTO t4 VALUES (1), (2);
+
+statement ok
+INSERT INTO t5 VALUES (1), (2), (3);
+
+# the two MERGE bodies plan as MERGE-shaped subtrees; their projections must keep distinct bindings
+statement ok
+CREATE TRIGGER trig_x AFTER DELETE ON t4 MERGE INTO t5 USING (SELECT 1 AS id) s ON t5.id = s.id WHEN MATCHED THEN DELETE;
+
+statement ok
+CREATE TRIGGER trig_y AFTER DELETE ON t4 MERGE INTO t5 USING (SELECT 2 AS id) s ON t5.id = s.id WHEN MATCHED THEN DELETE;
+
+statement ok
+DELETE FROM t4;
+
+query I
+SELECT id FROM t5;
+----
+3
