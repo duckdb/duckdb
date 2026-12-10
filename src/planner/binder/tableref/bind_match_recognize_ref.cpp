@@ -1043,20 +1043,18 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// the frame the matcher walks is evaluated over the same projection the conditions are
 	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(ref.config->partition_expressions.size());
 	for (auto &expr : ref.config->partition_expressions) {
-		auto partition = expr->Copy();
 		condition_binder.BeginFrame(MatchRecognizeScope::PARTITION_BY);
-		bound_partitions.push_back(condition_binder.Bind(*partition));
+		bound_partitions.push_back(condition_binder.Bind(*expr));
 		RejectMatcherFields(*bound_partitions.back(), match_number_index, "PARTITION BY");
 	}
 	auto &order_config = DBConfig::GetConfig(context);
 	auto bound_orders = vector<BoundOrderByNode>::WithCapacity(ref.config->order_by_expressions.size());
 	for (auto &order : ref.config->order_by_expressions) {
-		auto expr = order.expression->Copy();
 		// an ordering the query left unsaid is resolved here rather than reaching the sorter unresolved
 		const auto type = order_config.ResolveOrder(context, order.type);
 		const auto null_order = order_config.ResolveNullOrder(context, type, order.null_order);
 		condition_binder.BeginFrame(MatchRecognizeScope::ORDER_BY);
-		bound_orders.emplace_back(type, null_order, condition_binder.Bind(*expr));
+		bound_orders.emplace_back(type, null_order, condition_binder.Bind(*order.expression));
 		RejectMatcherFields(*bound_orders.back().expression, match_number_index, "ORDER BY");
 	}
 

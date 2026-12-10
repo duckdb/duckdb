@@ -528,8 +528,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 
 			ConstantBinder binder(*this, context, StringUtil::Format("Default value for parameter %s", param_name));
-			auto default_expr = param_expr->Copy();
-			auto bound_default = binder.Bind(*default_expr);
+			auto bound_default = binder.Bind(*param_expr);
 			if (!bound_default->IsFoldable()) {
 				auto msg = StringUtil::Format("Default value '%s' for parameter %s is not a constant expression.",
 				                              param_expr->ToString(), param_name);
