@@ -183,6 +183,9 @@ public:
 	bool IsLegacyFunctionCall() const {
 		return is_legacy_function_call;
 	}
+	bool UsesPositionalLambdaArguments() const {
+		return positional_lambda_arguments;
+	}
 
 	const vector<FunctionArgument> &GetArguments() const {
 		return arguments;
@@ -215,6 +218,8 @@ private:
 	//! Whether this function is a legacy function call, which means it was parsed from a function call that does not
 	//! use the new function argument syntax. This is used to determine how to handle named arguments during binding.
 	bool is_legacy_function_call = false;
+	//! Catalog calls written in the v2.0 format ignored argument names when binding lambdas.
+	bool positional_lambda_arguments = false;
 
 private:
 	FunctionExpression();

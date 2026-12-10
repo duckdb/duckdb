@@ -1,5 +1,5 @@
 # name: test/sql/function/list/lambdas/lambda_named_storage.test
-# description: Named lambda calls that can change meaning require v2 storage
+# description: Named lambda calls that can change meaning require v2.1 storage
 # group: [lambdas]
 
 require json
@@ -119,17 +119,15 @@ SELECT * FROM v15.compatible;
 statement ok
 ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
 
-statement ok
+statement error
 CREATE VIEW v20.reordered AS
     SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
-
-statement ok
-ATTACH '{TEST_DIR}/named_lambda_copy.db' AS copy_target (STORAGE_VERSION 'v1.5.0');
-
-statement error
-COPY FROM DATABASE v20 TO copy_target;
 ----
 Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v20.compatible AS
+    SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: list_append(a, b), initial_value := [10, 20]) AS r;
 
 statement ok
 DETACH v20;
@@ -138,6 +136,62 @@ statement ok
 ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20;
 
 query T
-SELECT r FROM v20.reordered;
+SELECT r FROM v20.compatible;
 ----
 [10, 20, 1, 2]
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW v21.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_copy.db' AS copy_target (STORAGE_VERSION 'v1.5.0');
+
+statement error
+COPY FROM DATABASE v21 TO copy_target;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v21.db' AS v21;
+
+query T
+SELECT r FROM v21.reordered;
+----
+[10, 20, 1, 2]
+
+# With DuckDB v2.0.1 at STORAGE_VERSION 'v2.0.0':
+# CREATE VIEW reordered AS SELECT list_reduce(initial_value := [10, 20],
+#     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+unzip data/storage/named_lambda_v2_0_1.db.gz {TEST_DIR}/named_lambda_v2_0_1.db
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v2_0_1.db' AS release_v20 (READ_ONLY);
+
+query T
+SELECT r FROM release_v20.reordered;
+----
+[1, 2, 10, 20]
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE release_v20 TO upgraded;
+
+statement ok
+DETACH upgraded;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded;
+
+query T
+SELECT r FROM upgraded.reordered;
+----
+[1, 2, 10, 20]

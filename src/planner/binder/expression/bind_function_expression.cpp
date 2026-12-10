@@ -610,6 +610,9 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 		if (!overload->GetBindLambdaCallback()) {
 			continue;
 		}
+		if (function.UsesPositionalLambdaArguments()) {
+			return MatchLambdaCall(functions, function, false, error);
+		}
 		if (!function.IsLegacyFunctionCall()) {
 			return MatchLambdaCall(functions, function, true, error);
 		}
@@ -649,7 +652,7 @@ void TryLegacyNamedLambdaCall(ClientContext &context, Binder &binder, const Scal
                               const FunctionExpression &function, const vector<unique_ptr<Expression>> &children,
                               LambdaCallBinding &binding) {
 	auto &args = function.GetArguments();
-	if (!function.IsLegacyFunctionCall() || binding.use_argument_names ||
+	if (!function.IsLegacyFunctionCall() || function.UsesPositionalLambdaArguments() || binding.use_argument_names ||
 	    std::none_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
 		return;
 	}
@@ -682,27 +685,33 @@ void TryLegacyNamedLambdaCall(ClientContext &context, Binder &binder, const Scal
 } // namespace
 
 bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                                         bool stores_lambda_keyword, bool can_forward_lambda) {
+                                         StorageVersion storage_version, bool can_forward_lambda) {
+	const bool positional_only = storage_version >= StorageVersion::V2_0_0;
+	auto &args = function.GetArguments();
+	auto could_be_lambda = [&](idx_t index) {
+		auto expression_class = args[index].GetExpression().GetExpressionClass();
+		return expression_class == ExpressionClass::LAMBDA ||
+		       (can_forward_lambda && expression_class == ExpressionClass::COLUMN_REF);
+	};
 	ErrorData error;
 	auto positional = MatchLambdaCall(functions, function, false, error);
-	if (!positional) {
-		return true;
-	}
-	auto &args = function.GetArguments();
-	auto &positional_lambda = args[positional->call_index].GetExpression();
-	if (positional_lambda.GetExpressionClass() != ExpressionClass::LAMBDA &&
-	    !(can_forward_lambda && positional_lambda.GetExpressionClass() == ExpressionClass::COLUMN_REF)) {
+	const bool positional_lambda = positional && could_be_lambda(positional->call_index);
+	if (!positional_only && !positional_lambda) {
 		return true;
 	}
 	error = ErrorData();
 	auto named = MatchLambdaCall(functions, function, true, error);
-	if (!named) {
+	if (positional_only && !positional_lambda && !(named && could_be_lambda(named->call_index))) {
+		return true;
+	}
+	if (!named || !positional) {
 		return false;
 	}
 	if (named->call_index != positional->call_index) {
 		auto &named_lambda = args[named->call_index].GetExpression();
 		// A stored keyword in a different slot forces the legacy reader to take the named path.
-		return stores_lambda_keyword && named_lambda.GetExpressionClass() == ExpressionClass::LAMBDA &&
+		return !positional_only && storage_version >= StorageVersion::V1_3_0 &&
+		       named_lambda.GetExpressionClass() == ExpressionClass::LAMBDA &&
 		       named_lambda.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
 	}
 	if (named->callback_arguments != positional->callback_arguments) {
@@ -750,7 +759,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		}
 		// Report arity errors with bound argument types when a keyword lambda rules out the JSON fallback.
 		// Named shape errors do not depend on the types.
-		const bool use_argument_names = !function.IsLegacyFunctionCall();
+		const bool use_argument_names = !function.IsLegacyFunctionCall() && !function.UsesPositionalLambdaArguments();
 		const bool keyword_lambda = function.IsLambdaFunction()->Cast<LambdaExpression>().GetLambdaSyntaxType() ==
 		                            LambdaSyntaxType::LAMBDA_KEYWORD;
 		const bool bind_types =

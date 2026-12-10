@@ -58,25 +58,25 @@ SELECT list_reduce([1, 2], lambda a, b: a + b, 1, 2);
 No function matches the given name and argument types 'list_reduce(INTEGER[], LAMBDA, INTEGER_LITERAL, INTEGER_LITERAL)'
 
 statement ok
-ATTACH '{TEST_DIR}/lambda_named_calls_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+ATTACH '{TEST_DIR}/lambda_named_calls_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
 
 statement ok
-CREATE VIEW v20.v AS
+CREATE VIEW v21.v AS
     SELECT list_reduce(initial_value := 0, "lambda" := lambda a, b: a + b, list := [4]);
 
 statement ok
-DETACH v20;
+DETACH v21;
 
 statement ok
-ATTACH '{TEST_DIR}/lambda_named_calls_v20.db' AS v20;
+ATTACH '{TEST_DIR}/lambda_named_calls_v21.db' AS v21;
 
 query I
-SELECT * FROM v20.v;
+SELECT * FROM v21.v;
 ----
 4
 
 statement ok
-DETACH v20;
+DETACH v21;
 
 require json
 

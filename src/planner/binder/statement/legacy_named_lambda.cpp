@@ -30,7 +30,7 @@ optional_ptr<StorageManager> LegacyLambdaStorage(Catalog &catalog, bool temporar
 		return nullptr;
 	}
 	auto &storage = db.GetStorageManager();
-	if (storage.InMemory() || !storage.HasStorageVersion() || storage.GetStorageVersion() >= StorageVersion::V2_0_0) {
+	if (storage.InMemory() || !storage.HasStorageVersion() || storage.GetStorageVersion() >= StorageVersion::V2_1_0) {
 		return nullptr;
 	}
 	return storage;
@@ -68,7 +68,9 @@ public:
 
 private:
 	void CheckCall(const FunctionExpression &function) {
-		if (function.IsLegacyFunctionCall() || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		if (function.UsesPositionalLambdaArguments() ||
+		    (storage.GetStorageVersion() < StorageVersion::V2_0_0 && function.IsLegacyFunctionCall()) ||
+		    ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			return;
 		}
 		auto &args = function.GetArguments();
@@ -117,8 +119,8 @@ private:
 	}
 
 	void CheckResolvedCall(const ScalarFunctionCatalogEntry &entry, const FunctionExpression &function) const {
-		const auto stores_keyword = storage.GetStorageVersion() >= StorageVersion::V1_3_0;
-		if (!LegacyNamedLambda::PreservesBinding(entry.functions, function, stores_keyword, can_forward_lambda)) {
+		if (!LegacyNamedLambda::PreservesBinding(entry.functions, function, storage.GetStorageVersion(),
+		                                         can_forward_lambda)) {
 			RequireCurrentStorage(function);
 		}
 	}
@@ -127,7 +129,7 @@ private:
 		throw BinderException(
 		    function, "%s",
 		    storage.GetUnsupportedPriorToVersionReason("Named lambda calls with a different legacy argument mapping",
-		                                               StorageVersion::V2_0_0));
+		                                               StorageVersion::V2_1_0));
 	}
 
 	ClientContext &context;

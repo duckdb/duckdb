@@ -690,6 +690,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 	if (export_state != other_p.export_state) {
 		return false;
 	}
+	if (positional_lambda_arguments != other_p.positional_lambda_arguments) {
+		return false;
+	}
 	if (arguments.size() != other_p.arguments.size()) {
 		return false;
 	}
@@ -706,12 +709,14 @@ hash_t FunctionExpression::Hash() const {
 	hash = CombineHash(hash, qualified_name.Hash());
 	hash = CombineHash(hash, duckdb::Hash<bool>(distinct));
 	hash = CombineHash(hash, duckdb::Hash<bool>(export_state));
+	hash = CombineHash(hash, duckdb::Hash<bool>(positional_lambda_arguments));
 	return hash;
 }
 
 unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
+	copy->positional_lambda_arguments = positional_lambda_arguments;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;
