@@ -320,8 +320,7 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 }
 
 static optional_idx EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups, idx_t maximum,
-                                        ClientContext &context) {
-	RelationStatsExtractor extractor(context);
+                                        RelationStatsExtractor &extractor) {
 	vector<pair<reference<LogicalOperator>, vector<idx_t>>> pending;
 	pending.emplace_back(input, std::move(groups));
 	idx_t result = 0;
@@ -384,6 +383,13 @@ static optional_idx EstimateUnionGroups(LogicalOperator &input, vector<idx_t> gr
 optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
                                                                           const RelationStats &child_stats,
                                                                           ClientContext &context) {
+	RelationStatsExtractor extractor(context);
+	return ExtractAggregationStats(aggregate, child_stats, extractor);
+}
+
+optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
+                                                                          const RelationStats &child_stats,
+                                                                          RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
 	vector<DistinctCount> cardinality_counts;
 	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
@@ -439,7 +445,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(Logica
 			groups.push_back(child_stats.FindColumn(group->Cast<BoundColumnRefExpression>().Binding()).GetIndex());
 		}
 		auto union_groups =
-		    EstimateUnionGroups(*aggregate.children[0], std::move(groups), child_stats.cardinality, context);
+		    EstimateUnionGroups(*aggregate.children[0], std::move(groups), child_stats.cardinality, extractor);
 		if (union_groups.IsValid()) {
 			// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
 			result.cardinality = MinValue(result.cardinality, union_groups.GetIndex());

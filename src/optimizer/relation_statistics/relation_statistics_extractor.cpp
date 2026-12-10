@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 
 namespace duckdb {
@@ -53,6 +54,9 @@ optional<RelationStats> RelationStatsExtractor::ExtractInternal(LogicalOperator 
 			return {};
 		}
 		child_stats.push_back(*stats);
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && child_stats.size() == 1) {
+		return RelationStatisticsHelper::ExtractAggregationStats(op.Cast<LogicalAggregate>(), child_stats[0], *this);
 	}
 	return RelationStatisticsHelper::ExtractOperatorStats(op, context, child_stats);
 }

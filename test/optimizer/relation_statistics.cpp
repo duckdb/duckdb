@@ -21,6 +21,7 @@
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 
 #include <cmath>
@@ -836,6 +837,25 @@ TEST_CASE("An empty grouping-set list is the set of all groups", "[optimizer][re
 	auto mixed = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, *connection.context);
 	REQUIRE(mixed);
 	REQUIRE(mixed->cardinality == 500);
+}
+
+TEST_CASE("Aggregate extraction reuses the caller's statistics snapshot", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto union_index = TableIndex(40);
+	auto setop = make_uniq<LogicalSetOperation>(union_index, 1, CreateProjectedDummy(TableIndex(10), TableIndex(20)),
+	                                            CreateProjectedDummy(TableIndex(11), TableIndex(21)),
+	                                            LogicalOperatorType::LOGICAL_UNION, true);
+	auto union_binding = ColumnBinding(union_index, ProjectionIndex(0));
+	auto child_stats = CreateStats({union_binding}, {2}, 2);
+	LogicalAggregate aggregate(TableIndex(50), TableIndex(60), vector<unique_ptr<Expression>>());
+	aggregate.groups.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, union_binding));
+	aggregate.children.push_back(std::move(setop));
+	RelationStatsExtractor extractor(*connection.context);
+	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, extractor);
+	REQUIRE(stats);
+	// the union walk must run on the caller's snapshot, not on a fresh extractor per aggregate
+	REQUIRE(extractor.ExtractedOperatorCount() > 0);
 }
 
 TEST_CASE("DISTINCT establishes a new statistics source on supported and fallback targets",
