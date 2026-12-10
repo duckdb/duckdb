@@ -205,6 +205,8 @@ struct ScanFilterPruningState {
 struct PreparedScanFilters {
 	vector<ScanFilterPruningState> pruning_filters;
 	unique_ptr<const Expression> row_expression;
+	//! Referenced scan columns, in projection order.
+	vector<ProjectionIndex> row_inputs;
 };
 
 //! Final scan filters and their storage projection.
@@ -270,6 +272,8 @@ public:
 
 private:
 	friend class TableScanState;
+	friend class RowGroup;
+	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
 	void ReleaseInputs();
@@ -281,6 +285,8 @@ private:
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
 	unique_ptr<ExpressionExecutor> row_executor;
 	SelectionVector row_selection;
+	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
+	DataChunk predicate_input;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters
@@ -372,6 +378,8 @@ public:
 	optional_idx row_number_base;
 	//! The valid selection
 	SelectionVector valid_sel;
+	//! Reusable visibility buffer when the previous scan output still holds valid_sel.
+	SelectionVector spare_valid_sel;
 	//! The currently prepared vector (see RowGroup::PrepareScan)
 	PreparedScanVector prepared_vector;
 	//! Whether scan I/O for the current row group assignment has been registered
@@ -391,6 +399,7 @@ public:
 
 public:
 	void Initialize(Context &context_p, const vector<LogicalType> &types);
+	bool CanFilterBeforeFetch(UpdateScanType update_type) const;
 	const vector<StorageIndex> &GetColumnIds();
 	ScanFilterInfo &GetFilterInfo();
 	ScanSamplingInfo &GetSamplingInfo();
@@ -435,6 +444,8 @@ private:
 	vector<unique_ptr<AsyncTask>> RegisterAssignmentIO();
 
 private:
+	//! The projection allows the row predicate to run before fetching the remaining columns.
+	bool filter_before_fetch = false;
 	//! The segment node is the traversal cursor, while the shared pointer pins its replaceable payload
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;

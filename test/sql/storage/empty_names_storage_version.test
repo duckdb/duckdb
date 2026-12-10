@@ -45,7 +45,7 @@ Empty STRUCT member names in stored expressions are not supported in storage ver
 statement error
 CREATE MACRO old.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
 ----
-<REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+<REGEX>:.*(STRUCT or UNION macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
 
 statement error
 CREATE MACRO old.m3() AS TABLE SELECT 1 AS "";
@@ -57,12 +57,270 @@ CREATE TABLE old.g("" INTEGER, j INTEGER GENERATED ALWAYS AS ("" + 1));
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
-# a table column with a mixed empty-name STRUCT is stored as a type, which older versions read
+# CTE column alias lists
+statement error
+CREATE VIEW old.v6 AS WITH c("") AS (SELECT 1) SELECT * FROM c;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v7 AS WITH RECURSIVE c("") AS (SELECT 1 UNION ALL SELECT 2 FROM c WHERE false) SELECT * FROM c;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# UNPIVOT names and PIVOT aliases
+statement error
+CREATE VIEW old.v8 AS UNPIVOT (SELECT 7 AS a) ON a INTO NAME "" VALUE v;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v9 AS SELECT * FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN (a AS ""));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# JOIN USING an empty column name
 statement ok
-CREATE TABLE old.t(s STRUCT("" INTEGER, b INTEGER));
+CREATE TABLE old.e("" INTEGER);
+
+statement error
+CREATE VIEW old.v10 AS SELECT 1 AS x FROM old.e e1 JOIN old.e e2 USING ("");
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a typed macro parameter with an empty UNION member name
+statement error
+CREATE MACRO old.um(x UNION("" INTEGER, b INTEGER)) AS x;
+----
+<REGEX>:.*(STRUCT or UNION macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+
+# an empty union_extract or struct_extract key, which older engines reject when binding
+statement ok
+CREATE TABLE old.u(u UNION("" INTEGER, b INTEGER), s STRUCT(b INTEGER, "" INTEGER));
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT u.union_extract('') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX ui ON old.u(union_extract(u, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT struct_extract(s, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX si ON old.u(struct_extract(s, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# the bound extract is checked, so every spelling of an empty key is refused
+statement error
+CREATE VIEW old.vu AS SELECT (u)."" AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, ''::VARCHAR) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(tag := '', "union" := u) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT union_extract(u, concat('', '')) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
 statement ok
-INSERT INTO old.t VALUES ({'': 1, 'b': 2});
+CREATE MACRO old.key_of(x, k) AS union_extract(x, k);
+
+statement error
+CREATE VIEW old.vu AS SELECT old.key_of(u, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vu AS SELECT (SELECT union_extract(u, '')) AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX ui ON old.u(((u).""));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT (s)."" AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vs AS SELECT s[''] AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX si ON old.u((s['']));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.gu(u UNION("" INTEGER, b INTEGER), x INTEGER GENERATED ALWAYS AS (union_extract(u, '')));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.cu(u UNION("" INTEGER, b INTEGER), CHECK (union_extract(u, '') IS NULL OR true));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE TYPE old.ut AS UNION("" INTEGER, b INTEGER);
+
+statement error
+CREATE TABLE old.du(i INTEGER DEFAULT union_extract(union_value(b := 1)::ut, ''));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# lambda bodies and extracts folded away while binding are refused too
+statement error
+CREATE VIEW old.vl AS SELECT list_transform([u], lambda x: union_extract(x, '')) AS l FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vt AS SELECT typeof(union_extract(u, '')) AS t FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.vr AS SELECT * FROM range(length(typeof(union_extract(union_value(b := 1)::old.ut, ''))));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.tc(u UNION("" INTEGER, b INTEGER), CHECK (typeof(union_extract(u, '')) = 'INTEGER'));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE TABLE old.ti(u UNION("" INTEGER, b INTEGER), k INTEGER);
+
+statement error
+CREATE INDEX ik ON old.ti((typeof(union_extract(u, '')) || k::VARCHAR));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# only the stored expressions are checked, not the rest of the statement
+statement ok
+CREATE TABLE old.ts AS SELECT union_extract(u, '') AS x FROM old.u;
+
+statement ok
+CREATE TABLE old.tk(u UNION("" INTEGER, b INTEGER), CHECK (typeof(union_extract(u, 'b')) = 'INTEGER'));
+
+# trigger bodies are stored
+statement ok
+CREATE TABLE old.tl(x INTEGER);
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON old.u FOR EACH STATEMENT INSERT INTO old.tl SELECT union_extract(u, '') FROM old.u;
+----
+<REGEX>:.*(Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0|CREATE TRIGGER is only supported).*
+
+# deferred views and macro bodies are not bound, so their literal keys are checked
+statement error
+CREATE VIEW old.vd WITH (DEFER_BINDING) AS SELECT union_extract(u, '') AS x FROM old.u;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old.key_empty(x) AS union_extract(x, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old.key_table(x) AS TABLE SELECT struct_extract(x, '') AS y;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE VIEW old.vd WITH (DEFER_BINDING) AS SELECT union_extract(u, 'b') AS x FROM old.u;
+
+# a macro named struct_extract is not an extract
+statement ok
+CREATE SCHEMA old.app;
+
+statement ok
+CREATE MACRO old.app.struct_extract(k) AS k;
+
+statement ok
+CREATE VIEW old.app.vk AS SELECT old.app.struct_extract('') AS x;
+
+# non-empty keys and subscripts, which can also extract from a MAP, are stored
+statement ok
+CREATE VIEW old.vu AS SELECT union_extract(u, 'b') AS x FROM old.u;
+
+statement ok
+CREATE INDEX ui ON old.u(union_extract(u, 'b'));
+
+statement ok
+CREATE VIEW old.vm AS SELECT MAP {'': 1}[''] AS x;
+
+# renaming a column that a stored expression references to an empty name
+statement ok
+CREATE TABLE old.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
+
+statement error
+ALTER TABLE old.gt RENAME COLUMN a TO "";
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE TABLE old.ct(a INTEGER CHECK (a > 0));
+
+statement error
+ALTER TABLE old.ct RENAME COLUMN a TO "";
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a column no stored expression references can be renamed
+statement ok
+CREATE TABLE old.rt(a INTEGER, b INTEGER CHECK (b > 0));
+
+statement ok
+ALTER TABLE old.rt RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO old.gt VALUES (1), (2);
+
+statement ok
+INSERT INTO old.ct VALUES (3);
+
+statement ok
+INSERT INTO old.rt VALUES (4, 5);
+
+statement ok
+CHECKPOINT old;
+
+# a table column with a mixed empty-name STRUCT is stored as a type, which older versions read
+statement ok
+CREATE TABLE old.t(s STRUCT(b INTEGER, "" INTEGER));
+
+statement ok
+INSERT INTO old.t VALUES ({'b': 2, '': 1});
 
 # temporary views are not stored
 statement ok
@@ -82,10 +340,196 @@ SELECT s."" FROM old.t;
 ----
 1
 
+query II
+SELECT a, g FROM old.gt ORDER BY a;
+----
+1	2
+2	3
+
+query I
+SELECT a FROM old.ct;
+----
+3
+
+query II
+SELECT "", b FROM old.rt;
+----
+4	5
+
+query I
+SELECT x FROM old.vm;
+----
+1
+
+query I
+SELECT x = '' FROM old.app.vk;
+----
+true
+
 statement ok
 DETACH old;
 
 endloop
+
+# COPY FROM DATABASE bypasses the CREATE binder, its views and index keys are checked too
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE TABLE src.t(u UNION("" INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO src.t VALUES (union_value("" := 7));
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_copy_v2.0.0.db' AS cp (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE VIEW src.v AS SELECT union_extract(u, '') AS x FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO cp;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP VIEW src.v;
+
+statement ok
+CREATE VIEW src.v AS SELECT 42 AS "";
+
+statement error
+COPY FROM DATABASE src TO cp;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP VIEW src.v;
+
+statement ok
+CREATE VIEW src.v AS SELECT typeof(union_extract(u, '')) AS x FROM src.t;
+
+statement error
+COPY FROM DATABASE src TO cp;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP VIEW src.v;
+
+statement ok
+CREATE INDEX i ON src.t(union_extract(u, ''));
+
+statement error
+COPY FROM DATABASE src TO cp;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP INDEX src.i;
+
+statement ok
+CREATE VIEW src.v AS SELECT union_extract(u, 'b') AS x FROM src.t;
+
+statement ok
+COPY FROM DATABASE src TO cp;
+
+statement ok
+DROP VIEW src.v;
+
+statement ok
+CREATE VIEW src.v AS SELECT union_extract(u, '') AS x FROM src.t;
+
+statement ok
+CREATE INDEX i ON src.t(union_extract(u, ''));
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_copy_v2.1.0.db' AS cpn (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE src TO cpn;
+
+query I
+SELECT x FROM cpn.v;
+----
+7
+
+statement ok
+DETACH cp;
+
+statement ok
+DETACH cpn;
+
+statement ok
+DETACH src;
+
+# v1.x engines read a STRUCT whose first member name is empty as unnamed
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v1.0.0.db' AS v1 (STORAGE_VERSION 'v1.0.0');
+
+statement error
+CREATE TABLE v1.s1(s STRUCT("" INTEGER, b INTEGER));
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TABLE v1.s2 AS SELECT {'': 2, 'b': 3} AS s;
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TABLE v1.s3(l STRUCT(a STRUCT("" INTEGER, b INTEGER))[]);
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TYPE v1.ty1 AS STRUCT("" INTEGER, b INTEGER);
+----
+STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement error
+CREATE TYPE v1.ty2 AS STRUCT(a STRUCT("" INTEGER, b INTEGER))[];
+----
+STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement ok
+CREATE TYPE v1.ty3 AS STRUCT(b INTEGER, "" INTEGER);
+
+statement error
+CREATE TABLE v1.g(i INTEGER, s STRUCT("" INTEGER, b INTEGER) GENERATED ALWAYS AS ({'': i, 'b': i}));
+----
+STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0
+
+statement ok
+DETACH v1;
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v2.0.0.db' AS v2 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v2.s1 AS SELECT {'': 2, 'b': 3} AS s;
+
+statement ok
+CREATE TYPE v2.ty1 AS STRUCT("" INTEGER, b INTEGER);
+
+statement ok
+DETACH v2;
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_first_member_v2.0.0.db' AS v2;
+
+query TII
+SELECT typeof(s), s."", s.b FROM v2.s1;
+----
+STRUCT("" INTEGER, b INTEGER)	2	3
+
+query I
+SELECT struct_extract(row(1, 2)::v2.ty1, 'b');
+----
+2
+
+statement ok
+DETACH v2;
 
 statement ok
 ATTACH '{TEST_DIR}/empty_names_storage_v2.1.0.db' AS new (STORAGE_VERSION 'v2.1.0');
@@ -104,6 +548,110 @@ CREATE VIEW new.v4 AS SELECT * FROM (SELECT 1, 2) t(a, "");
 
 statement ok
 CREATE MACRO new.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
+
+statement ok
+CREATE VIEW new.v6 AS WITH c("") AS (SELECT 1) SELECT * FROM c;
+
+statement ok
+CREATE VIEW new.v7 AS WITH RECURSIVE c("") AS (SELECT 1 UNION ALL SELECT 2 FROM c WHERE false) SELECT * FROM c;
+
+statement ok
+CREATE VIEW new.v8 AS UNPIVOT (SELECT 7 AS a) ON a INTO NAME "" VALUE v;
+
+statement ok
+CREATE VIEW new.v9 AS SELECT * FROM (SELECT 'a' AS k, 1 AS v) PIVOT (sum(v) FOR k IN (a AS ""));
+
+statement ok
+CREATE TABLE new.e("" INTEGER);
+
+statement ok
+INSERT INTO new.e VALUES (1);
+
+statement ok
+CREATE VIEW new.v10 AS SELECT "" FROM new.e e1 JOIN new.e e2 USING ("");
+
+statement ok
+CREATE MACRO new.um(x UNION("" INTEGER, b INTEGER)) AS x;
+
+statement ok
+CREATE TABLE new.u(u UNION("" INTEGER, b INTEGER), s STRUCT(b INTEGER, "" INTEGER));
+
+statement ok
+CREATE VIEW new.vu AS SELECT union_extract(u, '') AS x, struct_extract(s, '') AS y FROM new.u;
+
+statement ok
+CREATE INDEX ui ON new.u(union_extract(u, ''));
+
+statement ok
+CREATE INDEX si ON new.u(struct_extract(s, ''));
+
+statement ok
+CREATE MACRO new.key_of(x, k) AS union_extract(x, k);
+
+statement ok
+CREATE VIEW new.vu2 AS SELECT (u)."" AS a, union_extract(u, ''::VARCHAR) AS b, union_extract(tag := '', "union" := u) AS c,
+    new.key_of(u, '') AS d, (s)."" AS e, s[''] AS f, MAP {'': 1}[''] AS g FROM new.u;
+
+statement ok
+CREATE INDEX ui2 ON new.u(((u).""));
+
+statement ok
+CREATE TABLE new.gu(u UNION("" INTEGER, b INTEGER), x INTEGER GENERATED ALWAYS AS (union_extract(u, '')),
+    CHECK (union_extract(u, '') IS NULL OR true));
+
+statement ok
+INSERT INTO new.gu VALUES (union_value("" := 3));
+
+statement ok
+INSERT INTO new.u VALUES (union_value("" := 7), {'b': 1, '': 2});
+
+statement ok
+CREATE VIEW new.vl AS SELECT list_transform([u], lambda x: union_extract(x, '')) AS l FROM new.u;
+
+statement ok
+CREATE VIEW new.vt AS SELECT typeof(union_extract(u, '')) AS t FROM new.u;
+
+statement ok
+CREATE TABLE new.tc(u UNION("" INTEGER, b INTEGER), CHECK (typeof(union_extract(u, '')) = 'INTEGER'));
+
+statement ok
+CREATE TABLE new.ti(u UNION("" INTEGER, b INTEGER), k INTEGER);
+
+statement ok
+CREATE INDEX ik ON new.ti((typeof(union_extract(u, '')) || k::VARCHAR));
+
+statement ok
+CREATE TABLE new.tu(u UNION("" INTEGER, b INTEGER));
+
+statement ok
+CREATE TABLE new.tl(x INTEGER);
+
+statement ok
+CREATE TRIGGER tr AFTER INSERT ON new.tu FOR EACH STATEMENT INSERT INTO new.tl SELECT union_extract(u, '') FROM new.tu;
+
+statement ok
+CREATE VIEW new.vd WITH (DEFER_BINDING) AS SELECT union_extract(u, '') AS x FROM new.u;
+
+statement ok
+CREATE MACRO new.key_empty(x) AS union_extract(x, '');
+
+statement ok
+CREATE TABLE new.gt(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1));
+
+statement ok
+ALTER TABLE new.gt RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO new.gt VALUES (1);
+
+statement ok
+CREATE TABLE new.ct(a INTEGER CHECK (a > 0));
+
+statement ok
+ALTER TABLE new.ct RENAME COLUMN a TO "";
+
+statement ok
+INSERT INTO new.ct VALUES (3);
 
 restart
 
@@ -140,3 +688,115 @@ query I
 SELECT (new.m2({'': 1, 'b': 2})).b;
 ----
 2
+
+query I
+SELECT "" FROM new.v6;
+----
+1
+
+query I
+SELECT "" FROM new.v7;
+----
+1
+
+query II
+SELECT "", v FROM new.v8;
+----
+a	7
+
+query T
+SELECT column_name FROM (DESCRIBE new.v9);
+----
+(empty)
+
+query I
+SELECT "" FROM new.v9;
+----
+1
+
+query I
+SELECT "" FROM new.v10;
+----
+1
+
+query T
+SELECT typeof(new.um(union_value(b := 2)));
+----
+UNION("" INTEGER, b INTEGER)
+
+query I
+SELECT union_tag(new.um(union_value(b := 2)));
+----
+b
+
+statement ok
+INSERT INTO new.u VALUES (union_value(b := 1), {'b': 3, '': 4});
+
+query II
+SELECT x, y FROM new.vu ORDER BY y;
+----
+7	2
+NULL	4
+
+query IIIIIII
+SELECT * FROM new.vu2 ORDER BY f;
+----
+7	7	7	7	2	2	1
+NULL	NULL	NULL	NULL	4	4	1
+
+query II
+SELECT union_extract(u, ''), x FROM new.gu;
+----
+3	3
+
+query II
+SELECT "", g FROM new.gt;
+----
+1	2
+
+statement error
+INSERT INTO new.ct VALUES (-1);
+----
+CHECK constraint failed
+
+query I
+SELECT "" FROM new.ct;
+----
+3
+
+query I
+SELECT l FROM new.vl ORDER BY l;
+----
+[7]
+[NULL]
+
+query T
+SELECT DISTINCT t FROM new.vt;
+----
+INTEGER
+
+statement ok
+INSERT INTO new.tc VALUES (union_value(b := 1));
+
+statement ok
+INSERT INTO new.ti VALUES (union_value(b := 1), 1);
+
+statement ok
+INSERT INTO new.tu VALUES (union_value("" := 5));
+
+query I
+SELECT x FROM new.tl;
+----
+5
+
+query I
+SELECT x FROM new.vd ORDER BY x;
+----
+7
+NULL
+
+query I
+SELECT new.key_empty(u) FROM new.u ORDER BY ALL;
+----
+7
+NULL

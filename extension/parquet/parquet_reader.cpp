@@ -258,11 +258,15 @@ CreateThriftFileProtocol(Context &context, CachingFileHandle &file_handle, bool 
 	                                                                                          container_limit);
 }
 
-static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
+static bool ParquetPrefetchEnabled(ClientContext &context) {
 	bool disable_prefetch = false;
 	context.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
+	return !disable_prefetch;
+}
+
+static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
 	// local files also prefetch by default, the async I/O overlaps with decoding
-	return file_handle.CanSeek() && !disable_prefetch;
+	return file_handle.CanSeek() && ParquetPrefetchEnabled(context);
 }
 
 //! Coalescing gap for the scan's prefetch I/O, either pinned through a setting or chosen by the cost model
@@ -1533,6 +1537,12 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetRequestSizing(RequestSizing::BY_READER);
+	if (ParquetPrefetchEnabled(context_p)) {
+		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+		if (FileSystem::IsRemoteFile(file.path)) {
+			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
+		}
+	}
 	file_handle = fs.OpenFile(context_p, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
@@ -2102,7 +2112,8 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		}
 	}
 
-	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto);
+	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto,
+	                             *state.page_decompressor);
 }
 
 bool ParquetReader::TryAttachPageIndexBuffer(ThriftFileTransport &transport) const {
@@ -2543,39 +2554,15 @@ ParquetScanFilter::ParquetScanFilter(ProjectionIndex filter_idx, TableFilter &fi
 ParquetScanFilter::~ParquetScanFilter() {
 }
 
-unique_ptr<CachingFileHandle> ParquetReader::OpenScanHandle(ClientContext &context) const {
-	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
-	if (ShouldAndCanPrefetch(context, *file_handle)) {
-		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
-		if (file_handle->IsRemoteFile()) {
-			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
-		}
-	}
-	return fs.OpenFile(context, file, flags);
-}
-
-void ParquetReader::PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &) {
-	// pre-open the scan handle while the file is opened, so the first InitializeScan skips its file-open
-	InitializeScanHandle(context);
-}
-
-void ParquetReader::InitializeScanHandle(ClientContext &context) const {
-	CallOnce(scan_handle_initialized, [&] { shared_scan_handle = OpenScanHandle(context); });
-}
-
 void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const {
 	state.resuming_payload = false;
 	state.offset_in_group = 0;
 	state.filter_count = 0;
 	state.group_index = group_to_read;
 	state.sel.Initialize(STANDARD_VECTOR_SIZE);
-	if (!state.file_handle || state.file_handle->GetPath() != file_handle->GetPath()) {
+	if (state.file_handle != file_handle) {
+		state.file_handle = file_handle;
 		state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
-		// all scan states share one handle (opened with parallel access), so open handles and
-		// connections scale with the number of readers instead of the number of row-group jobs
-		InitializeScanHandle(context);
-		state.file_handle = shared_scan_handle;
 	}
 	state.scan_filters.clear();
 	state.use_page_index = true;
@@ -2594,6 +2581,9 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.thrift_file_proto = CreateThriftFileProtocol(context, *state.file_handle, state.prefetch_mode,
 	                                                   DetermineAcceptedColumnGap(context, state));
 
+	if (!state.page_decompressor) {
+		state.page_decompressor = make_uniq<ParquetPageDecompressor>(context);
+	}
 	state.column_readers.resize(column_indexes.size());
 	for (idx_t i = 0; i < column_indexes.size(); i++) {
 		auto it = expression_map.find(ProjectionIndex(i));

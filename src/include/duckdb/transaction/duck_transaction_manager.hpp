@@ -108,22 +108,11 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Allocates the cleanup info, and reserves the space RemoveTransaction needs to re-home a transaction.
-	//! RemoveTransaction is noexcept, so it cannot do this itself: it must not allocate at all. Call this with
-	//! transaction_lock held, immediately before RemoveTransaction, so that a failure to allocate is reported
-	//! while the transaction lists are still untouched.
-	unique_ptr<DuckCleanupInfo> CreateCleanupInfo();
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Recompute lowest_visibility_bound over the active transactions, leaving out `exclude`, and
-	//! return its index among them (their count when absent). Caller holds the transaction lock
-	idx_t UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept;
+	//! Remove the given transaction from the list of active transactions and return any cleanup work.
+	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
+	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate (see CreateCleanupInfo)
+	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
 	//! Hand a cleanup to the background cleanup thread, if it has anything to do
 	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
