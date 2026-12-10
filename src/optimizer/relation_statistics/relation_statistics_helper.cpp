@@ -805,6 +805,9 @@ optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWind
 		if (child_column) {
 			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
 			                            child_column->name, child_column->semi_anti_join_domain_evidence);
+			if (child_column->base_stats && child_column->base_stats->GetStatsType() == StatisticsType::LIST_STATS) {
+				result.columns.back().base_stats = child_column->base_stats;
+			}
 			result.columns.back().list_stats = child_column->list_stats;
 		} else if (binding.table_index == window.window_index) {
 			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),

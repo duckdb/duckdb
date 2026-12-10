@@ -227,6 +227,9 @@ static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientC
 				result.cardinality = CardinalityValue(total.GetIndex());
 			}
 		}
+		if (width.minimum > 0) {
+			result.cardinality = MaxValue(result.cardinality, child_stats.cardinality * width.minimum);
+		}
 	}
 	for (auto &binding : get.GetColumnBindings()) {
 		if (binding.table_index == get.table_index) {
