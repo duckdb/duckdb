@@ -1,6 +1,8 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -9,15 +11,170 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
+
+static unique_ptr<Expression> WidenArithmeticKeyInput(ClientContext &context, const Expression &input,
+                                                      const LogicalType &decimal_type) {
+	if (input.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		if (input.Cast<BoundColumnRefExpression>().Depth() != 0) {
+			return nullptr;
+		}
+	} else if (input.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return nullptr;
+	}
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), input.GetReturnType(),
+	                                                      decimal_type)) {
+		return nullptr;
+	}
+	return BoundCastExpression::AddCastToType(context, input.Copy(), decimal_type);
+}
+
+static unique_ptr<Expression> WidenArithmeticKeyOperand(ClientContext &context, const Expression &operand,
+                                                        const LogicalType &decimal_type,
+                                                        const LogicalType &result_type) {
+	if (operand.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return WidenArithmeticKeyInput(context, operand, result_type);
+	}
+	const auto &arithmetic = operand.Cast<BoundFunctionExpression>();
+	const auto &name = arithmetic.Function().GetName();
+	if (arithmetic.GetChildren().size() != 2 || (name != "+" && name != "-")) {
+		return nullptr;
+	}
+	const auto &type = operand.GetReturnType();
+	const auto builtin = name == "+" ? AddFunction::GetFunction(type, type) : SubtractFunction::GetFunction(type, type);
+	if (arithmetic.Function().GetStatisticsCallback() != builtin.GetStatisticsCallback()) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> arguments;
+	for (const auto &child : arithmetic.GetChildren()) {
+		if (child->GetReturnType() != type) {
+			return nullptr;
+		}
+		auto widened = WidenArithmeticKeyInput(context, *child, decimal_type);
+		if (!widened) {
+			return nullptr;
+		}
+		arguments.push_back(std::move(widened));
+	}
+	auto function = name == "+" ? AddFunction::GetFunction(decimal_type, decimal_type)
+	                            : SubtractFunction::GetFunction(decimal_type, decimal_type);
+	FunctionBinder binder(context);
+	return binder.BindScalarFunction(function, std::move(arguments), true);
+}
+
+static unique_ptr<Expression> TryArithmeticJoinKey(ClientContext &context, const Expression &predicate) {
+	if (predicate.GetExpressionType() != ExpressionType::COMPARE_EQUAL ||
+	    !BoundComparisonExpression::IsComparison(predicate) || !predicate.CanThrow()) {
+		return nullptr;
+	}
+	const auto &comparison = predicate.Cast<BoundFunctionExpression>();
+	const auto &left = BoundComparisonExpression::Left(comparison);
+	const auto &right = BoundComparisonExpression::Right(comparison);
+	const auto &type = left.GetReturnType();
+	if (right.GetReturnType() != type || !type.IsIntegral() || !type.IsSigned() ||
+	    type.InternalType() == PhysicalType::INT128) {
+		return nullptr;
+	}
+	unordered_set<TableIndex> left_bindings, right_bindings;
+	LogicalJoin::GetExpressionBindings(left, left_bindings);
+	LogicalJoin::GetExpressionBindings(right, right_bindings);
+	if (left_bindings.empty() || right_bindings.empty() ||
+	    std::any_of(left_bindings.begin(), left_bindings.end(),
+	                [&](TableIndex binding) { return right_bindings.count(binding) != 0; })) {
+		return nullptr;
+	}
+	uint32_t width, scale;
+	if (!type.GetDecimalProperties(width, scale)) {
+		return nullptr;
+	}
+	const auto decimal_type = LogicalType::DECIMAL(width, scale);
+	const auto result_type = LogicalType::DECIMAL(width + 1, scale);
+	// The arithmetic binder may cast its arguments to the result type.
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), decimal_type, result_type)) {
+		return nullptr;
+	}
+	auto widened_left = WidenArithmeticKeyOperand(context, left, decimal_type, result_type);
+	auto widened_right = WidenArithmeticKeyOperand(context, right, decimal_type, result_type);
+	if (!widened_left || !widened_right) {
+		return nullptr;
+	}
+	auto candidate = BoundComparisonExpression::Bind(context, ExpressionType::COMPARE_EQUAL, std::move(widened_left),
+	                                                 std::move(widened_right));
+	if (ExpressionBarrier::Required(*candidate)) {
+		return nullptr;
+	}
+	return candidate;
+}
+
+static bool HasObservableArithmeticJoinInput(const LogicalOperator &op) {
+	if (op.HasLocalSideEffects() || (op.type == LogicalOperatorType::LOGICAL_GET &&
+	                                 op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
+		return true;
+	}
+	bool observable = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		observable |= HasVolatileExpressionsIgnoringError(**expression) || (*expression)->HasSubquery() ||
+		              ExpressionBarrier::Contains(**expression);
+	});
+	return observable || std::any_of(op.children.begin(), op.children.end(),
+	                                 [](const auto &child) { return HasObservableArithmeticJoinInput(*child); });
+}
+
+struct ArithmeticJoinCandidate {
+	reference<LogicalOperator> filter;
+	unique_ptr<Expression> expression;
+};
+
+static bool FiltersOverCrossProduct(const LogicalOperator &filter) {
+	optional_ptr<const LogicalOperator> input = filter.children[0].get();
+	while (input->type == LogicalOperatorType::LOGICAL_FILTER && !input->Cast<LogicalFilter>().HasProjectionMap()) {
+		input = input->children[0].get();
+	}
+	return input->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+}
+
+static void CollectArithmeticJoinCandidates(ClientContext &context, LogicalOperator &op, bool streaming_limit,
+                                            vector<ArithmeticJoinCandidate> &candidates) {
+	// An ORDER BY consumes its entire input even when the consumer stops after a LIMIT.
+	if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+		streaming_limit = false;
+	} else if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+		streaming_limit = true;
+	}
+	if (!streaming_limit && op.type == LogicalOperatorType::LOGICAL_FILTER && FiltersOverCrossProduct(op)) {
+		for (const auto &expression : op.expressions) {
+			auto candidate = TryArithmeticJoinKey(context, *expression);
+			if (candidate) {
+				candidates.push_back({op, std::move(candidate)});
+			}
+		}
+	}
+	for (auto &child : op.children) {
+		CollectArithmeticJoinCandidates(context, *child, streaming_limit, candidates);
+	}
+}
+
+void FilterPushdown::AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op) {
+	vector<ArithmeticJoinCandidate> candidates;
+	CollectArithmeticJoinCandidates(context, op, false, candidates);
+	if (candidates.empty() || HasObservableArithmeticJoinInput(op)) {
+		return;
+	}
+	for (auto &candidate : candidates) {
+		// A true checked comparison also satisfies the widened comparison.
+		candidate.filter.get().expressions.push_back(std::move(candidate.expression));
+	}
+}
 
 static bool IsSafeCastJoinScan(const LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
