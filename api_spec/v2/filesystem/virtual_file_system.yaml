@@ -828,7 +828,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_create_with_connection:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Creates a new virtual file system that will be registered on the connection's database.
 
@@ -853,7 +853,7 @@ functions:
 
   vfs_create_with_extension:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Creates a new virtual file system that will be registered on the loading extension's database.
 
@@ -882,7 +882,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_set_name:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the name of the virtual file system.
 
@@ -912,7 +912,7 @@ functions:
 
   vfs_add_prefix:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Claims every path starting with a prefix for the virtual file system.
 
@@ -947,7 +947,7 @@ functions:
 
   vfs_set_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets arbitrary user data on the virtual file system.
 
@@ -976,7 +976,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_set_claim_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "claim" callback of the virtual file system.
 
@@ -997,7 +997,7 @@ functions:
 
   vfs_set_file_open_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the "open" callback of the virtual file system.
 
@@ -1019,7 +1019,7 @@ functions:
 
   vfs_set_file_close_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "close" callback of the virtual file system.
 
@@ -1041,7 +1041,7 @@ functions:
 
   vfs_set_file_abort_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "abort" callback of the virtual file system.
 
@@ -1066,7 +1066,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_set_file_read_at_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the "read at" callback of the virtual file system.
 
@@ -1088,7 +1088,7 @@ functions:
 
   vfs_set_file_write_at_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "write at" callback of the virtual file system.
 
@@ -1111,7 +1111,7 @@ functions:
 
   vfs_set_file_stat_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional file "stat" callback of the virtual file system.
 
@@ -1133,7 +1133,7 @@ functions:
 
   vfs_set_file_sync_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "sync" callback of the virtual file system.
 
@@ -1154,7 +1154,7 @@ functions:
 
   vfs_set_file_truncate_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "truncate" callback of the virtual file system.
 
@@ -1178,7 +1178,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_set_stat_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional file system "stat" callback of the virtual file system.
 
@@ -1202,7 +1202,7 @@ functions:
 
   vfs_set_list_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "list" callback of the virtual file system.
 
@@ -1223,7 +1223,7 @@ functions:
 
   vfs_set_glob_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "glob" callback of the virtual file system.
 
@@ -1245,7 +1245,7 @@ functions:
 
   vfs_set_remove_file_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "remove file" callback of the virtual file system.
 
@@ -1266,7 +1266,7 @@ functions:
 
   vfs_set_create_directory_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "create directory" callback of the virtual file system.
 
@@ -1288,7 +1288,7 @@ functions:
 
   vfs_set_remove_directory_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "remove directory" callback of the virtual file system.
 
@@ -1310,7 +1310,7 @@ functions:
 
   vfs_set_move_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the optional "move" callback of the virtual file system.
 
@@ -1335,7 +1335,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_file_open_set_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Attaches the per-file state of the file being opened.
 
@@ -1361,7 +1361,7 @@ functions:
 
   vfs_file_open_set_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reports a property of the file being opened.
 
@@ -1390,7 +1390,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_info_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: Retrieves the user data set via `[[vfs_set_user_data]]`.
     parameters:
       info:
@@ -1410,7 +1410,7 @@ functions:
 
   vfs_info_get_file_system:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Borrows the file system of the database this file system is registered on, to delegate to whichever file system
       claims another path.
@@ -1437,7 +1437,7 @@ functions:
 
   vfs_info_try_get_context:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Retrieves the context of the query performing the operation, if there is one.
 
@@ -1479,7 +1479,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_register:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Registers the virtual file system, making the paths it claims readable and writable by the engine.
 
@@ -1509,7 +1509,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   vfs_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Destroys the virtual file system builder, releasing its resources.
 

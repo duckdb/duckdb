@@ -791,7 +791,7 @@ functions:
 
   file_truncate:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Truncates the file to a size no larger than its current one.
 
@@ -812,7 +812,7 @@ functions:
 
   file_abort:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Abandons a file being written, without publishing what was written.
 
@@ -859,7 +859,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_system_stat:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reports what is known about a path, without opening it.
 
@@ -902,7 +902,7 @@ functions:
 
   file_system_list:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Lists the entries of a directory.
 
@@ -938,7 +938,7 @@ functions:
 
   file_system_create_directory:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Creates a directory, including any missing parents. Neither an existing directory nor a missing parent is an
       error.
@@ -965,7 +965,7 @@ functions:
 
   file_system_remove_directory:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Removes a directory and everything inside it. A directory the file system knows does not exist is reported as
       `ERROR_IO_FILE_NOT_FOUND`. A file system without directories, such as an object store, cannot tell a missing
@@ -996,7 +996,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_metadata_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Creates empty metadata, owned by the caller.
 
@@ -1020,7 +1020,7 @@ functions:
 
   file_stat:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reports what is known about an open file: its size, and when the file system knows them, its modification time and
       version tag.
@@ -1042,7 +1042,7 @@ functions:
 
   file_metadata_as_view:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-08"]
+      - ["unstable", "v2.1.0", "2026-12-08"]
     description: |
       Views owned metadata read-only, so that the `file_metadata_view_get_*` functions read it, and so that it can be
       passed where a function takes a view.
@@ -1067,7 +1067,7 @@ functions:
 
   file_metadata_view_get_type:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reads what the path refers to. A type that was never set reads as a regular file.
     parameters:
@@ -1088,7 +1088,7 @@ functions:
 
   file_metadata_view_get_size:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reads the size of the file in bytes, and whether one is known at all.
     parameters:
@@ -1114,7 +1114,7 @@ functions:
 
   file_metadata_view_get_last_modified:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reads when the file was last modified, and whether that is known at all.
     parameters:
@@ -1140,7 +1140,7 @@ functions:
 
   file_metadata_view_get_version_tag:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Reads the tag that identifies this version of the file's contents, and whether one is known at all. The tag is
       borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
@@ -1174,7 +1174,7 @@ functions:
 
   file_metadata_view_get_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Retrieves a named value of the metadata.
 
@@ -1212,7 +1212,7 @@ functions:
 
   file_metadata_set_value:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Attaches a named value to the metadata.
 
@@ -1249,7 +1249,7 @@ functions:
 
   file_metadata_copy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Replaces everything the target holds with a copy of what the source holds.
 
@@ -1273,7 +1273,7 @@ functions:
 
   file_metadata_set_type:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets what the path refers to.
 
@@ -1297,7 +1297,7 @@ functions:
 
   file_metadata_set_size:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the size of the file in bytes. Meaningful for regular files only.
     parameters:
@@ -1316,7 +1316,7 @@ functions:
 
   file_metadata_set_last_modified:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets when the file was last modified.
 
@@ -1338,7 +1338,7 @@ functions:
 
   file_metadata_set_version_tag:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Sets the tag that identifies this version of the file's contents, such as an HTTP ETag.
 
@@ -1367,7 +1367,7 @@ functions:
 
   file_metadata_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Destroys metadata the caller owns, releasing its resources.
 
@@ -1386,7 +1386,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   file_listing_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-08"]
+      - ["unstable", "v2.1.0", "2026-12-08"]
     description: |
       Creates an empty listing, owned by the caller.
 
@@ -1408,7 +1408,7 @@ functions:
 
   file_listing_add_entry:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Adds one entry to a listing.
 
@@ -1454,7 +1454,7 @@ functions:
 
   file_listing_as_view:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-08"]
+      - ["unstable", "v2.1.0", "2026-12-08"]
     description: |
       Views an owned listing read-only, so that the `file_listing_view_get_*` functions read it.
 
@@ -1478,7 +1478,7 @@ functions:
 
   file_listing_view_get_entry_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Returns how many entries the listing has. Valid indices for the entry getters are `[0, count)`.
     parameters:
@@ -1499,7 +1499,7 @@ functions:
 
   file_listing_view_get_entry_path:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Retrieves the path of an entry: a name relative to the listed directory for a listing, a full path for a glob.
       Fails if the index is out of bounds. Borrowed; valid as long as the listing is.
@@ -1530,7 +1530,7 @@ functions:
 
   file_listing_view_get_entry_type:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Retrieves what an entry is. Fails if the index is out of bounds.
     parameters:
@@ -1554,7 +1554,7 @@ functions:
 
   file_listing_view_get_entry_metadata:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Retrieves what the listing knows about an entry, read-only. Fails if the index is out of bounds. Borrowed; valid
       as long as the listing is, and must not be destroyed. It can be passed to `[[file_system_open]]` as it is to open
@@ -1581,7 +1581,7 @@ functions:
 
   file_listing_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-16"]
+      - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
       Destroys a listing the caller owns, releasing its resources.
 

@@ -4098,7 +4098,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_sync(duckdb_v2_file_handle file, duc
  * The file must have been opened with `FILE_FLAG_WRITE`. A file system that cannot truncate reports an error.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file The file to truncate.
  * @param size The size to truncate the file to, in bytes.
@@ -4124,7 +4124,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_truncate(duckdb_v2_file_handle file,
  * file system that forwards to another file should therefore forward its "abort" callback here.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file The file to abort.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
@@ -4163,7 +4163,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_close(duckdb_v2_file_handle file, du
  * call, and a virtual file system answers whatever its path-level "stat" callback reports.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to ask.
  * @param path The path to report on. Borrowed for the call only.
@@ -4191,7 +4191,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_stat(duckdb_v2_file_system_ha
  * empty listing.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to act through.
  * @param path The directory to list. Borrowed for the call only.
@@ -4212,7 +4212,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_list(duckdb_v2_file_system_ha
  * Creates a directory, including any missing parents. Neither an existing directory nor a missing parent is an error.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to act through.
  * @param path The path of the directory to create. Borrowed for the call only.
@@ -4234,7 +4234,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_create_directory(duckdb_v2_fi
  * directory from an empty one and succeeds.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to act through.
  * @param path The path of the directory to remove. Borrowed for the call only.
@@ -4259,7 +4259,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_system_remove_directory(duckdb_v2_fi
  * Otherwise the caller must destroy it with `duckdb_v2_file_metadata_destroy()`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata On success, receives the new metadata. Owned by the caller; destroy via
  * `duckdb_v2_file_metadata_destroy()`.
@@ -4277,7 +4277,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_create(duckdb_v2_file_metad
  * version tag.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file The file to report on.
  * @param metadata On success, receives the metadata. Owned by the caller; destroy via
@@ -4299,7 +4299,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_stat(duckdb_v2_file_handle file, duc
  * and must not be destroyed.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to view.
  * @param view Receives the borrowed view.
@@ -4317,7 +4317,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_as_view(duckdb_v2_file_meta
  * Reads what the path refers to. A type that was never set reads as a regular file.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to read.
  * @param type Receives the type.
@@ -4335,7 +4335,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_type(duckdb_v2_fil
  * Reads the size of the file in bytes, and whether one is known at all.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to read.
  * @param size Receives the size, or zero when none is known.
@@ -4354,7 +4354,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_size(duckdb_v2_fil
  * Reads when the file was last modified, and whether that is known at all.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to read.
  * @param last_modified Receives the modification time in microseconds since 1970-01-01 UTC, or zero when none is known.
@@ -4374,7 +4374,7 @@ duckdb_v2_file_metadata_view_get_last_modified(duckdb_v2_file_metadata_view_hand
  * borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to read.
  * @param version_tag Receives the borrowed tag, or an empty string when none is known.
@@ -4402,7 +4402,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_version_tag(duckdb
  * name. The returned value is owned by the caller and must be destroyed via `duckdb_v2_value_destroy()`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to read.
  * @param name The name of the value. Borrowed for the call only.
@@ -4433,7 +4433,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_value(duckdb_v2_fi
  * `etag`, in any case, belong to the typed fields and are rejected.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to set the value on.
  * @param name The name of the value. Borrowed and copied.
@@ -4460,7 +4460,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_value(duckdb_v2_file_me
  * it.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param target The metadata to fill in.
  * @param source The metadata to copy. Borrowed.
@@ -4483,7 +4483,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_copy(duckdb_v2_file_metadat
  * is rejected, as is any value that is not a `DUCKDB_V2_FILE_TYPE`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to fill in.
  * @param type The type to report.
@@ -4501,7 +4501,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_type(duckdb_v2_file_met
  * Sets the size of the file in bytes. Meaningful for regular files only.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to fill in.
  * @param size The size of the file in bytes.
@@ -4521,7 +4521,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_size(duckdb_v2_file_met
  * when they went stale; a file that reports neither is never cached.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to fill in.
  * @param last_modified The modification time, in microseconds since 1970-01-01 UTC.
@@ -4542,7 +4542,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_last_modified(duckdb_v2
  * cached from the file. The tag is borrowed and copied.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to fill in.
  * @param version_tag The version tag. Borrowed and copied.
@@ -4566,7 +4566,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_version_tag(duckdb_v2_f
  * null on return to prevent double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param metadata The metadata to destroy.
  * @return DUCKDB_V2_ERROR
@@ -4583,7 +4583,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_destroy(duckdb_v2_file_meta
  * caller must destroy it with `duckdb_v2_file_listing_destroy()`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing On success, receives the new listing. Owned by the caller; destroy via
  * `duckdb_v2_file_listing_destroy()`.
@@ -4612,7 +4612,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_create(duckdb_v2_file_listin
  * of another listing's entry can be passed as it is. The entry's type is `type`, whatever type the metadata holds.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to add to.
  * @param path The name or path of the entry. Borrowed and copied.
@@ -4639,7 +4639,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_add_entry(duckdb_v2_file_lis
  * call, and must not be destroyed.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to view.
  * @param view Receives the borrowed view.
@@ -4657,7 +4657,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_as_view(duckdb_v2_file_listi
  * Returns how many entries the listing has. Valid indices for the entry getters are `[0, count)`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to read.
  * @param count Receives the number of entries.
@@ -4676,7 +4676,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_count(duckdb_
  * if the index is out of bounds. Borrowed; valid as long as the listing is.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to read.
  * @param index The index of the entry.
@@ -4697,7 +4697,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_path(duckdb_v
  * Retrieves what an entry is. Fails if the index is out of bounds.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to read.
  * @param index The index of the entry.
@@ -4719,7 +4719,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_type(duckdb_v
  * and set them there.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to read.
  * @param index The index of the entry.
@@ -4742,7 +4742,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_view_get_entry_metadata(
  * null on return to prevent double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param listing The listing to destroy.
  * @return DUCKDB_V2_ERROR
@@ -16513,7 +16513,7 @@ typedef void (*duckdb_v2_vfs_move_callback_fn)(duckdb_v2_vfs_info_handle info, d
  * also after registration.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param connection The connection whose database the file system is created for.
  * @param file_system On success, receives the newly created virtual file system. Owned by the caller.
@@ -16536,7 +16536,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_create_with_connection(duckdb_v2_conn
  * owns the returned handle and must destroy it with `duckdb_v2_vfs_destroy()`, also after registration.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param extension The extension whose database the file system is created for.
  * @param file_system On success, receives the newly created virtual file system. Owned by the caller.
@@ -16558,7 +16558,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_create_with_extension(duckdb_v2_exten
  * previous name. A name must be set before registration.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the name of.
  * @param name The name to set. Borrowed and copied.
@@ -16586,7 +16586,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_name(duckdb_v2_vfs_handle file_sy
  * precedence over all of them.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to add the prefix to.
  * @param prefix The prefix to claim. Borrowed and copied.
@@ -16611,7 +16611,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_add_prefix(duckdb_v2_vfs_handle file_
  * be safe to share between them.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the user data of.
  * @param data Opaque handle bundling the user data pointer plus an optional destructor.
@@ -16631,7 +16631,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_user_data(duckdb_v2_vfs_handle fi
  * `duckdb_v2_vfs_claim_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16652,7 +16652,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_claim_callback(duckdb_v2_vfs_hand
  * before registration.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16673,7 +16673,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_open_callback(duckdb_v2_vfs_
  * `duckdb_v2_vfs_file_close_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16694,7 +16694,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_close_callback(duckdb_v2_vfs
  * `duckdb_v2_vfs_file_abort_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16715,7 +16715,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_abort_callback(duckdb_v2_vfs
  * registration unless the file system is a write-only sink.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16737,7 +16737,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_read_at_callback(duckdb_v2_v
  * its files as not seekable and is then only ever asked to write at the end.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16758,7 +16758,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_write_at_callback(duckdb_v2_
  * `duckdb_v2_vfs_file_stat_callback_fn`. Without it, the engine reports what the "open" callback reported.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16778,7 +16778,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_stat_callback(duckdb_v2_vfs_
  * The callback flushes buffered writes. See `duckdb_v2_vfs_file_sync_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16798,7 +16798,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_sync_callback(duckdb_v2_vfs_
  * The callback shrinks an open file. See `duckdb_v2_vfs_file_truncate_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16821,7 +16821,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_file_truncate_callback(duckdb_v2_
  * an existing file from being overwritten.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16841,7 +16841,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_stat_callback(duckdb_v2_vfs_handl
  * The callback lists a directory. See `duckdb_v2_vfs_list_callback_fn`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16862,7 +16862,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_list_callback(duckdb_v2_vfs_handl
  * it every path names exactly one file, and with it the pattern syntax is the file system's own to handle.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16882,7 +16882,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_glob_callback(duckdb_v2_vfs_handl
  * The callback removes a file. See `duckdb_v2_vfs_remove_file_callback_fn`. It is needed to overwrite files.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16903,7 +16903,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_remove_file_callback(duckdb_v2_vf
  * output.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16924,7 +16924,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_create_directory_callback(
  * partitioned output.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16945,7 +16945,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_remove_directory_callback(
  * temporary name and rename it into place.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to set the callback of.
  * @param callback The callback to set.
@@ -16969,7 +16969,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_move_callback(duckdb_v2_vfs_handl
  * previous state and replaces it.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The file open info handle.
  * @param data Opaque handle bundling the per-file state pointer plus an optional destructor.
@@ -16990,7 +16990,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_file_open_set_data(duckdb_v2_vfs_file
  * `FILE_PROPERTY_INVALID` is rejected, as is any value that is not a `DUCKDB_V2_FILE_PROPERTY`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The file open info handle.
  * @param property The property to report.
@@ -17009,7 +17009,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_file_open_set_property(duckdb_v2_vfs_
  * Retrieves the user data set via `duckdb_v2_vfs_set_user_data()`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The shared info handle.
  * @param data Receives the user data pointer, or null if none was set.
@@ -17032,7 +17032,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_user_data(duckdb_v2_vfs_info
  * destroyed.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The shared info handle.
  * @param file_system Receives the borrowed file system.
@@ -17067,7 +17067,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The shared info handle.
  * @param context Receives the borrowed context, or null if no client performs the operation, it opens a file shared
@@ -17097,7 +17097,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_try_get_context(duckdb_v2_vfs_in
  * it. Once registered, a file system stays until the database closes.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to register.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
@@ -17115,7 +17115,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_register(duckdb_v2_vfs_handle file_sy
  * double-destruction. Destroying the handle after registration does not affect the registered file system.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param file_system The file system to destroy.
  * @return DUCKDB_V2_ERROR
