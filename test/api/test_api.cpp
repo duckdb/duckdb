@@ -729,22 +729,9 @@ TEST_CASE("Test parser tokenize of words the grammar matches literally", "[api]"
 }
 
 TEST_CASE("Test opening an invalid database file", "[api]") {
-	duckdb::unique_ptr<DuckDB> db;
-	bool success = false;
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/blob.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/blob.parquet"), Catch::Contains("DuckDB"));
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet"),
+	                    Catch::Contains("DuckDB"));
 }
 
 TEST_CASE("Test opening a database with invalid metadata block index", "[api]") {
@@ -790,14 +777,7 @@ TEST_CASE("Test opening a database with invalid metadata block index", "[api]") 
 	REQUIRE(file.good());
 	file.close();
 
-	bool success = false;
-	try {
-		DuckDB db(path);
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "Metadata block index"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(make_uniq<DuckDB>(path), Catch::Contains("Metadata block index"));
 	TestDeleteFile(path);
 }
 
