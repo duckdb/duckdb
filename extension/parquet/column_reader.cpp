@@ -63,10 +63,6 @@ using duckdb_parquet::Encoding;
 using duckdb_parquet::PageType;
 using duckdb_parquet::Type;
 
-void ByteBuffer::ThrowOutOfBuffer() {
-	throw std::runtime_error("Out of buffer");
-}
-
 const uint64_t ParquetDecodeUtils::BITPACK_MASKS[] = {0,
                                                       1,
                                                       3,
@@ -132,10 +128,6 @@ const uint64_t ParquetDecodeUtils::BITPACK_MASKS[] = {0,
                                                       4611686018427387903,
                                                       9223372036854775807,
                                                       18446744073709551615ULL};
-
-const uint64_t ParquetDecodeUtils::BITPACK_MASKS_SIZE = sizeof(ParquetDecodeUtils::BITPACK_MASKS) / sizeof(uint64_t);
-
-const uint8_t ParquetDecodeUtils::BITPACK_DLEN = 8;
 
 ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema_p)
     : column_schema(schema_p), reader(reader), page_rows_available(0), dictionary_decoder(*this),
