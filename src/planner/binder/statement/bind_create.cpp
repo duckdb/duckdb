@@ -778,6 +778,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	// Block trigger creation on databases with an older storage version
 	auto &catalog = Catalog::GetCatalog(context, create_trigger_info.GetQualifiedName().Catalog());
 	auto &attached = catalog.GetAttached();
+	// the trigger action is stored
+	optional_ptr<const StorageManager> stored_in;
 	if (attached.HasStorageManager()) {
 		auto &storage_manager = attached.GetStorageManager();
 		const auto since = StorageVersion::V2_0_0;
@@ -788,8 +790,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			throw BinderException(msg);
 		}
 		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
-			// the trigger action is stored
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+			stored_in = storage_manager;
 		}
 	}
 
@@ -921,6 +923,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 	} else {
 		validation_binder->Bind(*body_copy);
+	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*validation_binder);
 	}
 
 	return schema;
