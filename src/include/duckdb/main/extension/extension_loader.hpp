@@ -144,7 +144,7 @@ public:
 	//! Registers a storage extension (ATTACH ... (TYPE name)), attributed to this extension
 	DUCKDB_API void RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension);
 
-	//! Registers a cast between two types
+	//! Registers a cast between two types (duckdb_casts()), attributed to this extension
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t function, int64_t implicit_cast_cost = -1);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,

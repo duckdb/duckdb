@@ -1,0 +1,26 @@
+# name: test/sql/table_function/duckdb_casts_alias.test
+# description: duckdb_casts() records the alias an extension was loaded under, like duckdb_extensions()
+# group: [table_function]
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo
+
+query IIII
+SELECT source_type, target_type, internal, extension_name FROM duckdb_casts() WHERE target_type = 'MINMAX'
+----
+INTEGER	MINMAX	false	demo
+
+# the alias joins against duckdb_extensions()
+query III
+SELECT c.source_type, c.target_type, e.loaded
+FROM duckdb_casts() c JOIN duckdb_extensions() e USING (extension_name)
+WHERE c.target_type = 'MINMAX'
+----
+INTEGER	MINMAX	true

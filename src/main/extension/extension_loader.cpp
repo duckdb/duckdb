@@ -402,7 +402,8 @@ void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const Logi
                                            bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);
 	auto &casts = config.GetCastFunctions();
-	casts.RegisterCastFunction(source, target, bind_function, implicit_cast_cost);
+	casts.RegisterCastFunction(source, target, bind_function, implicit_cast_cost,
+	                           GetRegisteredExtensionName().GetIdentifierName());
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
@@ -410,14 +411,16 @@ void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const Logi
                                            int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);
 	config.GetCastFunctions().RegisterCastFunction(source, target, bind_function, std::move(bind_info),
-	                                               implicit_cast_cost);
+	                                               implicit_cast_cost,
+	                                               GetRegisteredExtensionName().GetIdentifierName());
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
                                            int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);
 	auto &casts = config.GetCastFunctions();
-	casts.RegisterCastFunction(source, target, std::move(function), implicit_cast_cost);
+	casts.RegisterCastFunction(source, target, std::move(function), implicit_cast_cost,
+	                           GetRegisteredExtensionName().GetIdentifierName());
 }
 
 void ExtensionLoader::RegisterCombineTypesRule(CombineTypesRule rule) {

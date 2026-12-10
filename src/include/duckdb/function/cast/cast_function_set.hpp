@@ -55,6 +55,19 @@ struct BindCastFunction {
 	unique_ptr<BindCastInfo> info;
 };
 
+//! One cast registered through CastFunctionSet::RegisterCastFunction
+struct RegisteredCastInfo {
+	LogicalType source;
+	LogicalType target;
+	int64_t implicit_cast_cost;
+	//! true when the cast is resolved through a bind function, false when a bound cast was registered directly
+	bool has_bind_function;
+	//! Extension that registered the cast through its loader, else empty
+	string extension_name;
+	//! True for casts DuckDB itself registers on the set
+	bool internal;
+};
+
 class CastFunctionSet {
 public:
 	CastFunctionSet();
@@ -78,21 +91,28 @@ public:
 	                                           const LogicalType &target);
 	DUCKDB_API static int64_t ImplicitCastCost(DatabaseInstance &db, const LogicalType &source,
 	                                           const LogicalType &target);
-	//! Register a new cast function from source to target
+	//! Register a new cast function from source to target under the registering extension's name, or an empty
+	//! extension_name when there is no registering extension. ExtensionLoader::RegisterCastFunction passes its
+	//! extension's name, attributing the cast to that extension; internal marks casts DuckDB itself registers.
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
-	                                     int64_t implicit_cast_cost = -1);
+	                                     int64_t implicit_cast_cost = -1, const string &extension_name = string(),
+	                                     bool internal = false);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
-	                                     bind_cast_function_t bind, int64_t implicit_cast_cost = -1);
+	                                     bind_cast_function_t bind, int64_t implicit_cast_cost = -1,
+	                                     const string &extension_name = string(), bool internal = false);
 	//! Register a bind function with per-cast info, visible as input.info while the bind function runs
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t bind, shared_ptr<BindCastInfo> bind_info,
-	                                     int64_t implicit_cast_cost = -1);
+	                                     int64_t implicit_cast_cost = -1, const string &extension_name = string(),
+	                                     bool internal = false);
 	//! Whether a registered cast can change this default conversion, including nested casts.
 	//! Data-dependent VARIANT conversions are treated conservatively.
 	DUCKDB_API bool CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const;
 
 	//! Returns registered source types that can match this target, without invoking bind callbacks.
 	DUCKDB_API vector<LogicalType> GetRegisteredCastSourceTypes(const LogicalType &target) const;
+	//! All casts registered on this set (not the built-in default casts), in registration map order
+	DUCKDB_API vector<RegisteredCastInfo> GetRegisteredCasts() const;
 
 	//! Register a combine rule for LogicalType::TryGetMaxLogicalType, consulted before previously registered rules
 	//! and the built-in rules
@@ -119,7 +139,8 @@ private:
 	bool registered_cast_found = false;
 
 private:
-	void RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node);
+	void RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node,
+	                          const string &extension_name, bool internal);
 	bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
 };
 
