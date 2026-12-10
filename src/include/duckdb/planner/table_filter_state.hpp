@@ -12,6 +12,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/types/selection_result.hpp"
 
 namespace duckdb {
 
@@ -66,6 +67,17 @@ struct ExpressionFilterExecutor {
 
 	virtual idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                              idx_t &approved_tuple_count) = 0;
+	//! Filter a result that may stay a bitmap between executors: evaluated into one through TryFilterBitmap when that
+	//! pays off at BitmapLaneWidth, else flattened to an index selection for FilterSelection
+	virtual idx_t FilterResult(SelectionResult &result, Vector &vector, idx_t scan_count, idx_t &approved_tuple_count);
+	//! Lane width the bitmap evaluation runs at for this vector; 0 when it never applies
+	virtual idx_t BitmapLaneWidth(const Vector &vector) const {
+		return 0;
+	}
+	//! Evaluate the filter over the first span rows of a flat vector into a bitmap, ignoring any selection
+	virtual bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) {
+		return false;
+	}
 	virtual bool CanCache() const {
 		return false;
 	}
@@ -115,6 +127,8 @@ public:
 	}
 
 	bool TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count);
+	//! Run the fast executor, carrying the selection through it as a bitmap where that pays off
+	idx_t FilterFast(SelectionVector &sel, Vector &vector, idx_t scan_count, idx_t &approved_tuple_count);
 
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;
@@ -124,6 +138,7 @@ private:
 	string dictionary_id;
 	//! Destroy before the executors, as adaptive caches reference their feedback state.
 	unique_ptr<TableFilterCache> dictionary_cache;
+	SelectionResult selection;
 };
 
 } // namespace duckdb

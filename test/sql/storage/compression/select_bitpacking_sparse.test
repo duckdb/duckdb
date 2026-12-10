@@ -44,19 +44,19 @@ SELECT bool_and(compression='Uncompressed') FROM pragma_storage_info('db.t') WHE
 ----
 true
 
-# Selections around the sparse/dense cutoff, plus dense groups.
-foreach selected 1 2 4 5 16 31
+# Selections on both sides of the dense cutoff (1/64 of the vector), plus dense groups.
+foreach predicate k97<1 k97<2 k32<1 k32<2 k32<5 k32<16 k32<31
 
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k32 < {selected};
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE {predicate};
 ----
 true
 
 endloop
 
-# Low overall density with dense clusters must use the normal group decoder.
+# Low overall density with dense clusters must use the group decoder.
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k1024 < 16;
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k1024 < 8;
 ----
 true
 

@@ -65,7 +65,6 @@ set(DUCKDB_LINK_LIBS
     duckdb_re2
     duckdb_utf8proc
     duckdb_hyperloglog
-    duckdb_fastpforlib
     duckdb_skiplistlib
     duckdb_mbedtls
     duckdb_yyjson
