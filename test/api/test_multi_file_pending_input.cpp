@@ -8,6 +8,7 @@
 #include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -94,6 +95,10 @@ struct ControlledFile {
 	//! The most scans that hold input of the file at one time. A scan holds it until its thread asks for the next
 	//! scan or is done, like a parser that keeps its buffer. The file reports WAITING rather than hand out more
 	optional_idx window;
+	//! The file reports WAITING whatever it has, until the test lets it go on
+	atomic<bool> defer {false};
+	//! No thread of the scan gets to read this input or the input behind it: as if another thread were reading it
+	optional_idx read_limit;
 
 	mutex lock;
 	idx_t generation = 0;
@@ -119,7 +124,7 @@ struct ControlledFile {
 				// of an earlier scan, or read meanwhile
 				return true;
 			}
-			if (reading) {
+			if (reading || (read_limit.IsValid() && input_idx >= read_limit.GetIndex())) {
 				return false;
 			}
 			reading = true;
@@ -278,6 +283,9 @@ ScanClaimResult ControlledTryClaimBatch(ClientContext &, TableFunctionInput &inp
 	lstate.ReturnInput();
 	lock_guard<mutex> guard(file.lock);
 	lstate.part = optional_idx();
+	if (file.defer) {
+		return ScanClaimResult::WAITING;
+	}
 	if (file.claimed < file.available) {
 		if (file.window.IsValid() && file.holding >= file.window.GetIndex()) {
 			return ScanClaimResult::WAITING;
@@ -721,6 +729,54 @@ TEST_CASE("A file that is opened late does not take the admission of another", "
 	REQUIRE(state->AdmittedFiles() == 0);
 	REQUIRE(state->AdmittedBytes() == 0);
 	// never three files
+	REQUIRE(state->PeakAdmittedBytes() == 120 * MEBIBYTE);
+}
+
+TEST_CASE("A file that holds the admission is read on after the number of threads went down", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 2);
+	ControlledFiles scan_files({1, 2});
+	SetFixedBudget(con, scan_files);
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	// no room for a second file
+	a.charge = 120 * MEBIBYTE;
+	b.charge = 120 * MEBIBYTE;
+	// A asks for no input yet, so B is admitted. Its first part is read and scanned. Its second one is not read:
+	// the scans of the query wait for it, and no thread is held by the test
+	a.defer = true;
+	b.read_limit = 1;
+
+	RunningQuery query(con, scan_files);
+	REQUIRE(WaitFor([&]() { return b.Claimed() == 1; }));
+	REQUIRE(ClaimsAreQuiet());
+	auto state = InputState();
+	REQUIRE(state);
+	REQUIRE(state->AdmittedFiles() == 1);
+	REQUIRE(b.reads == 1);
+
+	// The threads go down to one while the scan runs: the workers are stopped when the next query starts
+	REQUIRE_NO_FAIL(other.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(other.Query("SELECT 1"));
+	REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == 1);
+
+	// A asks for input now, and there is no room for it next to B. The scan still looks at two files. With one it
+	// would see A, which waits for the admission of B, and nobody would read B to its end
+	{
+		lock_guard<mutex> guard(b.lock);
+		b.read_limit = optional_idx();
+	}
+	a.defer = false;
+	state->InputAdvanced();
+	auto &result = query.Finish();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	REQUIRE(a.exhausted);
+	REQUIRE(b.exhausted);
+	REQUIRE(state->AdmittedFiles() == 0);
 	REQUIRE(state->PeakAdmittedBytes() == 120 * MEBIBYTE);
 }
 
@@ -1277,6 +1333,7 @@ TEST_CASE("A scan of a compressed CSV file decodes the buffers before the one it
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(4, actual_size, is_last));
 		// the buffers before it are there for their scans
 		REQUIRE(buffer_manager->GetBuffer(1));
+
 	}
 	con.Rollback();
 }

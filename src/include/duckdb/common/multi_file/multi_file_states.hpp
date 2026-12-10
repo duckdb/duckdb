@@ -208,6 +208,9 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! Such a file does not hold up the files behind it while its input is read: the scan hands out the scans of
 	//! several files at once. Admits the files that read input ahead of their scans and wakes the scans that wait
 	shared_ptr<MultiFileInputState> input_state;
+	//! How many files such a scan looks at, counted from the first one that is not done. Decided once: a scan
+	//! that looked at fewer files after SET threads would not get back to a file that holds an admission
+	idx_t input_file_lookahead = 0;
 
 	idx_t max_threads = 1;
 	vector<idx_t> projection_ids;
