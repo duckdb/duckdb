@@ -595,9 +595,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
 			for (const auto &type : function->types) {
-				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
 			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types", true);
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
@@ -624,8 +624,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			    base.GetFunctionName().GetIdentifierName());
 		}
 
-		auto this_macro_binding =
-		    make_uniq<DummyBinding>(dummy_types, dummy_names, base.GetFunctionName().GetIdentifierName());
+		auto this_macro_binding = make_uniq<DummyBinding>(std::move(dummy_types), std::move(dummy_names),
+		                                                  base.GetFunctionName().GetIdentifierName());
 		macro_binding = this_macro_binding.get();
 
 		auto &dependencies = base.dependencies;
@@ -986,7 +986,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);

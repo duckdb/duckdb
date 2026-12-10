@@ -113,7 +113,8 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 		if (values.empty()) {
 			throw BinderException("Empty list in percentile not allowed");
 		}
-		bound = make_uniq<BoundConstantExpression>(Value::LIST(values), bound->GetAlias(), bound->GetQueryLocation());
+		bound = make_uniq<BoundConstantExpression>(Value::LIST(std::move(values)), bound->GetAlias(),
+		                                           bound->GetQueryLocation());
 	} else {
 		bound = make_uniq<BoundConstantExpression>(NegatePercentileValue(value, desc), bound->GetAlias(),
 		                                           bound->GetQueryLocation());
@@ -358,7 +359,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// now create a column reference referring to the aggregate
 	auto colref = make_uniq<BoundColumnRefExpression>(
-	    aggr.GetAlias().empty() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
+	    !aggr.HasAlias() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
 	    ColumnBinding(node.aggregate_index, aggr_index), depth);
 	// move the aggregate expression into the set of bound aggregates
 	return BindResult(std::move(colref));

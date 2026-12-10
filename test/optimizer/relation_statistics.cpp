@@ -2844,6 +2844,47 @@ TEST_CASE("Equality filter estimates retain their ceiling at scan and filter bou
 	}
 }
 
+TEST_CASE("Mapped row filters estimate the rows retained by unary scan filters", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto scan = CreateDomainProvider(TableIndex(10), 1000, DistinctCount(100, DistinctCountSource::HLL));
+	scan->returned_types.push_back(LogicalType::INTEGER);
+	scan->names.emplace_back("j");
+	scan->AddColumnId(1);
+	scan->table_filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+	                                                       ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(1)));
+	auto unary = RelationStatisticsHelper::ExtractGetStats(*scan, *connection.context, 1000);
+	REQUIRE(unary.cardinality == 200);
+
+	auto filter = make_uniq<ExpressionFilter>(
+	    make_uniq<BoundConjunctionExpression>(
+	        ExpressionType::CONJUNCTION_OR,
+	        BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                          make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+	                                          make_uniq<BoundConstantExpression>(Value::INTEGER(2))),
+	        BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                          make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1),
+	                                          make_uniq<BoundConstantExpression>(Value::INTEGER(3)))),
+	    vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
+	auto bindings = scan->GetColumnBindings();
+	vector<unique_ptr<Expression>> residual;
+	residual.push_back(
+	    filter->ToExpression(*scan, {filter->GetColumnIndexes().data(), filter->GetColumnIndexes().size()}));
+	auto expected = RelationStatisticsHelper::ConditionFilterStats(unary, residual, bindings);
+	REQUIRE(expected.cardinality == 40);
+
+	scan->table_filters.PushFilter(std::move(filter));
+	auto pushed = RelationStatisticsHelper::ExtractGetStats(*scan, *connection.context, 1000);
+	scan->SetEstimatedCardinality(pushed.GetCardinalityForPlan());
+	REQUIRE(pushed.cardinality == expected.cardinality);
+	REQUIRE(pushed.max_cardinality == expected.max_cardinality);
+	REQUIRE(pushed.row_retention == expected.row_retention);
+	REQUIRE(scan->EstimateRuntimeFilterInput() == unary.GetCardinalityForPlan());
+	for (idx_t i = 0; i < expected.columns.size(); i++) {
+		REQUIRE(pushed.columns[i].current_domain.distinct_count == expected.columns[i].current_domain.distinct_count);
+	}
+}
+
 TEST_CASE("Equality filter compatibility preserves fractional and scaled arithmetic",
           "[optimizer][relation_statistics][cardinality_arithmetic]") {
 	ColumnBinding binding(TableIndex(10), ProjectionIndex(0));

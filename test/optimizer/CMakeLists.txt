@@ -20,6 +20,7 @@ add_library_unity(
   join_order_enumeration.cpp
   join_order_linearized.cpp
   logical_plan_verification.cpp
+  multi_column_filter_pushdown.cpp
   multi_file_metadata.cpp
   multi_file_repeatability.cpp
   partition_filter_statistics.cpp

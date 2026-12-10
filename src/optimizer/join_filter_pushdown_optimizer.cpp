@@ -1178,9 +1178,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		JoinFilterPushdownFilter get_filter;
 		get_filter.dynamic_filters = get.dynamic_filters;
 		get_filter.columns = std::move(get_columns);
-		if (get.has_estimated_cardinality) {
-			get_filter.estimated_scan_cardinality = get.estimated_cardinality;
-		}
+		get_filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 		pushdown_info->probe_info.push_back(std::move(get_filter));
 	}
 

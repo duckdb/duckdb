@@ -4,6 +4,7 @@ endif()
 
 add_subdirectory(allocator)
 add_subdirectory(arrow)
+add_subdirectory(compression)
 add_subdirectory(crypto)
 add_subdirectory(enums)
 add_subdirectory(exception)

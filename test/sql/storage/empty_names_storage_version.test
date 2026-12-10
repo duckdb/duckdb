@@ -1,0 +1,142 @@
+# name: test/sql/storage/empty_names_storage_version.test
+# description: Stored expressions with empty aliases, column names or STRUCT member names need storage v2.1.0
+# group: [storage]
+
+load {TEST_DIR}/empty_names_storage_version_base.db
+
+foreach version v1.0.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_{version}.db' AS old (STORAGE_VERSION '{version}');
+
+# an empty alias and a reference to an empty column name
+statement error
+CREATE VIEW old.v1 AS SELECT a FROM (SELECT 1 AS "", 2 AS a) WHERE "" = 1;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v2 AS SELECT 42 AS "", 1 AS b;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a STRUCT with both an empty and a named member
+statement error
+CREATE VIEW old.v3 AS SELECT NULL::STRUCT("" INTEGER, b INTEGER) AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# an empty name in a column alias list
+statement error
+CREATE VIEW old.v4 AS SELECT * FROM (SELECT 1, 2) t(a, "");
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old.v5 AS SELECT s."" AS x FROM (SELECT {'': 1, 'b': 2} AS s);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old.m1(x) AS (SELECT x AS "");
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
+----
+<REGEX>:.*(STRUCT macro parameters with empty member names are not supported|Typed macro parameters are only supported).*
+
+statement error
+CREATE MACRO old.m3() AS TABLE SELECT 1 AS "";
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TABLE old.g("" INTEGER, j INTEGER GENERATED ALWAYS AS ("" + 1));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# a table column with a mixed empty-name STRUCT is stored as a type, which older versions read
+statement ok
+CREATE TABLE old.t(s STRUCT("" INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO old.t VALUES ({'': 1, 'b': 2});
+
+# temporary views are not stored
+statement ok
+CREATE TEMPORARY VIEW tv AS SELECT 42 AS "", 1 AS b;
+
+statement ok
+DROP VIEW tv;
+
+statement ok
+DETACH old;
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_{version}.db' AS old;
+
+query I
+SELECT s."" FROM old.t;
+----
+1
+
+statement ok
+DETACH old;
+
+endloop
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_v2.1.0.db' AS new (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW new.v1 AS SELECT a FROM (SELECT 1 AS "", 2 AS a) WHERE "" = 1;
+
+statement ok
+CREATE VIEW new.v2 AS SELECT 42 AS "", 1 AS b;
+
+statement ok
+CREATE VIEW new.v3 AS SELECT NULL::STRUCT("" INTEGER, b INTEGER) AS s;
+
+statement ok
+CREATE VIEW new.v4 AS SELECT * FROM (SELECT 1, 2) t(a, "");
+
+statement ok
+CREATE MACRO new.m2(x STRUCT("" INTEGER, b INTEGER)) AS x;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/empty_names_storage_v2.1.0.db' AS new;
+
+query I
+SELECT * FROM new.v1;
+----
+2
+
+query II
+SELECT "", b FROM new.v2;
+----
+42	1
+
+query T
+SELECT column_name FROM (DESCRIBE new.v2) ORDER BY ALL;
+----
+(empty)
+b
+
+query T
+SELECT typeof(s) FROM new.v3;
+----
+STRUCT("" INTEGER, b INTEGER)
+
+query II
+SELECT a, "" FROM new.v4;
+----
+1	2
+
+query I
+SELECT (new.m2({'': 1, 'b': 2})).b;
+----
+2

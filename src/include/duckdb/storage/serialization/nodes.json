@@ -294,8 +294,7 @@
       {
         "id": 100,
         "name": "name",
-        "type": "string",
-        "serialize_property": "GetSerializedName()"
+        "type": "Identifier"
       },
       {
         "id": 101,
@@ -793,20 +792,30 @@
         "name": "filters",
         "type": "map<column_t, TableFilter*>",
         "serialize_type": "map<ProjectionIndex, TableFilter*>",
-        "serialize_property": "GetTableFiltersForSerialization()",
-        "deserialize_skip_assign": true
+        "serialize_property": "GetLegacyColumnFiltersForSerialization()",
+        "deserialize_skip_assign": true,
+        "serialize_until": "v2.1.0"
       },
       {
         "id": 101,
         "name": "multi_column_filters",
         "type": "vector<TableFilter*>",
         "serialize_type": "vector<optional_ptr<const TableFilter>>",
-        "serialize_property": "GetMappedFiltersForSerialization()",
+        "serialize_property": "GetLegacyMappedFiltersForSerialization()",
+        "deserialize_skip_assign": true,
+        "serialize_until": "v2.1.0"
+      },
+      {
+        "id": 102,
+        "name": "all_filters",
+        "type": "vector<TableFilter*>",
+        "serialize_property": "filters",
+        "version": "v2.1.0",
         "deserialize_skip_assign": true
       }
     ],
     "finalize_deserialization": [
-      "result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters)}.TakeFilters();"
+      "result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters), std::move(all_filters)}.TakeFilters();"
     ],
     "pointer_type": "none"
   },
@@ -817,13 +826,22 @@
         "id": 100,
         "name": "filters",
         "type": "map<column_t, TableFilter*>",
-        "property": "column_filters"
+        "property": "legacy_column_filters",
+        "serialize_until": "v2.1.0"
       },
       {
         "id": 101,
         "name": "multi_column_filters",
         "type": "vector<TableFilter*>",
-        "property": "mapped_filters"
+        "property": "legacy_mapped_filters",
+        "serialize_until": "v2.1.0"
+      },
+      {
+        "id": 102,
+        "name": "all_filters",
+        "type": "vector<TableFilter*>",
+        "property": "filters",
+        "version": "v2.1.0"
       }
     ],
     "pointer_type": "none"

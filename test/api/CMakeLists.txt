@@ -20,6 +20,7 @@ set(TEST_API_OBJECTS
     test_function_binding.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
+    test_compressed_file_reader.cpp
     test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
@@ -119,7 +120,8 @@ set(TEST_API_OBJECTS
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
-    test_no_destructor.cpp)
+    test_no_destructor.cpp
+    test_task_executor_query.cpp)
 
 if(NOT WIN32)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_read_only.cpp)

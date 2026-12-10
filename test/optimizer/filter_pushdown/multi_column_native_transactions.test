@@ -1,0 +1,81 @@
+# name: test/optimizer/filter_pushdown/multi_column_native_transactions.test
+# description: Multi-column scan filtering preserves local storage and transaction visibility
+# group: [filter_pushdown]
+
+statement ok
+CREATE TABLE mapped_local(id INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO mapped_local VALUES (0, 0, 1);
+
+statement ok
+CHECKPOINT;
+
+statement ok snapshot
+BEGIN;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok writer
+BEGIN;
+
+# Two completely rejected local vectors precede the first match.
+statement ok writer
+INSERT INTO mapped_local SELECT i, 1, CASE WHEN i<4500 THEN 0 ELSE 2 END FROM range(1,5001) r(i);
+
+query II writer
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+502	2379750
+
+statement ok writer
+UPDATE mapped_local SET a=4 WHERE id=0;
+
+statement ok writer
+DELETE FROM mapped_local WHERE id=4999;
+
+statement ok writer
+UPDATE mapped_local SET a=NULL WHERE id=4500;
+
+statement ok writer
+INSERT INTO mapped_local VALUES (6000, 0, NULL);
+
+query II writer
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok writer
+COMMIT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok snapshot
+COMMIT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+statement ok snapshot
+CHECKPOINT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+statement ok
+DROP TABLE mapped_local;

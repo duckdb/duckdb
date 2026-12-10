@@ -134,6 +134,9 @@ unique_ptr<DropStatement> PEGTransformerFactory::TransformDropSchema(PEGTransfor
 	if (qualified_name.size() > 1) {
 		throw NotImplementedException("Can only drop one object at a time");
 	}
+	for (auto &component : qualified_name[0].Path()) {
+		VerifyNonEmptyName(component, "schema");
+	}
 	// store the full dotted path (e.g. [schema] / [parent, schema] / [catalog, parent, schema]); the leading
 	// component is resolved into a catalog + parent-schema chain during binding (see Binder::Bind(DropStatement))
 	info->SetQualifiedName(qualified_name[0]);

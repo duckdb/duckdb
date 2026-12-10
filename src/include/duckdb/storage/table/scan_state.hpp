@@ -44,6 +44,7 @@ class DuckTransaction;
 class RowGroupSegmentTree;
 class TableFilter;
 class ExpressionFilter;
+class ExpressionExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -200,7 +201,13 @@ struct ScanFilterPruningState {
 	vector<StorageIndex> column_ids;
 };
 
-//! Final scan filters and the storage projection to which their pruning predicates are bound.
+//! Immutable mapped filter programs shared by the readers of one scan execution.
+struct PreparedScanFilters {
+	vector<ScanFilterPruningState> pruning_filters;
+	unique_ptr<const Expression> row_expression;
+};
+
+//! Final scan filters and their storage projection.
 class TableScanInput {
 public:
 	TableScanInput() = default;
@@ -210,8 +217,8 @@ public:
 		return column_ids;
 	}
 
-	const shared_ptr<const vector<ScanFilterPruningState>> &GetPruningFilters() const {
-		return pruning_filters;
+	const shared_ptr<const PreparedScanFilters> &GetPreparedFilters() const {
+		return prepared_filters;
 	}
 
 private:
@@ -221,7 +228,7 @@ private:
 	vector<StorageIndex> column_ids;
 	//! The physical scan owns these definitions for the lifetime of its readers.
 	optional_ptr<TableFilterSet> filters;
-	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
+	shared_ptr<const PreparedScanFilters> prepared_filters;
 };
 
 class ScanFilterInfo {
@@ -233,8 +240,8 @@ public:
 	}
 	//! This view is valid until the scan is reinitialized.
 	const vector<ScanFilterPruningState> &GetPruningFilters() const {
-		if (pruning_filters) {
-			return *pruning_filters;
+		if (prepared_filters) {
+			return prepared_filters->pruning_filters;
 		}
 		static const NoDestructor<vector<ScanFilterPruningState>> empty;
 		return *empty;
@@ -244,8 +251,13 @@ public:
 	AdaptiveFilterState BeginFilter() const;
 	void EndFilter(AdaptiveFilterState state);
 
-	//! Whether or not there is any filter we need to execute
-	bool HasFilters() const;
+	//! Whether any single-column filter still needs evaluation in the current row group.
+	bool HasActiveSingleColumnFilters() const;
+	//! Whether a prepared multi-column row predicate remains to be evaluated.
+	bool HasMultiColumnRowFilters() const;
+	//! Refine a selection in the input chunk's row positions without slicing the chunk.
+	//! Retained results share selection storage; the reader detaches it before subsequent writes.
+	idx_t SelectRows(DataChunk &input, SelectionVector &selection, idx_t count);
 
 	//! Whether or not there is a filter we need to execute for this column currently
 	bool ColumnHasFilters(idx_t col_idx);
@@ -259,9 +271,16 @@ public:
 private:
 	friend class TableScanState;
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
+	//! Drop retained input vectors and function state before a reader returns to the pool.
+	void ReleaseInputs();
 
 	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
-	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
+	shared_ptr<const PreparedScanFilters> prepared_filters;
+	//! The scan context used to create or resume the reader-local row evaluator.
+	optional_ptr<Context> row_context;
+	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
+	unique_ptr<ExpressionExecutor> row_executor;
+	SelectionVector row_selection;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters

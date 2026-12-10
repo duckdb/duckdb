@@ -8,6 +8,7 @@
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "test_helpers.hpp"
@@ -103,6 +104,142 @@ TEST_CASE("Truncate a failed checkpoint marker before making its WAL writable", 
 
 	DeleteDatabase(database_path);
 	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
+static void CreateIndexedTable(Connection &con) {
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(i INTEGER, k VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON tbl(k)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, 'k' || i FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+}
+
+// Binds the index, which applies the changes buffered during the WAL replay, and checks the rows deleted before
+static void CheckIndexedTable(Connection &con, bool read_only) {
+	int64_t expected_count = 980;
+	if (!read_only) {
+		auto result = con.Query("DELETE FROM tbl WHERE i = 20");
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		expected_count--;
+	}
+	auto result = con.Query("SELECT count(*) FROM tbl WHERE k = 'k5'");
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	result = con.Query("SELECT count(*) FROM tbl WHERE k = 'k500'");
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	result = con.Query("SELECT count(*) FROM tbl");
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(expected_count)}));
+}
+
+static const duckdb::vector<string> DELETES = {"DELETE FROM tbl WHERE i < 10",
+                                               "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"};
+// the ALTER binds the index in the middle of the replay
+static const duckdb::vector<string> DELETES_AROUND_ALTER = {"DELETE FROM tbl WHERE i < 10",
+                                                            "ALTER TABLE tbl ADD COLUMN extra INTEGER",
+                                                            "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"};
+
+// Replay the statements as a crash during a checkpoint leaves them, then check the indexed table
+static void ReplayAfterUnsuccessfulCheckpoint(const string &name, const duckdb::vector<string> &wal_statements) {
+	auto config = GetTestConfig();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+
+	auto database_path = TestCreatePath(name);
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+	auto &fs = TestLocalFileSystem();
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CreateIndexedTable(con);
+		for (auto &statement : wal_statements) {
+			REQUIRE_NO_FAIL(con.Query(statement));
+		}
+		WriteCheckpointMarkers(db, con, 1);
+	}
+	{
+		auto checkpoint_handle =
+		    fs.OpenFile(checkpoint_wal_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		checkpoint_handle->Sync();
+	}
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CheckIndexedTable(con, false);
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
+TEST_CASE("Replay deletes once into an unbound index after an unsuccessful checkpoint", "[storage][wal]") {
+	ReplayAfterUnsuccessfulCheckpoint("unsuccessful_checkpoint_index_delete", DELETES);
+}
+
+TEST_CASE("Replay deletes around an index-binding ALTER after an unsuccessful checkpoint", "[storage][wal]") {
+	ReplayAfterUnsuccessfulCheckpoint("unsuccessful_checkpoint_index_delete_alter", DELETES_AROUND_ALTER);
+}
+
+// Replay the statements from the checkpoint WAL of a successful checkpoint, then check the indexed table
+static void ReplayAfterSuccessfulCheckpoint(const string &name, bool read_only) {
+	auto config = GetTestConfig();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+
+	auto database_path = TestCreatePath(name);
+	auto wal_path = database_path + ".wal";
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+	auto &fs = TestLocalFileSystem();
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CreateIndexedTable(con);
+		for (auto &statement : DELETES_AROUND_ALTER) {
+			REQUIRE_NO_FAIL(con.Query(statement));
+		}
+	}
+	// these commits ran during the checkpoint, so they are in the checkpoint WAL
+	fs.MoveFile(wal_path, checkpoint_wal_path);
+	{
+		// the main WAL ends in the marker of the checkpoint that wrote the current root
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		auto database_name = DatabaseManager::GetDefaultDatabase(*con.context);
+		auto attached_database = db.instance->GetDatabaseManager().GetDatabase(database_name);
+		REQUIRE(attached_database);
+		auto &storage_manager = attached_database->GetStorageManager();
+		auto wal = storage_manager.GetWAL();
+		REQUIRE(wal);
+		wal->WriteCheckpoint(MetaBlockPointer(storage_manager.GetBlockManager().GetMetaBlock(), 0));
+		wal->Flush();
+	}
+	REQUIRE(fs.FileExists(checkpoint_wal_path));
+
+	{
+		if (read_only) {
+			config->options.access_mode = AccessMode::READ_ONLY;
+		}
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CheckIndexedTable(con, read_only);
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
+TEST_CASE("Replay deletes once into an unbound index from the checkpoint WAL of a successful checkpoint",
+          "[storage][wal]") {
+	ReplayAfterSuccessfulCheckpoint("successful_checkpoint_index_delete", false);
+	ReplayAfterSuccessfulCheckpoint("successful_checkpoint_index_delete_read_only", true);
 }
 
 TEST_CASE("Reject a checkpoint marker that is not at the end of the WAL", "[storage][wal]") {

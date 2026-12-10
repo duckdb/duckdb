@@ -405,7 +405,7 @@ random access (`writer[idx] = value`, `writer.SetInvalid(idx)`).
 - Lines should not exceed 120 columns (run formatter)
 - Use `[u]int(8|16|32|64)_t` instead of `int`, `long`, etc.
 - Use `idx_t` instead of `size_t` for offsets/indices/counts
-- Use `const` references for non-trivial objects
+- Use `const` references to borrow non-trivial objects; follow the [ownership conventions](CONTRIBUTING.md#c-guidelines) when taking ownership
 - Use C++11 range-based for loops when possible
 - Always use braces for if statements and loops
 - Never use `const_cast`

@@ -178,7 +178,7 @@ private:
 					JoinFilterPushdownFilter filter;
 					filter.dynamic_filters = alternatives[contribution.consumer_idx];
 					filter.columns.push_back(std::move(contribution.column));
-					filter.estimated_scan_cardinality = get.has_estimated_cardinality ? get.estimated_cardinality : 0;
+					filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 					pushdown.cte_filters[contribution.join].push_back(std::move(filter));
 				}
 			}
