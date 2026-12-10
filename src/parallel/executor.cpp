@@ -20,6 +20,7 @@
 #include "duckdb/parallel/pipeline_prepare_finish_event.hpp"
 #include "duckdb/parallel/pipeline_schedule.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 
@@ -37,6 +38,11 @@ Executor::Executor(ClientContext &context) : context(context), executor_tasks(0)
 
 Executor::~Executor() {
 	D_ASSERT(Exception::UncaughtException() || executor_tasks == 0);
+	// A task executor that was never joined must not unregister from a destroyed executor
+	lock_guard<mutex> guard(task_executor_lock);
+	for (auto &task_executor : task_executors) {
+		task_executor.get().DetachFromQuery(*this);
+	}
 }
 
 Executor &Executor::Get(ClientContext &context) {
@@ -406,6 +412,73 @@ bool Executor::WorkOnTasks() {
 	return did_work;
 }
 
+//! The executor whose task this thread runs. A pointer needs no thread_local destructor
+static thread_local Executor *current_task_executor = nullptr; // NOLINT
+
+optional_ptr<Executor> Executor::GetCurrent() {
+	return current_task_executor;
+}
+
+Executor::TaskScope::TaskScope(optional_ptr<Executor> executor) : previous(current_task_executor) {
+	current_task_executor = executor.get();
+}
+
+Executor::TaskScope::~TaskScope() {
+	current_task_executor = previous.get();
+}
+
+void Executor::RegisterTaskExecutor(TaskExecutor &task_executor) {
+	lock_guard<mutex> guard(task_executor_lock);
+	task_executors.push_back(task_executor);
+}
+
+void Executor::UnregisterTaskExecutor(TaskExecutor &task_executor) {
+	lock_guard<mutex> guard(task_executor_lock);
+	for (idx_t i = 0; i < task_executors.size(); i++) {
+		if (RefersToSameObject(task_executors[i].get(), task_executor)) {
+			task_executors.erase_at(i);
+			return;
+		}
+	}
+}
+
+void Executor::SignalTaskExecutorTask() {
+	lock_guard<mutex> guard(executor_lock);
+	task_reschedule.notify_all();
+}
+
+bool Executor::ExecuteTaskExecutorTask() {
+	shared_ptr<Task> task_executor_task;
+	{
+		lock_guard<mutex> guard(task_executor_lock);
+		bool found = false;
+		for (auto &task_executor : task_executors) {
+			if (task_executor.get().GetTask(task_executor_task)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	// A task executor drains its tasks before it is destroyed, so it outlives this task
+	const auto res = task_executor_task->Execute(TaskExecutionMode::PROCESS_ALL);
+	std::ignore = res;
+	D_ASSERT(res == TaskExecutionResult::TASK_FINISHED || res == TaskExecutionResult::TASK_ERROR);
+	return true;
+}
+
+bool Executor::HasTaskExecutorTasks() {
+	lock_guard<mutex> guard(task_executor_lock);
+	for (auto &task_executor : task_executors) {
+		if (task_executor.get().HasQueuedTasks()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Executor::SignalTaskRescheduled(lock_guard<mutex> &) {
 	task_reschedule.notify_one();
 }
@@ -441,7 +514,7 @@ void Executor::WaitForTask() {
 		blocked_thread_time += blocked_micros;
 		return;
 	}
-	if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0) {
+	if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0 || HasTaskExecutorTasks()) {
 		// A new task is available for the calling thread, the next step will make progress without waiting
 		blocked_thread_time += blocked_micros;
 		return;
@@ -503,6 +576,10 @@ QueryResultState Executor::ExecuteTask() {
 	if (completed_pipelines < total_pipelines) {
 		if (!task) {
 			TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
+		}
+		// A task executor task may wait on the consumer, which is this thread
+		if (!task && !HasError() && !ResultCollectorIsBlocked() && ExecuteTaskExecutorTask()) {
+			return QueryResultState::NOT_READY;
 		}
 		if (!task && !HasError()) {
 #ifdef __EMSCRIPTEN_PTHREADS__

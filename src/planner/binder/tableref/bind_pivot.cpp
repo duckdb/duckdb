@@ -543,10 +543,10 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 		}
 	}
 	result.bound_pivot.group_count = ref.bound_group_names.size();
-	result.bound_pivot.types = types;
+	result.bound_pivot.types = std::move(types);
 	Identifier subquery_alias = ref.alias.empty() ? Identifier("__unnamed_pivot") : ref.alias;
 	QueryResult::DeduplicateColumns(names);
-	bind_context.AddGenericBinding(result.bind_index, subquery_alias, names, types);
+	bind_context.AddGenericBinding(result.bind_index, subquery_alias, names, result.bound_pivot.types);
 
 	MoveCorrelatedExpressions(*result.child_binder);
 
@@ -564,7 +564,7 @@ static void BindPivotConstantInList(unique_ptr<ParsedExpression> &expr, vector<V
 		throw BinderException(expr->GetQueryLocation(), "PIVOT IN list must contain constant expressions");
 	}
 	auto folded_value = ExpressionExecutor::EvaluateScalar(binder.context, *bound_expr);
-	values.push_back(folded_value);
+	values.push_back(std::move(folded_value));
 }
 
 static bool TryExtractUnpivotList(ParsedExpression &expr, vector<Identifier> &column_names) {

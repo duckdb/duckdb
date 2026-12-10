@@ -338,7 +338,7 @@ functions:
 
   aggregate_function_set_generic_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-12"]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Sets a generic, named property on the aggregate function.
 
@@ -371,7 +371,7 @@ functions:
 
   aggregate_function_get_generic_property:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-12"]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Reads a generic, named property of the aggregate function, as set by
       `[[aggregate_function_set_generic_property]]`.

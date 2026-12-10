@@ -6,7 +6,7 @@
 // Function pointer struct
 //===--------------------------------------------------------------------===//
 typedef struct {
-	// v2.0.0
+	// v2.1.0
 	DUCKDB_V2_ERROR(*duckdb_v2_arena_allocate)
 	(duckdb_v2_arena_handle arena, idx_t byte_len, uint8_t **out_ptr, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_bignum_decode)
@@ -2966,6 +2966,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 }
 
 #define DUCKDB_EXTENSION_API_V2_VERSION_MAJOR  2
-#define DUCKDB_EXTENSION_API_V2_VERSION_MINOR  0
+#define DUCKDB_EXTENSION_API_V2_VERSION_MINOR  1
 #define DUCKDB_EXTENSION_API_V2_VERSION_PATCH  0
-#define DUCKDB_EXTENSION_API_V2_VERSION_STRING "v2.0.0"
+#define DUCKDB_EXTENSION_API_V2_VERSION_STRING "v2.1.0"
