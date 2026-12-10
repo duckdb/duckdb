@@ -1334,15 +1334,15 @@ CatalogEntryLookup Catalog::TryLookupDefaultTable(CatalogEntryRetriever &retriev
 		QueryErrorContext context;
 
 		// read the schema and the table under one lock: ATTACH can change both while we look them up
-		vector<Identifier> table_schema;
+		vector<Identifier> table_schema_path;
 		Identifier table_name;
 		{
 			lock_guard<mutex> guard(catalog_by_name->default_table_lock);
-			table_schema = catalog_by_name->default_table_schema;
+			table_schema_path = catalog_by_name->default_table_schema_path;
 			table_name = catalog_by_name->default_table;
 		}
-		if (table_schema.empty()) {
-			table_schema.emplace_back(DEFAULT_SCHEMA);
+		if (table_schema_path.empty()) {
+			table_schema_path.emplace_back(DEFAULT_SCHEMA);
 		}
 
 		optional_ptr<BoundAtClause> at_clause;
@@ -1353,7 +1353,7 @@ CatalogEntryLookup Catalog::TryLookupDefaultTable(CatalogEntryRetriever &retriev
 		}
 
 		EntryLookupInfo info(CatalogType::TABLE_ENTRY,
-		                     QualifiedName::FromCatalogSchema(catalog_by_name->GetName(), std::move(table_schema),
+		                     QualifiedName::FromCatalogSchema(catalog_by_name->GetName(), std::move(table_schema_path),
 		                                                      std::move(table_name)),
 		                     at_clause, context);
 		return catalog_by_name->TryLookupEntry(transaction, info);
@@ -1763,7 +1763,7 @@ void Catalog::SetDefaultTable(const Identifier &schema, const Identifier &name) 
 void Catalog::SetDefaultTable(const vector<Identifier> &schema_path, const Identifier &name) {
 	lock_guard<mutex> guard(default_table_lock);
 	default_table = name;
-	default_table_schema = schema_path;
+	default_table_schema_path = schema_path;
 }
 
 Identifier Catalog::GetDefaultTable() const {
@@ -1773,7 +1773,7 @@ Identifier Catalog::GetDefaultTable() const {
 
 Identifier Catalog::GetDefaultTableSchema() const {
 	lock_guard<mutex> guard(default_table_lock);
-	return !default_table_schema.empty() ? default_table_schema.back() : Identifier(DEFAULT_SCHEMA);
+	return !default_table_schema_path.empty() ? default_table_schema_path.back() : Identifier(DEFAULT_SCHEMA);
 }
 
 void Catalog::Verify() {

@@ -114,3 +114,98 @@ query I
 FROM dt
 ----
 dotted
+
+statement ok
+DETACH dt;
+
+# the value may be qualified with the database's own name
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt;
+
+statement ok
+CREATE TABLE dt.main.t AS SELECT 'main' AS v;
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'dt.main.t');
+
+query I
+FROM dt
+----
+main
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'DT.s1.child.t');
+
+query I
+FROM dt
+----
+nested
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'dt.child.t');
+
+query I
+FROM dt
+----
+top_level
+
+statement ok
+DETACH dt;
+
+# only the database's own name is stripped, any other leading name is a schema
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'other.main.t');
+
+statement error
+FROM dt
+----
+<REGEX>:Catalog Error:.*Table with name dt does not exist.*
+
+statement ok
+DETACH dt;
+
+# empty components are rejected
+statement error
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE '.t');
+----
+<REGEX>:Parser Error:.*Zero-length identifier.*
+
+statement error
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 's1..t');
+----
+<REGEX>:Parser Error:.*Zero-length identifier.*
+
+statement error
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE '');
+----
+<REGEX>:Parser Error:.*Zero-length identifier.*
+
+# without an alias the database is named after the file
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' (DEFAULT_TABLE 'nested_attach_default_table.s1.child.t');
+
+query I
+FROM nested_attach_default_table
+----
+nested
+
+statement ok
+DETACH nested_attach_default_table;
+
+# OR REPLACE applies the new default table
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'child.t');
+
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'dt.s1.child.grandchild.t');
+
+query I
+FROM dt
+----
+deeply_nested
