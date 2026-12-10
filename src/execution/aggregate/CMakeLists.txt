@@ -8,6 +8,7 @@ add_library_unity(
   perfect_aggregate_hashtable.cpp
   radix_ht_adaptivity.cpp
   radix_ht_config.cpp
+  radix_ht_contribution.cpp
   radix_ht_repartition.cpp
   radix_ht_sink.cpp
   radix_ht_source.cpp

@@ -14,38 +14,13 @@
 #include "duckdb/execution/aggregate/radix_ht_adaptivity.hpp"
 #include "duckdb/execution/aggregate/radix_ht_config.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
-#include "duckdb/common/array.hpp"
-#include "duckdb/common/radix_partitioning.hpp"
+#include "duckdb/execution/aggregate/radix_ht_contribution.hpp"
 
 namespace duckdb {
 
 class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
 struct AggregatePartition;
-
-//! Owned contributions indexed by their actual radix width, then partition index.
-struct RadixHTData {
-public:
-	using NativePartitions = vector<vector<unique_ptr<AggregateData>>>;
-	using ExportedPartitions = vector<vector<unique_ptr<ColumnDataCollection>>>;
-
-public:
-	//! Publish native contributions or clear all owned data.
-	void Add(vector<AggregateDataPartition> data);
-	void Clear();
-
-	//! Native row count and the widest physical partitioning represented here.
-	idx_t NativeCount() const;
-	idx_t MaximumRadixBits() const;
-
-public:
-	//! Contributions indexed by physical radix width, then partition index.
-	array<NativePartitions, RadixPartitioning::MAX_RADIX_BITS + 1> native;
-	array<ExportedPartitions, RadixPartitioning::MAX_RADIX_BITS + 1> exported;
-
-	//! Bytes exported by this local contribution.
-	idx_t exported_bytes = 0;
-};
 
 class RadixHTGlobalSinkState : public GlobalSinkState {
 public:
@@ -95,8 +70,6 @@ public:
 	const idx_t number_of_threads;
 	const idx_t memory_limit;
 	const idx_t block_alloc_size;
-	//! Whether a local HT was abandoned, so contributions may contain duplicate groups.
-	atomic<bool> any_abandoned;
 
 	//! Aggregate layout, spill support and partitioning policy.
 	const RadixPartitionedHashTable &radix_ht;
@@ -110,7 +83,7 @@ public:
 	RadixHTConfig config;
 
 	//! Contributions published by completed local sinks.
-	vector<unique_ptr<RadixHTData>> contributions;
+	vector<unique_ptr<RadixHTContribution>> contributions;
 	//! Target radix width for importing exported states.
 	atomic<idx_t> exported_radix_bits {0};
 
@@ -146,8 +119,7 @@ public:
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
 
 	//! Detach native rows or start appending new rows at a wider radix width.
-	void AcquireData(optional_idx next_radix_bits = optional_idx());
-	void AdvanceRadixBits(idx_t radix_bits);
+	void DetachData(optional_idx next_radix_bits = optional_idx());
 
 	//! Include earlier native rows when estimating growth and memory pressure.
 	idx_t GetMaterializedCount() const;
@@ -175,7 +147,7 @@ public:
 	RadixHTAdaptivity adaptivity;
 
 	//! Native and exported local contributions at their actual widths.
-	unique_ptr<RadixHTData> data;
+	unique_ptr<RadixHTContribution> contribution;
 
 private:
 	//! Native rows detached during in-memory partition growth.

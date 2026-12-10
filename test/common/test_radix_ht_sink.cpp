@@ -161,7 +161,7 @@ static void ExportTestData(RadixSinkFixture &fixture, idx_t worker, idx_t bits) 
 	auto &plan = *fixture.Global().spill_plan;
 	auto data = local.ht->AcquireData();
 	unique_ptr<AggregateStateExporter> exporter;
-	auto &bucket = local.data->exported[bits];
+	auto &bucket = local.contribution->exported[bits];
 	bucket.resize(idx_t(1) << bits);
 	const auto export_partition = [&](AggregateData &input, idx_t index) {
 		if (!input.Rows().Count()) {
@@ -174,7 +174,7 @@ static void ExportTestData(RadixSinkFixture &fixture, idx_t worker, idx_t bits) 
 		}
 		auto exported = make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), plan.exported_types);
 		exporter->Export(input.Rows(), *exported);
-		local.data->exported_bytes += exported->SizeInBytes();
+		local.contribution->exported_bytes += exported->SizeInBytes();
 		bucket[index].push_back(std::move(exported));
 	};
 	for (auto &input : data) {
@@ -200,6 +200,7 @@ TEST_CASE("A reused aggregate sink sizes its pointer table from the combined gro
 			fixture.Sink();
 		}
 		fixture.Combine(0);
+		REQUIRE(fixture.Global().contributions.front()->CanScanDirectly());
 		REQUIRE(fixture.ScanGroupCount() == groups);
 		fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 1);
 		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
@@ -219,13 +220,14 @@ TEST_CASE("New aggregate input adopts a wider radix layout after abandonment", "
 	local.local_sink_capacity = STANDARD_VECTOR_SIZE;
 	fixture.Sink();
 	REQUIRE(ht.GetRadixBits() > old_bits);
-	REQUIRE(local.data->MaximumRadixBits() == old_bits);
+	REQUIRE(local.contribution->MaximumRadixBits() == old_bits);
 	REQUIRE(local.GetSizeInBytes() == ht.GetSizeInBytes() + tuple_bytes);
 	REQUIRE(local.GetMaterializedCount() == STANDARD_VECTOR_SIZE);
 	local.local_sink_capacity = ht.Capacity();
 	fixture.Sink();
 	REQUIRE(local.GetMaterializedCount() == 2 * idx_t(STANDARD_VECTOR_SIZE));
 	fixture.Combine(0);
+	REQUIRE_FALSE(fixture.Global().contributions.front()->CanScanDirectly());
 	REQUIRE(fixture.ScanGroupCount(Value::BIGINT(3)) == STANDARD_VECTOR_SIZE);
 }
 
@@ -267,11 +269,11 @@ TEST_CASE("Final aggregate partitions align native rows, exported states and the
 			fixture.Sink(1);
 		}
 		auto &ht = *fixture.Local(0).ht;
-		fixture.Local(0).data->Add(ht.AcquireData());
+		fixture.Local(0).contribution->Append(ht);
 		global.retained_arena_size = ht.GetAggregateAllocator()->AllocationSize();
-		global.contributions.push_back(std::move(fixture.Local(0).data));
+		global.contributions.push_back(std::move(fixture.Local(0).contribution));
 		ExportTestData(fixture, 1, exported_bits);
-		global.contributions.push_back(std::move(fixture.Local(1).data));
+		global.contributions.push_back(std::move(fixture.Local(1).contribution));
 		if (widest == 2) {
 			global.config.SetRadixBits(4);
 			REQUIRE(global.config.GetRadixBits() == 4);
@@ -312,7 +314,7 @@ TEST_CASE("Late aggregate state spilling grows past an earlier native combine", 
 		sink_round(1);
 	}
 	REQUIRE(global.external);
-	REQUIRE(fixture.Local(1).data->exported_bytes > 0);
+	REQUIRE(fixture.Local(1).contribution->exported_bytes > 0);
 	REQUIRE(global.contributions.front()->MaximumRadixBits() == native_bits);
 	fixture.Combine(1);
 	string expected = payload;
@@ -761,7 +763,7 @@ TEST_CASE("Detached aggregate states survive later producer export", "[radix_ht_
 	    fixture.con.context->GetContext(), fixture.Local().ht->GetAggregateAllocator()->AllocationSize());
 	fixture.SetPayload(second);
 	fixture.Sink();
-	REQUIRE(fixture.Local().data->exported_bytes > 0);
+	REQUIRE(fixture.Local().contribution->exported_bytes > 0);
 	auto result = fixture.radix->CreateHT(*fixture.con.context, 2 * STANDARD_VECTOR_SIZE, 0);
 	for (auto &input : detached) {
 		result->Combine(*input.data);
@@ -860,8 +862,8 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 		REQUIRE(local.ht->Capacity() == global.config.sink_capacity);
 		REQUIRE(local.local_sink_capacity == local.ht->Capacity());
-		REQUIRE(local.data);
-		REQUIRE(local.data->NativeCount() > 0);
+		REQUIRE(local.contribution);
+		REQUIRE(local.contribution->NativeCount() > 0);
 		fixture.Combine(worker);
 	}
 	REQUIRE(fixture.ScanGroupCount() == 327680);
@@ -946,7 +948,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		REQUIRE_FALSE(global.StatePressureExceeded(local));
 		REQUIRE_FALSE(global.external);
 		REQUIRE_FALSE(local.spilling);
-		REQUIRE((local.data->exported_bytes == 0));
+		REQUIRE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.Count() == STANDARD_VECTOR_SIZE);
 		REQUIRE(ht.GetAdaptivityState().HLLEnabled());
 		fixture.Combine(0);
@@ -980,7 +982,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		REQUIRE(global.temporary_memory_state->GetReservation() < global.temporary_memory_state->GetRemainingSize());
 		REQUIRE(global.external);
 		REQUIRE(local.spilling);
-		REQUIRE_FALSE((local.data->exported_bytes == 0));
+		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
@@ -1020,7 +1022,7 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	fixture.Sink();
 	REQUIRE(global.GetThreadLimit() == thread_limit);
 	REQUIRE_FALSE(global.external);
-	REQUIRE((local.data->exported_bytes == 0));
+	REQUIRE((local.contribution->exported_bytes == 0));
 	// Once this thread spills, the arena gets half of the thread limit
 	local.PrepareForSpill(global);
 	REQUIRE_FALSE(global.external);
@@ -1123,12 +1125,12 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 		fixture.Combine(1);
 		REQUIRE(PublishedNativeCount(fixture.Global()) > 0);
 		fixture.SetPayload(Value(string(2048, 'p')));
-		for (idx_t offset = 0; offset < 65536 && (local.data->exported_bytes == 0);
+		for (idx_t offset = 0; offset < 65536 && (local.contribution->exported_bytes == 0);
 		     offset += STANDARD_VECTOR_SIZE) {
 			fixture.Keys(offset, 65536);
 			fixture.Sink();
 		}
-		REQUIRE_FALSE((local.data->exported_bytes == 0));
+		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
 		REQUIRE(fixture.Global().external);
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 		REQUIRE(local.spilling);
@@ -1576,7 +1578,6 @@ TEST_CASE("Aggregate append pins are released before spilling", "[radix_ht_sink]
 		REQUIRE(ht.GetRadixBits() >= 3);
 		REQUIRE(ht.Count() == group_count);
 		REQUIRE(ht.GetPartitionedData().Count() == (fixed_width ? 0 : group_count));
-		fixture.Global().any_abandoned = true;
 		// Leave completed blocks available for eviction alongside the current append blocks.
 		const auto cycles = fixed_width ? 4 * 1024 * 1024 / (group_count * ht.GetLayout().GetRowWidth()) : 8;
 		for (idx_t i = 1; i < cycles; i++) {

@@ -1,5 +1,6 @@
 #include "duckdb/execution/aggregate/aggregate_data.hpp"
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
 
@@ -56,6 +57,21 @@ void AggregateData::Clear() {
 	do {
 		RowOperations::DestroyStates(state, *layout, iterator.GetChunkState().row_locations);
 	} while (iterator.Next());
+}
+
+void AggregateData::Clear(vector<unique_ptr<AggregateData>> &data, ErrorData &error) {
+	for (auto &input : data) {
+		try {
+			if (input) {
+				input->Clear();
+			}
+		} catch (std::exception &ex) {
+			if (!error.HasError()) {
+				error = ErrorData(ex);
+			}
+		}
+	}
+	data.clear();
 }
 
 void AggregateData::ReleaseRows() {

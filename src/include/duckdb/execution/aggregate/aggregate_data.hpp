@@ -12,6 +12,8 @@
 
 namespace duckdb {
 
+class ErrorData;
+
 //! Owns native aggregate states, their tuple storage and referenced arenas.
 class AggregateData {
 public:
@@ -42,6 +44,7 @@ public:
 	void RetireChunk();
 	//! Destroy remaining states and release storage, leaving this owner empty even on failure.
 	void Clear();
+	static void Clear(vector<unique_ptr<AggregateData>> &data, ErrorData &error);
 
 private:
 	//! Arena lifetimes shared by the rows and their repartitioned children.

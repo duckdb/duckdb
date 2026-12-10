@@ -21,7 +21,6 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 
 	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
 		// Keep the materialized rows and clear only the local pointer table.
-		gstate.any_abandoned = true;
 		ht.Abandon();
 		MaybeResumeLookups(ht);
 		return SinkResult::ABANDONED;
@@ -94,7 +93,6 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 		return false;
 	}
 
-	gstate.any_abandoned = true;
 	ht.Abandon();
 	try {
 		ht.Resize(next_capacity);

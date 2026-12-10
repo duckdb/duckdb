@@ -190,7 +190,7 @@ static vector<unique_ptr<ColumnDataCollection>> SplitExportedData(ClientContext 
 struct AggregateRepartitionState {
 public:
 	AggregateRepartitionState(ClientContext &context_p, idx_t target_bits_p, idx_t pass_bits_p, idx_t hash_column_p,
-	                          vector<AggregateRepartitionWork> &work_p, RadixHTData &output_p)
+	                          vector<AggregateRepartitionWork> &work_p, RadixHTContribution &output_p)
 	    : context(context_p), target_bits(target_bits_p), pass_bits(pass_bits_p), hash_column(hash_column_p),
 	      work(work_p), output(output_p) {
 	}
@@ -233,7 +233,7 @@ public:
 
 	//! Exclusive inputs, shared output and successor scheduling.
 	vector<AggregateRepartitionWork> &work;
-	RadixHTData &output;
+	RadixHTContribution &output;
 	atomic<idx_t> next {0};
 	//! Protects publication into the shared output buckets.
 	annotated_mutex lock;
@@ -322,7 +322,7 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 		                                            retained + desired_workers * ((per_task + 7) / 8) * 10);
 		// Use the reservation to bound concurrent repartition tasks.
 		const auto workers = MaxValue<idx_t>(1, MinValue<idx_t>(desired_workers, available() / per_task));
-		auto output = make_uniq<RadixHTData>();
+		auto output = make_uniq<RadixHTContribution>();
 		for (auto &input : work) {
 			const auto bits = MinValue(target_bits, input.radix_bits + pass_bits);
 			if (input.native && output->native[bits].empty()) {
