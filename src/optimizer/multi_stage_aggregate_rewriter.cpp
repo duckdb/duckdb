@@ -708,6 +708,8 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 	}
 
 	bool has_rewrite = false;
+	bool can_keep_native_mixed = rewrite_distinct && aggr.groups.empty();
+	bool has_order_sensitive_regular = false;
 	vector<bool> rewrite_candidates(aggr.expressions.size(), false);
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
 		auto &expr = aggr.expressions[aggregate_idx];
@@ -715,16 +717,29 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			return false;
 		}
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
+		if (aggregate.GetOrderBys() || aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT) {
+			can_keep_native_mixed = false;
+		}
 		if (rewrite_distinct && aggregate.IsDistinct()) {
+			// The native path needs comparison keys already bound to every DISTINCT aggregate.
+			// Other aggregates may need the rewrite to deduplicate keys and retain representative values.
+			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+				can_keep_native_mixed = false;
+			}
 			has_rewrite = true;
 			continue;
 		}
 		if (ShouldRewrite(aggregate, aggr)) {
 			rewrite_candidates[aggregate_idx] = true;
 			has_rewrite = true;
+			can_keep_native_mixed = false;
+		} else if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+			has_order_sensitive_regular = true;
 		}
 	}
-	if (!has_rewrite) {
+	// An order-sensitive regular sink cannot consume a shared input directly.
+	// The native ungrouped sink can update regular and DISTINCT state together.
+	if (!has_rewrite || (can_keep_native_mixed && has_order_sensitive_regular)) {
 		return false;
 	}
 

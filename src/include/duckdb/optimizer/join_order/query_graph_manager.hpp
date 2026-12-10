@@ -18,6 +18,7 @@
 #include "duckdb/optimizer/join_order/query_graph.hpp"
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
+#include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
@@ -81,6 +82,10 @@ public:
 private:
 	struct JoinReconstructionStep;
 	struct RetainedPlan;
+	struct ExactEqualityKey {
+		idx_t group;
+		unique_ptr<Expression> expression;
+	};
 
 	//! Normalize extracted predicates and prepare immutable region evidence.
 	void PreparePredicateModel(LogicalOperator &op);
@@ -120,6 +125,10 @@ private:
 	void AssignPendingFilters(vector<JoinReconstructionStep> &steps);
 	void EstimateReconstructionStages(vector<JoinReconstructionStep> &steps, CardinalityEstimator &estimator);
 
+	//! Capture executable equalities before consuming the original predicates.
+	void PrepareExactEqualityClasses();
+	void AddImpliedJoinKeys(LogicalOperator &op);
+
 	//! Consume the selected plan and expressions exactly once.
 	void ClearExtractedExpressions();
 	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
@@ -156,6 +165,8 @@ private:
 	vector<reference<const JoinOrderOperator>> candidate_constraints;
 	unordered_set<idx_t> operator_costing_predicates;
 	unordered_set<idx_t> reconstructed_operators;
+	//! Executable keys in equality classes spanning at least three region inputs.
+	column_binding_map_t<ExactEqualityKey> exact_equality_keys;
 
 	//! Candidate connectivity and INNER companion restrictions.
 	vector<idx_t> inner_companion_roots;

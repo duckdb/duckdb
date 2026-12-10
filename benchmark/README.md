@@ -47,6 +47,17 @@ You can also use a regex to specify which benchmarks to run. Be careful of shell
 
 `build/release/benchmark/benchmark_runner "benchmark/micro/nulls/.*" `
 
+#### Parallel data loading
+
+Use `load path/to/load.sql parallel` when every statement in a load file is independent.
+The runner schedules all statements on DuckDB's task pool, each on its own connection to the same database.
+The configured `--threads` count controls concurrency.
+Create shared schema objects in `init` first. Connection-local settings and temporary tables are not
+shared with the load connections.
+
+If an import fails, queued imports may be cancelled. All running imports finish before the failed load is discarded.
+Ordinary `load` blocks execute sequentially.
+
 #### Run all benchmarks
 Not specifying any argument will run all benchmarks.
 

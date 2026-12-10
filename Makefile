@@ -236,6 +236,10 @@ endif
 TIDY_SHARD_COUNT ?= 1
 TIDY_SHARD_INDEX ?= 0
 TIDY_SHARD_PARAMETERS := --shard-count ${TIDY_SHARD_COUNT} --shard-index ${TIDY_SHARD_INDEX}
+ifneq ($(TIDY_CHANGED_FILES),)
+	export TIDY_CHANGED_FILES
+	TIDY_CHANGED_FILES_PARAMETER := --changed-files "$$TIDY_CHANGED_FILES"
+endif
 CLANGD_TIDY_VERSION := 1.1.1
 CLANGD_TIDY_VENV ?= $(abspath build/clangd-tidy-venv)
 ifeq ($(CLANGD_TIDY_BINARY),)
@@ -789,8 +793,8 @@ toolsci:
 	g++ --version
 	clang++ --version
 
-test_ci:
-	$(PYTHON) scripts/ci/run_unit_tests.py --jobs $(CI_CPU_COUNT) $(T)
+test_ci: $(FORMAT_SETUP_DEPS)
+	"$(FORMAT_PYTHON)" scripts/ci/run_unit_tests.py --jobs $(CI_CPU_COUNT) $(T)
 
 .PHONY: prepare_tools format_tools parser_tools spell_tools
 prepare_tools: spell_tools capigen_venv
@@ -847,6 +851,9 @@ format_venv:
 	@$(FORMAT_PYTHON) -m pip show black >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install black==24.*
 	@$(FORMAT_PYTHON) -m pip show cmake-format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install cmake-format
 	@$(FORMAT_PYTHON) -m pip show clang_format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install clang_format==11.0.1
+	@$(FORMAT_PYTHON) -m pip show ruamel.yaml >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install ruamel.yaml==0.18.16
+	@$(FORMAT_PYTHON) -m pip show mdformat >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install mdformat==0.7.22
+	@$(FORMAT_PYTHON) -m pip show typos >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install typos==1.45.1
 
 # Venv holding capigen (the C API generator) and the formatters it needs, pinned by api_spec/pyproject.toml
 .PHONY: capigen_venv
@@ -856,7 +863,12 @@ capigen_venv:
 		$(PYTHON) -m venv "$(CAPIGEN_VENV)" && \
 		$(CAPIGEN_PYTHON) -m pip install -U pip; \
 	fi
-	@$(CAPIGEN_PYTHON) -m pip show capigen >/dev/null 2>&1 || $(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate
+	@for package in capigen ruamel.yaml mdformat typos; do \
+		$(CAPIGEN_PYTHON) -m pip show "$$package" >/dev/null 2>&1 || { \
+			$(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate; \
+			exit $$?; \
+		}; \
+	done
 
 benchmark:
 	mkdir -p ./build/release && \
@@ -866,14 +878,18 @@ benchmark:
 
 .PHONY: test_benchmark_sql
 test_benchmark_sql:
-	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb
+	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb --storage duckdb --storage parquet
 
 
 tidy-check:
+	case "$$TIDY_CHANGED_FILES" in \
+		""|/*) ;; \
+		*) export TIDY_CHANGED_FILES="$$PWD/$$TIDY_CHANGED_FILES" ;; \
+	esac; \
 	mkdir -p ./build/tidy && \
 	cd build/tidy && \
 	cmake -DCLANG_TIDY=1 -DSTATIC_LIFETIME_WARNINGS=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../.. && \
-	$(PYTHON) ../../scripts/run-clang-tidy.py -quiet -j $(CI_CPU_COUNT) ${TIDY_BINARY_PARAMETER} ${TIDY_SHARD_PARAMETERS} ${TIDY_PERFORM_CHECKS}
+	$(PYTHON) ../../scripts/run-clang-tidy.py -quiet -j $(CI_CPU_COUNT) ${TIDY_BINARY_PARAMETER} ${TIDY_SHARD_PARAMETERS} ${TIDY_CHANGED_FILES_PARAMETER} ${TIDY_PERFORM_CHECKS}
 
 install-clangd-tidy:
 	mkdir -p $(dir $(CLANGD_TIDY_VENV)) && \

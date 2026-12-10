@@ -1,7 +1,7 @@
 // A minimal extension built against the V2 C API through the stable C++ API. It exists to exercise the V2 loader
 // end-to-end: the entrypoint, the vtable handed out by get_api, and the context DuckDB lends for the duration of the
-// load. It reads through the context, logs, and registers macro functions, which only an extension can register, and
-// a custom type with a cast function.
+// load. It reads through the context, logs, and registers macro functions, which only an extension can register, a
+// custom type with a cast function, and a log sink, which the listing attributes to the name it was loaded under.
 
 #include "duckdb_cpp_extension.hpp"
 
@@ -161,6 +161,10 @@ static void RegisterCelsius(Extension &extension, Factory &factory) {
 	register_cast("cpp_demo_celsius_to_variant", celsius, factory.ParseType("VARIANT"), nullptr, CelsiusToVariant);
 }
 
+// The write callback of the demo log sink: the sink exists to be listed, not to store anything.
+static void DropEntry(LogSink::Entry &) {
+}
+
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	auto &factory = context.GetFactory();
 
@@ -211,4 +215,10 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
 
 	RegisterCelsius(extension, factory);
+
+	// A log sink registered through the extension: duckdb_log_sink_types() attributes it to the extension by the
+	// name it was loaded under, an alias included, the same name duckdb_extensions() reports.
+	auto sink = LogSink::Create(factory);
+	sink.SetName("cpp_api_demo_sink").SetWriteCallback(DropEntry);
+	extension.Register(sink);
 }

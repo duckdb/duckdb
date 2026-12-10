@@ -34,12 +34,9 @@ PRAGMA disable_profiling;
 # bounding box. Only 2 of the 10 row groups overlap the query polygon, so only 2 are scanned.
 # (total_row_groups_to_scan is read + runtime-skipped and is not deterministic across threads).
 query I
-SELECT t.row_groups_scanned
-FROM '{TEST_DIR}/output.json' prof,
-     LATERAL unnest(prof.operator) t0(op0),
-     LATERAL unnest(op0.children) t1(op1),
-     LATERAL unnest(op1.children) t2(t)
-WHERE t.type = 'TABLE_SCAN';
+SELECT (value->>'row_groups_scanned')::BIGINT
+FROM read_text('{TEST_DIR}/output.json'), json_tree(content)
+WHERE value->>'type' = 'TABLE_SCAN';
 ----
 2
 
@@ -59,13 +56,11 @@ select * from '{TEST_DIR}/points.parquet' where g && 'POLYGON((10 10, 20 10, 20 
 statement ok
 PRAGMA disable_profiling;
 
+# Locate the scan regardless of projection/filter depth: the fallible predicate can remain above it.
 query I
-SELECT t.row_groups_scanned
-FROM '{TEST_DIR}/output_multi.json' prof,
-     LATERAL unnest(prof.operator) t0(op0),
-     LATERAL unnest(op0.children) t1(op1),
-     LATERAL unnest(op1.children) t2(t)
-WHERE t.type = 'TABLE_SCAN';
+SELECT (value->>'row_groups_scanned')::BIGINT
+FROM read_text('{TEST_DIR}/output_multi.json'), json_tree(content)
+WHERE value->>'type' = 'TABLE_SCAN';
 ----
 2
 

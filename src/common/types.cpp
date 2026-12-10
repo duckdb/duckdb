@@ -1141,6 +1141,10 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 	// e.g. INTEGER and UINTEGER
 	// in this case we need to upcast to make sure the types fit
 
+	// no integer type holds both UHUGEINT and negative values, so casting to double is required
+	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::UHUGEINT) {
+		return LogicalType::DOUBLE;
+	}
 	if (left.id() == LogicalTypeId::BIGINT || right.id() == LogicalTypeId::UBIGINT) {
 		return LogicalType::HUGEINT;
 	}
@@ -1154,9 +1158,8 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 		return LogicalType::SMALLINT;
 	}
 
-	// No type is larger than (u)hugeint, so casting to double is required
-	// UHUGEINT is on the left because the enum is lower
-	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::HUGEINT) {
+	// No integer type is larger than hugeint, so casting to double is required
+	if (right.id() == LogicalTypeId::HUGEINT) {
 		return LogicalType::DOUBLE;
 	}
 	throw InternalException("Cannot combine these numeric types (%s & %s)", left.ToString(), right.ToString());
@@ -2334,16 +2337,16 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	auto &name = type_expr.GetTypeName();
 	auto &args = type_expr.GetChildren();
 
-	vector<pair<string, Value>> bound_args;
+	vector<TypeArgument> bound_args;
 	for (auto &arg : args) {
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
 			auto type = TryDefaultBindTypeExpression(*arg);
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), Value::TYPE(type));
+			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
 			auto &const_expr = arg->Cast<ConstantExpression>();
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), const_expr.GetLiteral().ToValue());
+			bound_args.emplace_back(arg->GetAlias(), const_expr.GetLiteral().ToValue());
 		} break;
 		default:
 			throw InvalidInputException("Cannot default bind unbound type with non-type, non-expression parameter");

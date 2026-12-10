@@ -168,12 +168,13 @@ private:
 
 	bool PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
 	                  const JoinFilterPushdownColumn &column, JoinHashTable &ht, const PhysicalOperator &op,
-	                  idx_t filter_idx, ProjectionIndex filter_col_idx, InFilterMode mode) const;
+	                  idx_t filter_idx, ProjectionIndex filter_col_idx, InFilterMode mode,
+	                  optional_ptr<const uhugeint_t> build_key_span) const;
 
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const PhysicalOperator &op,
 	                        const JoinFilterPushdownFilter &info, const JoinFilterPushdownColumn &column,
 	                        ProjectionIndex filter_col_idx, idx_t key_idx, JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context, JoinHashTable &ht,
+	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
 	                                  const PhysicalOperator &op, const JoinFilterPushdownColumn &column,
 	                                  ProjectionIndex filter_col_idx, idx_t key_idx, const Value &min_val,
 	                                  const Value &max_val, idx_t max_bits, JoinFilterGlobalState &gstate) const;

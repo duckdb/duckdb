@@ -666,6 +666,10 @@ static idx_t SystemRowsSelection(const ScanSamplingInfo &sampling_info, idx_t st
 	if (rate >= 1) {
 		return count;
 	}
+	// A previous output chunk can still reference the sampled dictionary.
+	if (sel.sel_data().use_count() > 1) {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+	}
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto row_idx = start_row + i;
@@ -1078,9 +1082,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	idx_t sample_count = prepared.sample_count;
 	auto &sample_sel = prepared.sample_sel;
 
-	bool has_filters = filter_info.HasFilters();
+	bool has_filters = filter_info.HasActiveSingleColumnFilters();
 	if (count == max_count && !has_filters) {
-		// scan all vectors completely: full scan without deletions or table filters
+		// scan all vectors completely: full scan without deletions or active single-column filters
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
@@ -1095,7 +1099,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			count = sample_count;
 		}
 	} else {
-		// partial scan: we have deletions or table filters
+		// partial scan: we have deletions or active single-column filters
 		idx_t approved_tuple_count = count;
 		SelectionVector sel;
 		if (has_sample_selection && count != max_count) {
@@ -1187,6 +1191,15 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	}
 	result.SetChildCardinality(count);
 	VerifyScannedValues(result);
+	if (filter_info.HasMultiColumnRowFilters()) {
+		SelectionVector selected;
+		auto selected_count = filter_info.SelectRows(result, selected, count);
+		if (selected_count == 0) {
+			result.Reset();
+		} else if (selected_count < count) {
+			result.Slice(selected, selected_count);
+		}
+	}
 	FinishVector(state);
 }
 
@@ -1443,16 +1456,16 @@ void RowGroup::Append(RowGroupAppendState &state, DataChunk &chunk, idx_t append
 
 void RowGroup::FinalizeAppend(RowGroupAppendState &state) {
 	auto &parent_stats = state.parent.stats;
-	if (parent_stats.Empty()) {
+	if (parent_stats.empty()) {
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
 			col_data.FinalizeAppend(nullptr, state.states[c]);
 		}
 	} else {
-		auto stats_lock = parent_stats.GetLock();
+		D_ASSERT(parent_stats.size() == GetColumnCount());
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
-			col_data.FinalizeAppend(parent_stats.GetStats(*stats_lock, c).Statistics(), state.states[c]);
+			col_data.FinalizeAppend(parent_stats[c].Statistics(), state.states[c]);
 		}
 	}
 }
@@ -2203,14 +2216,12 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	}
 
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
-	bool has_uncommitted_changes = false;
 	if (vinfo) {
 		result.count = row_group_ref.GetVisibleRowCount(transaction);
-		has_uncommitted_changes = vinfo->HasUncommittedChanges();
 	} else {
 		result.count = row_group_ref.count;
 	}
-	result.count_type = has_uncommitted_changes ? CountType::COUNT_APPROXIMATE : CountType::COUNT_EXACT;
+	result.count_type = CountType::COUNT_EXACT;
 	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
 	                      !row_group_ref.version_info->HasRevertedAppends();
 	result.partition_row_group = make_shared_ptr<DuckDBPartitionRowGroup>(row_group.ReferenceNode(), is_exact);

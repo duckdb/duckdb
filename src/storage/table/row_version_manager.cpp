@@ -51,6 +51,10 @@ idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, Sel
 	if (!chunk_info) {
 		return max_count;
 	}
+	// A dictionary returned by the previous scan can still reference these offsets.
+	if (sel_vector.sel_data().use_count() > 1) {
+		sel_vector.Initialize(STANDARD_VECTOR_SIZE);
+	}
 	return chunk_info->GetSelVector(options, sel_vector, max_count);
 }
 
@@ -358,16 +362,6 @@ bool RowVersionManager::HasDeletes() {
 	lock_guard<mutex> lock(version_lock);
 	for (auto &info : vector_info) {
 		if (info && info->AnyDeleted()) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool RowVersionManager::HasUncommittedChanges() {
-	lock_guard<mutex> lock(version_lock);
-	for (auto &info : vector_info) {
-		if (info && info->HasUncommittedChanges()) {
 			return true;
 		}
 	}

@@ -903,8 +903,12 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
 			    extension_init_result.filebase);
 		}
 
-		db.InvokeExtensionEntrypointV2(extension_init_result, extension, init_fun_capi_v2, context,
-		                               /* statically_linked */ false);
+		// The V2 loader state attributes what the extension registers (duckdb_log_sink_types(), duckdb_log_types(),
+		// ...) to the name it is handed. That has to be the resolved identity duckdb_extensions() reports, not the raw
+		// argument: a load by path carries the path, and `LOAD ... AS alias` registers under the alias.
+		const auto &registered_name = info.alias.empty() ? info.extension_name : info.alias;
+		db.InvokeExtensionEntrypointV2(extension_init_result, registered_name.GetIdentifierName(), init_fun_capi_v2,
+		                               context, /* statically_linked */ false);
 
 		D_ASSERT(extension_init_result.install_info);
 

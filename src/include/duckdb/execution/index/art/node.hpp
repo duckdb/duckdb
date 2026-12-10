@@ -131,15 +131,6 @@ public:
 	//! Get the index of a node type's allocator.
 	static uint8_t GetAllocatorIdx(const NType type);
 
-	//! Get a reference to a node.
-	template <class NODE>
-	static inline NODE &Ref(const ART &art, const NodePtr node_ptr, const NType type) {
-		D_ASSERT(node_ptr.GetType() != NType::PREFIX);
-		return *(GetAllocator(art, type).Get<NODE>(node_ptr, !std::is_const<NODE>::value));
-	}
-
-	//! Replace the child at byte.
-	void ReplaceChild(const ART &art, const uint8_t byte, const NodePtr child_ptr = NodePtr()) const;
 	//! Insert the child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr = NodePtr());
 	//! Delete the child at byte of the node that node_ptr_handle's NodePtr points to.
@@ -158,8 +149,6 @@ public:
 	                                                    const bool unsafe = false);
 	//! Get the first child node >= byte, if it exists, and update byte.
 	OptionalNodePtr GetNextChildNode(const ART &art, uint8_t &byte) const;
-	//! Get the immutable child at byte.
-	const unsafe_optional_ptr<NodePtr> GetChild(ART &art, const uint8_t byte) const;
 	//! Returns true, if the byte exists, else false.
 	bool HasByte(const ART &art, const uint8_t byte) const;
 	//! Copies the bytes of the nested leaf into bytes in ascending order, and returns their count.

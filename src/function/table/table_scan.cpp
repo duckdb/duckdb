@@ -132,7 +132,7 @@ struct IndexScanLocalState : public LocalTableFunctionState {
 	}
 
 	//! The batch index, which determines the offset in the row ID vector.
-	idx_t batch_index;
+	idx_t batch_index = 0;
 	//! The DataChunk containing all read columns.
 	//! This includes filter columns, which are immediately removed.
 	DataChunk all_columns;
@@ -140,8 +140,6 @@ struct IndexScanLocalState : public LocalTableFunctionState {
 	ColumnFetchState fetch_state;
 	//! The current position in the local storage scan.
 	TableScanState scan_state;
-	//! The column IDs of the local storage scan.
-	vector<StorageIndex> column_ids;
 	bool in_charge_of_final_stretch {false};
 	idx_t rows_scanned = 0;
 };
@@ -188,12 +186,14 @@ class DuckIndexScanState : public TableScanGlobalState {
 public:
 	DuckIndexScanState(ClientContext &context, const FunctionData *bind_data_p, unsafe_vector<row_t> &&row_ids_p)
 	    : TableScanGlobalState(context, bind_data_p), next_batch_index(0), row_ids(std::move(row_ids_p)),
-	      finished_first_phase(row_ids.empty()), started_last_phase(false) {
+	      finished_first_phase(row_ids.empty()), started_last_phase(false), has_local_storage(false) {
 		// Tasks claim STANDARD_VECTOR_SIZE row IDs at a time, and one more task can scan the transaction-local rows.
 		auto &duck_table = bind_data_p->Cast<TableScanBindData>().table.Cast<DuckTableEntry>();
 		auto local_table = LocalStorage::Get(context, duck_table.catalog).GetStorage(duck_table.GetStorage());
+		has_local_storage = local_table && local_table->GetCollection().GetTotalRows() > 0;
+		started_last_phase = !has_local_storage;
 		idx_t useful_threads = (row_ids.size() + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
-		if (local_table && local_table->GetCollection().GetTotalRows() > 0) {
+		if (has_local_storage) {
 			useful_threads++;
 		}
 		max_threads = MinValue<idx_t>(max_threads, MaxValue<idx_t>(useful_threads, 1));
@@ -204,11 +204,12 @@ public:
 	atomic<idx_t> next_batch_index;
 	//! Finalized before construction and only read by Fetch tasks.
 	unsafe_vector<row_t> row_ids;
-	//! The column IDs of the to-be-scanned columns.
-	vector<StorageIndex> column_ids;
+	//! One prepared filter bundle shared by fetched-row and transaction-local readers.
+	TableScanInput scan_input;
 	//! True, if no more row IDs must be scanned.
 	bool finished_first_phase;
 	bool started_last_phase;
+	bool has_local_storage;
 	//! Synchronize changes to the global index scan state.
 	mutex index_scan_lock;
 	//! Keep ART rowids and row-group trees paired while rowid-shifting index vacuum can run.
@@ -218,46 +219,54 @@ public:
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
 	                                                   TableFunctionInitInput &input) override {
 		auto l_state = make_uniq<IndexScanLocalState>(context.client);
+		if (row_ids.empty() && !has_local_storage) {
+			return std::move(l_state);
+		}
 		if (input.CanRemoveFilterColumns()) {
-			l_state->all_columns.Initialize(context.client, scanned_types);
+			const idx_t capacity =
+			    has_local_storage ? STANDARD_VECTOR_SIZE : MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_ids.size());
+			l_state->all_columns.Initialize(context.client, scanned_types, capacity);
 		}
-		l_state->scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context.client);
+		l_state->scan_state.Initialize(scan_input, context.client);
 
-		// Initialize the local storage scan.
-		auto &bind_data = input.bind_data->Cast<TableScanBindData>();
-		auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
-		auto &storage = duck_table.GetStorage();
-		auto &local_storage = LocalStorage::Get(context.client, duck_table.catalog);
-
-		for (const auto &col_idx : input.column_indexes) {
-			l_state->column_ids.push_back(bind_data.table.GetStorageIndex(col_idx));
+		if (has_local_storage) {
+			l_state->scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context.client);
+			auto &bind_data = input.bind_data->Cast<TableScanBindData>();
+			auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
+			auto &storage = duck_table.GetStorage();
+			auto &local_storage = LocalStorage::Get(context.client, duck_table.catalog);
+			local_storage.InitializeScan(context.client, storage, l_state->scan_state.local_state, input.filters);
 		}
-		l_state->scan_state.Initialize(l_state->column_ids, context.client, input.filters.get());
-		local_storage.InitializeScan(context.client, storage, l_state->scan_state.local_state, input.filters);
 		return std::move(l_state);
 	}
 
 	//! The index scan can return a superset of the matching rows, so apply all table filters to the fetched rows.
 	static void FilterFetchedRows(ScanFilterInfo &filter_info, DataChunk &chunk) {
-		auto adaptive_filter = filter_info.GetAdaptiveFilter();
-		if (!adaptive_filter || chunk.size() == 0) {
+		if (chunk.size() == 0) {
 			return;
 		}
 		const auto count = chunk.size();
 		SelectionVector sel;
-		sel.Initialize(nullptr);
 		idx_t approved_tuple_count = count;
-		auto &filter_list = filter_info.GetFilterList();
-		const auto &permutation = adaptive_filter->GetPermutation();
-		for (idx_t i = 0; i < filter_list.size(); i++) {
-			auto &filter = filter_list[permutation[i]];
-			ColumnSegment::FilterSelection(sel, chunk.data[filter.scan_column_index], *filter.filter_state, count,
-			                               approved_tuple_count);
-			if (approved_tuple_count == 0) {
-				break;
+		auto adaptive_filter = filter_info.GetAdaptiveFilter();
+		if (adaptive_filter) {
+			auto &filter_list = filter_info.GetFilterList();
+			const auto &permutation = adaptive_filter->GetPermutation();
+			for (idx_t i = 0; i < filter_list.size(); i++) {
+				auto &filter = filter_list[permutation[i]];
+				ColumnSegment::FilterSelection(sel, chunk.data[filter.scan_column_index], *filter.filter_state, count,
+				                               approved_tuple_count);
+				if (approved_tuple_count == 0) {
+					break;
+				}
 			}
 		}
-		if (approved_tuple_count != count) {
+		if (approved_tuple_count > 0 && filter_info.HasMultiColumnRowFilters()) {
+			approved_tuple_count = filter_info.SelectRows(chunk, sel, approved_tuple_count);
+		}
+		if (approved_tuple_count == 0) {
+			chunk.Reset();
+		} else if (approved_tuple_count != count) {
 			chunk.Slice(sel, approved_tuple_count);
 		}
 	}
@@ -268,6 +277,7 @@ public:
 		auto &tx = DuckTransaction::Get(context, duck_table.catalog);
 		auto &storage = duck_table.GetStorage();
 		auto &l_state = data_p.local_state->Cast<IndexScanLocalState>();
+		const auto &column_ids = scan_input.GetColumnIds();
 
 		enum class ExecutionPhase { NONE = 0, STORAGE = 1, LOCAL_STORAGE = 2 };
 
@@ -901,9 +911,10 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 		g_state->projection_ids = input.projection_ids;
 	}
 
+	vector<StorageIndex> storage_ids;
 	const auto &columns = duck_table.GetColumns();
 	for (const auto &col_idx : input.column_indexes) {
-		g_state->column_ids.push_back(bind_data.table.GetStorageIndex(col_idx));
+		storage_ids.push_back(bind_data.table.GetStorageIndex(col_idx));
 		if (col_idx.IsRowIdColumn()) {
 			g_state->scanned_types.emplace_back(LogicalType::ROW_TYPE);
 		} else if (col_idx.HasType()) {
@@ -917,6 +928,8 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 	// We need this information in the bind data so that we can access it during ANALYZE.
 	auto &no_const_bind_data = bind_data.CastNoConst<TableScanBindData>();
 	no_const_bind_data.is_index_scan = true;
+
+	g_state->scan_input = TableScanInput(std::move(storage_ids), input.filters);
 
 	return std::move(g_state);
 }
@@ -1179,6 +1192,13 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
+	// Row fetch can produce row IDs, but not other virtual columns such as row_number.
+	for (const auto &column : input.column_indexes) {
+		if (column.IsVirtualColumn() && !column.IsRowIdColumn()) {
+			return DuckTableScanInitGlobal(context, input, storage, bind_data);
+		}
+	}
+
 	auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
 	auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
 
@@ -1265,6 +1285,10 @@ OperatorPartitionData TableScanGetPartitionData(ClientContext &context, TableFun
 }
 
 vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, GetPartitionStatsInput &input) {
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can write rows before the query reads them
+		return {};
+	}
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
@@ -1288,6 +1312,10 @@ unique_ptr<NodeStatistics> TableScanCardinality(ClientContext &context, const Fu
 	auto &storage = duck_table.GetStorage();
 	idx_t table_rows = storage.GetTotalRows();
 	idx_t estimated_cardinality = table_rows + local_storage.AddedRows(duck_table.GetStorage());
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can append rows before the query reads them
+		return make_uniq<NodeStatistics>(estimated_cardinality);
+	}
 	return make_uniq<NodeStatistics>(estimated_cardinality, estimated_cardinality);
 }
 
@@ -1356,8 +1384,16 @@ static bool TableSupportsPushdownExtract(const FunctionData &bind_data_ref, cons
 	return column_type.id() == LogicalTypeId::STRUCT || column_type.id() == LogicalTypeId::VARIANT;
 }
 
-bool TableScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+bool TableScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	bool supported = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expression, [&](const BoundColumnRefExpression &ref) {
+		const auto &column = get.GetColumnIndex(ref.Binding());
+		// Exact predicates must work for sequential scans and ART fetches. Only rowid supports both.
+		if (column.IsVirtualColumn() && column.GetPrimaryIndex() != COLUMN_IDENTIFIER_ROW_ID) {
+			supported = false;
+		}
+	});
+	return supported;
 }
 
 virtual_column_map_t TableScanGetVirtualColumns(ClientContext &context, optional_ptr<FunctionData> bind_data_p) {

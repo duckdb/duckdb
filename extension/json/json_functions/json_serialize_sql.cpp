@@ -1,11 +1,13 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/bind_context.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "json_deserializer.hpp"
 #include "json_functions.hpp"
 #include "json_serializer.hpp"
@@ -355,7 +357,12 @@ struct ExecuteSqlTableFunction {
 		result->names = prepared->GetNames();
 		result->types = prepared->GetTypes();
 		return_types = result->types;
-		names = result->names;
+		if (input.ref.column_name_alias.empty()) {
+			names = BindContext::AliasColumnNames(input.table_function.GetName(), result->names, {});
+		} else {
+			// The shared binder applies explicit aliases to the original names.
+			names = result->names;
+		}
 		return std::move(result);
 	}
 

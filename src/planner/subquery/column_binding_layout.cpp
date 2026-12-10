@@ -2,6 +2,7 @@
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 
@@ -42,14 +43,30 @@ static optional_ptr<LogicalOperator> GetLayoutInput(LogicalOperator &op) {
 	return nullptr;
 }
 
+ColumnBindingLayoutCache::CacheEntry::CacheEntry(idx_t column_count) : column_count(column_count) {
+}
+
+ColumnBindingLayoutCache::CacheEntry::CacheEntry(shared_ptr<const ColumnBindingLayout> layout)
+    : layout(std::move(layout)) {
+	D_ASSERT(this->layout);
+}
+
+idx_t ColumnBindingLayoutCache::CacheEntry::GetColumnCount() const {
+	return layout ? layout->bindings.size() : column_count.GetIndex();
+}
+
+const shared_ptr<const ColumnBindingLayout> &ColumnBindingLayoutCache::CacheEntry::GetLayout() const {
+	return layout;
+}
+
 shared_ptr<const ColumnBindingLayout> ColumnBindingLayoutCache::Get(LogicalOperator &op) {
 	vector<reference<LogicalOperator>> path;
 	reference<LogicalOperator> current = op;
 	shared_ptr<const ColumnBindingLayout> layout;
 	while (true) {
-		auto entry = layouts.find(current);
-		if (entry != layouts.end()) {
-			layout = entry->second;
+		auto entry = entries.find(current);
+		if (entry != entries.end() && entry->second.GetLayout()) {
+			layout = entry->second.GetLayout();
 			break;
 		}
 		auto &node = current.get();
@@ -66,13 +83,70 @@ shared_ptr<const ColumnBindingLayout> ColumnBindingLayoutCache::Get(LogicalOpera
 		current = *child;
 	}
 	for (auto &node : path) {
-		layouts.emplace(node, layout);
+		auto entry = entries.emplace(node, CacheEntry(layout));
+		if (!entry.second) {
+			D_ASSERT(entry.first->second.GetColumnCount() == layout->bindings.size());
+			entry.first->second = CacheEntry(layout);
+		}
 	}
 	return layout;
 }
 
+idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
+	vector<reference<LogicalOperator>> pending {op};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		if (entries.find(node) != entries.end()) {
+			pending.pop_back();
+			continue;
+		}
+		auto input = GetLayoutInput(node);
+		auto join = node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN
+		                ? optional_ptr<LogicalJoin>(node.Cast<LogicalComparisonJoin>())
+		                : nullptr;
+		if (!input && !join && node.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			entries.emplace(node, CacheEntry(node.GetColumnBindings().size()));
+			continue;
+		}
+		D_ASSERT(node.children.size() <= 2);
+		idx_t child_counts[2] = {0, 0};
+		bool missing_input = false;
+		for (idx_t child_index = 0; child_index < node.children.size(); child_index++) {
+			auto &child = node.children[child_index];
+			if (input && input != child.get()) {
+				continue;
+			}
+			if (join) {
+				auto &projection = child_index == 0 ? join->left_projection_map : join->right_projection_map;
+				// A projection map supplies the width without visiting the input.
+				if (!join->ProjectsInput(child_index) || !projection.empty()) {
+					continue;
+				}
+			}
+			auto entry = entries.find(*child);
+			if (entry == entries.end()) {
+				pending.push_back(*child);
+				missing_input = true;
+			} else {
+				child_counts[child_index] = entry->second.GetColumnCount();
+			}
+		}
+		if (missing_input) {
+			continue;
+		}
+		if (input) {
+			entries.emplace(node, entries.at(*input));
+			continue;
+		}
+		auto count =
+		    join ? join->GetOutputColumnCount(child_counts[0], child_counts[1]) : child_counts[0] + child_counts[1];
+		entries.emplace(node, CacheEntry(count));
+	}
+	return entries.at(op).GetColumnCount();
+}
+
 void ColumnBindingLayoutCache::Invalidate(LogicalOperator &op) {
-	layouts.erase(op);
+	entries.erase(op);
 }
 
 } // namespace duckdb
