@@ -25,6 +25,11 @@
 namespace duckdb_bitpacking {
 namespace internal {
 static constexpr const uint32_t BITPACKING_GROUP_SIZE = 32;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+static constexpr bool NARROW_WORDS = false; // 8/16-bit words of a 32-bit-word layout only line up little-endian
+#else
+static constexpr bool NARROW_WORDS = true;
+#endif
 template <class T>
 static inline T LoadWord(const T *DUCKDB_BITPACKING_RESTRICT p) {
 	T v;
@@ -49,7 +54,7 @@ template <uint32_t WIDTH, class OUT_T, std::size_t INDEX>
 static inline void UnpackValue(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
                                OUT_T frame) {
 	static_assert(WIDTH <= sizeof(OUT_T) * 8, "Bitpacking width exceeds output type width");
-	if constexpr (sizeof(OUT_T) <= 4) {
+	if constexpr (sizeof(OUT_T) <= 4 && NARROW_WORDS) {
 		constexpr std::size_t bits = 8 * sizeof(OUT_T);
 		constexpr std::size_t bit_position = INDEX * WIDTH;
 		constexpr std::size_t word_index = bit_position / bits;

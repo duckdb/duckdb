@@ -108,13 +108,14 @@ typedef uint64_t duckdb_av_u64x4 __attribute__((vector_size(32)));
 #if DUCKDB_AUTOVEC_X86
 //! Shift lanes up by SHIFT, filling from zero: lane i becomes v[i-SHIFT], or 0 below that.
 template <class VEC, uint32_t SHIFT, std::size_t... I>
-DUCKDB_AUTOVEC_TARGET static inline VEC ShiftLanesImpl(VEC z, VEC v, std::index_sequence<I...>) {
+static inline VEC ShiftLanesImpl(VEC z, VEC v, std::index_sequence<I...>) {
 	constexpr int N = sizeof(VEC) / sizeof(VEC {}[0]);
 	return __builtin_shufflevector(z, v, static_cast<int>(I < SHIFT ? I : N + I - SHIFT)...);
 }
-//! In-register prefix sum: log2(N) shift-and-add steps. Caveat: faster (1.6x) on X86, but slower (0.7x) on ARM
+//! In-register prefix sum: log2(N) shift-and-add steps. Caveat: faster (1.6x) on X86, but slower (0.7x) on ARM.
+//! 16-byte lanes only, so baseline SSE2 code may call it without a CPU check.
 template <class VEC, uint32_t SHIFT = 1>
-DUCKDB_AUTOVEC_TARGET static inline VEC PrefixSum(VEC v) {
+static inline VEC PrefixSum(VEC v) {
 	constexpr uint32_t N = sizeof(VEC) / sizeof(VEC {}[0]);
 	if constexpr (SHIFT < N) {
 		v += ShiftLanesImpl<VEC, SHIFT>(VEC {}, v, std::make_index_sequence<N> {});
@@ -236,7 +237,8 @@ DUCKDB_AUTOVEC_TARGET static inline std::size_t ShuffleUnpack(const uint32_t *DU
 			std::memcpy(out + s * 16, &o, 16);
 		}
 		return shuffle_groups;
-	} else if constexpr (sizeof(OUT_T) == 8 && WIDTH <= 13) { // one window feeds eight 32-bit lanes; widen last
+	} else if constexpr (DUCKDB_AUTOVEC_X86 && sizeof(OUT_T) == 8 && WIDTH <= 13) { // one window feeds eight 32-bit
+		// lanes (256-bit vectors: gcc scalarizes them on NEON, where the two-window path below serves these widths)
 		const duckdb_av_u32x8 zero {};
 		const duckdb_av_u64x4 fr = duckdb_av_u64x4 {} + frame;
 		constexpr std::size_t reserve = (16 + 4 * width - 1) / (4 * width); // safe overread margin

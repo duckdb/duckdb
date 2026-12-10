@@ -29,6 +29,9 @@ constexpr const idx_t BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SIZE > 512 ? STANDARD_VECTOR_SIZE : 2048;
 //! Scan tuning limit in values, independent of the on-disk algorithm group size.
 static constexpr idx_t BITPACKING_PREFETCH_GROUPS = 8;
+static constexpr idx_t BITPACKING_DELTA_BATCH_SIZE = 128;
+//! A dense selection that spans fewer groups than this fraction of the vector decodes only those groups.
+static constexpr idx_t BITPACKING_SELECT_SPAN_FRACTION = 8;
 static constexpr idx_t BITPACKING_MAX_SCALAR_VALUES = 4;
 
 typedef struct {
@@ -1178,6 +1181,10 @@ void BitpackingScanData(BitpackingScanState<T> &scan_state, idx_t scan_count, T 
 		if (offset_in_compression_group == 0 && to_scan >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
 			// Decode complete algorithm groups directly into the result.
 			to_scan -= to_scan % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+			if (current_group.metadata.mode == BitpackingMode::DELTA_FOR) {
+				// batches let the unpack of the next batch overlap the serial prefix sum of this one
+				to_scan = MinValue<idx_t>(to_scan, BITPACKING_DELTA_BATCH_SIZE);
+			}
 			current_group.DecodeAlgorithmGroups(unsafe_array_ptr<T>(current_result_ptr, to_scan));
 		} else {
 			to_scan = MinValue<idx_t>(to_scan, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
@@ -1226,11 +1233,15 @@ void BitpackingScan(ColumnSegment &segment, ColumnScanState &state, idx_t scan_c
 //===--------------------------------------------------------------------===//
 // Select
 //===--------------------------------------------------------------------===//
-//! Above this fraction of the vector, decoding every row beats the per-value and per-group paths.
-static constexpr idx_t BITPACKING_SELECT_DENSE_FRACTION = 64;
+//! Above this fraction of the vector, decoding every row beats the per-value path; only with a fast unpack kernel
+template <class T>
+static constexpr idx_t BitpackingSelectDenseFraction() {
+	return std::is_integral<T>::value ? 64 : 2;
+}
 
 template <class T>
-static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t vector_count, idx_t sel_count) {
+static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t vector_count, const SelectionVector &sel,
+                                    idx_t sel_count) {
 	// load the group the selection starts in, so that its mode is known
 	if (scan_state.IsInitial()) {
 		scan_state.LoadGroup(0);
@@ -1246,7 +1257,13 @@ static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t ve
 			return false;
 		}
 	}
-	return sel_count * BITPACKING_SELECT_DENSE_FRACTION >= vector_count;
+	if (sel_count * BitpackingSelectDenseFraction<T>() < vector_count) {
+		return false;
+	}
+	// a selection within a few algorithm groups is served by decoding just those groups
+	constexpr idx_t GROUP_SIZE = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+	const idx_t span_groups = (sel.get_index(sel_count - 1) - sel.get_index(0)) / GROUP_SIZE + 1;
+	return span_groups * BITPACKING_SELECT_SPAN_FRACTION >= vector_count / GROUP_SIZE;
 }
 
 template <class T, class T_U = typename MakeUnsigned<T>::type>
@@ -1257,7 +1274,7 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 	T *result_data = FlatVector::GetDataMutable<T>(result) + result_offset;
 
 	// Scan dense selections and gather the selected rows.
-	if (BitpackingSelectIsDense(scan_state, vector_count, sel_count)) {
+	if (BitpackingSelectIsDense(scan_state, vector_count, sel, sel_count)) {
 		auto scanned = scan_state.GetSelectBuffer(vector_count);
 		BitpackingScanData<T>(scan_state, vector_count, scanned, 0);
 		for (idx_t i = 0; i < sel_count; i++) {
