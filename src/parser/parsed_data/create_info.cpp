@@ -96,7 +96,7 @@ InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer 
 	return result;
 }
 
-void CreateInfo::RestoreQuantifiedCatalogDefinition() {
+void CreateInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) {
 	if (type != CatalogType::VIEW_ENTRY && type != CatalogType::TABLE_MACRO_ENTRY) {
 		return;
 	}
@@ -107,6 +107,10 @@ void CreateInfo::RestoreQuantifiedCatalogDefinition() {
 	auto raw_payload = Blob::FromBase64(entry->second);
 	MemoryStream stream(data_ptr_cast(raw_payload.data()), raw_payload.size());
 	BinaryDeserializer payload(stream);
+	// Legacy expressions use the catalog's storage version during deserialization.
+	if (auto catalog = deserializer.TryGet<Catalog>()) {
+		payload.Set<Catalog &>(*catalog);
+	}
 	payload.Begin();
 	if (payload.ReadProperty<CatalogType>(100, "type") != type) {
 		throw SerializationException("Quantified catalog definition has the wrong entry type");

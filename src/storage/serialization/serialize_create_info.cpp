@@ -99,7 +99,7 @@ unique_ptr<CreateInfo> CreateInfo::Deserialize(Deserializer &deserializer) {
 	if (!qualified_name.Path().empty()) {
 		result->qualified_name = std::move(qualified_name);
 	}
-	result->RestoreQuantifiedCatalogDefinition();
+	result->RestoreQuantifiedCatalogDefinition(deserializer);
 	return result;
 }
 

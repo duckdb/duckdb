@@ -12,7 +12,7 @@
       "if (!qualified_name.Path().empty()) {",
       "\tresult->qualified_name = std::move(qualified_name);",
       "}",
-      "result->RestoreQuantifiedCatalogDefinition();"
+      "result->RestoreQuantifiedCatalogDefinition(deserializer);"
     ],
     "members": [
       {
