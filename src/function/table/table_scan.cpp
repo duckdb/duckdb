@@ -1165,10 +1165,18 @@ static ExpressionType FlipComparison(ExpressionType type) {
 	}
 }
 
-// Fraction of the column domain a bound comparison keeps, from numeric min/max.
-static bool ComparisonFraction(BaseStatistics &stats, ExpressionType comparison, const Value &constant,
-                               double &fraction) {
-	switch (constant.type().id()) {
+// Column bounds collected from the comparisons of one filter.
+struct NumericBounds {
+	bool has_lower = false;
+	bool has_upper = false;
+	hugeint_t lower = 0;
+	hugeint_t upper = 0;
+	LogicalType type;
+	bool has_type = false;
+};
+
+static bool IsIntegerType(const LogicalType &type) {
+	switch (type.id()) {
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
@@ -1177,68 +1185,7 @@ static bool ComparisonFraction(BaseStatistics &stats, ExpressionType comparison,
 	case LogicalTypeId::USMALLINT:
 	case LogicalTypeId::UINTEGER:
 	case LogicalTypeId::UBIGINT:
-		break;
-	default:
-		return false;
-	}
-	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
-		return false;
-	}
-	auto min_value = NumericStats::Min(stats);
-	auto max_value = NumericStats::Max(stats);
-	if (!min_value.type().EqualsIncludingCollation(constant.type()) ||
-	    !max_value.type().EqualsIncludingCollation(constant.type())) {
-		return false;
-	}
-	const auto lower_bound = min_value.GetValue<hugeint_t>();
-	const auto upper_bound = max_value.GetValue<hugeint_t>();
-	if (lower_bound > upper_bound) {
-		return false;
-	}
-	const auto domain = upper_bound - lower_bound + 1;
-	const auto value = constant.GetValue<hugeint_t>();
-
-	switch (comparison) {
-	case ExpressionType::COMPARE_EQUAL: {
-		if (value < lower_bound || value > upper_bound) {
-			fraction = 0;
-			return true;
-		}
-		auto distinct = stats.GetDistinctCount();
-		if (distinct > 0) {
-			fraction = 1.0 / static_cast<double>(distinct);
-			return true;
-		}
-		fraction = 1.0 / Hugeint::Cast<double>(domain);
 		return true;
-	}
-	case ExpressionType::COMPARE_LESSTHAN:
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-	case ExpressionType::COMPARE_GREATERTHAN:
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO: {
-		auto low = lower_bound;
-		auto high = upper_bound;
-		switch (comparison) {
-		case ExpressionType::COMPARE_LESSTHAN:
-			high = MinValue(high, value - 1);
-			break;
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			high = MinValue(high, value);
-			break;
-		case ExpressionType::COMPARE_GREATERTHAN:
-			low = MaxValue(low, value + 1);
-			break;
-		default:
-			low = MaxValue(low, value);
-			break;
-		}
-		if (low > high) {
-			fraction = 0;
-			return true;
-		}
-		fraction = Hugeint::Cast<double>(high - low + 1) / Hugeint::Cast<double>(domain);
-		return true;
-	}
 	default:
 		return false;
 	}
@@ -1250,20 +1197,16 @@ static bool IsColumnReference(const Expression &expr) {
 	return expression_class == ExpressionClass::BOUND_COLUMN_REF || expression_class == ExpressionClass::BOUND_REF;
 }
 
-// Fraction of rows the filter keeps. False when the filter shape or the statistics do not support an
-// estimate, in which case the caller keeps the single-ART path.
-static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats, double &fraction) {
+// Collect the bounds the filter places on the column. A range that arrives as two comparisons on the
+// same column is one interval, so the bounds intersect instead of multiplying.
+static bool CollectBounds(const Expression &expr, NumericBounds &bounds) {
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
-		auto combined = 1.0;
 		for (auto &child : conjunction.GetChildren()) {
-			double child_fraction;
-			if (!EstimateFilterFraction(*child, stats, child_fraction)) {
+			if (!CollectBounds(*child, bounds)) {
 				return false;
 			}
-			combined *= child_fraction;
 		}
-		fraction = combined;
 		return true;
 	}
 	if (!BoundComparisonExpression::IsComparison(expr)) {
@@ -1272,20 +1215,106 @@ static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats
 	auto &comparison = expr.Cast<BoundFunctionExpression>();
 	auto &left = BoundComparisonExpression::Left(comparison);
 	auto &right = BoundComparisonExpression::Right(comparison);
+	auto comparison_type = expr.GetExpressionType();
+	const Value *constant;
 	if (IsColumnReference(left) && right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		return ComparisonFraction(stats, expr.GetExpressionType(), right.Cast<BoundConstantExpression>().GetValue(),
-		                          fraction);
+		constant = &right.Cast<BoundConstantExpression>().GetValue();
+	} else if (IsColumnReference(right) && left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		constant = &left.Cast<BoundConstantExpression>().GetValue();
+		comparison_type = FlipComparison(comparison_type);
+	} else {
+		return false;
 	}
-	if (IsColumnReference(right) && left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		return ComparisonFraction(stats, FlipComparison(expr.GetExpressionType()),
-		                          left.Cast<BoundConstantExpression>().GetValue(), fraction);
+	// A NULL constant is not a bound this estimate can use.
+	if (constant->IsNull() || !IsIntegerType(constant->type())) {
+		return false;
 	}
-	return false;
+	if (bounds.has_type && !bounds.type.EqualsIncludingCollation(constant->type())) {
+		return false;
+	}
+	bounds.type = constant->type();
+	bounds.has_type = true;
+	const auto value = constant->GetValue<hugeint_t>();
+
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value) : value;
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value) : value;
+		bounds.has_lower = true;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_LESSTHAN:
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value - 1) : value - 1;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value) : value;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value + 1) : value + 1;
+		bounds.has_lower = true;
+		return true;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value) : value;
+		bounds.has_lower = true;
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Fraction of the column domain the bounds keep, from numeric min/max.
+static bool BoundsFraction(BaseStatistics &stats, const NumericBounds &bounds, double &fraction) {
+	if (!bounds.has_type || stats.GetStatsType() != StatisticsType::NUMERIC_STATS ||
+	    !NumericStats::HasMinMax(stats)) {
+		return false;
+	}
+	auto min_value = NumericStats::Min(stats);
+	auto max_value = NumericStats::Max(stats);
+	if (!min_value.type().EqualsIncludingCollation(bounds.type) ||
+	    !max_value.type().EqualsIncludingCollation(bounds.type)) {
+		return false;
+	}
+	auto lower = min_value.GetValue<hugeint_t>();
+	auto upper = max_value.GetValue<hugeint_t>();
+	if (lower > upper) {
+		return false;
+	}
+	const auto domain = upper - lower + 1;
+	if (bounds.has_lower) {
+		lower = MaxValue(lower, bounds.lower);
+	}
+	if (bounds.has_upper) {
+		upper = MinValue(upper, bounds.upper);
+	}
+	if (lower > upper) {
+		fraction = 0;
+		return true;
+	}
+	if (bounds.has_lower && bounds.has_upper && bounds.lower == bounds.upper) {
+		auto distinct = stats.GetDistinctCount();
+		fraction = distinct > 0 ? 1.0 / static_cast<double>(distinct) : 1.0 / Hugeint::Cast<double>(domain);
+		return true;
+	}
+	fraction = Hugeint::Cast<double>(upper - lower + 1) / Hugeint::Cast<double>(domain);
+	return true;
+}
+
+// Fraction of rows the filter keeps. False when the filter shape or the statistics do not support an
+// estimate, in which case the caller keeps the single-ART path.
+static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats, double &fraction) {
+	NumericBounds bounds;
+	if (!CollectBounds(expr, bounds)) {
+		return false;
+	}
+	return BoundsFraction(stats, bounds, fraction);
 }
 
 // Expected number of rows the filter on this ART's column matches.
-static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duck_table, const ColumnList &column_list,
-                                     TableFunctionInitInput &input, TableFilterSet &filter_set,
+static bool EstimateArtFilterMatches(const ColumnList &column_list, TableFunctionInitInput &input,
+                                     TableFilterSet &filter_set,
+                                     const vector<unique_ptr<BaseStatistics>> &column_stats,
                                      const IndexReadHandle<ART> &index, idx_t total_rows, idx_t &matches) {
 	if (total_rows == 0) {
 		return false;
@@ -1302,7 +1331,11 @@ static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duc
 			break;
 		}
 	}
-	if (!storage_index.IsValid()) {
+	if (!storage_index.IsValid() || storage_index.GetIndex() >= column_stats.size()) {
+		return false;
+	}
+	auto &stats = column_stats[storage_index.GetIndex()];
+	if (!stats) {
 		return false;
 	}
 	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
@@ -1311,10 +1344,6 @@ static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duc
 	}
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(*filter, "EstimateArtFilterMatches");
 	if (!expr_filter.expr) {
-		return false;
-	}
-	auto stats = duck_table.GetStatistics(context, duck_table.GetStorageIndex(ColumnIndex(col.Logical().index)));
-	if (!stats) {
 		return false;
 	}
 	double fraction;
@@ -1340,6 +1369,16 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 	// row IDs than a single ART scan.
 	idx_t row_id_budget = max_count;
 
+	// GetStatistics reads transaction-local statistics under the table storage lock, and a concurrent first
+	// append takes that lock while holding the index-list lock this loop holds. Read it before the loop.
+	vector<unique_ptr<BaseStatistics>> column_stats(input.column_indexes.size());
+	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
+		if (!filter_set.TryGetFilterByColumnIndex(ProjectionIndex(i))) {
+			continue;
+		}
+		column_stats[i] = duck_table.GetStatistics(context, duck_table.GetStorageIndex(input.column_indexes[i]));
+	}
+
 	for (auto entry : indexes.BuiltIndexEntries()) {
 		if (row_id_budget == 0) {
 			break;
@@ -1356,21 +1395,21 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 		if (scanned_expressions.count(expression) > 0) {
 			continue;
 		}
-		if (found) {
-			// A probe that cannot complete discards the row IDs it collected, so an ART expected to match more
-			// rows than the candidate set spends index work and saves no fetch.
-			idx_t estimated_matches;
-			if (!EstimateArtFilterMatches(context, duck_table, column_list, input, filter_set, index, total_rows,
-			                              estimated_matches)) {
-				continue;
-			}
-			if (estimated_matches > row_ids.size()) {
-				continue;
-			}
-		}
 		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
 		const idx_t upper_bound = found ? probe_bound : row_id_budget;
 		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
+		if (found) {
+			// A probe that cannot complete discards the row IDs it collected, so an ART expected to match
+			// more rows than its bound spends index work and saves no fetch.
+			idx_t estimated_matches;
+			if (!EstimateArtFilterMatches(column_list, input, filter_set, column_stats, index, total_rows,
+			                              estimated_matches)) {
+				continue;
+			}
+			if (estimated_matches > capacity) {
+				continue;
+			}
+		}
 		RowIdVectorOutput partial(capacity);
 		if (!TryScanIndex(index, column_list, input, filter_set, partial)) {
 			continue;
