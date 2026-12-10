@@ -48,8 +48,6 @@ public:
 	atomic<idx_t> remainder_start;
 };
 
-class JSONReader;
-
 struct JSONFileHandle {
 public:
 	JSONFileHandle(Context &context, unique_ptr<FileHandle> file_handle, Allocator &allocator);

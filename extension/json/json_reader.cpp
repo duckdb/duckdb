@@ -1114,6 +1114,7 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 		if (HasThrown()) {
 			return false;
 		}
+		context.InterruptCheck();
 		previous_buffer_handle = GetBuffer(scan_state.buffer_index.GetIndex() - 1);
 	}
 
@@ -1132,6 +1133,7 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 			if (HasThrown()) {
 				return false;
 			}
+			context.InterruptCheck();
 		}
 	}
 	SkipWhitespace(prev_buffer_data, prev_object_offset, previous_buffer_handle->buffer_size);
