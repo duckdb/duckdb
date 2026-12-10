@@ -13,7 +13,8 @@ MinMaxNFinalizeOutput::MinMaxNFinalizeOutput(AggregateFinalizeInputData &input_d
     // We only expect bind data from arg_max, otherwise nulls last is the default
     : nulls_last(input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true),
       child_data(ListVector::GetChildMutable(result)), current_offset(0), new_entries(new_entries_p),
-      old_len(MinMaxNReserveEntries(result, new_entries)), result_data(result, count, offset) {
+      old_len(MinMaxNReserveEntries(result, new_entries)),
+      result_data(FlatVector::Writer<list_entry_t>(result, count, offset)) {
 	current_offset = old_len;
 }
 
