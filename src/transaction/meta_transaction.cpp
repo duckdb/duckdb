@@ -123,9 +123,24 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit transactions in reverse order
+	// Temporary databases commit last: they cannot conflict with other transactions, so they are the least likely to
+	// fail.
+	vector<reference<AttachedDatabase>> commit_order;
+	commit_order.reserve(all_transactions.size());
 	for (idx_t i = all_transactions.size(); i > 0; i--) {
-		auto &db = all_transactions[i - 1].get();
+		if (!all_transactions[i - 1].get().IsTemporary()) {
+			commit_order.push_back(all_transactions[i - 1]);
+		}
+	}
+	for (idx_t i = all_transactions.size(); i > 0; i--) {
+		if (all_transactions[i - 1].get().IsTemporary()) {
+			commit_order.push_back(all_transactions[i - 1]);
+		}
+	}
+	vector<string> committed_writes;
+	bool temp_failed_after_writes = false;
+	for (auto &db_ref : commit_order) {
+		auto &db = db_ref.get();
 		auto entry = transactions.find(db);
 		if (entry == transactions.end()) {
 			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
@@ -148,8 +163,10 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 			continue;
 		}
 		auto &transaction = transaction_ref.transaction;
+		auto committing = !error.HasError();
+		auto wrote = !transaction.IsReadOnly();
 		try {
-			if (!error.HasError()) {
+			if (committing) {
 				// Commit the transaction.
 				error = db.ScopeFatalError(transaction_manager.CommitTransaction(context, transaction));
 				transaction_ref.state = error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;
@@ -162,6 +179,26 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 			error.Merge(db.ScopeFatalError(ErrorData(ex)));
 			transaction_ref.state = TransactionState::ROLLED_BACK;
 		}
+		if (!committing) {
+			continue;
+		}
+		if (transaction_ref.state == TransactionState::COMMITTED) {
+			if (wrote) {
+				committed_writes.push_back(StringUtil::Format("%s", db.GetName()));
+			}
+		} else if (db.IsTemporary() && !committed_writes.empty()) {
+			temp_failed_after_writes = true;
+		}
+	}
+	if (temp_failed_after_writes) {
+		ErrorData partial_error(error.Type(),
+		                        StringUtil::Format("the changes to database %s were already committed, but committing "
+		                                           "the temporary objects failed: %s",
+		                                           StringUtil::Join(committed_writes, ", "), error.RawMessage()));
+		for (auto &extra : error.ExtraInfo()) {
+			partial_error.SetExtraInfo(extra.first, extra.second);
+		}
+		return partial_error;
 	}
 	return error;
 }

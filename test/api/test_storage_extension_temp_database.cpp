@@ -5,7 +5,6 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
@@ -13,6 +12,28 @@
 using namespace duckdb;
 
 namespace {
+
+//! Name of the database whose next commit fails, empty for none
+string fail_next_commit_of;
+
+//! Stands in for an extension database that can fail to commit, e.g. because it lives on a server
+class FailingCommitTransactionManager : public DuckTransactionManager {
+public:
+	explicit FailingCommitTransactionManager(AttachedDatabase &db) : DuckTransactionManager(db), attached(db) {
+	}
+
+	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override {
+		if (!fail_next_commit_of.empty() && attached.GetName() == Identifier(fail_next_commit_of)) {
+			fail_next_commit_of.clear();
+			DuckTransactionManager::RollbackTransaction(context, transaction);
+			return ErrorData(IOException("emulated commit failure"));
+		}
+		return DuckTransactionManager::CommitTransaction(context, transaction);
+	}
+
+private:
+	AttachedDatabase &attached;
+};
 
 struct TempStorageExtension : StorageExtension {
 	TempStorageExtension() {
@@ -22,10 +43,17 @@ struct TempStorageExtension : StorageExtension {
 		};
 		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
 		                                Catalog &) -> unique_ptr<TransactionManager> {
-			return make_uniq<DuckTransactionManager>(db);
+			return make_uniq<FailingCommitTransactionManager>(db);
 		};
 	}
 };
+
+void RequireColumn(Connection &con, const string &query, const vector<Value> &values) {
+	auto result = con.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == values.size());
+	REQUIRE(CHECK_COLUMN(*result, 0, values));
+}
 
 } // namespace
 
@@ -48,7 +76,7 @@ TEST_CASE("Test a storage extension database that replaces the temporary objects
 	temp_db->Initialize(context);
 	context.client_data->temporary_objects = std::move(temp_db);
 
-	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS other"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS other (TYPE temp_storage)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE other.target (i INTEGER)"));
 
 	// writing the temp database first must not make it the one database the transaction writes
@@ -61,4 +89,39 @@ TEST_CASE("Test a storage extension database that replaces the temporary objects
 	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION READ ONLY"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp VALUES (43)"));
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+
+	RequireColumn(con, "SELECT i FROM other.target ORDER BY i", {42});
+	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
+
+	// the temp database commits last, so a failing other database rolls it back, whichever was written first
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp VALUES (44)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO other.target VALUES (44)"));
+	fail_next_commit_of = "other";
+	REQUIRE_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO other.target VALUES (45)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp VALUES (45)"));
+	fail_next_commit_of = "other";
+	REQUIRE_FAIL(con.Query("COMMIT"));
+	RequireColumn(con, "SELECT i FROM other.target ORDER BY i", {42});
+	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
+
+	// a failing temp database that only read the other database is a plain failed commit
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp SELECT i + 4 FROM other.target"));
+	fail_next_commit_of = TEMP_CATALOG;
+	REQUIRE_FAIL(con.Query("COMMIT"));
+	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
+
+	// a failing temp database after the other database committed writes says so, and stays usable
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp VALUES (46)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO other.target VALUES (46)"));
+	fail_next_commit_of = TEMP_CATALOG;
+	auto result = con.Query("COMMIT");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "database \"other\" were already committed"));
+	RequireColumn(con, "SELECT i FROM other.target ORDER BY i", {42, 46});
+	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
 }
