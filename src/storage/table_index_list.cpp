@@ -184,7 +184,8 @@ ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, Da
 	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
-	annotated_shared_lock lock(index_entries_lock);
+	// Exclusive lock keeps multi-index append and failure revert atomic against concurrent constraint checks.
+	annotated_lock_guard lock(index_entries_lock);
 	vector<shared_ptr<IndexEntry>> already_appended;
 
 	ErrorData error;
