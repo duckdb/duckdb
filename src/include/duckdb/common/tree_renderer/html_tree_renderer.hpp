@@ -53,8 +53,7 @@ public:
 	string RenderProfilerDisabled() override;
 
 protected:
-	//! Pretty-print the query SQL before it is highlighted. The base renderer returns it unchanged; the CLI overrides
-	//! this to run duckdb_format_sql, which needs a catalog query and so cannot live in core.
+	//! Pretty-print the query SQL before it is highlighted. The base renderer returns it unchanged
 	virtual string FormatSQL(const string &sql) {
 		return sql;
 	}

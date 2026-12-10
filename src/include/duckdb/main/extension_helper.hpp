@@ -251,6 +251,8 @@ public:
 
 	static string GetExtensionName(const string &extension);
 	static bool IsFullPath(const string &extension);
+	//! Whether the name is a former extension that is now part of the core library, so loading it is a no-op
+	static bool IsBuiltInExtension(const string &extension);
 
 	//! Lookup a name + type in an ExtensionFunctionEntry list
 	template <size_t N>

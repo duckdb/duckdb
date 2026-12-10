@@ -239,6 +239,9 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInsta
 	// Install is currently a no-op
 	return nullptr;
 #endif
+	if (IsBuiltInExtension(extension)) {
+		return nullptr;
+	}
 	string local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
 	return InstallExtensionInternal(db, fs, local_path, extension, options);
 }
@@ -249,6 +252,9 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(ClientContext
 	// Install is currently a no-op
 	return nullptr;
 #endif
+	if (IsBuiltInExtension(extension)) {
+		return nullptr;
+	}
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto &fs = FileSystem::GetFileSystem(context);
 	string local_path = options.extension_directory.empty() ? ExtensionDirectory(context) : options.extension_directory;

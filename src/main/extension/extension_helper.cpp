@@ -375,6 +375,12 @@ void ExtensionHelper::ExecuteExtensionUpdate(ClientContext &context, const Pendi
 		result.error = error.Message();
 		return;
 	}
+	if (!install_result) {
+		// nothing was installed, e.g. for an extension that is now part of the core library
+		result.tag = ExtensionUpdateResultTag::STATICALLY_LOADED;
+		result.installed_version = result.prev_version;
+		return;
+	}
 
 	result.installed_version = install_result->version;
 

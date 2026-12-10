@@ -221,8 +221,7 @@ static string WriteProfileAndOpen(ShellState &state, const string &html) {
 	return path;
 }
 
-//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql. This needs a catalog query, so it lives in
-//! the CLI rather than in core's HTMLTreeRenderer.
+//! HTML renderer that pretty-prints the query SQL via duckdb_format_sql
 class ShellHTMLTreeRenderer : public duckdb::HTMLTreeRenderer {
 protected:
 	duckdb::string FormatSQL(const duckdb::string &sql) override {

@@ -826,6 +826,22 @@ string ExtensionHelper::GetExtensionName(const string &original_name) {
 	return ExtensionHelper::ApplyExtensionAlias(splits.front());
 }
 
+//! Former extensions whose functions are now part of the core library
+static constexpr const char *BUILT_IN_EXTENSIONS[] = {"autocomplete"};
+
+bool ExtensionHelper::IsBuiltInExtension(const string &extension) {
+	if (IsFullPath(extension)) {
+		return false;
+	}
+	auto name = GetExtensionName(extension);
+	for (auto built_in : BUILT_IN_EXTENSIONS) {
+		if (name == built_in) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
                                             optional_ptr<ClientContext> context) {
 	// Loading a second copy of an extension that is already linked into this binary is an ODR
@@ -833,6 +849,9 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 	// Statically linked extensions are inherently core-trusted, so only take this shortcut for a bare
 	// load or an explicit core namespace - never let community/x or myrepo/x resolve to a linked core extension.
 	bool allow_static_shortcut = options.repository.empty() || StringUtil::CIEquals(options.repository, "core");
+	if (allow_static_shortcut && ExtensionHelper::IsBuiltInExtension(options.extension_name)) {
+		return;
+	}
 	if (allow_static_shortcut && !ExtensionHelper::IsFullPath(options.extension_name)) {
 		auto logical_name = ExtensionHelper::GetExtensionName(options.extension_name);
 		DuckDB db_wrapper(db);

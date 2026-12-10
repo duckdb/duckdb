@@ -1,0 +1,26 @@
+# name: test/sql/function/autocomplete/load_builtin_autocomplete.test
+# description: LOAD and INSTALL of the former autocomplete extension are no-ops
+# group: [autocomplete]
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET autoload_known_extensions=false;
+
+statement ok
+LOAD autocomplete;
+
+statement ok
+INSTALL autocomplete;
+
+statement ok
+FORCE INSTALL autocomplete;
+
+statement ok
+LOAD 'autocomplete';
+
+query I
+SELECT trim(suggestion) FROM sql_auto_complete('SEL') LIMIT 1;
+----
+SELECT
