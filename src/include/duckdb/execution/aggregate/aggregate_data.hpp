@@ -34,7 +34,7 @@ public:
 	void TakeRows(unique_ptr<TupleDataCollection> rows);
 	//! Release storage after ownership of all its states has transferred.
 	void ReleaseRows();
-	//! Copied states remain owned here until the split into children commits.
+	//! Split the rows into children. Destructor-bearing states stay owned here until the split commits.
 	vector<unique_ptr<AggregateData>> Repartition(ClientContext &context, idx_t radix_bits, idx_t partition_index,
 	                                              idx_t new_radix_bits);
 

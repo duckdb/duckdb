@@ -227,6 +227,9 @@ private:
 	bool UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                               bool ht_offsets_valid);
 
+	//! Append new groups and commit ownership of their aggregate states.
+	void AppendGroups(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state,
+	                  const SelectionVector &selection, idx_t count, optional_ptr<TupleDataChunkState> source_rows);
 	//! Does the actual group matching / creation
 	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
 	                                 SelectionVector &new_groups,
@@ -281,6 +284,10 @@ private:
 		//! Append buffers for the two physical row collections.
 		unique_ptr<PartitionedTupleDataAppendState> partitioned_append_state;
 		unique_ptr<PartitionedTupleDataAppendState> unpartitioned_append_state;
+
+		//! Rows owned before an incomplete append to a table with destructors.
+		optional_ptr<PartitionedTupleData> incomplete_append;
+		vector<idx_t> prior_partition_counts;
 
 		//! Newly created groups and dictionary lookup state.
 		SelectionVector new_groups;

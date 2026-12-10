@@ -2,6 +2,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/execution/aggregate/aggregate_state_spilling.hpp"
 #include "duckdb/main/client_context_state.hpp"
@@ -443,6 +444,62 @@ static void TrackAggregate(BoundAggregateExpression &aggregate, shared_ptr<Aggre
 	function.SetStateDestructorCallback(TrackedCountState::Destroy);
 	function.SetStateCombineCallback(TrackedCountState::Combine);
 	function.SetExtraFunctionInfo(std::move(counts));
+}
+
+TEST_CASE("Grouped aggregate cleanup visits only initialized states after an error", "[radix_ht_sink]") {
+	struct InitCounts : AggregateFunctionInfo {
+		unordered_set<data_ptr_t> live;
+		idx_t initialized = 0;
+		idx_t unexpected_destructions = 0;
+		idx_t fail_after = DConstants::INVALID_INDEX;
+	};
+	for (const bool combine : {false, true}) {
+		CAPTURE(combine);
+		auto counts = make_shared_ptr<InitCounts>();
+		{
+			RadixSinkFixture fixture(
+			    "128MB", true, LogicalType::VARCHAR, 1, "count(*)", [&](BoundAggregateExpression &aggr) {
+				    auto &function = aggr.FunctionMutable();
+				    function.SetExtraFunctionInfo(counts);
+				    function.SetStateInitCallback([](AggregateStateInput &input, data_ptr_t *states, idx_t count) {
+					    auto &lifetime = input.function.GetExtraFunctionInfo().Cast<InitCounts>();
+					    for (idx_t i = 0; i < count; i++) {
+						    if (lifetime.initialized == lifetime.fail_after) {
+							    throw InvalidInputException("aggregate initialization failed");
+						    }
+						    Store<int64_t>(0, states[i]);
+						    lifetime.live.insert(states[i]);
+						    lifetime.initialized++;
+					    }
+				    });
+				    function.SetStateDestructorCallback([](Vector &addresses, AggregateInputData &input, idx_t) {
+					    auto &lifetime = input.function.GetExtraFunctionInfo().Cast<InitCounts>();
+					    for (const auto entry : addresses.Values<data_ptr_t>()) {
+						    if (!lifetime.live.erase(entry.GetValue())) {
+							    lifetime.unexpected_destructions++;
+						    }
+					    }
+				    });
+			    });
+			fixture.Keys(0, 2 * STANDARD_VECTOR_SIZE);
+			fixture.Sink();
+			counts->fail_after = counts->initialized + STANDARD_VECTOR_SIZE / 2;
+			auto error =
+			    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("aggregate initialization failed"));
+			if (combine) {
+				auto data = fixture.Local().ht->AcquireData();
+				REQUIRE(data.size() == 1);
+				auto target = fixture.radix->CreateHT(*fixture.con.context, 2 * STANDARD_VECTOR_SIZE, 2);
+				REQUIRE_THROWS_MATCHES(target->Combine(*data[0].data), std::exception, error);
+			} else {
+				fixture.Keys(STANDARD_VECTOR_SIZE, 2 * STANDARD_VECTOR_SIZE);
+				REQUIRE_THROWS_MATCHES(fixture.Sink(), std::exception, error);
+			}
+		}
+		REQUIRE(counts->initialized == counts->fail_after);
+		REQUIRE(counts->unexpected_destructions == 0);
+		REQUIRE(counts->live.empty());
+	}
 }
 
 TEST_CASE("Owned aggregate cleanup skips a retired prefix after partial scan or combine", "[radix_ht_sink]") {
@@ -1066,7 +1123,8 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 		fixture.Combine(1);
 		REQUIRE(PublishedNativeCount(fixture.Global()) > 0);
 		fixture.SetPayload(Value(string(2048, 'p')));
-		for (idx_t offset = 0; offset < 65536 && (local.data->exported_bytes == 0); offset += STANDARD_VECTOR_SIZE) {
+		for (idx_t offset = 0; offset < 65536 && (local.data->exported_bytes == 0);
+		     offset += STANDARD_VECTOR_SIZE) {
 			fixture.Keys(offset, 65536);
 			fixture.Sink();
 		}
@@ -1259,50 +1317,6 @@ TEST_CASE("Aggregate growth converges when cardinality is just above an occupanc
 	REQUIRE(fixture.ScanGroupCount() == 44000);
 }
 
-TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer allocations", "[radix_ht_sink]") {
-	for (const bool memory_pressure : {false, true}) {
-		CAPTURE(memory_pressure);
-		RadixSinkFixture fixture("128MB");
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		fixture.Sink();
-		auto &local = fixture.Local();
-		local.ht->Resize(1048576);
-		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
-		fixture.Sink();
-		const auto old_capacity = local.ht->Capacity();
-		REQUIRE(old_capacity < fixture.Global().config.sink_capacity);
-		const auto retained_size = local.ht->GetSizeInBytes();
-		const auto old_materialized = local.ht->GetMaterializedCount();
-		REQUIRE(retained_size >= 1048576 * sizeof(ht_entry_t));
-		{
-			AllocatedData competing_allocation;
-			if (memory_pressure) {
-				auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
-				competing_allocation =
-				    manager.GetBufferAllocator().Allocate(manager.GetMaxMemory() - manager.GetUsedMemory() - 65536);
-			}
-			fixture.Global().config.SetRadixBitsToExternal();
-			REQUIRE(fixture.Global().external);
-			REQUIRE_NOTHROW(fixture.Sink());
-			REQUIRE(local.spilling);
-			REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
-			REQUIRE(local.ht->GetMaterializedCount() == old_materialized + STANDARD_VECTOR_SIZE);
-			REQUIRE(local.local_sink_capacity == local.ht->Capacity());
-			if (memory_pressure) {
-				// Unpinned tuple blocks may fund the replacement even under pressure.
-				REQUIRE((local.ht->Capacity() == old_capacity ||
-				         local.ht->Capacity() == fixture.Global().config.sink_capacity));
-			} else {
-				REQUIRE(local.ht->Capacity() == fixture.Global().config.sink_capacity);
-				REQUIRE(local.ht->GetSizeInBytes() < retained_size);
-			}
-		}
-		fixture.Sink();
-		fixture.Combine(0);
-		REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
-	}
-}
-
 TEST_CASE("Aggregate memory accounting tracks hits and replacement tuple storage", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE, 800);
@@ -1385,6 +1399,72 @@ private:
 	atomic<idx_t> minimum_size {NumericLimits<idx_t>::Maximum()};
 	idx_t allowed = 0;
 };
+
+TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer allocations", "[radix_ht_sink]") {
+	for (const bool fail_shrink : {false, true}) {
+		CAPTURE(fail_shrink);
+		DBConfig config;
+		auto &failure = AggregateAllocationFailure::Install(config);
+		RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 4, "", nullptr, config);
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+		auto &local = fixture.Local();
+		local.ht->Resize(1048576);
+		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
+		fixture.Sink();
+		const auto old_capacity = local.ht->Capacity();
+		REQUIRE(old_capacity < fixture.Global().config.sink_capacity);
+		const auto retained_size = local.ht->GetSizeInBytes();
+		const auto old_materialized = local.ht->GetMaterializedCount();
+		REQUIRE(retained_size >= 1048576 * sizeof(ht_entry_t));
+		fixture.Global().config.SetRadixBitsToExternal();
+		if (fail_shrink) {
+			failure.FailAfter(*fixture.con.context, fixture.Global().config.sink_capacity * sizeof(ht_entry_t), 0);
+		}
+		local.PrepareForSpill(fixture.Global());
+		if (fail_shrink) {
+			REQUIRE(failure.matches.load() > 0);
+			failure.Disable();
+			REQUIRE(local.ht->Capacity() == old_capacity);
+		} else {
+			REQUIRE(local.ht->Capacity() == fixture.Global().config.sink_capacity);
+			REQUIRE(local.ht->GetSizeInBytes() < retained_size);
+		}
+		REQUIRE(local.spilling);
+		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
+		REQUIRE(local.local_sink_capacity == local.ht->Capacity());
+		fixture.Sink();
+		REQUIRE(local.ht->GetMaterializedCount() == old_materialized + STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+	}
+}
+
+TEST_CASE("Destructor-free repartition releases input blocks as it copies", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory = ''"));
+	const auto group_count = MaxValue<idx_t>(512, 16 * STANDARD_VECTOR_SIZE);
+	const auto key_width = (16 * 1024 * 1024) / group_count;
+	auto &context = *fixture.con.context;
+	auto ht = fixture.radix->CreateHT(context, GroupedAggregateHashTable::GetCapacityForCount(group_count), 0);
+	for (idx_t offset = 0; offset < group_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, group_count, key_width);
+		ht->AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+	}
+	auto inputs = ht->AcquireData();
+	ht.reset();
+	REQUIRE(inputs.size() == 1);
+	// The children can hold the next chunk, but a second copy of the full input cannot fit.
+	const auto budget = BufferManager::GetBufferManager(context).GetUsedMemory() + 8 * 1024 * 1024;
+	REQUIRE_NO_FAIL(fixture.con.Query("SET memory_limit='" + std::to_string(budget) + "B'"));
+	auto children = inputs.front().data->Repartition(context, 0, 0, 2);
+	idx_t count = 0;
+	for (auto &child : children) {
+		count += child->Rows().Count();
+	}
+	REQUIRE(count == group_count);
+}
 
 TEST_CASE("Failed aggregate repartition leaves partially copied states owned by the source", "[radix_ht_sink]") {
 	DBConfig config;

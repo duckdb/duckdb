@@ -315,16 +315,27 @@ void GroupedAggregateHashTable::DestroyAggregateData(PartitionedTupleData &data,
 	// Call the destructor for each of the aggregates
 	data.FlushAppendState(append_state);
 	ErrorData first_error;
-	for (auto &data_collection : data.GetPartitions()) {
-		if (data_collection->Count() == 0) {
+	const auto &partitions = data.GetPartitions();
+	for (idx_t i = 0; i < partitions.size(); ++i) {
+		auto &data_collection = partitions[i];
+		if (!data_collection->Count()) {
+			continue;
+		}
+		auto remaining =
+		    state.incomplete_append.get() == &data ? state.prior_partition_counts[i] : data_collection->Count();
+		if (!remaining) {
+			data_collection->Reset();
 			continue;
 		}
 		try {
 			TupleDataChunkIterator iterator(*data_collection, TupleDataPinProperties::DESTROY_AFTER_DONE, false);
 			auto &row_locations = iterator.GetChunkState().row_locations;
 			do {
+				const auto count = MinValue<idx_t>(remaining, row_locations.size());
+				FlatVector::SetSize(row_locations, count_t(count));
 				RowOperations::DestroyStates(*state.row_state, *layout_ptr, row_locations);
-			} while (iterator.Next());
+				remaining -= count;
+			} while (remaining && iterator.Next());
 		} catch (std::exception &ex) {
 			// keep releasing the other partitions, freeing their memory may let their states be destroyed
 			if (!first_error.HasError()) {
@@ -332,6 +343,9 @@ void GroupedAggregateHashTable::DestroyAggregateData(PartitionedTupleData &data,
 			}
 		}
 		data_collection->Reset();
+	}
+	if (state.incomplete_append.get() == &data) {
+		state.incomplete_append = nullptr;
 	}
 	if (first_error.HasError()) {
 		first_error.Throw();
@@ -977,6 +991,34 @@ static void GroupedAggregateHashTableInnerLoop(ht_entry_t *const entries, const 
 	}
 }
 
+void GroupedAggregateHashTable::AppendGroups(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state,
+                                             const SelectionVector &selection, idx_t append_count,
+                                             optional_ptr<TupleDataChunkState> source_rows) {
+	const auto owned = layout_ptr->HasDestructor();
+	if (owned) {
+		// Building the row storage can also fail partway through the partitions.
+		const auto &partitions = data.GetPartitions();
+		state.prior_partition_counts.resize(partitions.size());
+		for (idx_t i = 0; i < partitions.size(); ++i) {
+			state.prior_partition_counts[i] = partitions[i]->Count();
+		}
+		state.incomplete_append = &data;
+	}
+	if (source_rows) {
+		data.Append(append_state, *source_rows, append_count, selection);
+	} else {
+		data.AppendUnified(append_state, state.group_chunk, selection, append_count);
+		auto &rows = append_state.chunk_state.row_locations;
+		if (owned) {
+			RowOperations::InitializeOwnedStates(*state.row_state, *layout_ptr, rows, append_count);
+		} else {
+			RowOperations::InitializeStates(*layout_ptr, rows, *FlatVector::IncrementalSelectionVector(), append_count);
+		}
+		ZeroTrailingRegion(rows, append_count);
+	}
+	state.incomplete_append = nullptr;
+}
+
 #if defined(__GNUC__)
 __attribute__((aligned(128)))
 #endif
@@ -1025,15 +1067,8 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 			adaptivity.ObserveHashes(group_hashes_v);
 		}
 		// Just appending now
-		if (source_rows) {
-			partitioned_data->Append(*state.partitioned_append_state, *source_rows, chunk_size);
-		} else {
-			partitioned_data->AppendUnified(*state.partitioned_append_state, state.group_chunk,
-			                                *FlatVector::IncrementalSelectionVector(), chunk_size);
-			RowOperations::InitializeStates(*layout_ptr, state.partitioned_append_state->chunk_state.row_locations,
-			                                *FlatVector::IncrementalSelectionVector(), chunk_size);
-			ZeroTrailingRegion(state.partitioned_append_state->chunk_state.row_locations, chunk_size);
-		}
+		AppendGroups(*partitioned_data, *state.partitioned_append_state, *FlatVector::IncrementalSelectionVector(),
+		             chunk_size, source_rows);
 
 		const auto row_locations =
 		    FlatVector::GetData<data_ptr_t>(state.partitioned_append_state->chunk_state.row_locations);
@@ -1097,14 +1132,7 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 				data = partitioned_data.get();
 				append_state = state.partitioned_append_state.get();
 			}
-			if (source_rows) {
-				data->Append(*append_state, *source_rows, new_entry_count, empty_vector);
-			} else {
-				data->AppendUnified(*append_state, state.group_chunk, empty_vector, new_entry_count);
-				RowOperations::InitializeStates(*layout_ptr, append_state->chunk_state.row_locations,
-				                                *FlatVector::IncrementalSelectionVector(), new_entry_count);
-				ZeroTrailingRegion(append_state->chunk_state.row_locations, new_entry_count);
-			}
+			AppendGroups(*data, *append_state, empty_vector, new_entry_count, source_rows);
 
 			// Set the entry pointers in the 1st part of the HT now that the data has been appended
 			const auto row_locations = FlatVector::GetData<data_ptr_t>(append_state->chunk_state.row_locations);

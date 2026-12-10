@@ -84,15 +84,20 @@ vector<unique_ptr<AggregateData>> AggregateData::Repartition(ClientContext &cont
 
 	Vector hashes(LogicalType::HASH);
 	AggregatePartitionSelection selection(radix_bits, new_radix_bits);
-	if (rows->Count()) {
-		TupleDataChunkIterator iterator(*rows, TupleDataPinProperties::UNPIN_AFTER_DONE, true);
+	// Destructor-free inputs can release each source block as the scan advances.
+	auto consumed_rows = rows->GetLayout().HasDestructor() ? nullptr : std::move(rows);
+	auto &source = consumed_rows ? *consumed_rows : *rows;
+	if (source.Count()) {
+		const auto pin_properties =
+		    consumed_rows ? TupleDataPinProperties::DESTROY_AFTER_DONE : TupleDataPinProperties::UNPIN_AFTER_DONE;
+		TupleDataChunkIterator iterator(source, pin_properties, true);
 		do {
 			context.FastInterruptCheck();
 			auto &input = iterator.GetChunkState();
 			const auto count = iterator.GetCurrentChunkCount();
-			rows->Gather(input.row_locations, *FlatVector::IncrementalSelectionVector(), count,
-			             rows->GetLayout().ColumnCount() - 1, hashes, *FlatVector::IncrementalSelectionVector(),
-			             nullptr);
+			source.Gather(input.row_locations, *FlatVector::IncrementalSelectionVector(), count,
+			              source.GetLayout().ColumnCount() - 1, hashes, *FlatVector::IncrementalSelectionVector(),
+			              nullptr);
 			selection.Build(hashes, count, partition_index);
 			for (idx_t child = 0; child < fanout; child++) {
 				const auto selected = selection.Count(child);
@@ -101,7 +106,7 @@ vector<unique_ptr<AggregateData>> AggregateData::Repartition(ClientContext &cont
 				}
 				auto selected_rows = selection.GetSelection(child);
 				auto &append = *append_states[child];
-				if (!rows->GetLayout().AllConstant()) {
+				if (!source.GetLayout().AllConstant()) {
 					VectorOperations::Copy(input.heap_sizes, append.chunk_state.heap_sizes, selected_rows,
 					                       input.heap_sizes.size(), 0, 0, selected);
 				}
