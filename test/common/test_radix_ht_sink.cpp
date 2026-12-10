@@ -1663,6 +1663,10 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 }
 
 TEST_CASE("Aggregate partition growth uses shared work without counting it twice", "[radix_ht_sink]") {
+	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	if (sizeof(void *) != 8) {
+		return;
+	}
 	const idx_t workers = 64;
 	RadixSinkFixture fixture("8GB", false, LogicalType::BIGINT, workers);
 	auto &global = fixture.Global();
