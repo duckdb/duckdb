@@ -81,6 +81,8 @@ struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
+	//! How many query() calls the statement has inlined
+	idx_t inlined_query_count = 0;
 };
 
 class RemotePushdownOptimizer {
@@ -153,7 +155,8 @@ private:
 	CatalogPushdownResult Rewrite(ExpressionListRef &ref);
 	CatalogPushdownResult RewriteNode(RecursiveCTENode &node);
 	CatalogPushdownResult Rewrite(JoinRef &ref);
-	CatalogPushdownResult Rewrite(SubqueryRef &ref);
+	//! "inlined_query" is the query() string the subquery was inlined from, if any
+	CatalogPushdownResult Rewrite(SubqueryRef &ref, optional_ptr<const string> inlined_query = nullptr);
 	CatalogPushdownResult Rewrite(TableFunctionRef &ref);
 	CatalogPushdownResult Rewrite(BaseTableRef &ref);
 
@@ -191,8 +194,11 @@ private:
 	//! Whether the function expression resolves to the built-in query() table function
 	bool ResolvesToQueryFunction(const FunctionExpression &func_expr);
 	//! Replace a query('<constant>') call with the subquery the binder would replace it with, so that the tables
-	//! it references are visible to the pushdown analysis. The argument may be folded even if the call is kept
-	void TryInlineQueryFunction(unique_ptr<TableRef> &ref);
+	//! it references are visible to the pushdown analysis. The argument may be folded even if the call is kept.
+	//! Returns whether the call was replaced, setting "inlined_query" to the string
+	bool TryInlineQueryFunction(unique_ptr<TableRef> &ref, string &inlined_query);
+	//! Whether this optimizer or one enclosing it analyzes a subquery inlined from this query() string
+	bool IsInliningQuery(const string &query) const;
 
 	//! Records a BaseTableRef's name, alias and columns as local for correlated subquery detection
 	void TrackLocalTable(const TableRef &ref);
@@ -216,6 +222,8 @@ private:
 	optional_ptr<RemotePushdownOptimizer> parent;
 	//! How many optimizers enclose this one, used to stop inlining query() calls that expand without bound
 	idx_t depth = 0;
+	//! The query() string this optimizer's subquery was inlined from, if any
+	optional_ptr<const string> inlined_query;
 	unique_ptr<RemotePushdownState> owned_pushdown_state;
 	RemotePushdownState &pushdown_state;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries

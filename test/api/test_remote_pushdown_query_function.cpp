@@ -4,6 +4,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
@@ -64,6 +65,14 @@ void RequirePushed(Connection &con, const string &sql) {
 	REQUIRE(pushed_nodes.size() == 1);
 }
 
+//! The pushed SQL must parse, since remote catalogs may run it as text
+void RequirePushedParses(Connection &con, const string &sql) {
+	RequirePushed(con, sql);
+	INFO(pushed_nodes[0]);
+	Parser parser(*con.context);
+	REQUIRE_NOTHROW(parser.ParseQuery(pushed_nodes[0]));
+}
+
 void RequireNotPushed(Connection &con, const string &sql, const vector<Value> &expected) {
 	pushed_nodes.clear();
 	auto result = con.Query(sql);
@@ -100,6 +109,8 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 
 	// qualified, aliased, and with an argument that only becomes a constant after folding
 	RequirePushed(con, "SELECT q.* FROM system.main.query('SELECT i, count(*) FROM s.tbl GROUP BY i') q");
+	RequirePushed(con, "FROM system.query('SELECT count(*) FROM s.tbl')");
+	RequirePushed(con, "FROM main.query('SELECT count(*) FROM s.tbl')");
 	RequirePushed(con, "SELECT q.* FROM system.main.query('SELECT count(*) FROM s.tbl'::VARCHAR) q");
 	RequirePushed(con, "SELECT q.* FROM query(CAST('SELECT count(*) FROM s.tbl' AS TEXT)) q");
 	RequirePushed(con, "FROM query('SELECT count(*) ' || 'FROM s.tbl')");
@@ -115,7 +126,7 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	RequireNotPushed(con, "WITH tbl AS (SELECT 42 AS i) FROM query('SELECT i FROM tbl')", {42});
 
 	// TABLESAMPLE moves to the subquery, where the remote catalog decides whether it is pushed down
-	RequirePushed(con, "SELECT * FROM query('SELECT i FROM s.tbl') TABLESAMPLE 2 ROWS");
+	RequirePushedParses(con, "SELECT * FROM query('SELECT i FROM s.tbl') TABLESAMPLE 2 ROWS");
 	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("TABLESAMPLE"));
 	RequireNotPushed(con, "SELECT count(*) FROM query('SELECT i FROM local_tbl') TABLESAMPLE 2 ROWS", {2});
 
@@ -123,7 +134,7 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	RequirePushed(con, "FROM query('FROM query(''SELECT count(*) FROM s.tbl'')')");
 
 	// a call that references an earlier FROM item keeps LATERAL in the pushed SQL
-	RequirePushed(con, "SELECT q.i FROM s.tbl AS t, LATERAL query('SELECT t.i') AS q");
+	RequirePushedParses(con, "SELECT q.i FROM s.tbl AS t, LATERAL query('SELECT t.i') AS q");
 	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("LATERAL (SELECT t.i)"));
 
 	// a query() over local tables, or mixing local and remote tables, stays local
@@ -179,7 +190,17 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth = 50"));
 	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q = 'FROM query(getvariable(''q''))'"));
 	RequireErrorNotPushed(con, "FROM query(getvariable('q'))", "Max expression depth limit of 50 exceeded");
+	// a string that calls itself twice stops as well, instead of expanding exponentially
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q2 = 'SELECT * FROM query(getvariable(''q2'')), query(getvariable(''q2''))'"));
+	RequireErrorNotPushed(con, "SELECT * FROM query(getvariable('q2'))", "Max expression depth limit of 50 exceeded");
 	REQUIRE_NO_FAIL(con.Query("RESET max_expression_depth"));
+
+	// a prepared statement picks up a replaced macro that the argument folds through
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO sql_text() AS 'SELECT 1 AS v'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p2 AS SELECT * FROM query(sql_text())"));
+	RequireNotPushed(con, "EXECUTE p2", {1});
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE MACRO sql_text() AS 'SELECT 2 AS v'"));
+	RequireNotPushed(con, "EXECUTE p2", {2});
 
 	// a table macro named query in a remote catalog in the search path shadows the built-in function
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.query(x) AS TABLE SELECT 'remote macro' AS v"));

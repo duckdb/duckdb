@@ -825,10 +825,16 @@ bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &
 	if (!ResolveQualification(func_expr.GetQualifiedName(), catalog_name, schema_path)) {
 		return false;
 	}
-	// look the name up like the binder does, so a "query" earlier in the search path (remote catalogs included)
-	// shadows the built-in one
 	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, func_expr.GetQualifiedName());
-	auto entry = Catalog::GetEntry(binder.context, func_lookup, OnEntryNotFound::RETURN_NULL);
+	optional_ptr<CatalogEntry> entry;
+	if (func_expr.GetQualifiedName().Path().empty()) {
+		// look the name up like the binder does, so a "query" earlier in the search path (remote catalogs included)
+		// shadows the built-in one
+		entry = Catalog::GetEntry(binder.context, func_lookup, OnEntryNotFound::RETURN_NULL);
+	} else {
+		// use the qualification as the binder resolves it, e.g. "system.query" names the system catalog
+		entry = LookupEntry(catalog_name, func_lookup, schema_path);
+	}
 	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
 		return false;
 	}
@@ -844,40 +850,57 @@ bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &
 	return true;
 }
 
-void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) {
+bool RemotePushdownOptimizer::IsInliningQuery(const string &query) const {
+	for (auto optimizer = this; optimizer; optimizer = optimizer->parent.get()) {
+		if (optimizer->inlined_query && *optimizer->inlined_query == query) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref, string &inlined_query) {
 	auto &table_function = ref->Cast<TableFunctionRef>();
-	// a string that expands to itself would be inlined forever, so past the depth limit the binder reports the error
-	if (depth > Settings::Get<MaxExpressionDepthSetting>(binder.context)) {
-		return;
+	// strings that expand to query() calls would be inlined without bound, so past the depth limit or the number of
+	// calls the expression depth allows the binder handles the call and reports the error
+	auto max_depth = Settings::Get<MaxExpressionDepthSetting>(binder.context);
+	if (depth > max_depth || pushdown_state.inlined_query_count >= max_depth) {
+		return false;
 	}
 	// the binder ignores WITH ORDINALITY on a call that is replaced, but a subquery cannot carry it
 	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
-		return;
+		return false;
 	}
 	if (!table_function.function || table_function.function->GetExpressionClass() != ExpressionClass::FUNCTION) {
-		return;
+		return false;
 	}
 	auto &func_expr = table_function.function->Cast<FunctionExpression>();
 	auto &arguments = func_expr.GetArgumentsMutable();
 	if (arguments.size() != 1 || arguments[0].HasName() || !ResolvesToQueryFunction(func_expr)) {
-		return;
+		return false;
 	}
 	auto &argument = arguments[0].GetExpressionMutable();
 	if (argument->GetExpressionClass() != ExpressionClass::CONSTANT) {
 		// fold e.g. 'SELECT ...'::VARCHAR into a constant
 		RewriteTableFunctionArgument(argument);
 		if (argument->GetExpressionClass() != ExpressionClass::CONSTANT) {
-			return;
+			return false;
 		}
+		// the folded value may come from catalog entries such as macros, which a prepared statement does not track
+		binder.SetAlwaysRequireRebind();
 	}
 	auto &literal = argument->Cast<ConstantExpression>().GetLiteral();
 	if (literal.kind != LiteralKind::STRING) {
-		return;
+		return false;
+	}
+	if (IsInliningQuery(literal.text)) {
+		// the string calls itself, which the binder reports
+		return false;
 	}
 	auto subquery = QueryTableFunction::TryParseQuery(binder.context, literal.text);
 	if (!subquery || !subquery->subquery->named_param_map.empty()) {
 		// the binder checks parameters inside the string against those of the outer statement
-		return;
+		return false;
 	}
 	// like the binder, apply the alias, column aliases and TABLESAMPLE of the call to the subquery
 	if (!table_function.alias.empty()) {
@@ -888,15 +911,19 @@ void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) 
 	}
 	subquery->sample = std::move(table_function.sample);
 	// the call may reference earlier FROM items, so the exported SQL must keep LATERAL. Binding treats an explicit
-	// LATERAL like a generated subquery
-	subquery->lateral = SubqueryLateralType::EXPLICIT;
+	// LATERAL like a generated subquery. A sampled subquery cannot be LATERAL, and cannot be correlated either
+	if (!subquery->sample) {
+		subquery->lateral = SubqueryLateralType::EXPLICIT;
+	}
+	inlined_query = literal.text;
+	pushdown_state.inlined_query_count++;
 	ref = std::move(subquery);
+	return true;
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(unique_ptr<TableRef> &ref) {
-	if (ref->type == TableReferenceType::TABLE_FUNCTION) {
-		TryInlineQueryFunction(ref);
-	}
+	string inlined_query;
+	bool inlined = ref->type == TableReferenceType::TABLE_FUNCTION && TryInlineQueryFunction(ref, inlined_query);
 	CatalogPushdownResult result;
 	switch (ref->type) {
 	case TableReferenceType::BASE_TABLE:
@@ -906,7 +933,7 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(unique_ptr<TableRef> &ref
 		result = Rewrite(ref->Cast<JoinRef>());
 		break;
 	case TableReferenceType::SUBQUERY:
-		result = Rewrite(ref->Cast<SubqueryRef>());
+		result = Rewrite(ref->Cast<SubqueryRef>(), inlined ? &inlined_query : nullptr);
 		break;
 	case TableReferenceType::EXPRESSION_LIST:
 		result = Rewrite(ref->Cast<ExpressionListRef>());
@@ -945,8 +972,9 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(ExpressionListRef &ref) {
 	return result;
 }
 
-CatalogPushdownResult RemotePushdownOptimizer::Rewrite(SubqueryRef &ref) {
+CatalogPushdownResult RemotePushdownOptimizer::Rewrite(SubqueryRef &ref, optional_ptr<const string> inlined_query) {
 	RemotePushdownOptimizer child_binder(this);
+	child_binder.inlined_query = inlined_query;
 	auto result = child_binder.Rewrite(*ref.subquery->node);
 	if (result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE) {
 		TrackLocalTable(ref);
