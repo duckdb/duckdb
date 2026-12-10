@@ -1,5 +1,5 @@
 # name: benchmark/micro/optimizer/column_statistics_wide_struct_planning.benchmark
-# description: Plan a self join of a Parquet scan of a 2048 field struct that is given column_statistics for every field
+# description: Plan a join that reads every field of a 1024 field struct of a Parquet scan that is given column_statistics for every field
 # group: [optimizer]
 
 name Column Statistics Wide Struct Planning
@@ -11,23 +11,25 @@ require parquet
 load
 SET VARIABLE wide_struct_sql = (
 	SELECT 'SELECT {' || string_agg(format('''f{0}'': (i + {0})::BIGINT', c), ', ' ORDER BY c) || '} AS s, (i % 10 * 1000)::BIGINT AS k FROM range(100) r(i)'
-	FROM range(2048) t(c)
+	FROM range(1024) t(c)
 );
 COPY (FROM query(getvariable('wide_struct_sql'))) TO '${BENCHMARK_DIR}/column_statistics_wide_struct.parquet';
 SET VARIABLE wide_struct_statistics = (
 	SELECT map_concat(MAP {'"k"': MAP {'min': '0', 'max': '9000', 'count': '100', 'null_count': '0', 'distinct_count': '10'}},
 	                  map_from_entries(list({'key': format('"s"."f{}"', c),
 	                                         'value': MAP {'min': c::VARCHAR, 'max': (c + 99)::VARCHAR, 'null_count': '0'}} ORDER BY c)))
-	FROM range(2048) t(c)
+	FROM range(1024) t(c)
 );
 
+# s.* reads every field as a column of its own and the optimizer asks for the statistics of each, where a plan of the
+# whole struct asks once per scan. The right side is reduced to k, so that s names one column
 run
 EXPLAIN
-SELECT a.s
+SELECT s.*
 FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_struct.parquet',
          column_statistics := getvariable('wide_struct_statistics')) a
-JOIN read_parquet('${BENCHMARK_DIR}/column_statistics_wide_struct.parquet',
-         column_statistics := getvariable('wide_struct_statistics')) b USING (k);
+JOIN (SELECT k FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_struct.parquet',
+         column_statistics := getvariable('wide_struct_statistics'))) b USING (k);
 
 # k holds 10 distinct values in 100 rows. Only the option says so, and the estimate of the join follows it: the bounds
 # in the file give 100 rows
