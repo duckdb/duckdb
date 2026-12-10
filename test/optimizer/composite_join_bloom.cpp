@@ -175,6 +175,9 @@ TEST_CASE("Composite targets require complete same-row provenance and reader acc
 	};
 	const string direct = "SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b";
 	check(direct, 1, true);
+	auto analyzed = con.Query("EXPLAIN ANALYZE " + direct);
+	REQUIRE_NO_FAIL(*analyzed);
+	REQUIRE(analyzed->ToString().find("(a, b) IN BF(tuple)") != string::npos);
 	REQUIRE_NO_FAIL(con.Query("SET enable_profiling='no_output'"));
 	const auto execute = [&]() {
 		auto result = con.Query(direct);

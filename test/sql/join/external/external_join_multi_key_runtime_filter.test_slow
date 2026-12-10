@@ -90,6 +90,14 @@ SELECT count(*), max(b.pad) FROM probe p JOIN build b ON p.item = b.item AND p.t
 ----
 analyzed_plan	<REGEX>:(?s).*item >= 0.*item <= 2411.*item IN BF\(item\).*ticket >= 0.*ticket <= 199950599850.*ticket IN BF\(ticket\).*
 
+# This join spills and publishes a complete tuple filter accumulated during Sink.
+query II
+SELECT count(*) FILTER (WHERE event='Finalize' AND info.external::BOOLEAN),
+       count(*) FILTER (WHERE event='PublishRuntimeFilter' AND info.kind='composite_bloom')
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class='PhysicalHashJoin';
+----
+1	1
+
 # NULL keys on both sides
 query II
 EXPLAIN ANALYZE

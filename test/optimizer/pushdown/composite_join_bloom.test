@@ -73,7 +73,7 @@ EXECUTE tuple_join;
 ----
 512
 
-# Sink accumulation must cover every radix partition before an external join publishes the filter.
+# Force the Sink accumulation path even though this small build can still finish in memory.
 statement ok
 SET debug_force_external=true;
 

@@ -1352,6 +1352,16 @@ string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
 		                                               reference.GetReturnType(), reference.Index());
 	    });
+	if (named->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		const auto &function = named->Cast<BoundFunctionExpression>();
+		const auto &children = function.GetChildren();
+		if (function.Function().GetName() == BloomFilterScalarFun::NAME && children.size() > 1) {
+			const auto &data = function.BindInfo()->Cast<BloomFilterFunctionData>();
+			auto keys = StringUtil::Join(children, children.size(), ", ",
+			                             [](const unique_ptr<Expression> &child) { return child->ToString(); });
+			return BloomFilterScalarFun::ToString("(" + keys + ")", data.key_column_name);
+		}
+	}
 	return named->ToString();
 }
 
