@@ -191,6 +191,8 @@ ScalarFunction MapExtractValueFun::GetFunction() {
 	fun.SetStatisticsCallback(MapExtractValueStats);
 	fun.SetBindCallback(MapExtractBind);
 	fun.SetInitStateCallback(MapExtractInitLocalState);
+	// the key's collation is only used to match keys, the result keeps the type of the map's values
+	fun.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	return fun;
 }
@@ -203,6 +205,8 @@ ScalarFunction MapExtractFun::GetFunction() {
 	fun.GetSignature().AddParameter("map", LogicalType::MAP(key_type, val_type)).AddParameter("key", key_type);
 	fun.SetBindCallback(MapExtractBind);
 	fun.SetInitStateCallback(MapExtractInitLocalState);
+	// the key's collation is only used to match keys, the result keeps the type of the map's values
+	fun.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	return fun;
 }

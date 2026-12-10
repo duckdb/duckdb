@@ -105,7 +105,7 @@ idx_t ListSearchNestedOp(const Vector &list_vec, const Vector &source_vec, const
 	                                                             result_vec, target_count);
 }
 
-//! Whether the (possibly nested) varchar leaves of the type carry an explicit collation
+//! Whether the varchar leaves of the type, directly or inside LIST/ARRAY, carry an explicit collation
 inline bool ListSearchTypeHasCollation(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::VARCHAR:
