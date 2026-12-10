@@ -326,6 +326,12 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 	auto table_binding = binder->bind_context.GetBinding(base.GetTableName(), ignore);
 	D_ASSERT(table_binding && !ignore.HasError());
 
+	// the generated column expressions are stored, the reading engine binds them again
+	optional_ptr<StorageManager> stored_in;
+	auto &catalog = info.schema.ParentCatalog();
+	if (catalog.IsDuckCatalog() && !catalog.InMemory()) {
+		stored_in = StorageManager::Get(catalog);
+	}
 	auto bind_order = info.column_dependency_manager.GetBindOrder(base.columns);
 	logical_index_set_t bound_indices;
 
@@ -372,6 +378,9 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		}
 
 		bound_indices.insert(i);
+	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*binder);
 	}
 }
 
@@ -792,6 +801,8 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		if (AnyConstraintReferencesGeneratedColumn(base)) {
 			throw BinderException("Constraints on generated columns are not supported yet");
 		}
+		// the check and default expressions are stored, the reading engine binds them again
+		ResetExtractsEmptyMemberName();
 		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
@@ -803,6 +814,9 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			// bind the default values
 			auto &catalog_name = schema.ParentCatalog().GetName();
 			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(), schema.GetSchemaPath());
+		}
+		if (storage_manager) {
+			storage_manager->CheckBoundEmptyMemberNamesAreSupported(*this);
 		}
 	}
 

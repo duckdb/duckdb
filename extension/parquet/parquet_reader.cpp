@@ -2112,7 +2112,8 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		}
 	}
 
-	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto);
+	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto,
+	                             *state.page_decompressor);
 }
 
 bool ParquetReader::TryAttachPageIndexBuffer(ThriftFileTransport &transport) const {
@@ -2580,6 +2581,9 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.thrift_file_proto = CreateThriftFileProtocol(context, *state.file_handle, state.prefetch_mode,
 	                                                   DetermineAcceptedColumnGap(context, state));
 
+	if (!state.page_decompressor) {
+		state.page_decompressor = make_uniq<ParquetPageDecompressor>(context);
+	}
 	state.column_readers.resize(column_indexes.size());
 	for (idx_t i = 0; i < column_indexes.size(); i++) {
 		auto it = expression_map.find(ProjectionIndex(i));
