@@ -61,7 +61,7 @@ public:
 	explicit FieldID(int32_t field_id);
 	FieldID Copy() const;
 	bool set;
-	int32_t field_id;
+	int32_t field_id = 0;
 	ChildFieldIDs child_field_ids;
 	//! The encoding requested for a column that is not nested, AUTO if none was requested
 	ParquetWriteEncoding encoding = ParquetWriteEncoding::AUTO;
