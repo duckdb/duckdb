@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"
@@ -2615,23 +2616,23 @@ void ScanStructure::ScanKeyMatches(DataChunk &keys, DataChunk &probe_data) {
 template <bool MATCH>
 void ScanStructure::NextSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
 	D_ASSERT(ht.lhs_output_in_probe.size() == result.ColumnCount());
-
-	// create the selection vector from the matches that were found
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	optional<array_ptr<sel_t>> true_sel, false_sel;
-	if (MATCH) {
-		true_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	} else {
-		false_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	}
-	auto true_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
-	auto result_count = MATCH ? true_count : keys.size() - true_count;
-	// construct the final result
-	if (result_count > 0) {
-		ProjectProbeColumns(probe_data, sel, result_count, result, result_count == probe_data.size());
-	} else {
+	// SEMI and ANTI count each matched probe row once, including matches from bitmap lookups.
+	D_ASSERT(local_probe_matches == idx_t(std::count(found_match.get(), found_match.get() + keys.size(), true)));
+	const auto result_count = MATCH ? local_probe_matches : keys.size() - local_probe_matches;
+	if (result_count == 0) {
 		D_ASSERT(result.size() == 0);
+		return;
 	}
+
+	SelectionVector sel;
+	const bool full_identity = result_count == keys.size();
+	if (!full_identity) {
+		sel.Initialize(keys.size());
+		optional<array_ptr<sel_t>> true_sel, false_sel;
+		(MATCH ? true_sel : false_sel) = array_ptr<sel_t>(sel.data(), sel.Capacity());
+		SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
+	}
+	ProjectProbeColumns(probe_data, sel, result_count, result, full_identity);
 }
 
 void ScanStructure::NextSemiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
