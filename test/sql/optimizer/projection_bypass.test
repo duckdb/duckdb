@@ -38,7 +38,8 @@ SELECT sum(x + y)::BIGINT, sum(x - y)::BIGINT, sum(x * y)::BIGINT FROM arith WHE
 
 endloop
 
-# DECIMAL (INT64 physical): price * (1 - disc) and price - disc run densely over the shared dictionary
+# DECIMAL (INT64 physical): 1 - disc and price - disc run densely over the shared dictionary, the product has
+# an overflow check that only the statistics remove, so it runs per row
 statement ok
 CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
 
@@ -62,3 +63,31 @@ query III
 SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i >= 0;
 ----
 61991424	123491328	-30137120256
+
+# statistics narrowed by the filter prove x + y cannot overflow for the selected rows only: the dense path would
+# evaluate the filtered-out rows (x = 2147483647) and overflow, so a statistics-proven kernel runs per row
+statement ok
+CREATE TABLE dense_overflow AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE 2147483647 END)::INTEGER AS x, (i % 3)::INTEGER AS y FROM range(8192) r(i);
+
+query I
+SELECT sum(x + y) FROM dense_overflow WHERE x < 10;
+----
+8191
+
+# the filtered-out rows divide by zero (v = 0) or overflow (v = 199)
+statement ok
+CREATE TABLE dense_div AS SELECT ((i * 7919) % 200)::BIGINT AS v FROM range(32768) r(i);
+
+query IIII
+SELECT count(*), sum(1000 // v), sum(v + 9223372036854775609), sum(v * 46562036834208039) FROM dense_div WHERE v BETWEEN 1 AND 198;
+----
+32440	946521	299206188875568923983756	150292756245309371452044
+
+# DECIMAL(9,2) * DECIMAL(9,2) fits DECIMAL(18,4) for any input: the type proves it, so it still runs densely
+statement ok
+CREATE TABLE dense_dec AS SELECT (i % 1000 + 0.5)::DECIMAL(9,2) AS p, (CASE WHEN i % 2 = 0 THEN 1 ELSE 9999999.99 END)::DECIMAL(9,2) AS q FROM range(8192) r(i);
+
+query III
+SELECT count(*), sum(p * q), sum(p + q) FROM dense_dec WHERE q < 10;
+----
+4096	2007168.0000	2011264.00
