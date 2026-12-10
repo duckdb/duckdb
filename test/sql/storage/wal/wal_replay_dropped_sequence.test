@@ -25,18 +25,27 @@ CREATE SEQUENCE seq_commented
 statement ok
 CREATE SEQUENCE seq_commented_kept
 
+statement ok
+CREATE SCHEMA s_dropped
+
+statement ok
+CREATE SEQUENCE s_dropped.seq_schema_dropped
+
 statement ok con1
 BEGIN
 
-query IIIII con1
+query IIIIII con1
 SELECT nextval('seq_dropped'), nextval('seq_recreated'), nextval('seq_drop_rolled_back'), nextval('seq_commented'),
-       nextval('seq_commented_kept')
+       nextval('seq_commented_kept'), nextval('s_dropped.seq_schema_dropped')
 ----
-1	1	1	1	1
+1	1	1	1	1	1
 
 # committed drops are in the WAL before the commit of con1
 statement ok con2
 DROP SEQUENCE seq_dropped
+
+statement ok con2
+DROP SCHEMA s_dropped CASCADE
 
 statement ok con2
 DROP SEQUENCE seq_recreated
@@ -71,7 +80,7 @@ ROLLBACK
 restart
 
 query I
-SELECT count(*) FROM duckdb_sequences() WHERE sequence_name IN ('seq_dropped', 'seq_commented')
+SELECT count(*) FROM duckdb_sequences() WHERE sequence_name IN ('seq_dropped', 'seq_commented', 'seq_schema_dropped')
 ----
 0
 
