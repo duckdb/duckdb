@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
@@ -28,7 +29,13 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalMate
 	cte_stats_map[op.table_index] = std::move(cte_stats);
 
 	// the operator emits whatever the query referencing the CTE emits
-	return PropagateStatistics(op.children[1]);
+	const auto previous_scope = cte_scope;
+	CTEDefinitionScope outer(previous_scope);
+	CTEDefinitionScope consumer_scope(outer, op.table_index, *op.children[0]);
+	cte_scope = consumer_scope;
+	auto result = PropagateStatistics(op.children[1]);
+	cte_scope = previous_scope;
+	return result;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalCTERef &op,

@@ -164,6 +164,14 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	if (!row_filters.empty()) {
 		result->row_expression =
 		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(row_filters));
+		unsafe_vector<bool> referenced(column_ids.size(), false);
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+		    *result->row_expression, [&](const BoundReferenceExpression &ref) { referenced[ref.Index()] = true; });
+		for (auto i : ProjectionIndex::GetIndexes(column_ids.size())) {
+			if (referenced[i]) {
+				result->row_inputs.push_back(i);
+			}
+		}
 	}
 	prepared_filters = std::move(result);
 }
@@ -171,7 +179,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
-	row_executor.reset();
+	ReleaseInputs();
 	row_context = nullptr;
 	row_selection.Initialize(nullptr);
 	prepared_filters = std::move(input.prepared_filters);
@@ -223,6 +231,25 @@ bool ScanFilterInfo::HasMultiColumnRowFilters() const {
 
 void ScanFilterInfo::ReleaseInputs() {
 	row_executor.reset();
+	predicate_input.Destroy();
+}
+
+idx_t ScanFilterInfo::SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count) {
+	if (predicate_input.ColumnCount() == 0) {
+		predicate_input.InitializeEmpty(result.GetTypes());
+	}
+	for (auto i : prepared_filters->row_inputs) {
+		auto &input = predicate_input.data[i];
+		auto &column = result.data[i];
+		if (column.size() > input_count) {
+			// A unary filter reads the current column vector, which a concurrent append may have extended.
+			input.Slice(column, 0, input_count);
+		} else {
+			input.Reference(column);
+		}
+	}
+	predicate_input.SetChildCardinality(input_count);
+	return SelectRows(predicate_input, rows, count);
 }
 
 idx_t ScanFilterInfo::SelectRows(DataChunk &input, SelectionVector &selection, idx_t count) {
