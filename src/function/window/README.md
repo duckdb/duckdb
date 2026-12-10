@@ -88,9 +88,8 @@ can indicate this support by registering a `window_canlimit_function_t` callback
 * `ClientContext &client` - The query's execution context;
 * `const BoundWindowExpression &wexpr` - The function being checked;
 * `const bool ucc` - Whether the ordering is a unique column combination (i.e., the ordering is total).
-* `idx_t &delta` - The number of rows the function would need to have buffered in order to limit (negative for lagging).
-
-If the function says it can limit, but the delta it requires is to far forward, the limiting will be aborted.
+* `int64_t &delta` - The row offset the function reads back to (positive for lags, negative for leads). Limiting currently requires `delta >= 0`.
+If the function says it can limit, but the delta it requires is too far forward, the limiting will be aborted.
 
 ## Blocking APIs
 
@@ -206,8 +205,7 @@ A function that could potentially stream under these constraints can provide a `
 
 * `ClientContext &client` - The query's execution context;
 * `const BoundWindowExpression &wexpr` - The function being checked;
-* `idx_t &delta` - The number of rows the function would need to have buffered in order to stream (negative for lags).
-
+* `int64_t &delta` - The number of rows the function would need to have buffered in order to stream (positive for lags, negative for leads).
 If the function says it can stream, then it _must_ provide the other two APIs: state construction and evaluation.
 
 ### Streaming State

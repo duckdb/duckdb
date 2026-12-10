@@ -210,18 +210,40 @@ FROM (
 1	1	2
 2	3	3
 
+query II
+EXPLAIN
+FROM (
+	SELECT
+		i,
+		sum(i) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s,
+		row_number() OVER (ORDER BY i) AS r
+	FROM range(4) t(i)
+) WHERE r <= 3
+----
+physical_plan	<REGEX>:.*Limit.*
+
 #
 # Incompatible functions
 #
 
 # Secondary orderings
 query II
+SELECT i, lag(i, 1, -1 ORDER BY i DESC) OVER (
+	ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS previous
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 2
+ORDER BY i;
+----
+0	1
+1	2
+
+query II
 EXPLAIN
-SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2) ORDER BY Date) OVER w AS Top_Sales
-FROM data
-WINDOW w AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING)
-QUALIFY row_number() OVER w <= 3
-ORDER BY ALL;
+SELECT i, lag(i, 1, -1 ORDER BY i DESC) OVER (
+	ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS previous
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 2
+ORDER BY i;
 ----
 physical_plan	<!REGEX>:.*Limit.*
 
@@ -591,23 +613,43 @@ QUALIFY ROW_NUMBER() OVER (ORDER BY i DESC) <= 2
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
 
-# LAG(i, 4096, -1) OVER () alongside limiting ROW_NUMBER() OVER () shoulkd split streaming
+# Unified streaming
 query II
-SELECT i, LAG(i, 4096, -1) OVER () as l
-FROM range(5000) t(i)
-QUALIFY ROW_NUMBER() OVER () <= 2
+SELECT count(*), sum(l) FROM (
+	SELECT i, LAG(i, 2047, -1) OVER () as l
+	FROM range(2050) t(i)
+	QUALIFY ROW_NUMBER() OVER () <= 2049
+);
 ----
-0	-1
-1	-1
+2049	-2046
 
 query II
 EXPLAIN
-SELECT i, LAG(i, 4096, -1) OVER () as l
-FROM range(5000) t(i)
-QUALIFY ROW_NUMBER() OVER () <= 2
+SELECT i, LAG(i, 2047, -1) OVER () as l
+FROM range(2050) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2049
+----
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*Limit.*
+
+# Split streaming
+query II
+SELECT count(*), sum(l) FROM (
+	SELECT i, LAG(i, 2048, -1) OVER () as l
+	FROM range(2050) t(i)
+	QUALIFY ROW_NUMBER() OVER () <= 2049
+);
+----
+2049	-2048
+
+query II
+EXPLAIN
+SELECT i, LAG(i, 2048, -1) OVER () as l
+FROM range(2050) t(i)
+QUALIFY ROW_NUMBER() OVER () <= 2049
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
 
+# Non-constant default
 query II
 EXPLAIN
 SELECT i, LAG(i, 4096, -i) OVER () as l
@@ -615,23 +657,6 @@ FROM range(5000) t(i)
 QUALIFY ROW_NUMBER() OVER () <= 2
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*STREAMING_WINDOW.*
-
-# LAG(i, 2047, -1) OVER () alongside limiting ROW_NUMBER() OVER () should only stream
-query II
-SELECT i, LAG(i, 2047, -1) OVER () as l
-FROM range(5000) t(i)
-QUALIFY ROW_NUMBER() OVER () <= 2
-----
-0	-1
-1	-1
-
-query II
-EXPLAIN
-SELECT i, LAG(i, 2047, -1) OVER () as l
-FROM range(5000) t(i)
-QUALIFY ROW_NUMBER() OVER () <= 2
-----
-physical_plan	<REGEX>:.*STREAMING_WINDOW.*Limit.*
 
 # IGNORE NULLS
 query II
