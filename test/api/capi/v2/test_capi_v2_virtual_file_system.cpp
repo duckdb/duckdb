@@ -2596,6 +2596,7 @@ TEST_CASE("V2 virtual file system: no file callback runs after close", "[capi_v2
 	idx_t bytes_read = 0;
 	REQUIRE(duckdb_v2_file_read(file, buffer, 3, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_file_read_at(file, buffer, 3, 0, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_seek(file, 2, nullptr) != DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_file_metadata_handle metadata = nullptr;
 	REQUIRE(duckdb_v2_file_stat(file, &metadata, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(metadata == nullptr);
@@ -2612,11 +2613,27 @@ TEST_CASE("V2 virtual file system: no file callback runs after close", "[capi_v2
 	REQUIRE(duckdb_v2_file_write_at(file, "abc", 3, 0, &written, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_file_sync(file, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_file_truncate(file, 0, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_seek(file, 5, nullptr) != DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_file_destroy(&file);
 	REQUIRE(mem.write_at_calls.load() == writes);
 	REQUIRE(mem.sync_calls.load() == syncs);
 	REQUIRE(mem.aborts == 1);
 	REQUIRE(mem.files.count("mem://aborted") == 0);
+}
+
+TEST_CASE("V2 virtual file system: a closed file cannot seek", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://closed"] = "abc";
+	RegisterMemFs(fx.conn, mem);
+	auto file = VfsOpen(VfsEngineFs(fx.conn), "mem://closed", {DUCKDB_V2_FILE_FLAG_READ});
+	REQUIRE(duckdb_v2_file_close(file, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_file_seek(file, 2, &err);
+	auto message = ErrorTextOf(&err);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(message.find("it was closed") != std::string::npos);
 }
 
 } // namespace test_capi_v2

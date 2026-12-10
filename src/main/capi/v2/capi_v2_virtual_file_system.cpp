@@ -445,6 +445,7 @@ public:
 
 	void Seek(FileHandle &handle_p, idx_t location) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
+		RequireOpen(handle, "seek");
 		if (!handle.is_seekable && location != handle.position) {
 			throw NotImplementedException("File \"%s\" of file system \"%s\" is not seekable", handle.path,
 			                              config.name);
