@@ -61,9 +61,7 @@ ORDER BY ALL;
 1	1	false	1
 2	2	true	1
 
-# LATERAL subquery filtered by IN (SELECT ...): the enclosing join carries a non-empty
-# right_projection_map while removing a colref projection and pulling up a nested non-colref
-# projection from MarkJoinSimplifier.
+# LATERAL subquery with IN filter keeps right_projection_map active during nested pullup
 statement ok
 CREATE TABLE t_lat(a INT);
 
@@ -102,7 +100,7 @@ CREATE TABLE t_filter(k INT);
 statement ok
 INSERT INTO t_filter VALUES (1), (3), (NULL);
 
-query II
+query IT
 SELECT z.c, z.d
 FROM t_lat2 x, LATERAL (
   SELECT x.a AS c, x.b AS d

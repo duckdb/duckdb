@@ -96,9 +96,6 @@ void ProjectionPullup::RemoveProjection(unique_ptr<LogicalOperator> &op, Logical
 	// instead of rewriting the entire root for every projection removed.
 	auto child = std::move(op->children[0]);
 	op = std::move(child);
-	// Replacing this projection changes child column layouts immediately; clear active ancestor
-	// projection maps before recursing so nested pullups do not observe stale indices.
-	ClearParentProjectionMaps();
 	VisitOperator(op);
 
 	return;
@@ -146,8 +143,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	}
 	replacer.replacement_bindings.clear();
 
-	// Clear active ancestor projection maps before reading insert_at_node's layout so that
-	// insert_at_node exposes all current outputs and unwinding does not prune the moved projection's inputs.
+	// Clear active ancestor projection maps before reading insert_at_node and lifting the projection above them.
 	ClearParentProjectionMaps();
 
 	// actually pull up the projection
