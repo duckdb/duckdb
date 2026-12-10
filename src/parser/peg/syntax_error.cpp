@@ -7,6 +7,9 @@
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
@@ -3001,6 +3004,106 @@ string ToJSONArray(const vector<string> &values) {
 	return result + "]";
 }
 
+//===--------------------------------------------------------------------===//
+// Grammar extensions that are loaded but not active
+//===--------------------------------------------------------------------===//
+//! The grammar extensions that are registered, are not part of the grammar the statement failed with, and accept the
+//! statement as it is written: it matches the grammar of the connection with that one extension added, which is the
+//! grammar CALL add_grammar_extension gives. The statement is only matched: what an extension that is not active
+//! transforms a statement with does not run.
+vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const CompiledGrammar &grammar,
+                                          const ParserOptions &options) {
+	// Each grammar extension that is not active costs one parse of the statement and, the first time, a grammar to
+	// compile, which the parser cache of the database keeps. With more of them than this the first ones by name are
+	// tried, and a statement of the others gets the hint it would get without them.
+	static constexpr idx_t MAX_INACTIVE_EXTENSIONS = 8;
+	// A statement of an extension can go on behind a semicolon, so an extension reads the query text that follows
+	// the statement as well. With more text than this behind the statement it reads the statement alone.
+	static constexpr idx_t MAX_FOLLOWING_TEXT = 1048576;
+	vector<string> accepting;
+	auto source = tokens.Source();
+	auto client = Context::TryGetClientContext(options.context);
+	// (grammar extensions do not apply to the grammar of a dialect)
+	if (!options.extensions || !client || !source || !grammar.ComposedOfGrammarExtensions()) {
+		return accepting;
+	}
+	auto &active = grammar.GrammarExtensionNames();
+	vector<string> inactive;
+	for (auto &entry : options.extensions->GrammarExtensions()) {
+		auto &name = entry.second->Name();
+		bool is_active = false;
+		for (auto &active_name : active) {
+			is_active = is_active || StringUtil::CIEquals(active_name, name);
+		}
+		if (!is_active) {
+			inactive.push_back(name);
+		}
+	}
+	if (inactive.empty()) {
+		return accepting;
+	}
+	std::sort(inactive.begin(), inactive.end());
+	if (inactive.size() > MAX_INACTIVE_EXTENSIONS) {
+		inactive.resize(MAX_INACTIVE_EXTENSIONS);
+	}
+	// an extension has keywords and operators of its own: its grammar tokenizes the text itself
+	idx_t begin, end;
+	StatementTextRange(tokens, begin, end);
+	if (source->size() - end <= MAX_FOLLOWING_TEXT) {
+		end = source->size();
+	}
+	auto text = source->substr(begin, end - begin);
+	for (auto &name : inactive) {
+		auto names = active;
+		names.push_back(name);
+		shared_ptr<CompiledGrammar> candidate;
+		try {
+			candidate = CompiledGrammar::Create(*client, names);
+		} catch (std::exception &) { // NOLINT
+			// the extension does not compose with the grammar of the connection: it cannot be activated here
+			continue;
+		}
+		try {
+			ParserTokenizerBehavior behavior(text);
+			candidate->GetTokenizer().TokenizeInput(behavior);
+			idx_t furthest;
+			if (Recognize(behavior.tokens, *candidate, options, furthest)) {
+				accepting.push_back(name);
+			}
+		} catch (const Exception &exception) {
+			if (!RejectsStatement(exception)) {
+				throw;
+			}
+		}
+	}
+	return accepting;
+}
+
+//! The hint for a statement that grammar extensions accept which are not active: it names them and how one is
+//! activated. Under a locked configuration a connection cannot activate one.
+string InactiveGrammarExtensionHint(const vector<string> &extensions, bool configuration_locked) {
+	D_ASSERT(!extensions.empty());
+	const bool single = extensions.size() == 1;
+	string list;
+	for (idx_t i = 0; i < extensions.size(); i++) {
+		list += (i == 0 ? "" : i + 1 == extensions.size() ? " and " : ", ") + ("\"" + extensions[i] + "\"");
+	}
+	auto result =
+	    (single ? "The grammar extension " + list + " accepts" : "The grammar extensions " + list + " accept") +
+	    " this statement as it is written, but " + (single ? "it is" : "they are") + " not active";
+	if (configuration_locked) {
+		return result + ", and the configuration is locked: a grammar extension has to be in the setting "
+		                "default_grammar_extensions before the configuration is locked";
+	}
+	if (single) {
+		result += ". To activate it, run CALL add_grammar_extension('" + StringUtil::Replace(extensions[0], "'", "''") +
+		          "') in this connection";
+	} else {
+		result += ". To activate one, run CALL add_grammar_extension with its name in this connection";
+	}
+	return result + ", or add it to the database-wide setting default_grammar_extensions";
+}
+
 struct SyntaxErrorMessage {
 	string message;
 	QueryLocation location;
@@ -3072,9 +3175,24 @@ ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_in
 		}
 	}
 	auto error = BuildMessage(tokens, error_index, hint);
+	// A grammar extension that accepts the statement as it is written is another reading of it. It is named behind the
+	// hint and changes nothing of it: an extension that accepts much (any expression) would otherwise hide the repair
+	// of every statement it happens to accept.
+	vector<string> grammar_extensions;
+	if (compute_hints) {
+		grammar_extensions = AcceptingGrammarExtensions(tokens, grammar, options);
+	}
+	if (!grammar_extensions.empty()) {
+		auto client = Context::TryGetClientContext(options.context);
+		error.message += "\n" + InactiveGrammarExtensionHint(
+		                            grammar_extensions, client && Settings::Get<LockConfigurationSetting>(*client));
+	}
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
 	if (!hint.recovery_rule.empty()) {
 		extra_info[SyntaxErrorInfo::RECOVERY_RULE] = hint.recovery_rule;
+	}
+	if (!grammar_extensions.empty()) {
+		extra_info[SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS] = ToJSONArray(grammar_extensions);
 	}
 	// what the hint proposes, as statements that parsed, and the text they replace: for tools and agents to apply
 	if (!hint.suggested_statements.empty()) {

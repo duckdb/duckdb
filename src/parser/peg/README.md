@@ -416,10 +416,11 @@ The statements that parsed are attached to the error for tools and agents:
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
 | `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`, `the repair may not be what was meant`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
+| `inactive_grammar_extensions` | JSON array of the names of the grammar extensions that are loaded but not active and accept the failing statement as it is written (see "A grammar extension that is not active"); the other keys are what they are without it |
 
 A query text can hold several statements. A hint is computed from the failing statement only: the statements behind
 it change neither the hint nor what it costs, and the limit on the size of a statement that gets a hint counts its
-tokens only. A suggested statement is that one statement, without the text in front of it, its semicolon and what
+tokens only. The one exception is a grammar extension that is not active, which reads on behind the statement. A suggested statement is that one statement, without the text in front of it, its semicolon and what
 follows; replacing the bytes `[failing_statement_offset, failing_statement_offset + failing_statement_length)` of
 the query text by a suggested statement gives the query text with the statement repaired.
 
@@ -570,6 +571,44 @@ tried parses the statement again, so the work is bounded:
 
 A statement of two hundred nested queries or brackets gets its hint like any other
 (`test/api/test_grammar_extension.cpp`, "The error of a deeply nested statement is found at any depth").
+
+### A grammar extension that is not active
+
+A statement can fail because it is written in the syntax of a grammar extension that is loaded but not active in
+the connection. The failing statement is matched against the grammar of the connection with one more grammar
+extension, for each registered grammar extension that the grammar was not composed with: the grammar that
+`CALL add_grammar_extension` would give. An extension that accepts the statement as it is written is named behind
+the hint, together with how it is activated.
+
+```
+syntax error at or near "|>"
+The grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active. To activate it, run CALL add_grammar_extension('pipe_query_syntax') in this connection, or add it to the database-wide setting default_grammar_extensions
+```
+
+The extension is another reading of the statement and does not replace the hint: the hint, the location of the
+error and the suggested statements are the ones the statement gets without the extension. An extension can accept
+much (the grammar of the CLI takes any expression as a statement), and it would otherwise hide the repair of every
+misspelled statement that it happens to accept:
+
+```
+syntax error at or near "VACUM"
+Did you mean "VACUUM"?
+The grammar extension "shell" accepts this statement as it is written, but it is not active. To activate it, ...
+```
+
+- The statement is only matched. What an extension that is not active transforms a statement with does not run,
+  so an extension is also named for a statement that it matches and then rejects: with the extension active, the
+  error is the one of the extension.
+- The extension tokenizes the text itself, since it has keywords and operators of its own, and it reads the query
+  text behind the statement as well, since a statement of an extension can contain semicolons. If more than 1 MiB
+  of query text follows the statement, it reads the statement alone.
+- The grammars come from the parser cache of the database: each is compiled once, and it is the grammar the
+  connection uses once the extension is activated. An extension that does not compose with the grammar of the
+  connection is passed over.
+- One parse of the statement per extension that is not active, for at most eight of them, and none for a statement
+  that is too large to get a hint.
+- A statement that needs two extensions that are not active is not recognized, and neither is anything under a
+  dialect, which grammar extensions do not apply to.
 
 ### What recovery rules cannot do
 
@@ -805,6 +844,9 @@ default; a connection enables them with:
 ```sql
 SET active_grammar_extensions = ['pipe_query_syntax'];
 ```
+
+A statement that fails to parse and that a registered grammar extension would accept gets a syntax error that names
+the extension (see "A grammar extension that is not active").
 
 Transforms for added rules are written against the raw parse-result types described above, since the generators only
 run over the in-tree grammar. See `test/extension/loadable_grammar_extension_demo.cpp` for a complete example that adds
