@@ -178,6 +178,13 @@
         "default_value": "64"
     },
     {
+        "name": "asof_probe_threshold",
+        "description": "The maximum number of rows on the right side of an ASOF join for which it probes the right side instead of sorting the left side. 0 disables the probe.",
+        "type": "UBIGINT",
+        "default_scope": "local",
+        "default_value": "10000"
+    },
+    {
         "name": "async_threads",
         "description": "The number of total async threads used by the system for tasks like I/O.",
         "type": "BIGINT",

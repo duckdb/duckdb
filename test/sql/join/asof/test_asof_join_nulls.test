@@ -25,6 +25,11 @@ INSERT INTO null_prices VALUES
 	(20, 'A', NULL, 3),
 	(30, 'A', 1, 3);
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 # NULL-safe partition keys match
 query II
 SELECT t.id, p.id
@@ -70,3 +75,5 @@ FROM null_trades t ASOF LEFT JOIN null_prices p
 WHERE t.id = 4;
 ----
 4	NULL
+
+endloop

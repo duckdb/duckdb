@@ -12,6 +12,9 @@ statement ok
 SET asof_loop_join_threshold=0;
 
 statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
 SET VARIABLE datadate='2026-04-01'::DATE;
 
 statement ok

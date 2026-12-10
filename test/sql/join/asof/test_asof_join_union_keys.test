@@ -17,6 +17,11 @@ CREATE TABLE events (k UNION(num INTEGER, str VARCHAR), t INTEGER);
 statement ok
 INSERT INTO events VALUES (1, 2), (1, 5), (1, NULL), ('a', 2), (union_value(str := NULL), 2), (NULL, 2);
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 # A UNION whose member is NULL equals nothing
 query III
 SELECT union_tag(e.k), e.t, p.price
@@ -87,3 +92,5 @@ num	NULL	NULL
 str	2	20
 str	2	30
 NULL	2	40
+
+endloop

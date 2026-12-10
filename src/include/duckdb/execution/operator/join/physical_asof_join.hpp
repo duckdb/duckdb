@@ -28,6 +28,9 @@ public:
 	vector<column_t> union_keys;
 	ExpressionType comparison_type;
 
+	//! Mark the rows whose join keys can match nothing
+	void MaskUnmatchableKeys(DataChunk &keys, ValidityMask &valid) const;
+
 	// Equalities
 	vector<unique_ptr<Expression>> lhs_partitions;
 	vector<unique_ptr<Expression>> rhs_partitions;
