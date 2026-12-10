@@ -345,16 +345,23 @@ static void GetColumnEncodingsRecursive(const Value &encodings_value, ChildField
 		    parent_path.empty() ? col_name.GetIdentifierName() : parent_path + "." + col_name.GetIdentifierName();
 
 		optional_ptr<const LogicalType> col_type;
+		idx_t matches = 0;
 		for (auto &column : columns) {
 			if (column.first == col_name) {
 				col_type = &column.second;
-				break;
+				matches++;
 			}
 		}
 		if (!col_type) {
 			throw BinderException("Column name \"%s\" specified in COLUMN_ENCODING not found. Consider using "
 			                      "WRITE_PARTITION_COLUMNS if this column is a partition column. Available column "
 			                      "names: [%s]",
+			                      column_path, ChildNames(columns));
+		}
+		if (matches > 1) {
+			// a UNION member named like the tag column, "element1", cannot be told apart from it
+			throw BinderException("Column name \"%s\" specified in COLUMN_ENCODING is ambiguous, it matches more than "
+			                      "one column. Available column names: [%s]",
 			                      column_path, ChildNames(columns));
 		}
 

@@ -386,6 +386,28 @@ SELECT count(*) FROM (
 ----
 0
 
+# a UNION member named like the tag column cannot be addressed, the name matches both children (names are case-insensitive)
+statement error
+COPY (SELECT union_value(element1 := 'hello')::UNION(element1 VARCHAR, b INTEGER) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {u: {element1: 'DELTA_BINARY_PACKED'}});
+----
+Binder Error: Column name "u.element1" specified in COLUMN_ENCODING is ambiguous, it matches more than one column. Available column names: [element1, element1, b]
+
+statement error
+COPY (SELECT union_value(element1 := 'hello')::UNION(element1 VARCHAR, b INTEGER) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {u: {ELEMENT1: 'BYTE_STREAM_SPLIT'}});
+----
+Binder Error: Column name "u.ELEMENT1" specified in COLUMN_ENCODING is ambiguous, it matches more than one column. Available column names: [element1, element1, b]
+
+# the other members of such a UNION can be addressed
+statement ok
+COPY (SELECT union_value(element1 := 'hello')::UNION(element1 VARCHAR, b INTEGER) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {u: {b: 'DELTA_BINARY_PACKED'}});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+u, b	DELTA_BINARY_PACKED
+u, element1	DELTA_BINARY_PACKED
+u, element1	DELTA_LENGTH_BYTE_ARRAY
+
 # FIELD_IDS and COLUMN_ENCODING together: both address the nested columns the same way and both are written
 statement ok
 COPY nested TO '{TEST_DIR}/encoding_field_ids.parquet' (
