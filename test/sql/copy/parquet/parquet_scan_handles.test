@@ -14,6 +14,11 @@ SET enable_external_file_cache=false
 statement ok
 SET threads=4
 
+# The first file supplies the schema. Only the execution reader opens the second file,
+# even when plan verification binds the query more than once.
+statement ok
+COPY (SELECT 0::BIGINT AS v) TO '{TEST_DIR}/scan_schema.parquet'
+
 statement ok
 COPY (SELECT i AS v FROM range(8192) t(i)) TO '{TEST_DIR}/scan_handles.parquet' (ROW_GROUP_SIZE 2048)
 
@@ -26,7 +31,7 @@ statement ok
 CALL enable_logging('FileSystem')
 
 query I
-SELECT sum(v) FROM read_single_parquet_file('{TEST_DIR}/scan_handles.parquet')
+SELECT sum(v) FROM read_parquet(['{TEST_DIR}/scan_schema.parquet', '{TEST_DIR}/scan_handles.parquet'])
 ----
 33550336
 
