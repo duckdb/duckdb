@@ -593,7 +593,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	// now create the copy information
 	auto copy =
 	    make_uniq<LogicalCopyToFile>(function, std::move(function_data), std::move(stmt.info), GenerateTableIndex());
-	copy->file_path = file_path;
+	copy->file_path = std::move(file_path);
 	copy->use_tmp_file = resolved_options.use_tmp_file;
 	copy->overwrite_mode = resolved_options.overwrite_mode;
 	copy->filename_pattern = resolved_options.filename_pattern;
@@ -616,8 +616,8 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	copy->order_columns = std::move(resolved_options.order_columns);
 	copy->partition_path_expression = std::move(partition_path_expression);
 
-	copy->names = unique_column_names;
-	copy->expected_types = select_node.types;
+	copy->names = std::move(unique_column_names);
+	copy->expected_types = std::move(select_node.types);
 
 	copy->AddChild(std::move(select_node.plan));
 
@@ -742,7 +742,7 @@ vector<Value> BindCopyOption(ClientContext &context, Binder &binder, const Ident
 	if (expr->GetExpressionType() == ExpressionType::STAR) {
 		auto &star = expr->Cast<StarExpression>();
 		// for compatibility with previous copy implementation - turn a raw * into a * string literal
-		if (star.RelationName().empty() && star.ExcludeList().empty() && star.ReplaceList().empty() &&
+		if (!star.RelationName().IsSet() && star.ExcludeList().empty() && star.ReplaceList().empty() &&
 		    star.RenameList().empty() && !star.Expression() && !star.IsColumns()) {
 			result.push_back("*");
 			return result;

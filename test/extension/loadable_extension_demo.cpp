@@ -30,6 +30,7 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -1395,6 +1396,28 @@ public:
 };
 
 //===--------------------------------------------------------------------===//
+// Log sink
+//===--------------------------------------------------------------------===//
+class DemoLogSink : public LogSink {
+public:
+	void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type, const string &log_message,
+	                   const RegisteredLoggingContext &context) override {
+	}
+	void WriteLogEntries(DataChunk &chunk, const RegisteredLoggingContext &context) override {
+	}
+	void Flush(LoggingTargetTable table) override {
+	}
+	void FlushAll() override {
+	}
+	bool IsEnabled(LoggingTargetTable table) override {
+		return false;
+	}
+	const string GetSinkName() override {
+		return "DemoLogSink";
+	}
+};
+
+//===--------------------------------------------------------------------===//
 // Extension load + setup
 //===--------------------------------------------------------------------===//
 extern "C" {
@@ -1564,6 +1587,10 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 
 	// Register the RowId optimizer extension (extensible table filter demo)
 	config.GetCallbackManager().Register(RowIdOptimizerExtension());
+
+	// Register a log sink, so system table functions can attribute it to this extension
+	shared_ptr<LogSink> demo_log_sink = make_shared_ptr<DemoLogSink>();
+	loader.RegisterLogSink("demo_log_sink", demo_log_sink);
 
 	// Register a log type, so system table functions can attribute it to this extension
 	loader.RegisterLogType(make_uniq<LogType>("DemoLog", LogLevel::LOG_DEBUG));

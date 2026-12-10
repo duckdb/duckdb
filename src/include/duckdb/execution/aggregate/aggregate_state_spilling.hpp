@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/execution/aggregate_state_spilling.hpp
+// duckdb/execution/aggregate/aggregate_state_spilling.hpp
 //
 //
 //===----------------------------------------------------------------------===//

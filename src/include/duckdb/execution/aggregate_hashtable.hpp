@@ -11,7 +11,7 @@
 #include "duckdb/common/row_operations/row_matcher.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
-#include "duckdb/execution/aggregate_ht_adaptivity_state.hpp"
+#include "duckdb/execution/aggregate/aggregate_ht_adaptivity_state.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"

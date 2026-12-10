@@ -1,4 +1,4 @@
-#include "duckdb/execution/aggregate_state_spilling.hpp"
+#include "duckdb/execution/aggregate/aggregate_state_spilling.hpp"
 
 #include "duckdb/function/aggregate_state_serialization.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"

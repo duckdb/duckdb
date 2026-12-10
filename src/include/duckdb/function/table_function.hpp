@@ -391,6 +391,9 @@ typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
                                                          vector<unique_ptr<Expression>> &filters);
+//! Accept exact row filtering of a logical predicate. Core binds the accepted expression to scan inputs.
+//! May receive multiple GET projections. Unary-only readers must reject them (GetExpressionColumn).
+//! A callback may mutate the predicate to an equivalent expression; it must enforce the accepted result.
 typedef bool (*table_function_pushdown_expression_t)(ClientContext &context, const LogicalGet &get, Expression &expr);
 typedef InsertionOrderPreservingMap<string> (*table_function_to_string_t)(TableFunctionToStringInput &input);
 

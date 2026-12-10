@@ -531,7 +531,7 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 }
 
 Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
-	if (!expr.GetAlias().empty()) {
+	if (expr.HasAlias()) {
 		return expr.GetAlias();
 	}
 	return expr.GetName();
@@ -574,7 +574,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		auto &expr = statement.select_list[i];
 		result.names.emplace_back(GetExpressionName(*expr));
 		ExpressionBinder::QualifyColumnNames(*this, expr);
-		if (!expr->GetAlias().empty()) {
+		if (expr->HasAlias()) {
 			bind_state.alias_map[expr->GetAlias()] = i;
 			result.names[i] = expr->GetAlias();
 		}
@@ -775,7 +775,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			new_names.push_back(std::move(result.names[i]));
 			result.types.push_back(result_type);
 		}
-		internal_sql_types.push_back(result_type);
+		internal_sql_types.push_back(std::move(result_type));
 
 		if (can_group_by_all) {
 			select_binder.ResetBindings();
@@ -841,7 +841,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			group_by_all_indexes_set.emplace(i);
 		}
 		D_ASSERT(result.groups.grouping_sets.empty());
-		result.groups.grouping_sets.push_back(group_by_all_indexes_set);
+		result.groups.grouping_sets.push_back(std::move(group_by_all_indexes_set));
 	}
 	result.column_count = new_names.size();
 	result.names = std::move(new_names);
