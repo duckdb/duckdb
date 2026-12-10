@@ -12,6 +12,7 @@
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -191,8 +192,13 @@ unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
 	if (!scan_data) {
 		return nullptr;
 	}
+	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(input.context);
+	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(input.context);
+	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(input.table_rows) * scan_percentage);
+	const auto row_limit = MaxValue(scan_max_count, rows_from_percentage);
+	input.row_limit = row_limit;
 	// one row past the limit shows that the limit is exceeded
-	const auto capacity = input.row_limit == NumericLimits<idx_t>::Maximum() ? input.row_limit : input.row_limit + 1;
+	const auto capacity = row_limit == NumericLimits<idx_t>::Maximum() ? row_limit : row_limit + 1;
 	return make_uniq<ARTScanState>(std::move(scan_data), capacity);
 }
 

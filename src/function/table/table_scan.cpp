@@ -960,7 +960,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	// Scan one index that matches the filters. The index scan applies all filters to the fetched rows.
 	// FIXME: We use the first index within the thresholds, not the most selective one. Each failed probe can scan up
-	// to max_count row IDs before falling back to a table scan.
+	// to the row limit of its index before falling back to a table scan.
 	if (!filter_set.HasFilters()) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
@@ -977,13 +977,6 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 			return DuckTableScanInitGlobal(context, input, storage, bind_data);
 		}
 	}
-
-	auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
-	auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
-
-	auto total_rows = storage.GetTotalRows();
-	auto total_rows_from_percentage = LossyNumericCast<idx_t>(double(total_rows) * scan_percentage);
-	auto max_count = MaxValue(scan_max_count, total_rows_from_percentage);
 
 	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
 	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
@@ -1007,9 +1000,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
-	const IndexScanTableInput scan_input {
-	    context,   duck_table.GetColumns(),          input.column_indexes, filter_set, total_rows,
-	    max_count, transaction.view.visibility_bound};
+	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
+	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
 	bool index_scan = false;
 	unsafe_vector<row_t> row_ids;
 	for (auto entry : indexes.BuiltIndexEntries()) {

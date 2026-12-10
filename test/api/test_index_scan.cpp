@@ -39,6 +39,8 @@ struct BucketIndexTypeInfo : public IndexTypeInfo {
 	atomic<idx_t> scan_count {0};
 	atomic<idx_t> declined_count {0};
 	atomic<idx_t> scanned_rows {0};
+	//! The row limit the index sets for its scans, if any
+	atomic<idx_t> row_limit {DConstants::INVALID_INDEX};
 	//! Decline a scan that would produce more rows than the row limit
 	atomic<bool> estimate {false};
 	atomic<idx_t> table_rows {0};
@@ -282,16 +284,20 @@ unique_ptr<IndexScanState> BucketScanInit(IndexScanInitInput &input) {
 		info.declined_count++;
 		return nullptr;
 	}
+	const idx_t row_limit = info.row_limit;
 	if (info.estimate) {
 		// decline a scan that would produce more rows than the limit
 		idx_t estimated_rows = 0;
 		for (auto &entry : input.index.Cast<BucketIndex>().entries) {
 			estimated_rows += state->Matches(entry) ? 1 : 0;
 		}
-		if (estimated_rows > input.row_limit) {
+		if (estimated_rows > row_limit) {
 			info.declined_count++;
 			return nullptr;
 		}
+	}
+	if (row_limit != DConstants::INVALID_INDEX) {
+		input.row_limit = row_limit;
 	}
 	info.scan_count++;
 	return std::move(state);
@@ -459,25 +465,34 @@ TEST_CASE("Index scan rechecks the rows of a superset scan", "[index_scan]") {
 	REQUIRE(IsIndexScan(con, "SELECT k FROM tbl WHERE k > 997"));
 }
 
-TEST_CASE("Index scan falls back to a table scan above the row limit", "[index_scan]") {
+TEST_CASE("Index scan falls back to a table scan above the row limit of the index", "[index_scan]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto info = RegisterBucketIndexType(db);
 	CreateTable(con);
-	REQUIRE_NO_FAIL(con.Query("SET index_scan_percentage = 0"));
 
-	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 10"));
+	// without a limit the index answers however many rows match: the limits of ART are not those of the scan
+	REQUIRE_NO_FAIL(con.Query("SET index_scan_percentage = 0"));
+	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 1"));
+	info->Reset();
+	auto result = con.Query("SELECT count(*) FROM tbl WHERE k >= 0");
+	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+	REQUIRE(info->scan_count == 1);
+	REQUIRE(info->scanned_rows == 1000);
+	REQUIRE(IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k >= 0"));
+
+	info->row_limit = 10;
 	REQUIRE(IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
 
 	// the bucket has ten rows
-	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 9"));
+	info->row_limit = 9;
 	info->Reset();
-	auto result = con.Query("SELECT k FROM tbl WHERE k = 42");
+	result = con.Query("SELECT k FROM tbl WHERE k = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(info->scan_count == 1);
 	REQUIRE(!IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
 
-	// an index that expects more rows than the limit declines without scanning
+	// an index that expects more rows than its limit declines without scanning
 	info->estimate = true;
 	info->Reset();
 	result = con.Query("SELECT k FROM tbl WHERE k = 42");
@@ -486,7 +501,7 @@ TEST_CASE("Index scan falls back to a table scan above the row limit", "[index_s
 	REQUIRE(info->scan_count == 0);
 	REQUIRE(info->scanned_rows == 0);
 	REQUIRE(info->table_rows == 1010);
-	REQUIRE_NO_FAIL(con.Query("SET index_scan_max_count = 10"));
+	info->row_limit = 10;
 	REQUIRE(IsIndexScan(con, "SELECT k FROM tbl WHERE k = 42"));
 }
 

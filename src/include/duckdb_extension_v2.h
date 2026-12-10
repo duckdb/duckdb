@@ -2285,13 +2285,13 @@ typedef struct {
 	(duckdb_v2_index_scan_info_handle scan, idx_t count, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_decline)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_row_limit)
-	(duckdb_v2_index_scan_init_info_handle init, idx_t *limit, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_scan_keys)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_index_scan_keys_handle *keys,
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_table_row_count)
 	(duckdb_v2_index_scan_init_info_handle init, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_row_limit)
+	(duckdb_v2_index_scan_init_info_handle init, idx_t limit, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_scan_state)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_argument)
@@ -5248,14 +5248,14 @@ typedef struct {
 #define duckdb_v2_index_scan_init_info_decline duckdb_ext_api.duckdb_v2_index_scan_init_info_decline
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_index_scan_init_info_get_row_limit duckdb_ext_api.duckdb_v2_index_scan_init_info_get_row_limit
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_scan_init_info_get_scan_keys duckdb_ext_api.duckdb_v2_index_scan_init_info_get_scan_keys
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_scan_init_info_get_table_row_count                                                             \
 	duckdb_ext_api.duckdb_v2_index_scan_init_info_get_table_row_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_set_row_limit duckdb_ext_api.duckdb_v2_index_scan_init_info_set_row_limit
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_scan_init_info_set_scan_state duckdb_ext_api.duckdb_v2_index_scan_init_info_set_scan_state

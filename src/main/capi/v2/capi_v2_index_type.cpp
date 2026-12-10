@@ -332,12 +332,13 @@ static const IndexScanKey &GetScanKey(duckdb_v2_index_scan_keys_handle keys, idx
 //! The scan the scan init callback starts and the scan state it sets
 struct CV2IndexScanInitInfo {
 	explicit CV2IndexScanInitInfo(const IndexScanInitInput &input)
-	    : scan_keys(input.scan_keys), table_rows(input.table_rows), row_limit(input.row_limit) {
+	    : scan_keys(input.scan_keys), table_rows(input.table_rows) {
 	}
 
 	CV2IndexScanKeys scan_keys;
 	idx_t table_rows;
-	idx_t row_limit;
+	//! Set when the callback sets a row limit
+	optional_idx row_limit;
 	//! Set when the callback sets a scan state
 	unique_ptr<CV2IndexScanState> scan_state;
 	//! Whether the callback declined the scan
@@ -384,6 +385,7 @@ static unique_ptr<IndexScanState> CV2IndexScanInit(IndexScanInitInput &input) {
 	if (init.declined) {
 		return nullptr;
 	}
+	input.row_limit = init.row_limit;
 	if (!init.scan_state) {
 		return make_uniq<CV2IndexScanState>(CV2UserData());
 	}
@@ -760,11 +762,10 @@ DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_table_row_count(duckdb_v2_ind
 	return WithErrorHandler(err, [&]() { *count = Convert(init)->table_rows; });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_row_limit(duckdb_v2_index_scan_init_info_handle init, idx_t *limit,
+DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_set_row_limit(duckdb_v2_index_scan_init_info_handle init, idx_t limit,
                                                              duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(init);
-	DUCKDB_CHECK_ARG(limit);
-	return WithErrorHandler(err, [&]() { *limit = Convert(init)->row_limit; });
+	return WithErrorHandler(err, [&]() { Convert(init)->row_limit = limit; });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_set_scan_state(duckdb_v2_index_scan_init_info_handle init,

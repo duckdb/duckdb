@@ -239,8 +239,9 @@ struct IndexScanInitInput {
 	const vector<IndexScanKey> &scan_keys;
 	//! The number of rows in the table
 	idx_t table_rows;
-	//! The scan can stop once it has produced more row ids than this, and is abandoned if it does
-	idx_t row_limit;
+	//! Set by scan init to have the scan abandoned once it has produced more distinct row ids than this.
+	//! Unset means no limit. The limit of an index covers its deltas as well; a delta cannot set one.
+	optional_idx row_limit;
 };
 
 struct IndexScanInput {
@@ -253,7 +254,7 @@ struct IndexScanInput {
 };
 
 //! Returns the state of a scan that may use any of the scan keys, or nullptr to decline: the index cannot use them
-//! or expects more row ids than the row limit
+//! or does not expect the scan to pay off
 typedef unique_ptr<IndexScanState> (*index_scan_init_t)(IndexScanInitInput &input);
 //! Writes up to STANDARD_VECTOR_SIZE row ids into the flat vector and returns their count; 0 ends the scan
 typedef idx_t (*index_scan_t)(IndexScanInput &input, Vector &row_ids);

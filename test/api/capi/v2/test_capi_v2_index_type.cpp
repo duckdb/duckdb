@@ -696,7 +696,10 @@ constexpr idx_t LOOKUP_NEVER = 15;
 struct LookupRecord {
 	// Scan every row whose key is in the same ten as a key looked up.
 	bool superset = false;
-	// Decline a scan that would produce more rows than the row limit.
+	// Set `row_limit` as the row limit of every scan.
+	bool set_row_limit = false;
+	idx_t row_limit = 0;
+	// Decline a scan that would produce more rows than `row_limit`.
 	bool estimate = false;
 	bool fail_init = false;
 	bool fail_scan = false;
@@ -713,6 +716,8 @@ struct LookupRecord {
 	idx_t scan_states = 0;
 	idx_t scan_destroys = 0;
 	idx_t scanned_rows = 0;
+	// The scan callbacks that ran with a scan state.
+	idx_t scan_calls = 0;
 	// What the last scan init callback found: the number of scan keys, and the last scan key.
 	idx_t key_count = 0;
 	idx_t strategy_id = 0;
@@ -723,7 +728,6 @@ struct LookupRecord {
 	// The strategy ids of all scan keys the last scan init callback found.
 	std::vector<idx_t> strategy_ids;
 	idx_t table_rows = 0;
-	idx_t row_limit = 0;
 	bool saw_context = false;
 	DUCKDB_V2_ERROR key_out_of_bounds = DUCKDB_V2_ERROR_NONE;
 	DUCKDB_V2_ERROR argument_out_of_bounds = DUCKDB_V2_ERROR_NONE;
@@ -873,7 +877,9 @@ void LookupScanInit(duckdb_v2_index_info_handle info, duckdb_v2_index_scan_init_
 	auto &record = LookupRecordOf(info);
 	record.saw_context = context != nullptr;
 	duckdb_v2_index_scan_init_info_get_table_row_count(init, &record.table_rows, nullptr);
-	duckdb_v2_index_scan_init_info_get_row_limit(init, &record.row_limit, nullptr);
+	if (record.set_row_limit) {
+		duckdb_v2_index_scan_init_info_set_row_limit(init, record.row_limit, nullptr);
+	}
 	duckdb_v2_index_scan_keys_handle keys = nullptr;
 	duckdb_v2_index_scan_init_info_get_scan_keys(init, &keys, nullptr);
 	duckdb_v2_index_scan_keys_get_count(keys, &record.key_count, nullptr);
@@ -929,6 +935,7 @@ void LookupScan(duckdb_v2_index_info_handle info, duckdb_v2_index_scan_info_hand
 		return;
 	}
 	auto &cursor = *static_cast<LookupCursor *>(scan_state);
+	record.scan_calls++;
 	if (record.fail_scan) {
 		FailIndexCallback(err, "the index cannot scan");
 		return;
@@ -1086,7 +1093,6 @@ TEST_CASE("V2 index type: a scan answers an equality on its key", "[capi_v2][ind
 	REQUIRE_FALSE(record.key_optional);
 	REQUIRE(record.lookup_keys == std::vector<int32_t> {42});
 	REQUIRE(record.table_rows == 101);
-	REQUIRE(record.row_limit > 0);
 	REQUIRE(record.saw_context);
 	REQUIRE(record.key_out_of_bounds == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(record.argument_out_of_bounds == DUCKDB_V2_ERROR_INPUT_INVALID);
@@ -1218,35 +1224,54 @@ TEST_CASE("V2 index type: scan callback errors fail the query", "[capi_v2][index
 	REQUIRE(record.scan_destroys == 3);
 }
 
-TEST_CASE("V2 index type: a scan above the row limit is abandoned", "[capi_v2][index_type]") {
+TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[capi_v2][index_type]") {
 	LookupRecord record;
 	EnvFixture fx;
 	CreateLookupTables(fx, record);
+	// The limits of ART are not those of the scan.
 	ExecSQL(fx.conn, "SET index_scan_percentage = 0");
 	ExecSQL(fx.conn, "SET index_scan_max_count = 5");
 	// The scan produces the ten rows around the key.
 	record.superset = true;
 	const char *filter = "k = 42";
 
-	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
-	REQUIRE(record.row_limit == 5);
+	// Without a limit the scan runs to its end: a second scan callback reports 0 row ids.
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
 	REQUIRE(record.scanned_rows == 10);
+	REQUIRE(record.scan_calls == 2);
 	REQUIRE(record.scan_states == 1);
 	REQUIRE(record.scan_destroys == 1);
 
-	// An index that expects more rows than the limit declines, and no scan callback runs.
+	// Above its limit the scan is abandoned and its state destroyed; the table scan still answers.
+	record.set_row_limit = true;
+	record.row_limit = 9;
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scanned_rows == 20);
+	REQUIRE(record.scan_calls == 3);
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(record.scan_destroys == 2);
+
+	// At the limit it is not.
+	record.row_limit = 10;
+	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scanned_rows == 30);
+	REQUIRE(record.scan_calls == 5);
+	REQUIRE(record.scan_destroys == 3);
+
+	// An index that expects more rows than its limit declines, and no scan callback runs.
+	record.row_limit = 9;
 	record.estimate = true;
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
 	REQUIRE(record.table_rows == 101);
 	REQUIRE(record.declines == 1);
-	REQUIRE(record.scanned_rows == 10);
-	REQUIRE(record.scan_destroys == 2);
+	REQUIRE(record.scan_calls == 5);
+	REQUIRE(record.scan_destroys == 4);
 
 	// Within the limit it scans.
 	record.superset = false;
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
 	REQUIRE(record.declines == 1);
-	REQUIRE(record.scanned_rows == 11);
+	REQUIRE(record.scanned_rows == 31);
 }
 
 TEST_CASE("V2 index type: the scan state and the count of a scan", "[capi_v2][index_type]") {
@@ -1338,7 +1363,7 @@ TEST_CASE("V2 index type: scan callbacks and filter strategies come together", "
 	REQUIRE(duckdb_v2_index_scan_init_info_get_table_row_count(nullptr, nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_init_info_decline(nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_index_scan_init_info_get_row_limit(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_scan_init_info_set_row_limit(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_info_set_count(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 

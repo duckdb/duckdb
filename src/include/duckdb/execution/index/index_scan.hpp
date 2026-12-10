@@ -28,8 +28,6 @@ struct IndexScanTableInput {
 	const TableFilterSet &filters;
 	//! The number of rows in the table
 	idx_t table_rows;
-	//! The index scan is abandoned if it produces more row ids than this
-	idx_t row_limit;
 	//! What the scanning transaction sees
 	VisibilityBound visibility_bound;
 };
@@ -41,7 +39,7 @@ public:
 	static bool HasScanCallbacks(const IndexType &index_type);
 	//! Matches the filters against the filter strategies of the index type and collects the sorted, distinct row ids
 	//! of the scan for the matching ones. The rows are a superset of the visible rows satisfying the filters.
-	//! Returns false if the index is not used.
+	//! Returns false if the index is not used: it declines, or produces more row ids than the limit it sets.
 	static bool TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
 	                    unsafe_vector<row_t> &row_ids);
 };

@@ -5301,9 +5301,9 @@ typedef struct _duckdb_v2_index_scan_keys {
 
 /*!
  * A borrowed opaque handle to a scan that is being started, received by the scan init callback and valid only for the
- * duration of that call. Gives the scan keys, the number of rows in the table and the row limit of the scan, and takes
- * its scan state via `duckdb_v2_index_scan_init_info_set_scan_state()`, or the refusal of the index via
- * `duckdb_v2_index_scan_init_info_decline()`.
+ * duration of that call. Gives the scan keys and the number of rows in the table, and takes the scan state via
+ * `duckdb_v2_index_scan_init_info_set_scan_state()`, a row limit via `duckdb_v2_index_scan_init_info_set_row_limit()`,
+ * or the refusal of the index via `duckdb_v2_index_scan_init_info_decline()`.
  */
 typedef struct _duckdb_v2_index_scan_init_info {
 	void *internal_ptr;
@@ -5618,14 +5618,19 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_add_filter_strategy(duckdb_v2_
  * out what to scan for, e.g. the key to look up or a range, from the scan keys it can use, and sets up the scan state
  * with `duckdb_v2_index_scan_init_info_set_scan_state()`: what the scan callback needs to continue where it stopped.
  * The callback may decline with `duckdb_v2_index_scan_init_info_decline()`, for example when the index cannot use the
- * scan keys or expects the scan to produce more row ids than `duckdb_v2_index_scan_init_info_get_row_limit()`: DuckDB
- * then scans the table, or asks another index, and the scan callback is not invoked.
+ * scan keys or does not expect the scan to pay off: DuckDB then scans the table, or asks another index, and the scan
+ * callback is not invoked.
+ *
+ * DuckDB applies no limit to the number of row ids of a scan by default. Fetching a large share of a table by row id is
+ * much slower than scanning it, so an index type is expected to keep unselective scans away: it declines when it can
+ * tell that a scan produces too much of the `duckdb_v2_index_scan_init_info_get_table_row_count()` rows of the table,
+ * or sets a limit with `duckdb_v2_index_scan_init_info_set_row_limit()`.
  *
  * It is invoked once per scan of an index. DuckDB may scan more than one instance of an index for a table scan, each
  * with the same scan keys and its own scan state. The scan state is destroyed when the scan callback has reported 0 row
  * ids, when a scan callback reports an error, when the index declines, and when DuckDB abandons the scan because it
- * produced more distinct row ids than the row limit. Every state that was set is destroyed exactly once, by its own
- * destructor.
+ * produced more distinct row ids than the row limit the index set. Every state that was set is destroyed exactly once,
+ * by its own destructor.
  *
  * The scan callbacks are optional, but come as two: registration fails for an index type that has only one of the scan
  * init and scan callbacks, or that has them without a create callback. They may run concurrently with each other on the
@@ -6019,21 +6024,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_table_row_count(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the row limit of the scan: DuckDB abandons the scan once it has produced more distinct row ids than this, so
- * a scan can stop once it has, and an index that expects to produce more can decline right away with
- * `duckdb_v2_index_scan_init_info_decline()`.
+ * Sets the row limit of the scan being started. Without this call the scan has no limit: DuckDB fetches every row the
+ * scan produces, however many.
+ *
+ * Once the scan has produced more distinct row ids than the limit, DuckDB abandons it: the scan callback is not invoked
+ * again, the scan state is destroyed, and the table is scanned sequentially. The scan callback can stop once it has
+ * reported more row ids than the limit. Fetching a large share of a table by row id is much slower than scanning it, so
+ * an index type is expected to set a limit, or to decline with `duckdb_v2_index_scan_init_info_decline()`, for scans
+ * that are not selective. The limit is a number of rows, e.g. a share of
+ * `duckdb_v2_index_scan_init_info_get_table_row_count()`.
+ *
+ * The limit covers the whole scan of an index. Where DuckDB scans more than one instance of an index for a table scan,
+ * the limit set for the first one applies to the row ids of all of them together, and a limit set for a later one is
+ * ignored. Calling this again replaces the limit.
  *
  * history:
  * - unstable: v2.1.0
  *
  * @param init The scan init info handle.
- * @param limit Receives the row limit.
+ * @param limit The number of distinct row ids above which the scan is abandoned.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_row_limit(duckdb_v2_index_scan_init_info_handle init,
-                                                                          idx_t *limit,
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_set_row_limit(duckdb_v2_index_scan_init_info_handle init,
+                                                                          idx_t limit,
                                                                           duckdb_v2_error_info_handle *err);
 #endif
 

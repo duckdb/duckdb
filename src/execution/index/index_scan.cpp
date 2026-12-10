@@ -448,15 +448,20 @@ void SortAndDeduplicate(unsafe_vector<row_t> &row_ids) {
 
 enum class IndexScanResult : uint8_t { COMPLETED, DECLINED, ROW_LIMIT_EXCEEDED };
 
-//! Appends the row ids of the scan of one index instance
+//! Appends the row ids of the scan of one index instance. The row limit is the one scan init sets if it is unset.
 IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
-                          const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids) {
-	IndexScanInitInput init_input {input.context,    index,          index_type.index_info.get(), scan_keys,
-	                               input.table_rows, input.row_limit};
+                          const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids,
+                          optional_idx &row_limit) {
+	IndexScanInitInput init_input {input.context,    index,         index_type.index_info.get(), scan_keys,
+	                               input.table_rows, optional_idx()};
 	auto state = index_type.scan_init(init_input);
 	if (!state) {
 		return IndexScanResult::DECLINED;
 	}
+	if (!row_limit.IsValid()) {
+		row_limit = init_input.row_limit;
+	}
+	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
 
 	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), *state};
 	while (true) {
@@ -470,11 +475,11 @@ IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &ind
 		}
 		auto data = FlatVector::GetData<row_t>(scan_row_ids);
 		row_ids.insert(row_ids.end(), data, data + count);
-		if (row_ids.size() <= input.row_limit) {
+		if (row_ids.size() <= max_rows) {
 			continue;
 		}
 		SortAndDeduplicate(row_ids);
-		if (row_ids.size() > input.row_limit) {
+		if (row_ids.size() > max_rows) {
 			return IndexScanResult::ROW_LIMIT_EXCEEDED;
 		}
 	}
@@ -504,8 +509,14 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	}
 
 	Vector scan_row_ids(LogicalType::ROW_TYPE);
-	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids) != IndexScanResult::COMPLETED) {
+	optional_idx row_limit;
+	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids, row_limit) !=
+	    IndexScanResult::COMPLETED) {
 		return false;
+	}
+	if (!row_limit.IsValid()) {
+		// the deltas of an index without a limit have none either
+		row_limit = NumericLimits<idx_t>::Maximum();
 	}
 	// rows removed for transactions that still see them, and rows added during a checkpoint
 	for (const auto delta_type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
@@ -513,7 +524,8 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		if (!delta) {
 			continue;
 		}
-		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids) != IndexScanResult::COMPLETED) {
+		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids, row_limit) !=
+		    IndexScanResult::COMPLETED) {
 			return false;
 		}
 	}

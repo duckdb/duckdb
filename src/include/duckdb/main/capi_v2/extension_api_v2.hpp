@@ -2211,13 +2211,13 @@ typedef struct {
 	(duckdb_v2_index_scan_info_handle scan, idx_t count, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_decline)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_row_limit)
-	(duckdb_v2_index_scan_init_info_handle init, idx_t *limit, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_scan_keys)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_index_scan_keys_handle *keys,
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_table_row_count)
 	(duckdb_v2_index_scan_init_info_handle init, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_row_limit)
+	(duckdb_v2_index_scan_init_info_handle init, idx_t limit, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_scan_state)
 	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_argument)
@@ -3242,9 +3242,9 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_index_scan_info_get_scan_state = duckdb_v2_index_scan_info_get_scan_state;
 	result.duckdb_v2_index_scan_info_set_count = duckdb_v2_index_scan_info_set_count;
 	result.duckdb_v2_index_scan_init_info_decline = duckdb_v2_index_scan_init_info_decline;
-	result.duckdb_v2_index_scan_init_info_get_row_limit = duckdb_v2_index_scan_init_info_get_row_limit;
 	result.duckdb_v2_index_scan_init_info_get_scan_keys = duckdb_v2_index_scan_init_info_get_scan_keys;
 	result.duckdb_v2_index_scan_init_info_get_table_row_count = duckdb_v2_index_scan_init_info_get_table_row_count;
+	result.duckdb_v2_index_scan_init_info_set_row_limit = duckdb_v2_index_scan_init_info_set_row_limit;
 	result.duckdb_v2_index_scan_init_info_set_scan_state = duckdb_v2_index_scan_init_info_set_scan_state;
 	result.duckdb_v2_index_scan_keys_get_argument = duckdb_v2_index_scan_keys_get_argument;
 	result.duckdb_v2_index_scan_keys_get_argument_count = duckdb_v2_index_scan_keys_get_argument_count;
