@@ -542,7 +542,7 @@ public:
 	//! Validates row i and returns its n and entry list. Returns false when the row imports as an empty state: a NULL
 	//! row, or an empty entry list (an empty heap exports as NULL). The checks run per row and stay inline; only the
 	//! throws are shared
-	bool TryGetRow(idx_t i, idx_t &n, list_entry_t &list) const {
+	bool ValidateRow(idx_t i, idx_t &n, list_entry_t &list) const {
 		if (!input_validity->RowIsValid(i)) {
 			return false;
 		}
@@ -744,7 +744,7 @@ struct MinMaxNOperation {
 		for (idx_t i = 0; i < rows.count; i++) {
 			idx_t n;
 			list_entry_t list;
-			if (!rows.TryGetRow(i, n, list)) {
+			if (!rows.ValidateRow(i, n, list)) {
 				continue;
 			}
 			auto &state = *reinterpret_cast<STATE *>(input.dest_buffer + i * input.layout.total_state_size);
