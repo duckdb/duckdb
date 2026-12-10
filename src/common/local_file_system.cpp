@@ -20,6 +20,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -1380,7 +1381,12 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 			extended_error = "\n" + extended_error;
 		}
 		auto abs_path = WindowsUtil::UnicodeToUTF8(unicode_path.c_str());
-		throw IOException("Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
+		unordered_map<string, string> extra_info;
+		if (last_error == ERROR_FILE_NOT_FOUND || last_error == ERROR_PATH_NOT_FOUND) {
+			// what the POSIX open reports for a missing path, so callers can tell it from other failures
+			extra_info["errno"] = std::to_string(ENOENT);
+		}
+		throw IOException(extra_info, "Cannot open file \"%s\": %s%s", abs_path, error, extended_error);
 	}
 	auto handle = make_uniq<WindowsFileHandle>(*this, path.c_str(), hFile, flags, &context.GetDatabase());
 	if (flags.OpenForAppending()) {
