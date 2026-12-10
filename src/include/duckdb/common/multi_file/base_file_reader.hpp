@@ -135,8 +135,9 @@ public:
 	DUCKDB_API virtual double GetProgressInFile(ClientContext &context);
 	//! Get reader metadata, if available
 	DUCKDB_API virtual InsertionOrderPreservingMap<Value> GetMetadata() const;
-	//! Add what the reader counted since it was last asked to the metrics in the global state of the scan - by default
-	//! a reader counts nothing
+	//! Called by the get_metrics of a TableFunctionMultiFileWrapper scan for each open reader, possibly from several
+	//! threads at once. gstate is the wrapper's own scan state, so only a TableFunctionFileReader adds to it - any
+	//! other reader does nothing here
 	DUCKDB_API virtual void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate);
 
 	virtual string GetReaderType() const = 0;

@@ -8,6 +8,10 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 using namespace duckdb;
 
@@ -24,6 +28,64 @@ public:
 	}
 	string GetReaderType() const override {
 		return "mapping test";
+	}
+};
+
+//! A reader that is not a TableFunctionFileReader - it emits a few rows of ones for a file with "foreign" in its name
+class ForeignTestReader : public BaseFileReader {
+public:
+	ForeignTestReader(const OpenFileInfo &file, const vector<MultiFileColumnDefinition> &columns_p)
+	    : BaseFileReader(file) {
+		columns = columns_p;
+	}
+	bool TryInitializeScan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &) override {
+		lock_guard<mutex> guard(lock);
+		if (initialized) {
+			return false;
+		}
+		initialized = true;
+		return true;
+	}
+	AsyncResult Scan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &,
+	                 DataChunk &chunk) override {
+		if (emitted) {
+			return AsyncResult(SourceResultType::FINISHED);
+		}
+		emitted = true;
+		for (idx_t c = 0; c < chunk.ColumnCount(); c++) {
+			chunk.data[c].Reference(Value::INTEGER(1).DefaultCastAs(chunk.data[c].GetType()), count_t(ROW_COUNT));
+		}
+		chunk.CheckCardinality(ROW_COUNT);
+		return AsyncResult(SourceResultType::HAVE_MORE_OUTPUT);
+	}
+	string GetReaderType() const override {
+		return "foreign test";
+	}
+
+	static constexpr idx_t ROW_COUNT = 5;
+
+private:
+	mutex lock;
+	bool initialized = false;
+	bool emitted = false;
+};
+
+class ForeignTestMultiFileReader : public MultiFileReader {
+public:
+	using MultiFileReader::CreateReader;
+	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
+	                                        const OpenFileInfo &file, idx_t file_idx,
+	                                        const MultiFileBindData &bind_data) override {
+		if (file.path.find("foreign") != string::npos) {
+			return make_shared_ptr<ForeignTestReader>(file, bind_data.columns);
+		}
+		return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
+	}
+	unique_ptr<MultiFileReader> Copy() const override {
+		return make_uniq<ForeignTestMultiFileReader>();
+	}
+	static unique_ptr<MultiFileReader> Create(const BoundTableFunction &) {
+		return make_uniq<ForeignTestMultiFileReader>();
 	}
 };
 
@@ -84,4 +146,39 @@ TEST_CASE("Field-id mapping requires a match or an explicit default", "[multifil
 	}
 	con.Rollback();
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+}
+
+TEST_CASE("Profiling a multi-file scan with a reader of another type", "[multifile]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto real_file = TestCreatePath("multi_file_metrics_real.csv");
+	auto foreign_file = TestCreatePath("multi_file_metrics_foreign.csv");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range::INTEGER AS i FROM range(3000)) TO '" + real_file + "'"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 0 AS i) TO '" + foreign_file + "'"));
+
+	// read_csv, with a multi file reader that returns a ForeignTestReader for the foreign file
+	con.BeginTransaction();
+	auto &read_csv = Catalog::GetEntry<TableFunctionCatalogEntry>(context, QualifiedName("system", "main", "read_csv"));
+	auto functions = read_csv.functions;
+	functions.SetName("foreign_csv");
+	functions.ApplyToFunctions([](TableFunction &function) {
+		function.name = "foreign_csv";
+		function.get_multi_file_reader = ForeignTestMultiFileReader::Create;
+	});
+	CreateTableFunctionInfo info(std::move(functions));
+	Catalog::GetSystemCatalog(context).CreateFunction(context, info);
+	con.Commit();
+
+	auto files = "['" + real_file + "', '" + foreign_file + "']";
+	auto result = con.Query("SELECT count(*), sum(i) FROM foreign_csv(" + files + ")");
+	REQUIRE(CHECK_COLUMN(result, 0, {3005}));
+	REQUIRE(CHECK_COLUMN(result, 1, {4498505}));
+
+	// the get_metrics of the scan sees the foreign reader while it is open
+	REQUIRE_NO_FAIL(con.Query("PRAGMA enable_profiling = 'no_output'"));
+	result = con.Query("SELECT count(*), sum(i) FROM foreign_csv(" + files + ")");
+	REQUIRE(CHECK_COLUMN(result, 0, {3005}));
+	REQUIRE_NO_FAIL(con.Query("SELECT i FROM foreign_csv(" + files + ") LIMIT 1"));
+	REQUIRE_NO_FAIL(con.Query("EXPLAIN ANALYZE SELECT i FROM foreign_csv(" + files + ") WHERE i > 2990"));
 }
