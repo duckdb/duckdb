@@ -174,24 +174,42 @@ private:
 		return aggregate.groups.empty();
 	}
 
-	//! Whether an operator fails on its own for some input. A SINGLE join, which a scalar subquery becomes, raises an
-	//! error where the subquery returns more than one row, and a table function (a CSV reader) can fail on the data it
-	//! reads
+	//! Whether an operator can fail on its own for some input, apart from its expressions. Only the operators listed
+	//! here are known not to, every other one is taken to fail
 	static bool OperatorCanThrow(const LogicalOperator &op) {
 		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_JOIN:
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_TOP_N:
+		case LogicalOperatorType::LOGICAL_UNNEST:
+		case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+			return false;
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+			// a SINGLE join, which a scalar subquery becomes, fails where the subquery returns more than one row
 			return op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
+		case LogicalOperatorType::LOGICAL_LIMIT: {
+			// a computed LIMIT or OFFSET fails for a negative value, a constant one is checked by the binder
+			auto &limit = op.Cast<LogicalLimit>();
+			return limit.limit_val.GetExpression() || limit.offset_val.GetExpression();
+		}
 		case LogicalOperatorType::LOGICAL_GET: {
+			// a table function, such as a CSV reader, can fail on the data it reads
 			auto table = op.Cast<LogicalGet>().GetTable();
 			return !table || !table->IsDuckTable();
 		}
 		default:
-			return false;
+			// a window fails for a negative or NULL frame bound, and so may any operator not listed above
+			return true;
 		}
 	}
 

@@ -39,6 +39,9 @@ statement ok
 CREATE TABLE dup AS SELECT 1 AS k, range AS v FROM range(2);
 
 statement ok
+CREATE TABLE limits AS SELECT -1::BIGINT AS n;
+
+statement ok
 COPY (SELECT 'oops' AS x) TO '{TEST_DIR}/union_aggregate_merge_bad.csv' (HEADER false);
 
 foreach threads 1 4
@@ -534,6 +537,20 @@ statement error
 SELECT count(*) FROM (SELECT max(c.x) FROM ids, read_single_csv_file('{TEST_DIR}/union_aggregate_merge_bad.csv', auto_detect = false, header = false, columns = {'x': 'INTEGER'}) c WHERE ids.k = 1 AND c.x > 0 UNION ALL SELECT max(c.x) FROM ids, read_single_csv_file('{TEST_DIR}/union_aggregate_merge_bad.csv', auto_detect = false, header = false, columns = {'x': 'INTEGER'}) c WHERE ids.k = 2 AND c.x > 0);
 ----
 <REGEX>:Conversion Error.*Could not convert string "oops" to 'INTEGER'.*
+
+# a LIMIT or OFFSET that is computed fails for a negative value
+
+statement error
+SELECT count(*) FROM (SELECT max(s.k) FROM ids, (SELECT k FROM parent LIMIT (SELECT min(n) FROM limits)) s WHERE ids.k = 1 UNION ALL SELECT max(s.k) FROM ids, (SELECT k FROM parent LIMIT (SELECT min(n) FROM limits)) s WHERE ids.k = 2);
+----
+<REGEX>:Invalid Input Error.*value -1 can't be cast because the value is out of range.*
+
+# and a window fails for a frame bound that a column makes negative
+
+statement error
+SELECT count(*) FROM (SELECT max(s.w) FROM ids, (SELECT sum(n) OVER (ORDER BY n ROWS BETWEEN n PRECEDING AND CURRENT ROW) AS w FROM limits) s WHERE ids.k = 1 UNION ALL SELECT max(s.w) FROM ids, (SELECT sum(n) OVER (ORDER BY n ROWS BETWEEN n PRECEDING AND CURRENT ROW) AS w FROM limits) s WHERE ids.k = 2);
+----
+<REGEX>:Invalid Input Error.*Window ROWS PRECEDING expression cannot be negative.*
 
 # first(x) and list(x) without ORDER BY read their rows in the order of the scan, which the merged plan changes: their
 # branches are kept, with and without groups
