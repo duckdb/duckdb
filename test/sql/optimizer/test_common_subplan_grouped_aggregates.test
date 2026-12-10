@@ -475,6 +475,25 @@ ORDER BY ALL;
 1	false	true	1
 2	false	true	1
 
+# Joined with the groups of an aggregate over the same input grouped by other keys.
+query II
+SELECT x.k, x.total FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT g FROM grouped_input GROUP BY g) u ON x.k = u.g
+UNION ALL
+SELECT y.k, y.largest FROM (SELECT k, max(a) largest FROM grouped_input GROUP BY k) y
+JOIN (SELECT g FROM grouped_input GROUP BY g) w ON y.k <= w.g
+ORDER BY ALL;
+----
+0	30
+0	30
+0	30
+0	105
+1	36
+1	36
+1	127
+2	37
+2	149
+
 # Stacked projections between the join and the readers.
 query III
 SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)

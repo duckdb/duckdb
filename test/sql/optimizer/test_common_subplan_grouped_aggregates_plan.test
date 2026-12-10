@@ -449,6 +449,27 @@ SELECT count(*), sum(total) FROM (
 ----
 logical_opt	<!REGEX>:.*CTE.*
 
+# Keys that are the groups of an aggregate over the same input grouped by other keys filter the scan as well.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT g FROM grouped_plan GROUP BY g) u ON x.k = u.g
+UNION ALL
+SELECT y.k, y.largest FROM (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y
+JOIN (SELECT g FROM grouped_plan GROUP BY g) w ON y.k <= w.g;
+----
+logical_opt	<REGEX>:.*"Groups": "k".*"Groups": "k".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT g FROM grouped_plan GROUP BY g) u ON x.k = u.g
+UNION ALL
+SELECT y.k, y.largest FROM (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y
+JOIN (SELECT g FROM grouped_plan GROUP BY g) w ON y.k <= w.g;
+----
+logical_opt	<!REGEX>:.*__common_subplan_2.*
+
 # Equal aggregates are shared as a whole, as before.
 query II
 EXPLAIN (FORMAT JSON)

@@ -1115,18 +1115,18 @@ public:
 	}
 
 private:
-	//! The grouped aggregate whose group a join key is, read through projections and filters only
-	static optional_ptr<LogicalOperator> GroupKeySource(LogicalOperator &op, const Expression &key) {
+	//! The signature of the grouped aggregate whose group a join key is, read through projections and filters only
+	optional_ptr<const PlanSignature> GroupKeySignature(unique_ptr<LogicalOperator> &op, const Expression &key) {
 		JoinFilterPushdownColumn column;
 		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(key, column)) {
 			return nullptr;
 		}
-		reference<LogicalOperator> current = op;
+		reference<unique_ptr<LogicalOperator>> current = op;
 		while (true) {
 			const auto binding = column.probe_column_index;
-			switch (current.get().type) {
+			switch (current.get()->type) {
 			case LogicalOperatorType::LOGICAL_PROJECTION: {
-				auto &projection = current.get().Cast<LogicalProjection>();
+				auto &projection = current.get()->Cast<LogicalProjection>();
 				column = JoinFilterPushdownColumn();
 				if (binding.table_index != projection.table_index ||
 				    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(projection.GetExpression(binding), column)) {
@@ -1137,15 +1137,17 @@ private:
 			case LogicalOperatorType::LOGICAL_FILTER:
 			case LogicalOperatorType::LOGICAL_ORDER_BY:
 				break;
-			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-				if (binding.table_index == current.get().Cast<LogicalAggregate>().group_index) {
-					return current.get();
+			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+				if (binding.table_index != current.get()->Cast<LogicalAggregate>().group_index) {
+					return nullptr;
 				}
-				return nullptr;
+				auto entry = operator_infos.find(current);
+				return entry == operator_infos.end() ? nullptr : entry->second.signature;
+			}
 			default:
 				return nullptr;
 			}
-			current = *current.get().children[0];
+			current = current.get()->children[0];
 		}
 	}
 
@@ -1164,11 +1166,6 @@ private:
 			aggregates.push_back(op);
 		}
 		return found;
-	}
-
-	optional_ptr<const PlanSignature> InputSignature(LogicalOperator &op) {
-		auto entry = operator_infos.find(op.children[0]);
-		return entry == operator_infos.end() ? nullptr : entry->second.signature;
 	}
 
 	void CollectProbedAggregates(unique_ptr<LogicalOperator> &op,
@@ -1215,8 +1212,7 @@ private:
 			if (aggregates.empty()) {
 				continue;
 			}
-			auto key_source = GroupKeySource(*join.children[1], condition.GetRHS());
-			auto key_signature = key_source ? InputSignature(*key_source) : nullptr;
+			auto key_signature = GroupKeySignature(join.children[1], condition.GetRHS());
 			for (auto &aggregate : aggregates) {
 				auto info = operator_infos.find(aggregate);
 				if (info == operator_infos.end() || !info->second.signature) {
@@ -1226,9 +1222,8 @@ private:
 				if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate.get())) {
 					continue;
 				}
-				// The groups of a sibling over the same input cover those of this aggregate, leaving nothing to filter
-				auto input_signature = InputSignature(*aggregate.get());
-				if (key_signature && input_signature && RefersToSameObject(*key_signature, *input_signature)) {
+				// The keys are the groups of a sibling with the same input and groups, leaving nothing to filter
+				if (key_signature && RefersToSameObject(*key_signature, *info->second.signature)) {
 					continue;
 				}
 				probed.insert(*info->second.signature);
