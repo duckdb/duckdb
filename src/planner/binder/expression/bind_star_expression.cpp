@@ -22,13 +22,9 @@
 namespace duckdb {
 
 string GetColumnsStringValue(ParsedExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
-		auto &colref = expr.Cast<ColumnRefExpression>();
-		return colref.GetColumnName().GetIdentifierName();
-	}
-	// FULL JOIN USING keys are emitted as COALESCE expressions with the key name as the alias.
-	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE && !expr.GetAlias().empty()) {
-		return expr.GetAlias().GetIdentifierName();
+	auto column_ref = Binder::GetResolvedColumnExpression(expr);
+	if (column_ref) {
+		return column_ref->Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
 	}
 	return expr.ToString();
 }

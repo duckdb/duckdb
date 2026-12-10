@@ -25,3 +25,39 @@ ORDER BY ALL;
 x
 y
 z
+
+query T
+SELECT COLUMNS(['id'])
+FROM lhs NATURAL FULL JOIN rhs
+ORDER BY ALL;
+----
+x
+y
+z
+
+statement ok
+CREATE TABLE tail(id, c3) AS VALUES ('w', 5);
+
+query TIII
+SELECT COLUMNS(lambda c: c IN ('id', 'c1', 'c2', 'c3'))
+FROM lhs FULL JOIN rhs USING (id) FULL JOIN tail USING (id)
+ORDER BY ALL;
+----
+w	NULL	NULL	5
+x	1	1	NULL
+y	2	NULL	NULL
+z	NULL	4	NULL
+
+query I
+WITH l AS (SELECT 1 AS ""), r AS (SELECT 2 AS "")
+SELECT COLUMNS(['']) FROM l FULL JOIN r USING ("") ORDER BY ALL;
+----
+1
+2
+
+query I
+WITH l AS (SELECT 1 AS ""), r AS (SELECT 2 AS "")
+SELECT COLUMNS(lambda c: c = '') FROM l FULL JOIN r USING ("") ORDER BY ALL;
+----
+1
+2
