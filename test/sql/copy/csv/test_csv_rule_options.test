@@ -413,6 +413,75 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/rule_pending_split.csv', columns={'v':
 
 endloop
 
+# an unquoted split pair is the boundary too, without duplicating the row behind it
+statement ok
+COPY (SELECT encode(repeat('pp' || chr(13) || chr(10), 255) || 'abc' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_split_plain.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v = 'b') FROM read_csv('{TEST_DIR}/rule_split_plain.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size=1024);
+----
+258	1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_pending_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line=['\r', '\r\n'], unterminated_quote='null_at_line_end', buffer_size=1024);
+----
+258
+
+# the line feed completing a pending escaped return ends the value before the return
+statement ok
+COPY (SELECT encode('a\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_pair.csv' (FORMAT BLOB);
+
+foreach escape_mode quotes_only anywhere
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_pair.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+61
+62
+
+endloop
+
+# also when the pair splits across buffers
+statement ok
+COPY (SELECT encode('pppp' || chr(13) || chr(10) || 'a\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_split.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size=10, parallel={parallel});
+----
+70707070
+61
+62
+
+endloop
+
+# an escaped lone return stays data
+statement ok
+COPY (SELECT encode('a\' || chr(13) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_lone.csv' (FORMAT BLOB);
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_lone.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+610D62
+
+# the line size spans from the previous line feed, also for a file of one row
+statement ok
+COPY (SELECT encode('123456789')) TO '{TEST_DIR}/rule_single_row.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_single_row.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, max_line_size=8);
+----
+<REGEX>:.*Maximum line size.*
+
+statement ok
+COPY (SELECT encode(repeat('1234567' || chr(10), 4) || '123456789')) TO '{TEST_DIR}/rule_buffer_start_row.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*), max(length(v)) FROM read_csv('{TEST_DIR}/rule_buffer_start_row.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=32, max_line_size=8);
+----
+<REGEX>:.*Maximum line size.*
+
 # padding reads stay parallel when a listed break ends a record inside quotes
 statement ok
 COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b,c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_pad.csv' (FORMAT BLOB);
@@ -445,8 +514,13 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_eof_size.csv', columns={'v': 'VARCHAR'},
 statement ok
 COPY (SELECT encode('1234567' || chr(10) || 'abcdefgh')) TO '{TEST_DIR}/rule_eof_fits.csv' (FORMAT BLOB);
 
-query T
+statement error
 SELECT * FROM read_csv('{TEST_DIR}/rule_eof_fits.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=16, max_line_size=8, parallel=false) ORDER BY ALL;
+----
+<REGEX>:.*Maximum line size.*
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_fits.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=18, max_line_size=9, parallel=false) ORDER BY ALL;
 ----
 1234567
 abcdefgh
@@ -905,14 +979,14 @@ endloop
 
 # a doubled quote at its end is one quote and its trailing spaces stay, in one buffer and over two
 statement ok
-COPY (SELECT encode('x' || chr(10) || '"abc""  ')) TO '{TEST_DIR}/rule_open_eof_doubled.csv' (FORMAT BLOB);
+COPY (SELECT encode('xy' || chr(10) || '"abc""  ')) TO '{TEST_DIR}/rule_open_eof_doubled.csv' (FORMAT BLOB);
 
-foreach buffer_size 8 2000000
+foreach buffer_size 9 2000000
 
 query T
 SELECT '[' || v || ']' FROM read_csv('{TEST_DIR}/rule_open_eof_doubled.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='"', new_line='\n', unterminated_quote='value', buffer_size={buffer_size});
 ----
-[x]
+[xy]
 [abc"  ]
 
 endloop

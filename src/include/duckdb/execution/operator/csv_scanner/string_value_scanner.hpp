@@ -293,7 +293,7 @@ public:
 	//! Adds a Value to the result
 	static inline void AddValue(StringValueResult &result, const idx_t buffer_pos);
 	//! Adds a Row to the result
-	static inline bool AddRow(StringValueResult &result, const idx_t buffer_pos, bool has_terminator = true);
+	static inline bool AddRow(StringValueResult &result, const idx_t buffer_pos);
 	//! Whether the current column is not projected, so its value needs no reading
 	static inline bool CanSkipValue(const StringValueResult &result) {
 		return result.projecting_columns && result.cur_col_id < result.number_of_columns &&
@@ -316,9 +316,9 @@ public:
 	void StartLineAfterEmptyLine();
 	//! Whether the carriage return the iterator is on opens a \r\n pair, assumed when it ends its buffer
 	bool CarriageReturnPair() const;
-	inline bool AddRowInternal(bool has_terminator = true);
+	inline bool AddRowInternal();
 	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
-	bool AddRowInternal(LinePosition line_end, bool has_terminator = true);
+	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Whether the record ended while a quote was still open, under line records
