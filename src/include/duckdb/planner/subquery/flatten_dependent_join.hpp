@@ -142,9 +142,51 @@ private:
 	UnnestingState PushDownDML(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
 	                           vector<ColumnBinding> state);
 	UnnestingState PushDownGet(unique_ptr<LogicalOperator> &plan, vector<ColumnBinding> state);
+	UnnestingState PushDownTrampoline(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
+	                                  vector<ColumnBinding> state);
 	UnnestingState PushDownCTE(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
 	                           vector<ColumnBinding> state);
 	UnnestingState PushDownCTERef(unique_ptr<LogicalOperator> &plan);
+	//! Wave layout of the trampoline branch currently being pushed down; while set,
+	//! domain sources are built from the wave instead of the full outer domain
+	struct TrampolineDomainScope {
+		TableIndex cte_index;
+		vector<LogicalType> wave_types;
+		vector<Identifier> wave_names;
+		//! The trampoline's correlated columns (the wave's domain suffix), by type and base binding
+		vector<LogicalType> domain_types;
+		vector<ColumnBinding> domain_bases;
+		//! CTEs defined inside the branch, whose rows are already restricted to the wave's domains
+		unordered_set<idx_t> restricted_ctes;
+	};
+	//! Wraps surviving frontier reads of a trampoline branch in a null-safe semi join
+	//! against the wave's distinct domains
+	void RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan, const TrampolineDomainScope &scope);
+	//! Keeps only the rows of plan whose domain columns are a domain of the trampoline's
+	//! current wave: a null-safe semi join against them. domain_bindings[i] holds the
+	//! scope's domain column domain_columns[i], or column i when domain_columns is empty.
+	void RestrictToWaveDomains(unique_ptr<LogicalOperator> &plan, const vector<ColumnBinding> &domain_bindings,
+	                           const TrampolineDomainScope &scope, const vector<idx_t> &domain_columns = {});
+	//! Wraps the observable predicates of a pushed-down correlated branch in a barrier, so that
+	//! filter pushdown does not evaluate them below the branch's wave restrictions
+	static void HoldBranchPredicatesAboveRestrictions(LogicalOperator &op);
+	//! Restricts a read of a correlated CTE defined outside the innermost trampoline branch
+	//! to the wave's domains, also from the flattener of a subquery nested in the branch
+	void RestrictCorrelatedCTERef(unique_ptr<LogicalOperator> &plan, const vector<optional_idx> &positions);
+	//! The scope of the innermost trampoline branch being pushed down, owned by this
+	//! flattener or by an enclosing one
+	optional_ptr<TrampolineDomainScope> GetActiveDomainScope() const;
+	//! Creates the domain feed of one decorrelated consumer: ordinarily the full-domain
+	//! delim scan, inside a trampoline branch the distinct domains of the current wave.
+	//! Both expose the same (delim_index, i) bindings to the consumer.
+	unique_ptr<LogicalOperator> CreateDomainSource(TableIndex delim_index);
+	//! Builds the distinct correlation domains of a trampoline wave, projected on the given
+	//! domain columns (all when empty) and exposed as (output_index, 0..n-1) in that order
+	unique_ptr<LogicalOperator> CreateWaveDomainDistinct(const TrampolineDomainScope &scope, TableIndex output_index,
+	                                                     const vector<idx_t> &domain_columns = {});
+	//! Installed by this flattener while it pushes down a trampoline's branches. A child
+	//! flattener of a subquery nested in a branch sees it through GetActiveDomainScope.
+	unique_ptr<TrampolineDomainScope> trampoline_domain_scope;
 };
 
 } // namespace duckdb

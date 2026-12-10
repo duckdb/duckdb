@@ -44,6 +44,7 @@
 #include "duckdb/common/extra_operator_info.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/parser/trampoline_branch_options.hpp"
 
 namespace duckdb {
 
@@ -307,7 +308,7 @@ void CommonTableExpressionInfo::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(103, "key_targets", key_targets);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(104, "payload_aggregates", payload_aggregates);
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(105, "query_node", query_node);
+		serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(105, "query_node", GetQueryNodeForSerialization(serializer));
 	}
 }
 
@@ -949,6 +950,18 @@ TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	auto multi_column_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters");
 	auto all_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters");
 	result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters), std::move(all_filters)}.TakeFilters();
+	return result;
+}
+
+void TrampolineBranchOptions::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<TrampolineBranchInputMode>(100, "input_mode", input_mode, TrampolineBranchInputMode::DEFAULT);
+	serializer.WritePropertyWithDefault<bool>(101, "tee", tee);
+}
+
+TrampolineBranchOptions TrampolineBranchOptions::Deserialize(Deserializer &deserializer) {
+	TrampolineBranchOptions result;
+	deserializer.ReadPropertyWithExplicitDefault<TrampolineBranchInputMode>(100, "input_mode", result.input_mode, TrampolineBranchInputMode::DEFAULT);
+	deserializer.ReadPropertyWithDefault<bool>(101, "tee", result.tee);
 	return result;
 }
 

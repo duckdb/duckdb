@@ -39,7 +39,8 @@
         "id": 105,
         "name": "query_node",
         "type": "QueryNode*",
-        "version": "v2.0.0"
+        "version": "v2.0.0",
+        "serialize_property": "GetQueryNodeForSerialization(serializer)"
       }
     ],
     "constructor": [
@@ -1752,6 +1753,26 @@
         "id": 105,
         "name": "child_indexes",
         "type": "vector<StorageIndex>"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "TrampolineBranchOptions",
+    "includes": [
+      "duckdb/parser/trampoline_branch_options.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "input_mode",
+        "type": "TrampolineBranchInputMode",
+        "default": "TrampolineBranchInputMode::DEFAULT"
+      },
+      {
+        "id": 101,
+        "name": "tee",
+        "type": "bool"
       }
     ],
     "pointer_type": "none"

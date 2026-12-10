@@ -21,6 +21,7 @@ static void GatherLocalCTEInfo(const LogicalOperator &op, unordered_set<TableInd
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE:
 		definitions.insert(op.Cast<LogicalCTE>().table_index);
 		break;
 	case LogicalOperatorType::LOGICAL_CTE_REF:
@@ -47,7 +48,7 @@ bool CTEFilterInfo::HasExternalCTEReferences(const LogicalOperator &op) {
 }
 
 bool CTEFilterInfo::ContainsRecursiveCTE(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
 		return true;
 	}
 	for (auto &child : op.children) {

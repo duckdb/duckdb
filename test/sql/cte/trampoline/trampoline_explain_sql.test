@@ -1,0 +1,109 @@
+# name: test/sql/cte/trampoline/trampoline_explain_sql.test
+# description: SQL export of trampoline queries (requires the optimizer)
+# group: [trampoline]
+
+# EXPLAIN (SQL) renders an executable representation of a trampoline query
+statement ok
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1, 7)
+    BRANCH 1: (SELECT 0, n FROM t)
+)
+SELECT n FROM t;
+
+statement ok
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1, 1)
+    BRANCH 1: (SELECT 0, sum(n)::INT FROM t)
+)
+SELECT n FROM t;
+
+# a trampoline kept materialized by multiple references exports as an
+# unhinted trampoline inside a materialized wrapper
+statement ok
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1, 7)
+    BRANCH 1: (SELECT 0, n FROM t)
+)
+SELECT a.b, a.n, x.b, x.n FROM t AS a CROSS JOIN t AS x;
+
+# a trampoline whose binding-time round contract lost its last frontier
+# reference to optimization cannot be rendered faithfully
+statement error
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (VALUES (1, 0), (2, 0))
+    BRANCH 1: (SELECT CASE WHEN EXISTS (SELECT 1 FROM frontier.t WHERE false) THEN 0 ELSE 2 END, n FROM t)
+    BRANCH 2: (SELECT 0, n + 1 FROM t)
+)
+SELECT n FROM t;
+----
+<REGEX>:.*no frontier reference survived in the exported SQL.*
+
+# a catalog-qualified read of a real table frontier.t is no witness: re-bound, it stays a
+# table read, so the exported SQL would run without rounds and return 110, 230
+statement ok
+SET threads = 1;
+
+statement ok
+ATTACH ':memory:' AS witness_db;
+
+statement ok
+CREATE SCHEMA witness_db.frontier;
+
+statement ok
+CREATE TABLE witness_db.frontier.t AS SELECT 0 AS d;
+
+statement ok
+CREATE SEQUENCE s;
+
+statement error
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (VALUES (1, 10), (3, 30))
+    BRANCH 1: (SELECT CASE WHEN EXISTS (SELECT 1 FROM frontier.t WHERE false) THEN 0 ELSE 2 END, n + d
+               FROM t, witness_db.frontier.t f)
+    BRANCH 2: (SELECT 0, n + 100 * nextval('s') FROM t)
+    BRANCH 3: (SELECT 0, n + 100 * nextval('s') FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+<REGEX>:.*no frontier reference survived in the exported SQL.*
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (VALUES (1, 10), (3, 30))
+    BRANCH 1: (SELECT CASE WHEN EXISTS (SELECT 1 FROM frontier.t WHERE false) THEN 0 ELSE 2 END, n + d
+               FROM t, witness_db.frontier.t f)
+    BRANCH 2: (SELECT 0, n + 100 * nextval('s') FROM t)
+    BRANCH 3: (SELECT 0, n + 100 * nextval('s') FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+130
+210
+
+statement ok
+DROP SEQUENCE s;
+
+statement ok
+DETACH witness_db;
+
+statement ok
+RESET threads;
+
+# a surviving MERGE branch forces rounds on rebind by itself, so losing the frontier
+# reference to optimization does not block the export; the verify config re-executes
+# the exported text and compares results
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 MERGE: (SELECT CASE WHEN n < 1 OR EXISTS (SELECT 1 FROM frontier.t WHERE 1 = 0)
+	                             THEN CASE WHEN n < 1 THEN 1 ELSE 0 END ELSE 0 END, n + 1 FROM t)
+) SELECT n FROM t;
+----
+2
+
+query II
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 0))
+	BRANCH 1 MERGE: (SELECT CASE WHEN n < 1 OR EXISTS (SELECT 1 FROM frontier.t WHERE 1 = 0)
+	                             THEN CASE WHEN n < 1 THEN 1 ELSE 0 END ELSE 0 END, n + 1 FROM t)
+) SELECT n FROM t;
+----
+sql	<REGEX>:.*MERGE.*

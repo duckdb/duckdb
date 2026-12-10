@@ -104,6 +104,8 @@ private:
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
+	void ExtractTrampolineRelation(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
+	                               optional_ptr<LogicalOperator> parent);
 	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
 	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);

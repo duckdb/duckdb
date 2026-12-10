@@ -56,39 +56,34 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 		}
 		current_binder = *bound_ctes.back().child_binder;
 	}
-	BoundStatement result;
-	// now we bind the node
-	switch (node.type) {
-	case QueryNodeType::SELECT_NODE:
-		result = current_binder.get().BindNode(node.Cast<SelectNode>());
-		break;
-	case QueryNodeType::RECURSIVE_CTE_NODE:
-		result = current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
-		break;
-	case QueryNodeType::SET_OPERATION_NODE:
-		result = current_binder.get().BindNode(node.Cast<SetOperationNode>());
-		break;
-	case QueryNodeType::STATEMENT_NODE:
-		result = current_binder.get().BindNode(node.Cast<StatementNode>());
-		break;
-	case QueryNodeType::UPDATE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
-		break;
-	case QueryNodeType::DELETE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
-		break;
-	case QueryNodeType::INSERT_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<InsertQueryNode>());
-		break;
-	case QueryNodeType::MERGE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<MergeQueryNode>());
-		break;
-	case QueryNodeType::COPY_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<CopyQueryNode>());
-		break;
-	default:
-		throw InternalException("Unsupported query node type");
-	}
+	// now we bind the node. Every case returns into the result directly: this function recurses through nested
+	// CTE references, so a temporary per case would grow each recursion frame
+	auto result = [&]() -> BoundStatement {
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE:
+			return current_binder.get().BindNode(node.Cast<SelectNode>());
+		case QueryNodeType::RECURSIVE_CTE_NODE:
+			return current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
+		case QueryNodeType::TRAMPOLINE_CTE_NODE:
+			return current_binder.get().BindNode(node.Cast<TrampolineCTENode>());
+		case QueryNodeType::SET_OPERATION_NODE:
+			return current_binder.get().BindNode(node.Cast<SetOperationNode>());
+		case QueryNodeType::STATEMENT_NODE:
+			return current_binder.get().BindNode(node.Cast<StatementNode>());
+		case QueryNodeType::UPDATE_QUERY_NODE:
+			return current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
+		case QueryNodeType::DELETE_QUERY_NODE:
+			return current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
+		case QueryNodeType::INSERT_QUERY_NODE:
+			return current_binder.get().BindNode(node.Cast<InsertQueryNode>());
+		case QueryNodeType::MERGE_QUERY_NODE:
+			return current_binder.get().BindNode(node.Cast<MergeQueryNode>());
+		case QueryNodeType::COPY_QUERY_NODE:
+			return current_binder.get().BindNode(node.Cast<CopyQueryNode>());
+		default:
+			throw InternalException("Unsupported query node type");
+		}
+	}();
 	if (!bound_ctes.empty() && IsBindingTrySubquery()) {
 		// carry the plan indexes of the TRY select node back across the CTE binder handoff
 		GetTrySubqueryPlanIndexesMutable() = current_binder.get().GetTrySubqueryPlanIndexes();
@@ -136,8 +131,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 
 	// add this CTE to the query binder on the RHS with "CANNOT_BE_REFERENCED" to detect recursive references to
 	// ourselves
-	auto self_type = cte_def.type == QueryNodeType::RECURSIVE_CTE_NODE ? CTEType::CANNOT_BE_REFERENCED_RECURSIVE
-	                                                                   : CTEType::CANNOT_BE_REFERENCED;
+	// a trampoline's seed is its non-recursive term
+	auto is_recursive =
+	    cte_def.type == QueryNodeType::RECURSIVE_CTE_NODE || cte_def.type == QueryNodeType::TRAMPOLINE_CTE_NODE;
+	auto self_type = is_recursive ? CTEType::CANNOT_BE_REFERENCED_RECURSIVE : CTEType::CANNOT_BE_REFERENCED;
 	query_binder->bind_context.AddCTEBinding(binding.GetIndex(), binding.GetBindingAlias(), vector<Identifier>(),
 	                                         vector<LogicalType>(), self_type);
 

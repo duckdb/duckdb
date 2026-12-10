@@ -35,6 +35,10 @@ struct RecursiveCTEReferenceInfo;
 using recursive_executor_cache_t = reference_map_t<Pipeline, vector<unique_ptr<PipelineExecutor>>>;
 
 struct RecursiveExecutorPool {
+	//! Out of line: constructing and destroying the cache needs the complete PipelineExecutor
+	RecursiveExecutorPool();
+	~RecursiveExecutorPool();
+
 	mutex lock;
 	recursive_executor_cache_t executors;
 };
@@ -43,16 +47,23 @@ enum class RecursiveCTEPipelineMetricType : uint8_t { RECURSIVE, INVARIANT_BUILD
 
 struct RecursiveCTEScheduleStage {
 	RecursiveCTEScheduleStage(PipelineScheduleStageType type_p, Pipeline &pipeline_p, bool has_source_tasks_p,
-	                          RecursiveCTEPipelineMetricType metric_type_p, bool is_invariant_build_p)
+	                          bool has_parallel_source_p, RecursiveCTEPipelineMetricType metric_type_p,
+	                          bool is_invariant_build_p)
 	    : type(type_p), pipeline(pipeline_p), has_source_tasks(has_source_tasks_p),
-	      is_invariant_build(is_invariant_build_p), metric_type(metric_type_p), dependency_count(0) {
+	      has_parallel_source(has_parallel_source_p), is_invariant_build(is_invariant_build_p),
+	      metric_type(metric_type_p), dependency_count(0) {
 	}
 
 	PipelineScheduleStageType type;
 	reference<Pipeline> pipeline;
 	bool has_source_tasks;
+	//! The source parallelizes independently of recursive inputs (e.g. a table scan)
+	bool has_parallel_source;
 	bool is_invariant_build;
 	RecursiveCTEPipelineMetricType metric_type;
+	//! A FINISH stage the operator flagged as not needing the finish event machinery:
+	//! inline execution marks the sink READY instead of running finalize
+	bool trivial_finish = false;
 	vector<idx_t> dependents;
 	idx_t dependency_count;
 };
@@ -79,6 +90,11 @@ struct RecursiveCTEPipelineSchedulePlan {
 	idx_t execute_pipeline_count = 0;
 	idx_t cte_scan_pipeline_count = 0;
 	bool has_source_tasks = false;
+	//! Any execute stage reads a source that parallelizes independently of recursive inputs
+	bool has_parallel_source = false;
+	//! Largest estimated row count among independent sources (parallel scans and
+	//! source-task operators) outside invariant builds
+	idx_t max_independent_source_rows = 0;
 	bool source_tasks_write_recursive_output = false;
 };
 
@@ -189,11 +205,14 @@ struct RecursiveCTELogIdentity {
 	PhysicalOperatorType operator_type;
 	vector<pair<string, string>> operator_parameters;
 	idx_t invocation_id;
+	const char *class_name = "PhysicalRecursiveCTE";
 };
 
 class RecursiveCTEMetrics {
 public:
 	RecursiveCTEMetrics(ClientContext &context, const PhysicalRecursiveCTE &op);
+	//! For other recursive operators (the trampoline), which track their own invocation ids
+	RecursiveCTEMetrics(ClientContext &context, const PhysicalOperator &op, idx_t invocation_id);
 
 	bool Enabled() const {
 		return enabled;
@@ -214,6 +233,7 @@ public:
 	void RecordRetainedCTEMaterialization();
 	void RecordRetainedCTEReuse();
 	void LogDistinctPromotion(idx_t partitions, idx_t migrated_rows, idx_t elapsed_us) const;
+	void Log() const;
 	void Log(const vector<unique_ptr<RecursiveCTEPartialKeyIndex>> &partial_key_indexes) const;
 	void LogEpochSummary(const RecursiveCTEEpochMetrics &epoch_metrics) const;
 
@@ -246,6 +266,7 @@ private:
 	idx_t state_projected_payloads = 0;
 };
 
+//! Worker counts of one recursive epoch; frontier work and independent source tasks can differ
 struct RecursiveCTEParallelism {
 	explicit RecursiveCTEParallelism(idx_t worker_count)
 	    : frontier_worker_count(worker_count), source_task_worker_count(worker_count) {
@@ -276,8 +297,10 @@ struct RecursiveCTEParallelism {
 struct RecursiveSchedulingContext {
 	RecursiveSchedulingContext(Executor &executor_p, RecursiveCTESchedulerState &scheduler_p,
 	                           optional_ptr<RecursiveCTEMetrics> metrics_p,
-	                           optional_ptr<RecursiveCTEEpochMetrics> epoch_metrics_p)
-	    : executor(executor_p), scheduler(scheduler_p), metrics(metrics_p), epoch_metrics(epoch_metrics_p) {
+	                           optional_ptr<RecursiveCTEEpochMetrics> epoch_metrics_p,
+	                           bool scan_sources_use_source_workers_p = false)
+	    : executor(executor_p), scheduler(scheduler_p), metrics(metrics_p), epoch_metrics(epoch_metrics_p),
+	      scan_sources_use_source_workers(scan_sources_use_source_workers_p) {
 		// invocation metrics and epoch metrics are recorded together or not at all
 		D_ASSERT((metrics_p.get() == nullptr) == (epoch_metrics_p.get() == nullptr));
 	}
@@ -286,9 +309,12 @@ struct RecursiveSchedulingContext {
 	RecursiveCTESchedulerState &scheduler;
 	optional_ptr<RecursiveCTEMetrics> metrics;
 	optional_ptr<RecursiveCTEEpochMetrics> epoch_metrics;
+	//! Give stages with independent parallel sources the source-task worker count;
+	//! off by default so recursive CTE scheduling is unchanged
+	bool scan_sources_use_source_workers = false;
 };
 
-//! Wakes the recursive CTE source that returned BLOCKED up the stack: fires the outer task's
+//! Wakes the recursive source that returned BLOCKED up the stack: fires the outer task's
 //! interrupt callback once every dependency has finished, so the regular executor flow reschedules
 //! the operator. Arm() decides atomically whether the callback will fire. It returns true when the
 //! dependencies were still outstanding at arming time, so the caller must return BLOCKED and will
@@ -324,8 +350,8 @@ private:
 //! Progress of an inline stage within a suspended recursive epoch
 enum class RecursiveCTEStageStep : uint8_t { START, PIPELINE_RUNNING, EVENT_WAIT, FINISH_FINALIZE, FINISH_EVENT_WAIT };
 
-//! Progress of one recursive epoch across BLOCKED suspensions of the operator's source.
-//! ExecuteRecursivePipelines runs its prologue exactly once per epoch, the drive advances this
+//! Progress of one recursive epoch (or trampoline wave) across BLOCKED suspensions of the
+//! operator's source. The epoch prologue runs exactly once (active flag), the drive advances this
 //! state and suspends by returning BLOCKED up the stack, and the epilogue resets it.
 struct RecursiveCTEEpochProgress {
 	RecursiveCTEEpochProgress();
@@ -358,21 +384,28 @@ struct RecursiveCTEEpochProgress {
 	void Reset();
 };
 
+//! Shared with the trampoline operator: schedule-plan construction and the single-threaded inline execution helpers
 unique_ptr<RecursiveCTEPipelineSchedulePlan>
 BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
                                    const reference_set_t<const MetaPipeline> &invariant_meta_pipelines,
                                    const PhysicalOperator &recursive_sink);
-//! Drives the cached inline dependency plan, resuming from the suspended position in the epoch
-//! progress. Returns false when a stage suspended on blocked work: the operator's source then
-//! returns BLOCKED up the stack and the registered interrupt state re-enters it.
+//! Drives the cached inline dependency plan with the shared operator-state lifecycle, resuming
+//! from the suspended position in the epoch progress. The scheduler's inline plan must have been
+//! initialized once per epoch, before the first drive. Returns false when a stage suspended on
+//! blocked work: the operator's source then returns BLOCKED up the stack and the registered
+//! interrupt state re-enters it. Stages flagged trivial_finish skip the finish event machinery
+//! and mark the sink READY.
 bool DriveRecursiveInlinePlan(const RecursiveSchedulingContext &context, RecursiveCTEEpochProgress &progress,
                               const RecursiveCTEPipelineSchedulePlan &plan, const InterruptState &interrupt_state);
+//! Retention accounting beside its state transition, shared by recursive CTE and trampoline
 void RecordInvariantRetentionTransition(RecursiveCTEMetrics &metrics,
                                         const reference_set_t<const MetaPipeline> &invariant_meta_pipelines);
 void RecordInvariantRetentionReuse(RecursiveCTEMetrics &metrics,
                                    const reference_set_t<const MetaPipeline> &invariant_meta_pipelines);
 void GatherRecursiveScans(PhysicalOperator &op, TableIndex cte_index,
                           vector<reference<PhysicalColumnDataScan>> &recursive_scans);
+void GatherFrontierScans(PhysicalOperator &op, TableIndex cte_index,
+                         vector<reference<PhysicalColumnDataScan>> &frontier_scans);
 reference_set_t<const MetaPipeline>
 FindInvariantRecursiveMetaPipelines(const vector<shared_ptr<MetaPipeline>> &meta_pipelines, TableIndex cte_index,
                                     const reference_set_t<const PhysicalOperator> &non_repeatable_operators);

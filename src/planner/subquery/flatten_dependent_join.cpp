@@ -18,14 +18,25 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/list.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/subquery/rewrite_correlated_expressions.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
+#include "duckdb/planner/operator/logical_trampoline.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 
 #include <algorithm>
+
+#if defined(_MSC_VER)
+#define DUCKDB_FLATTEN_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define DUCKDB_FLATTEN_NOINLINE __attribute__((noinline))
+#else
+#define DUCKDB_FLATTEN_NOINLINE
+#endif
 
 namespace duckdb {
 
@@ -657,7 +668,7 @@ FlattenDependentJoins::AttachDelimToIndependentJoinLeft(unique_ptr<LogicalOperat
 
 	auto delim_index = binder.GenerateTableIndex();
 	auto left_state = CreateContiguousState(ColumnBinding(delim_index, ProjectionIndex(0)));
-	auto delim_scan = make_uniq<LogicalDelimGet>(delim_index, delim_types);
+	auto delim_scan = CreateDomainSource(delim_index);
 	left_state = CreateDelimCrossProduct(left, std::move(delim_scan), std::move(left_state));
 
 	auto attached_output = ColumnBindingLayout(left->GetColumnBindings());
@@ -993,7 +1004,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownAggregate(u
 
 	unique_ptr<LogicalComparisonJoin> join = make_uniq<LogicalComparisonJoin>(join_type);
 	auto left_index = binder.GenerateTableIndex();
-	auto delim_scan = make_uniq<LogicalDelimGet>(left_index, delim_types);
+	auto delim_scan = CreateDomainSource(left_index);
 	join->children.push_back(std::move(delim_scan));
 	join->children.push_back(std::move(plan));
 	for (idx_t i = 0; i < new_group_count; i++) {
@@ -1532,7 +1543,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownDML(unique_
 	// DML output does not carry the child columns, so re-expose the correlation keys in a separate DELIM_GET that
 	// the parent DelimJoin can reference.
 	auto expose_idx = binder.GenerateTableIndex();
-	unique_ptr<LogicalOperator> expose_delim = make_uniq<LogicalDelimGet>(expose_idx, delim_types);
+	unique_ptr<LogicalOperator> expose_delim = CreateDomainSource(expose_idx);
 	plan = LogicalCrossProduct::Create(std::move(plan), std::move(expose_delim));
 	result.bindings = CreateContiguousState(ColumnBinding(expose_idx, ProjectionIndex(0)));
 	return result;
@@ -1580,6 +1591,11 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 		return result;
 	}
 
+	auto active_scope = GetActiveDomainScope();
+	if (active_scope) {
+		// the definition's inputs are restricted to the wave's domains while it is pushed down
+		active_scope->restricted_ctes.insert(plan->Cast<LogicalCTE>().table_index.index);
+	}
 	auto old_left_bindings = plan->children[0]->GetColumnBindings();
 	// the CTE definition is scanned in contexts this chain does not see
 	auto result = PushDownCorrelatedNode(plan->children[0], false, std::move(state));
@@ -1624,6 +1640,278 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTE(unique_
 	return result;
 }
 
+//! Kept out of line: PushDownCorrelatedNodeInternal recurses per operator, and this function's locals would
+//! otherwise enlarge each of its frames
+DUCKDB_FLATTEN_NOINLINE FlattenDependentJoins::UnnestingState
+FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
+                                          vector<ColumnBinding> state) {
+	auto &trampoline = plan->Cast<LogicalTrampoline>();
+	auto active_scope = GetActiveDomainScope();
+	if (active_scope) {
+		// a nested trampoline's rows derive from its seed, which is restricted like any other input
+		active_scope->restricted_ctes.insert(trampoline.table_index.index);
+	}
+	bool wants_admission = trampoline.emit_distinct;
+	for (auto &options : trampoline.branch_options) {
+		wants_admission = wants_admission || options.Distinct();
+	}
+	if (wants_admission) {
+		// the correlation domain joins the admission identity; its equality must be physical
+		for (auto &corr : correlated_columns) {
+			if (!LogicalTrampoline::TypeUsesPhysicalDistinctEquality(binder.context, corr.type)) {
+				throw NotImplementedException(
+				    "DISTINCT admission on a correlated TRAMPOLINE CTE with collated outer columns is not supported");
+			}
+		}
+	}
+
+	auto old_seed_bindings = plan->children[0]->GetColumnBindings();
+	auto result = PushDownCorrelatedNode(plan->children[0], false, std::move(state));
+	ColumnBindingRewrite::ApplyToChild(plan, 0, std::move(old_seed_bindings), result.replacement_graph);
+
+	auto &cte = plan->Cast<LogicalCTE>();
+	cte.correlated_columns = correlated_columns;
+	binder.recursive_ctes[cte.table_index] = &cte;
+	for (idx_t branch_idx = 1; branch_idx < plan->children.size(); branch_idx++) {
+		PatchAccessingOperators(*plan->children[branch_idx], cte.table_index, correlated_columns);
+	}
+	InvalidateAccessCache();
+
+	// the wave layout every branch observes is the pushed-down seed's layout: the base
+	// columns followed by the appended domain suffix, in correlated-column order
+	plan->children[0]->ResolveOperatorTypes();
+	const auto wave_types = plan->children[0]->types;
+	vector<Identifier> wave_names;
+	for (idx_t i = 0; i < wave_types.size(); i++) {
+		wave_names.emplace_back("c" + to_string(i));
+	}
+
+	// every branch starts from the same contiguous appended-domain layout
+	auto cte_state = CreateContiguousState(ColumnBinding(cte.table_index, ProjectionIndex(cte.column_count)));
+	// While the scope is installed, every domain-carrying input this flattener creates or
+	// meets inside a branch is restricted to the wave's distinct domains instead of the
+	// full outer domain. A nested trampoline saves and restores it, so its seed still uses
+	// the enclosing wave while its own branches use its wave.
+	auto saved_domain_scope = std::move(trampoline_domain_scope);
+	trampoline_domain_scope = make_uniq<TrampolineDomainScope>();
+	trampoline_domain_scope->cte_index = cte.table_index;
+	trampoline_domain_scope->wave_types = wave_types;
+	trampoline_domain_scope->wave_names = wave_names;
+	for (auto &corr : correlated_columns) {
+		auto corr_base = GetCorrelatedBase(corr.binding);
+		trampoline_domain_scope->domain_types.push_back(corr.type);
+		trampoline_domain_scope->domain_bases.push_back(corr_base ? *corr_base : corr.binding);
+	}
+	for (idx_t branch_idx = 1; branch_idx < plan->children.size(); branch_idx++) {
+		auto old_bindings = plan->children[branch_idx]->GetColumnBindings();
+		auto branch_state = PushDownCorrelatedNode(plan->children[branch_idx], false, cte_state);
+		ColumnBindingRewrite::ApplyToChild(plan, branch_idx, std::move(old_bindings), branch_state.replacement_graph);
+		result.replacement_graph.Merge(branch_state.replacement_graph);
+		RestrictBranchFrontierScans(plan->children[branch_idx], *trampoline_domain_scope);
+		HoldBranchPredicatesAboveRestrictions(*plan->children[branch_idx]);
+	}
+	trampoline_domain_scope = std::move(saved_domain_scope);
+	RewriteCorrelatedBindings(*plan, cte_state);
+
+#ifdef DEBUG
+	for (auto &child : plan->children) {
+		child->ResolveOperatorTypes();
+	}
+#endif
+
+	cte.column_count += correlated_columns.size();
+	result.bindings = std::move(cte_state);
+	return result;
+}
+
+static bool ReferencesColumns(const Expression &expr) {
+	bool found = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+	    expr, [&](const BoundColumnRefExpression &) { found = true; });
+	return found;
+}
+
+static void HoldPredicate(unique_ptr<Expression> &expr) {
+	if (expr && ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
+		expr = ExpressionBarrier::Wrap(std::move(expr));
+	}
+}
+
+//! The wave restrictions of a correlated branch are joins, and filter pushdown may move a predicate
+//! below them, where it would also run for outer rows whose wave is empty. A barrier keeps an
+//! observable predicate (one that can throw, is volatile, or holds a subquery) above every join.
+//! Comparison join conditions are evaluated at their join and only move when one side is constant.
+void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_FILTER:
+		for (auto &expr : op.expressions) {
+			HoldPredicate(expr);
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		HoldPredicate(op.Cast<LogicalAnyJoin>().condition);
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		for (auto &cond : op.Cast<LogicalComparisonJoin>().conditions) {
+			if (!cond.IsComparison()) {
+				HoldPredicate(cond.JoinExpressionReference());
+				continue;
+			}
+			if (!ReferencesColumns(cond.GetRHS())) {
+				HoldPredicate(cond.LeftReference());
+			}
+			if (!ReferencesColumns(cond.GetLHS())) {
+				HoldPredicate(cond.RightReference());
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		HoldBranchPredicatesAboveRestrictions(*child);
+	}
+}
+
+//! Creates the domain feed of one decorrelated consumer. Ordinary decorrelation scans
+//! the full outer domain through a delim scan. Inside a trampoline branch the feed is
+//! the distinct domains of the branch's current wave: a branch runs only for domains
+//! whose wave is nonempty, so rows or evaluations for any other domain are observable
+//! (fabricated rows, errors, sequences, nontermination).
+unique_ptr<LogicalOperator> FlattenDependentJoins::CreateDomainSource(TableIndex delim_index) {
+	if (!trampoline_domain_scope) {
+		return make_uniq<LogicalDelimGet>(delim_index, delim_types);
+	}
+	return CreateWaveDomainDistinct(*trampoline_domain_scope, delim_index);
+}
+
+optional_ptr<FlattenDependentJoins::TrampolineDomainScope> FlattenDependentJoins::GetActiveDomainScope() const {
+	if (trampoline_domain_scope) {
+		return trampoline_domain_scope.get();
+	}
+	return parent ? parent->GetActiveDomainScope() : nullptr;
+}
+
+static vector<idx_t> SelectDomainColumns(const vector<idx_t> &domain_columns, idx_t domain_count) {
+	if (!domain_columns.empty()) {
+		return domain_columns;
+	}
+	vector<idx_t> all_columns;
+	for (idx_t i = 0; i < domain_count; i++) {
+		all_columns.push_back(i);
+	}
+	return all_columns;
+}
+
+unique_ptr<LogicalOperator> FlattenDependentJoins::CreateWaveDomainDistinct(const TrampolineDomainScope &scope,
+                                                                            TableIndex output_index,
+                                                                            const vector<idx_t> &domain_columns) {
+	auto &domain_types = scope.domain_types;
+	auto columns = SelectDomainColumns(domain_columns, domain_types.size());
+	auto ref_index = binder.GenerateTableIndex();
+	auto wave_ref = make_uniq<LogicalCTERef>(ref_index, scope.cte_index, scope.wave_types, scope.wave_names);
+	wave_ref->correlated_columns = domain_types.size();
+	const idx_t base_count = scope.wave_types.size() - domain_types.size();
+	auto projection_index = binder.GenerateTableIndex();
+	vector<unique_ptr<Expression>> domain_exprs;
+	vector<unique_ptr<Expression>> groups;
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &type = domain_types[columns[i]];
+		domain_exprs.push_back(make_uniq<BoundColumnRefExpression>(
+		    type, ColumnBinding(ref_index, ProjectionIndex(base_count + columns[i]))));
+		groups.push_back(
+		    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(projection_index, ProjectionIndex(i))));
+	}
+	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(domain_exprs));
+	projection->children.push_back(std::move(wave_ref));
+	// deduplicate as an aggregate grouping on every domain column, the canonical DISTINCT plan
+	auto aggregate =
+	    make_uniq<LogicalAggregate>(output_index, binder.GenerateTableIndex(), vector<unique_ptr<Expression>>());
+	GroupingSet all_groups;
+	for (idx_t i = 0; i < groups.size(); i++) {
+		all_groups.insert(ProjectionIndex(i));
+	}
+	aggregate->grouping_sets.push_back(std::move(all_groups));
+	aggregate->groups = std::move(groups);
+	aggregate->children.push_back(std::move(projection));
+	return std::move(aggregate);
+}
+
+void FlattenDependentJoins::RestrictToWaveDomains(unique_ptr<LogicalOperator> &plan,
+                                                  const vector<ColumnBinding> &domain_bindings,
+                                                  const TrampolineDomainScope &scope,
+                                                  const vector<idx_t> &domain_columns) {
+	auto columns = SelectDomainColumns(domain_columns, scope.domain_types.size());
+	D_ASSERT(domain_bindings.size() == columns.size());
+	auto domain_index = binder.GenerateTableIndex();
+	auto distinct = CreateWaveDomainDistinct(scope, domain_index, columns);
+	auto semi = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &type = scope.domain_types[columns[i]];
+		JoinCondition cond(make_uniq<BoundColumnRefExpression>(type, domain_bindings[i]),
+		                   make_uniq<BoundColumnRefExpression>(type, ColumnBinding(domain_index, ProjectionIndex(i))),
+		                   ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+		semi->conditions.push_back(std::move(cond));
+	}
+	semi->children.push_back(std::move(plan));
+	semi->children.push_back(std::move(distinct));
+	plan = std::move(semi);
+}
+
+void FlattenDependentJoins::RestrictBranchFrontierScans(unique_ptr<LogicalOperator> &plan,
+                                                        const TrampolineDomainScope &scope) {
+	if (plan->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &ref = plan->Cast<LogicalCTERef>();
+		if (ref.is_frontier && ref.cte_index == scope.cte_index && ref.correlated_columns > 0) {
+			// Per-domain semantics invoke a branch only for domains whose wave is nonempty,
+			// so a frontier read keeps every branch's rows of the active domains and nothing
+			// of the others.
+			const idx_t ref_base = ref.chunk_types.size() - ref.correlated_columns;
+			vector<ColumnBinding> domain_bindings;
+			for (idx_t i = 0; i < correlated_columns.size(); i++) {
+				domain_bindings.emplace_back(ref.table_index, ProjectionIndex(ref_base + i));
+			}
+			RestrictToWaveDomains(plan, domain_bindings, scope);
+			return;
+		}
+	}
+	for (auto &child : plan->children) {
+		RestrictBranchFrontierScans(child, scope);
+	}
+}
+
+void FlattenDependentJoins::RestrictCorrelatedCTERef(unique_ptr<LogicalOperator> &plan,
+                                                     const vector<optional_idx> &positions) {
+	auto scope = GetActiveDomainScope();
+	if (!scope) {
+		return;
+	}
+	auto &cteref = plan->Cast<LogicalCTERef>();
+	if (cteref.cte_index == scope->cte_index || scope->restricted_ctes.count(cteref.cte_index.index) != 0) {
+		return;
+	}
+	// A CTE defined outside the branch carries rows for every outer domain. The scope's domain
+	// columns are the trampoline's correlated columns, which the flattener of a subquery nested
+	// in the branch lists among its own, possibly in another order or only in part. The CTE's
+	// rows depend only on the domain columns it carries, so restricting those to the wave's
+	// domains projected on them keeps exactly the rows some active domain evaluates.
+	vector<ColumnBinding> domain_bindings;
+	vector<idx_t> domain_columns;
+	for (idx_t domain_idx = 0; domain_idx < scope->domain_bases.size(); domain_idx++) {
+		auto index = GetCorrelatedIndex(scope->domain_bases[domain_idx]);
+		if (!index.IsValid() || !positions[index.GetIndex()].IsValid()) {
+			continue;
+		}
+		domain_bindings.emplace_back(cteref.table_index, ProjectionIndex(positions[index.GetIndex()].GetIndex()));
+		domain_columns.push_back(domain_idx);
+	}
+	if (domain_columns.empty()) {
+		return;
+	}
+	RestrictToWaveDomains(plan, domain_bindings, *scope, domain_columns);
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTERef(unique_ptr<LogicalOperator> &plan) {
 	auto &cteref = plan->Cast<LogicalCTERef>();
 	auto positions = GetCTERefCorrelatedPositions(cteref);
@@ -1636,13 +1924,14 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownCTERef(uniq
 		cte_state.emplace_back(cteref.table_index, ProjectionIndex(position.GetIndex()));
 	}
 	if (cte_state.size() == correlated_columns.size()) {
+		RestrictCorrelatedCTERef(plan, positions);
 		return UnnestingState(std::move(cte_state));
 	}
 
 	// Missing correlations require a domain scan; constrain it by every correlation shared with the CTE.
 	auto delim_index = binder.GenerateTableIndex();
 	auto delim_state = CreateContiguousState(ColumnBinding(delim_index, ProjectionIndex(0)));
-	auto delim_scan = make_uniq<LogicalDelimGet>(delim_index, delim_types);
+	auto delim_scan = CreateDomainSource(delim_index);
 	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
 	AddCTERefJoinConditions(*join, cteref, positions, delim_state);
 	if (!join->conditions.empty()) {
@@ -1771,6 +2060,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_SAMPLE:
 		throw BinderException("Sampling in correlated subqueries is not (yet) supported");
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE:
+		return PushDownTrampoline(plan, propagate_null_values, std::move(state));
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 		throw BinderException("Positional join in correlated subqueries is not (yet) supported");
 	default:
@@ -1784,7 +2075,7 @@ FlattenDependentJoins::AttachDomainToIndependentSubtree(unique_ptr<LogicalOperat
 	// then attach it above the completed subtree.
 	auto delim_index = binder.GenerateTableIndex();
 	auto delim_state = CreateContiguousState(ColumnBinding(delim_index, ProjectionIndex(0)));
-	auto delim_scan = make_uniq<LogicalDelimGet>(delim_index, delim_types);
+	auto delim_scan = CreateDomainSource(delim_index);
 	auto result = DecorrelateIndependentSubtree(plan, propagate_null_values);
 	result.bindings = CreateDelimCrossProduct(plan, std::move(delim_scan), std::move(delim_state));
 	return result;

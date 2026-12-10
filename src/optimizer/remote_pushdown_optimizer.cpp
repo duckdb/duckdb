@@ -53,6 +53,7 @@
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/trampoline_cte_node.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
@@ -1325,6 +1326,11 @@ unique_ptr<TableRef> RemotePushdownOptimizer::CreateRemoteFunctionRef(CatalogPus
 //! Drop the catalog qualifier from a name. A two-part name (e.g. "rpc.t") parses as schema.name, so the
 //! catalog being pushed to can sit in either slot
 static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_name) {
+	if (name.Catalog() == catalog_name && (name.Schema() == "frontier" || name.Schema() == "recurring")) {
+		// the two-part frontier.<name> and recurring.<name> are CTE qualifiers when such a CTE is in
+		// scope, so stripping would rebind this table read to the trampoline frontier or the recurring table
+		return;
+	}
 	if (name.Catalog() == catalog_name) {
 		name.StripCatalog();
 	} else if (name.Catalog().empty() && name.Schema() == catalog_name) {
@@ -1693,6 +1699,24 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 			default:
 				break;
 			}
+		}
+		break;
+	}
+	case QueryNodeType::TRAMPOLINE_CTE_NODE: {
+		auto &trampoline = node.Cast<TrampolineCTENode>();
+		for (auto &cte_pair : trampoline.cte_map.map) {
+			if (cte_pair.second->query_node) {
+				StripCatalogName(*cte_pair.second->query_node, catalog_name);
+			}
+			for (auto &key : cte_pair.second->key_targets) {
+				StripCatalogName(*key, catalog_name);
+			}
+		}
+		if (trampoline.seed) {
+			StripCatalogName(*trampoline.seed, catalog_name);
+		}
+		for (auto &branch : trampoline.branches) {
+			StripCatalogName(*branch, catalog_name);
 		}
 		break;
 	}

@@ -1,0 +1,72 @@
+# name: test/sql/cte/trampoline/trampoline_empty_names.test
+# description: Empty column aliases of a trampoline CTE are regular (empty) column names, like those of a recursive CTE
+# group: [trampoline]
+
+# the recursive CTE baseline
+query I
+WITH RECURSIVE r('') AS (SELECT 1 UNION ALL SELECT "" + 1 FROM r WHERE "" < 3) SELECT max("") + 1 FROM r;
+----
+4
+
+query II
+WITH RECURSIVE t(b, '') USING TRAMPOLINE (b) AS (
+	(VALUES (1, 1))
+	BRANCH 1: (SELECT CASE WHEN "" < 3 THEN 1 ELSE 0 END, "" + 1 FROM t)
+) SELECT b, "" FROM t;
+----
+0	4
+
+query T
+SELECT column_name FROM (DESCRIBE WITH RECURSIVE t(b, '') USING TRAMPOLINE (b) AS (
+	(VALUES (1, 1))
+	BRANCH 1: (SELECT 0, "" + 1 FROM t)
+) SELECT * FROM t);
+----
+b
+(empty)
+
+# the selector may be the empty-named column
+query II
+WITH RECURSIVE t('', n) USING TRAMPOLINE ("") AS (
+	(VALUES (1, 1))
+	BRANCH 1 TEE: (SELECT CASE WHEN n < 3 THEN 1 ELSE 0 END, n + 1 FROM t)
+) SELECT "", n FROM t ORDER BY n;
+----
+0	1
+0	2
+0	3
+0	4
+
+# a view round-trips the empty alias (TEMP: the stored form of an empty name needs storage v2.1.0)
+statement ok
+CREATE TEMP VIEW v AS WITH RECURSIVE t(b, '') USING TRAMPOLINE (b) AS (
+	(VALUES (1, 1))
+	BRANCH 1: (SELECT CASE WHEN "" < 3 THEN 1 ELSE 0 END, "" + 1 FROM t)
+) SELECT b, "" FROM t;
+
+query II
+SELECT * FROM v;
+----
+0	4
+
+query I
+SELECT sql LIKE '%t (b, "") USING TRAMPOLINE (b)%' FROM duckdb_views() WHERE view_name = 'v';
+----
+true
+
+# non-empty aliases still rename the seed columns
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1 AS x, 1 AS y)
+	BRANCH 1: (SELECT CASE WHEN n < 3 THEN 1 ELSE 0 END, n + 1 FROM t)
+) SELECT b, n FROM t;
+----
+0	4
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1 AS x, 1 AS y)
+	BRANCH 1: (SELECT 0, y FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error:.*"y".*
