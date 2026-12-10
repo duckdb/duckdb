@@ -2,6 +2,8 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/vector/fsst_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
@@ -44,6 +46,7 @@ void VectorBuffer::SetVectorSize(idx_t new_size) {
 	switch (vector_type) {
 	case VectorType::CONSTANT_VECTOR:
 		break;
+	case VectorType::FOR_VECTOR: // a narrow payload lives in a flat allocation and resizes the same way
 	case VectorType::FLAT_VECTOR:
 		if (new_size > Capacity()) {
 			throw InternalException(
@@ -243,8 +246,9 @@ buffer_ptr<VectorBuffer> VectorBuffer::SliceWithCache(SelCache &cache, const Log
 }
 
 buffer_ptr<VectorBuffer> VectorBuffer::ConstantReference(const Vector &source, idx_t index, count_t count) {
-	if (source.GetVectorType() == VectorType::SHREDDED_VECTOR) {
-		// unshred the source in place once, so that the constants of its rows share the unshredded data
+	const auto source_type = source.GetVectorType();
+	if (source_type == VectorType::SHREDDED_VECTOR || source_type == VectorType::FOR_VECTOR) {
+		// unshred or widen the source in place once, so that the constants of its rows share the flat data
 		source.Flatten();
 	}
 	auto &buffer = source.Buffer();
@@ -354,6 +358,12 @@ void VectorBuffer::Copy(const Vector &source_p, const SelectionVector &source_se
 			sel_ref = *ConstantVector::ZeroSelectionVector(source_offset + copy_count, owned_sel);
 			finished = true;
 			break;
+		case VectorType::FOR_VECTOR:
+			if (DenseAutoVecPaysOff(copy_count, source.size(), ForVector::StoredWidth(source))) {
+				source.Flatten(); // most rows are copied wide anyway: widen in place, so the producer cools down
+			}
+			finished = true; // else CopyInternal widens the copied rows on the way
+			break;
 		case VectorType::FLAT_VECTOR:
 			finished = true;
 			break;
@@ -378,7 +388,8 @@ void VectorBuffer::Copy(const Vector &source_p, const SelectionVector &source_se
 	auto &source = source_ref.get();
 	auto &sel = sel_ref.get();
 	auto source_type = source_ref.get().GetVectorType();
-	D_ASSERT(source_type == VectorType::CONSTANT_VECTOR || source_type == VectorType::FLAT_VECTOR);
+	D_ASSERT(source_type == VectorType::CONSTANT_VECTOR || source_type == VectorType::FLAT_VECTOR ||
+	         source_type == VectorType::FOR_VECTOR);
 	auto &validity = GetValidityMask();
 	if (source_type == VectorType::CONSTANT_VECTOR) {
 		const bool valid = !ConstantVector::IsNull(source);

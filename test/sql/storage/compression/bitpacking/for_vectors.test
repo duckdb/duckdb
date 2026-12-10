@@ -1,0 +1,468 @@
+# name: test/sql/storage/compression/bitpacking/for_vectors.test
+# description: Bitpacked integer scans emit FOR vectors, narrow payloads that filters and aggregates read in place
+# group: [bitpacking]
+
+require block_size 262144
+
+require vector_size 2048
+
+load {TEST_DIR}/for_vectors.db
+
+statement ok
+SET force_compression='bitpacking'
+
+# every stored width in BIGINT, INTEGER, SMALLINT, DECIMAL and DATE columns; a NULL column; a sorted column that
+# decodes as deltas; a negative column that never narrows; columns whose metadata groups disagree, so a vector
+# starts narrow and has to widen what it decoded when the next group cannot follow
+statement ok
+CREATE TABLE t AS SELECT
+    (i * 3 + i % 2)::BIGINT AS seq,
+    (i % 200)::BIGINT AS b8,
+    (i % 60000)::BIGINT AS b16,
+    ((i * 7919) % 3000000)::BIGINT AS b32,
+    (i % 200)::INTEGER AS i8,
+    (i % 60000)::INTEGER AS i16,
+    (i % 200)::SMALLINT AS s8,
+    ((i % 50000) / 100.0)::DECIMAL(15,2) AS dec,
+    DATE '2000-01-01' + (i % 1000)::INTEGER AS d,
+    CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 250)::BIGINT END AS n8,
+    (i % 200 - 100)::BIGINT AS neg,
+    CASE WHEN (i // 1024) % 3 = 0 THEN 5 ELSE i % 200 END::BIGINT AS mixc,
+    CASE WHEN (i // 1024) % 2 = 0 THEN i % 200 ELSE i % 60000 END::BIGINT AS mixw
+FROM range(100000) tbl(i);
+
+statement ok
+CREATE TEMP TABLE m AS SELECT * FROM t
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('t') WHERE segment_type <> 'VALIDITY'
+----
+BitPacking
+
+# a copy forced to FOR mode scans every column but neg narrow, where the analyzer picks the mode per group above
+# two added columns switch width from one vector to the next (1 and 2 bytes) and in and out of the narrow form
+statement ok
+SET force_bitpacking_mode='for'
+
+statement ok
+CREATE TABLE f AS SELECT *,
+    CASE WHEN (seq // 3 // 2048) % 2 = 0 THEN b8 ELSE b16 END AS w12,
+    CASE WHEN (seq // 3 // 2048) % 2 = 0 THEN b32 ELSE b32 + 5000000000 END AS w4f
+FROM t
+
+statement ok
+CHECKPOINT
+
+statement ok
+RESET force_bitpacking_mode
+
+statement ok
+CREATE TEMP TABLE fm AS SELECT * FROM f
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('f') WHERE segment_type <> 'VALIDITY'
+----
+BitPacking
+
+# forced row fetches and vector verification wrap the scan output, so these checks only run on plain vectors
+statement ok
+SET VARIABLE plain = NOT current_setting('debug_force_fetch_row') AND current_setting('debug_verify_vector') = 'NONE'
+
+foreach col seq b8 b16 i8 i16 s8 dec d n8 mixc mixw w12
+
+query I
+SELECT NOT getvariable('plain') OR count(*) = 0 FROM f WHERE vector_type({col}) <> 'FOR_VECTOR'
+----
+true
+
+endloop
+
+query I
+SELECT NOT getvariable('plain') OR count(*) = 0 FROM f WHERE vector_type(neg) <> 'FLAT_VECTOR'
+----
+true
+
+# b32 and w4f span two segments and the vector that starts the second one is scanned flat
+query I
+SELECT NOT getvariable('plain') OR count(*) = 2048 FROM f WHERE vector_type(b32) <> 'FOR_VECTOR'
+----
+true
+
+query I
+SELECT NOT getvariable('plain') OR (count(*) FILTER (WHERE vector_type(w4f) = 'FLAT_VECTOR') = 51200 AND count(*) FILTER (WHERE vector_type(w4f) = 'FOR_VECTOR') = 48800) FROM f
+----
+true
+
+# with the analyzer's own modes the delta column, the NULL column and the groups of mixc it stored as FOR are narrow
+query I
+SELECT NOT getvariable('plain') OR count(*) = 0 FROM t WHERE vector_type(n8) <> 'FOR_VECTOR'
+----
+true
+
+query II
+SELECT NOT getvariable('plain') OR count(*) > 90000, NOT getvariable('plain') OR count(*) < 100000 FROM t WHERE vector_type(seq) = 'FOR_VECTOR'
+----
+true	true
+
+query I
+SELECT NOT getvariable('plain') OR count(*) = 22176 FROM t WHERE vector_type(mixc) = 'FOR_VECTOR'
+----
+true
+
+# ---- Every comparison against constants inside, at and beyond the payload's range, dense and sparse ----
+foreach tbl t f
+
+foreach col seq b8 b16 b32 i8 i16 s8 n8 neg mixc mixw
+
+foreach op < <= = <> > >=
+
+foreach c -1 0 5 199 200 256 65536 3000000
+
+query I
+SELECT (SELECT count(*) FROM {tbl} WHERE {col} {op} {c}) - (SELECT count(*) FROM m WHERE {col} {op} {c})
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+foreach op < <= = <> > >=
+
+foreach c 0 199 200 60000 3000000 5000000000 5002999999 9000000000
+
+query II
+SELECT (SELECT count(*) FROM f WHERE w12 {op} {c}) - (SELECT count(*) FROM fm WHERE w12 {op} {c}),
+       (SELECT count(*) FROM f WHERE w4f {op} {c}) - (SELECT count(*) FROM fm WHERE w4f {op} {c})
+----
+0	0
+
+endloop
+
+endloop
+
+foreach tbl t f
+
+foreach c 0.00 1.23 123.45 499.99 500.00
+
+query I
+SELECT (SELECT count(*) FROM {tbl} WHERE dec < {c}) - (SELECT count(*) FROM m WHERE dec < {c})
+----
+0
+
+endloop
+
+query I
+SELECT (SELECT count(*) FROM {tbl} WHERE d >= DATE '2001-01-01' AND d < DATE '2002-01-01') -
+       (SELECT count(*) FROM m WHERE d >= DATE '2001-01-01' AND d < DATE '2002-01-01')
+----
+0
+
+endloop
+
+# ---- Conjunctions carry the narrow payload between filters, and IN unions comparisons ----
+foreach tbl t f
+
+query IIII
+SELECT count(*), sum(b8), min(seq), max(seq) FROM {tbl} WHERE b8 < 100
+----
+50000	2475000	0	299698
+
+query IIII
+SELECT count(*), sum(b16), min(b32), max(mixw) FROM {tbl} WHERE b8 BETWEEN 10 AND 20 AND b16 > 30000 AND seq <> 7
+----
+2200	93313000	342	59220
+
+query I
+SELECT count(*) FROM {tbl} WHERE b8 IN (1, 2, 3) AND n8 IN (1, 2, 3, 251)
+----
+257
+
+query I
+SELECT count(*) FROM {tbl} WHERE b8 = 7 AND b16 = 7
+----
+2
+
+query I
+SELECT count(*) FROM {tbl} WHERE n8 IS NULL AND b8 > 100
+----
+7072
+
+endloop
+
+query III
+SELECT count(*), sum(w12), sum(w4f) FROM f WHERE w12 > 150 AND w4f < 5001000000 AND b8 <> 3
+----
+28774	429757810	81426709138390
+
+# ---- Aggregates read the payload narrow: ungrouped, grouped, after a dense filter and after a sparse one ----
+foreach tbl t f
+
+query IIIIIII
+SELECT sum(seq), sum(b8), min(b32), max(b32), count(n8), sum(n8), avg(i16) FROM {tbl}
+----
+14999900000	9950000	0	2999948	85714	10671465	25999.5
+
+query I
+SELECT count(*) FROM (
+    (SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM {tbl} GROUP BY 1
+     EXCEPT ALL
+     SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM m GROUP BY 1)
+    UNION ALL
+    (SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM m GROUP BY 1
+     EXCEPT ALL
+     SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM {tbl} GROUP BY 1))
+----
+0
+
+query IIII
+SELECT sum(b16), max(seq), sum(mixc), sum(mixw) FROM {tbl} WHERE b8 < 150
+----
+1948087500	299848	3826827	976428300
+
+query IIII
+SELECT sum(b16), max(seq), sum(mixc), sum(mixw) FROM {tbl} WHERE b8 = 7
+----
+12953500	299422	3162	6520700
+
+query II
+SELECT sum(b16), sum(b32) FROM {tbl} WHERE seq > 150000 AND n8 < 100
+----
+461465779	25686463901
+
+endloop
+
+query IIIIII
+SELECT sum(w12), min(w12), max(w12), sum(w4f), min(w4f), max(w4f) FROM f
+----
+1278969200	0	59999	245909980050000	0	5002999948
+
+query IIII
+SELECT sum(w12), max(w12), sum(w4f), min(w4f) FROM f WHERE w12 < 100 AND w4f > 1000000
+----
+855983	99	534519504177	1000115
+
+# ---- Arithmetic that cannot overflow reads the payloads narrow; its result is narrow when the bound allows ----
+foreach tbl t f
+
+query IIIIIII
+SELECT sum(b8 + 7), sum(1000 - b16), sum(b8 * b16), sum(b32 * 3), sum(seq + b32), sum(n8 + 1), sum(neg * 2) FROM {tbl}
+----
+10650000	-2499950000	259028350000	449940150000	164979950000	10757179	-100000
+
+query III
+SELECT sum((100 - b8) * (b16 + 1)), sum((b8 + b16) * (b8 + 1)), max(seq - b8) FROM {tbl}
+----
+966700000	262961600000	299799
+
+query III
+SELECT sum(dec * 2), sum(1 - dec), sum(dec + dec) FROM {tbl}
+----
+49999000.00	-24899500.00	49999000.00
+
+query III
+SELECT b8 % 3, sum(b16 * 2), sum(3000 - b8) FROM {tbl} WHERE b8 < 180 GROUP BY 1 ORDER BY 1
+----
+0	1559310000	87345000
+1	1559370000	87315000
+2	1559430000	87285000
+
+endloop
+
+query IIII
+SELECT sum(w12 + w4f), sum(w4f * 2), sum(w12 * w12), max(w4f - w12) FROM f
+----
+245911259019200	491819960100000	45394651911600	5002997614
+
+# a bounded result above UINT32 is a plain flat vector, also behind the selection of a filter and when stored
+statement ok
+CREATE TABLE dst AS SELECT b8 + 4294967296 AS w FROM f WHERE seq % 4 <> 0
+
+query IIII
+SELECT count(*), sum(w), min(w), max(w) FROM dst
+----
+50000	214748369825000	4294967298	4294967495
+
+query I
+SELECT count(*) FROM ((SELECT b8 + 4294967296 FROM fm WHERE seq % 4 <> 0) EXCEPT ALL (SELECT w FROM dst))
+----
+0
+
+# a sparse selection over a narrow payload still evaluates the dictionary densely, at the stored width
+query IIIII
+SELECT count(*), sum(b8 + 4294967296), sum(b16 * 3), sum(w12 + w4f), max(seq - b8) FROM f WHERE b8 < 10
+----
+5000	21474836502500	388567500	12307558299600	299419
+
+# ---- Integer casts copy the payload when the target holds it, and fail like any cast when it does not ----
+foreach tbl t f
+
+query IIIIII
+SELECT sum(b8::INTEGER), sum(i8::BIGINT), max(b16::INTEGER), max(b8::SMALLINT), sum(b8::UTINYINT), sum(i16::UBIGINT) FROM {tbl}
+----
+9950000	9950000	59999	199	9950000	2599950000
+
+query II
+SELECT sum(i8::BIGINT * (300 - b8)), sum((b8::INTEGER + i8) * 2) FROM {tbl} WHERE i16 < 50000
+----
+1495485000	35820000
+
+query I
+SELECT count(*) FROM {tbl} WHERE b8::INTEGER + 1 > 100 AND (b16 * 2)::BIGINT < 50000
+----
+25000
+
+statement error
+SELECT b16::UTINYINT FROM {tbl}
+----
+<REGEX>:Conversion Error.*out of range.*
+
+endloop
+
+query III
+SELECT sum(w12::INTEGER), sum(w4f::UBIGINT), max(w12::USMALLINT) FROM f
+----
+1278969200	245909980050000	59999
+
+statement error
+SELECT w4f::INTEGER FROM f
+----
+<REGEX>:Conversion Error.*out of range.*
+
+# ---- Code that does not know FOR widens the payload: joins, sorting, output ----
+query II
+SELECT (SELECT count(*) FROM t JOIN m USING (seq, b32)), (SELECT count(*) FROM f JOIN m USING (seq, b32))
+----
+100000	100000
+
+# multi-key probes hash and match every key at its stored width; the formats a probe holds on its keys stay valid
+query III
+SELECT (SELECT count(*) FROM t a JOIN t b ON a.b8 = b.b8 AND a.i16 = b.i16),
+       (SELECT count(*) FROM t a JOIN m b ON a.b8 = b.b8 AND a.n8 = b.n8),
+       (SELECT count(*) FROM m a JOIN t b ON a.s8 = b.s8 AND a.n8 = b.n8 AND a.mixw = b.mixw)
+----
+180000	7347094	1904648
+
+query III
+SELECT b16, b8, seq FROM t ORDER BY seq DESC LIMIT 2
+----
+39999	199	299998
+39998	198	299994
+
+query IIII
+SELECT w12, w4f, b8, seq FROM f ORDER BY w4f DESC, seq LIMIT 2
+----
+20692	5002999948	92	242076
+27655	5002999945	55	82966
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (SELECT * FROM m) UNION ALL ((SELECT * FROM m) EXCEPT ALL (SELECT * FROM t)))
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM f) EXCEPT ALL (SELECT * FROM fm) UNION ALL ((SELECT * FROM fm) EXCEPT ALL (SELECT * FROM f)))
+----
+0
+
+# ---- Updates and deletes merge into flat vectors; after a checkpoint the column is narrow again ----
+statement ok
+UPDATE t SET b8 = b8 + 1, b16 = b16 - 1 WHERE seq % 3000 = 0
+
+statement ok
+UPDATE m SET b8 = b8 + 1, b16 = b16 - 1 WHERE seq % 3000 = 0
+
+statement ok
+DELETE FROM t WHERE b32 % 5 = 0
+
+statement ok
+DELETE FROM m WHERE b32 % 5 = 0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (SELECT * FROM m) UNION ALL ((SELECT * FROM m) EXCEPT ALL (SELECT * FROM t)))
+----
+0
+
+statement ok
+CHECKPOINT
+
+query IIII
+SELECT count(*), sum(b8), sum(b16), max(seq) FROM t WHERE b8 > 50
+----
+60000	7500000	1561500000	299998
+
+# ---- The same narrow probe column in an equality and a non-equality condition ----
+# the perfect hash table reads the equality key wide, which widens the payload the non-equality key still reads narrow
+statement ok
+CREATE TABLE jsrc AS SELECT (hash(i) % 200)::BIGINT AS v FROM range(32768) r(i)
+
+statement ok
+CREATE TEMP TABLE jbuild AS SELECT i::BIGINT AS k, i::BIGINT AS lim FROM range(200) r(i)
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT count(*) FROM jsrc a JOIN jbuild b ON a.v = b.k AND a.v >= b.lim
+----
+32768
+
+query I
+SELECT count(*) FROM jsrc a JOIN jbuild b ON a.v = b.k AND a.v > b.lim
+----
+0
+
+# the same join with the perfect hash table and the probe filter disabled
+statement ok
+SET perfect_ht_threshold=0
+
+query I
+SELECT count(*) FROM jsrc a JOIN jbuild b ON a.v = b.k AND a.v >= b.lim
+----
+32768
+
+statement ok
+RESET perfect_ht_threshold
+
+# ---- A non-equality key that is also an output column, over several result chunks per probe chunk ----
+# the cast downstream widens the probe column between two Next calls of the same probe chunk
+statement ok
+CREATE TABLE ja AS SELECT (hash(i) % 1000)::BIGINT AS k, (hash(i + 7) % 200)::BIGINT AS x FROM range(200000) t(i)
+
+statement ok
+CREATE TABLE jb AS SELECT (hash(i + 3) % 1000)::BIGINT AS k, (hash(i + 11) % 200)::BIGINT AS y FROM range(20000) t(i)
+
+statement ok
+CHECKPOINT
+
+query II
+SELECT count(*), sum(x::DOUBLE) FROM (SELECT a.x FROM ja a JOIN jb b ON a.k = b.k AND a.x < b.y)
+----
+1999563	132024029.0
+
+# the same count without the output column, so nothing widens the key between calls
+query I
+SELECT count(*) FROM ja a JOIN jb b ON a.k = b.k AND a.x < b.y
+----
+1999563
+
+# ---- Dense evaluation over a dictionary covers rows the statistics do not: division stays per row, + - * wrap ----
+statement ok
+CREATE TABLE dense_pr4 AS SELECT (hash(i) % 200)::BIGINT AS v FROM range(32768) r(i)
+
+query II
+SELECT count(*), sum(1000 // v) FROM dense_pr4 WHERE v >= 1
+----
+32601	930039
+
+query II
+SELECT count(*), sum(v + 9223372036854775609) FROM dense_pr4 WHERE v <= 198
+----
+32607	300746492005723671516325

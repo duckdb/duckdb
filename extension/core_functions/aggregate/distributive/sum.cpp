@@ -135,7 +135,8 @@ struct ClusteredSumOperation : public ClusteredSumStateCopy<BASE> {
 		LOCAL_OP::template Execute<STATE>(local, input, count);
 	}
 
-	template <class STATE_TYPE, class INPUT_TYPE>
+	//! CHECK_OVERFLOW is off when the caller proved that a vector of values sums within int64
+	template <class STATE_TYPE, class INPUT_TYPE, bool CHECK_OVERFLOW = true>
 	static void ExecuteFlatI64HugeintSum(const INPUT_TYPE *vals, const ClusteredAggr &clustered,
 	                                     const SelectionVector *isel, const sel_t *cluster_iter) {
 		idx_t pos = 0;
@@ -150,7 +151,7 @@ struct ClusteredSumOperation : public ClusteredSumStateCopy<BASE> {
 			int64_t local64 = 0;
 			auto add_row = [&](idx_t idx) {
 				const int64_t v = static_cast<int64_t>(vals[idx]);
-				if (DUCKDB_UNLIKELY(!I64VectorSumSafe(v))) {
+				if (CHECK_OVERFLOW && DUCKDB_UNLIKELY(!I64VectorSumSafe(v))) {
 					state.value = Hugeint::Add(state.value, v);
 				} else {
 					local64 += v;

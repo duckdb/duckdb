@@ -16,6 +16,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include <cstring>
@@ -403,8 +404,10 @@ public:
 	    void_t_helper<decltype(OP::template UpdateClusteredLocal<INPUT, LOCAL>(
 	        std::declval<LOCAL &>(), std::declval<const INPUT &>(), std::declval<idx_t>()))>> : std::true_type {};
 
-	template <bool CHECK_VALIDITY, class LOCAL_TYPE, class INPUT_TYPE, class OP>
-	static inline bool UpdateUnaryClusteredOpt(const INPUT_TYPE *__restrict vals, LOCAL_TYPE &local, idx_t count,
+	//! READ_T is the type the values are loaded as: a FOR payload passes its narrow stored type, and the
+	//! UpdateClusteredLocal<INPUT_TYPE> call widens each value on load
+	template <bool CHECK_VALIDITY, class LOCAL_TYPE, class INPUT_TYPE, class OP, class READ_T = INPUT_TYPE>
+	static inline bool UpdateUnaryClusteredOpt(const READ_T *__restrict vals, LOCAL_TYPE &local, idx_t count,
 	                                           const ValidityMask &mask, const sel_t *sel = nullptr,
 	                                           const SelectionVector *isel = nullptr) {
 		bool saw_value = !CHECK_VALIDITY && count != 0;
@@ -509,8 +512,9 @@ public:
 		return saw_value;
 	}
 
-	template <bool CHECK_VALIDITY, class STATE_TYPE, class INPUT_TYPE, class OP, bool SPARSE = false>
-	static void ExecuteUnaryClusteredOpt(const INPUT_TYPE *vals, const ClusteredAggr &clustered,
+	template <bool CHECK_VALIDITY, class STATE_TYPE, class INPUT_TYPE, class OP, bool SPARSE = false,
+	          class READ_T = INPUT_TYPE>
+	static void ExecuteUnaryClusteredOpt(const READ_T *vals, const ClusteredAggr &clustered,
 	                                     const ValidityMask &validity, const SelectionVector *isel = nullptr,
 	                                     const sel_t *cluster_iter = nullptr) {
 		idx_t pos = 0;
@@ -558,21 +562,46 @@ public:
 		}
 	}
 
-	template <class STATE_TYPE, class INPUT_TYPE, class OP>
+	template <class STATE_TYPE, class INPUT_TYPE, class OP, class READ_T = INPUT_TYPE>
 	static inline void
-	ExecuteUnaryClusteredDispatch(const INPUT_TYPE *vals, const ClusteredAggr &clustered, const ValidityMask &validity,
+	ExecuteUnaryClusteredDispatch(const READ_T *vals, const ClusteredAggr &clustered, const ValidityMask &validity,
 	                              const SelectionVector *isel = nullptr, const sel_t *cluster_iter = nullptr) {
 		if constexpr (HasI64HugeintSumFastPath<INPUT_TYPE, OP>::value) {
 			if (!validity.CanHaveNull()) {
-				OP::template ExecuteFlatI64HugeintSum<STATE_TYPE, INPUT_TYPE>(vals, clustered, isel, cluster_iter);
+				OP::template ExecuteFlatI64HugeintSum<STATE_TYPE, READ_T>(vals, clustered, isel, cluster_iter);
 				return;
 			}
 		}
 		if (OP::IgnoreNull() && validity.CanHaveNull()) {
-			ExecuteUnaryClusteredOpt<true, STATE_TYPE, INPUT_TYPE, OP>(vals, clustered, validity, isel, cluster_iter);
+			ExecuteUnaryClusteredOpt<true, STATE_TYPE, INPUT_TYPE, OP, false, READ_T>(vals, clustered, validity, isel,
+			                                                                          cluster_iter);
 		} else {
-			ExecuteUnaryClusteredOpt<false, STATE_TYPE, INPUT_TYPE, OP>(vals, clustered, validity, isel, cluster_iter);
+			ExecuteUnaryClusteredOpt<false, STATE_TYPE, INPUT_TYPE, OP, false, READ_T>(vals, clustered, validity, isel,
+			                                                                           cluster_iter);
 		}
+	}
+
+	//! Accumulate straight from a narrow FOR payload: the same loops, dispatched at the stored width
+	template <class STATE_TYPE, class INPUT_TYPE, class OP>
+	static void ExecuteUnaryClusteredFor(Vector &input, const ClusteredAggr &clustered,
+	                                     const SelectionVector *isel = nullptr, const sel_t *cluster_iter = nullptr) {
+		auto &validity = FlatVector::Validity(input);
+		const auto data = FlatVector::GetDataUnsafe(input);
+		ForVector::DispatchStored(ForVector::StoredType(input), [&](auto s) {
+			using READ_T = decltype(s);
+			auto vals = reinterpret_cast<const READ_T *>(data);
+			if constexpr (HasI64HugeintSumFastPath<INPUT_TYPE, OP>::value) {
+				// values in [0, max]: when a vector of them cannot overflow int64, the per-value check is dead
+				if (!validity.CanHaveNull() &&
+				    ForVector::MaxStored(input) <= NumericLimits<int64_t>::Maximum() / (STANDARD_VECTOR_SIZE + 1)) {
+					OP::template ExecuteFlatI64HugeintSum<STATE_TYPE, READ_T, false>(vals, clustered, isel,
+					                                                                 cluster_iter);
+					return;
+				}
+			}
+			ExecuteUnaryClusteredDispatch<STATE_TYPE, INPUT_TYPE, OP, READ_T>(vals, clustered, validity, isel,
+			                                                                  cluster_iter);
+		});
 	}
 
 	static inline bool IsDenseSingleRun(const ClusteredAggr &clustered, idx_t count) {
@@ -583,6 +612,17 @@ public:
 	template <bool SIMPLE_DICT, class STATE_TYPE, class INPUT_TYPE, class OP>
 	static void ExecuteUnaryClusteredDictOpt(Vector &input, const ClusteredAggr &clustered, idx_t count,
 	                                         const sel_t *cluster_iter = nullptr) {
+		if constexpr (std::is_integral<INPUT_TYPE>::value) {
+			auto &child = DictionaryVector::Child(input);
+			if (ForVector::IsFor(child)) {
+				if (SIMPLE_DICT) {
+					return ExecuteUnaryClusteredFor<STATE_TYPE, INPUT_TYPE, OP>(child, clustered, nullptr,
+					                                                            cluster_iter);
+				}
+				return ExecuteUnaryClusteredFor<STATE_TYPE, INPUT_TYPE, OP>(child, clustered,
+				                                                            &DictionaryVector::SelVector(input));
+			}
+		}
 		UnifiedVectorFormat idata;
 		input.ToUnifiedFormat(idata);
 		auto vals = UnifiedVectorFormat::GetData<INPUT_TYPE>(idata);
@@ -721,6 +761,13 @@ public:
 				return;
 			case VectorType::CONSTANT_VECTOR:
 				ExecuteUnaryClusteredConstantOpt<STATE_TYPE, INPUT_TYPE, OP>(input, clustered);
+				return;
+			case VectorType::FOR_VECTOR:
+				if constexpr (std::is_integral<INPUT_TYPE>::value) {
+					ExecuteUnaryClusteredFor<STATE_TYPE, INPUT_TYPE, OP>(input, clustered);
+				} else {
+					ExecuteUnaryClusteredUnifiedOpt<STATE_TYPE, INPUT_TYPE, OP>(input, clustered, count);
+				}
 				return;
 			case VectorType::DICTIONARY_VECTOR: {
 				if constexpr (HasI64HugeintSumFastPath<INPUT_TYPE, OP>::value) {
