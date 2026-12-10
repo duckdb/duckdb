@@ -38,6 +38,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/parallel/async_result.hpp"
@@ -1149,11 +1150,188 @@ static bool IsEligibleIndexScan(const IndexEntry &entry, VisibilityBound visibil
 	       entry.AddedBefore(visibility_bound);
 }
 
+static ExpressionType FlipComparison(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_LESSTHAN:
+		return ExpressionType::COMPARE_GREATERTHAN;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		return ExpressionType::COMPARE_LESSTHAN;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	default:
+		return type;
+	}
+}
+
+// Fraction of the column domain a bound comparison keeps, from numeric min/max.
+static bool ComparisonFraction(BaseStatistics &stats, ExpressionType comparison, const Value &constant,
+                              double &fraction) {
+	switch (constant.type().id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+		break;
+	default:
+		return false;
+	}
+	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
+		return false;
+	}
+	auto min_value = NumericStats::Min(stats);
+	auto max_value = NumericStats::Max(stats);
+	if (!min_value.type().EqualsIncludingCollation(constant.type()) ||
+	    !max_value.type().EqualsIncludingCollation(constant.type())) {
+		return false;
+	}
+	const auto lower_bound = min_value.GetValue<hugeint_t>();
+	const auto upper_bound = max_value.GetValue<hugeint_t>();
+	if (lower_bound > upper_bound) {
+		return false;
+	}
+	const auto domain = upper_bound - lower_bound + 1;
+	const auto value = constant.GetValue<hugeint_t>();
+
+	switch (comparison) {
+	case ExpressionType::COMPARE_EQUAL: {
+		if (value < lower_bound || value > upper_bound) {
+			fraction = 0;
+			return true;
+		}
+		auto distinct = stats.GetDistinctCount();
+		if (distinct > 0) {
+			fraction = 1.0 / Hugeint::Cast<double>(hugeint_t(distinct));
+			return true;
+		}
+		fraction = 1.0 / Hugeint::Cast<double>(domain);
+		return true;
+	}
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO: {
+		auto low = lower_bound;
+		auto high = upper_bound;
+		switch (comparison) {
+		case ExpressionType::COMPARE_LESSTHAN:
+			high = MinValue(high, value - 1);
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			high = MinValue(high, value);
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			low = MaxValue(low, value + 1);
+			break;
+		default:
+			low = MaxValue(low, value);
+			break;
+		}
+		if (low > high) {
+			fraction = 0;
+			return true;
+		}
+		fraction = Hugeint::Cast<double>(high - low + 1) / Hugeint::Cast<double>(domain);
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
+// A physical table scan references its columns positionally.
+static bool IsColumnReference(const Expression &expr) {
+	auto expression_class = expr.GetExpressionClass();
+	return expression_class == ExpressionClass::BOUND_COLUMN_REF || expression_class == ExpressionClass::BOUND_REF;
+}
+
+// Fraction of rows the filter keeps. False when the filter shape or the statistics do not support an
+// estimate, in which case the caller keeps the single-ART path.
+static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats, double &fraction) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
+		auto combined = 1.0;
+		for (auto &child : conjunction.GetChildren()) {
+			double child_fraction;
+			if (!EstimateFilterFraction(*child, stats, child_fraction)) {
+				return false;
+			}
+			combined *= child_fraction;
+		}
+		fraction = combined;
+		return true;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return false;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	auto &left = BoundComparisonExpression::Left(comparison);
+	auto &right = BoundComparisonExpression::Right(comparison);
+	if (IsColumnReference(left) && right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return ComparisonFraction(stats, expr.GetExpressionType(), right.Cast<BoundConstantExpression>().GetValue(),
+		                          fraction);
+	}
+	if (IsColumnReference(right) && left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return ComparisonFraction(stats, FlipComparison(expr.GetExpressionType()),
+		                          left.Cast<BoundConstantExpression>().GetValue(), fraction);
+	}
+	return false;
+}
+
+// Expected number of rows the filter on this ART's column matches.
+static bool EstimateArtFilterMatches(ClientContext &context, DuckTableEntry &duck_table,
+                                     const ColumnList &column_list, TableFunctionInitInput &input,
+                                     TableFilterSet &filter_set, const IndexReadHandle<ART> &index, idx_t total_rows,
+                                     idx_t &matches) {
+	if (total_rows == 0) {
+		return false;
+	}
+	auto indexed_columns = index->GetColumnIds();
+	if (indexed_columns.size() != 1) {
+		return false;
+	}
+	auto &col = column_list.GetColumn(PhysicalIndex(indexed_columns[0]));
+	ProjectionIndex storage_index;
+	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
+		if (input.column_indexes[i].ToLogical() == col.Logical()) {
+			storage_index = ProjectionIndex(i);
+			break;
+		}
+	}
+	if (!storage_index.IsValid()) {
+		return false;
+	}
+	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
+	if (!filter) {
+		return false;
+	}
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(*filter, "EstimateArtFilterMatches");
+	if (!expr_filter.expr) {
+		return false;
+	}
+	auto stats = duck_table.GetStatistics(context, duck_table.GetStorageIndex(ColumnIndex(col.Logical().index)));
+	if (!stats) {
+		return false;
+	}
+	double fraction;
+	if (!EstimateFilterFraction(*expr_filter.expr, *stats, fraction)) {
+		return false;
+	}
+	matches = LossyNumericCast<idx_t>(fraction * double(total_rows) + 0.999);
+	return true;
+}
+
 // Scan one single-column ART per filtered column and intersect the row-ID sets.
 // The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
-static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnList &column_list,
+static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck_table,
+                                    const TableIndexList &indexes, const ColumnList &column_list,
                                     TableFunctionInitInput &input, TableFilterSet &filter_set, idx_t max_count,
-                                    VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
+                                    idx_t total_rows, VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
 	bool found = false;
 	unordered_set<string> scanned_expressions;
 	// A candidate fetch costs several index emits, so an ART is worth probing while
@@ -1174,19 +1352,28 @@ static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnL
 		if (index->UnboundExpressionCount() != 1 || index->GetColumnIds().size() != 1) {
 			continue;
 		}
-		auto expression = index->CopyUnboundExpression(0)->ToString();
-		// A second ART on a scanned expression returns the same rows and only spends budget.
+		auto expression = std::to_string(index->GetColumnIds()[0]) + " " + index->CopyUnboundExpression(0)->ToString();
+		// A second ART on the same column and expression returns the same rows and only spends budget.
 		if (scanned_expressions.count(expression) > 0) {
 			continue;
+		}
+		if (found) {
+			// A probe that cannot complete discards the row IDs it collected, so an ART expected to match more
+			// rows than the candidate set spends index work and saves no fetch.
+			idx_t estimated_matches;
+			if (!EstimateArtFilterMatches(context, duck_table, column_list, input, filter_set, index, total_rows,
+			                              estimated_matches)) {
+				continue;
+			}
+			if (estimated_matches > row_ids.size()) {
+				continue;
+			}
 		}
 		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
 		const idx_t upper_bound = found ? probe_bound : row_id_budget;
 		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
 		RowIdVectorOutput partial(capacity);
 		if (!TryScanIndex(index, column_list, input, filter_set, partial)) {
-			// A probe that aborts has already scanned up to its bound; charge it so a
-			// series of aborts cannot exceed the budget.
-			row_id_budget -= MinValue<idx_t>(row_id_budget, static_cast<idx_t>(partial.TakeRows().size()));
 			continue;
 		}
 		scanned_expressions.insert(std::move(expression));
@@ -1235,7 +1422,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto &filter_set = *input.filters;
 
 	// Scan one ART with the filter on its column. For multiple filters, scan the single-column ARTs and
-	// intersect the row IDs; the fetched rows apply every filter.
+	// intersect the row IDs. The fetched rows apply every filter.
 	// FIXME: The compound-ART variant, a single ART with a compound key of (a, b), remains open.
 	// FIXME: We use the first ART within the thresholds, not the most selective one. A failed probe
 	// can scan up to max_count row IDs before the fallback.
@@ -1291,8 +1478,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 			index_row_ids = row_ids.TakeRows();
 		}
 	} else {
-		index_scan = TryMultiFilterIndexScan(indexes, column_list, input, filter_set, max_count,
-		                                     transaction.view.visibility_bound, index_row_ids);
+		index_scan = TryMultiFilterIndexScan(context, duck_table, indexes, column_list, input, filter_set, max_count,
+		                                     total_rows, transaction.view.visibility_bound, index_row_ids);
 	}
 
 	if (!index_scan) {
