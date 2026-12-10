@@ -26,9 +26,9 @@ ENABLE_PROFILING = "PRAGMA enable_profiling=json"
 BANNER_SIZE = 52
 RETRIES = 2
 PROFILE_RUNS = 10
-# Overlapping cost samples whose medians differ by more than this are still compared.
+# Overlapping cost samples whose medians differ by more than this are compared, unless SHIFT_LIMIT applies.
 MEDIAN_TOLERANCE = 0.05
-# Beyond the median tolerance, samples count as one distribution while neither binary dominates the other this often.
+# Samples with matching ranges count as one distribution while neither binary dominates the other this often.
 SHIFT_LIMIT = 2 / 3
 
 
@@ -264,7 +264,17 @@ def within_run_variation(old_costs, new_costs):
         if abs(old_median - new_median) <= MEDIAN_TOLERANCE * max(old_median, new_median):
             continue
         # Multimodal costs can put the two medians in different modes of the same distribution.
+        if not same_range(old_values, new_values):
+            return False
         if not (1 - SHIFT_LIMIT <= sample_superiority(old_values, new_values) <= SHIFT_LIMIT):
+            return False
+    return True
+
+
+def same_range(old_values, new_values):
+    # A shift of every sample moves the range ends; mode flips within one distribution do not.
+    for old, new in ((min(old_values), min(new_values)), (max(old_values), max(new_values))):
+        if abs(old - new) > MEDIAN_TOLERANCE * max(old, new):
             return False
     return True
 
@@ -296,8 +306,11 @@ def query_plan_costs(old, new, dbname, query, query_name="query", extensions=())
         print(
             f"  {component}: old range=[{min(old_values)}, {max(old_values)}], "
             f"median={statistics.median_low(old_values)}; "
-            f"new range=[{min(new_values)}, {max(new_values)}], median={statistics.median_low(new_values)}"
+            f"new range=[{min(new_values)}, {max(new_values)}], median={statistics.median_low(new_values)}; "
+            f"superiority={sample_superiority(old_values, new_values):.2f}"
         )
+        print(f"    old samples={sorted(old_values)}")
+        print(f"    new samples={sorted(new_values)}")
     return median_cost(old_costs), median_cost(new_costs)
 
 

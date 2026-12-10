@@ -154,6 +154,25 @@ class TestPlanCostComparison(unittest.TestCase):
                 self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
                 self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
 
+    def test_shift_of_every_sample_is_still_compared(self):
+        def costs(values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                cost.probe_side = value
+                result.append(cost)
+            return result
+
+        spread = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
+        for old_values, new_values in (
+            (spread, [value + 150 for value in spread]),
+            ([200000] * 7 + [100000] * 3, [220000] * 3 + [110000] * 7),
+        ):
+            with self.subTest(old_values=old_values, new_values=new_values):
+                old, new = costs(old_values), costs(new_values)
+                self.assertFalse(plan_cost_runner.within_run_variation(old, new))
+                self.assertFalse(plan_cost_runner.within_run_variation(new, old))
+
     def test_runner_confirms_hot_regression_for_small_work_increase(self):
         old, new = PlanCost(), PlanCost()
         old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
