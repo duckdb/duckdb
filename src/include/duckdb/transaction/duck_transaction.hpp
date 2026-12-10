@@ -17,7 +17,7 @@
 
 namespace duckdb {
 class CommitDropState;
-class DataTableInfo;
+struct DataTableInfo;
 class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
