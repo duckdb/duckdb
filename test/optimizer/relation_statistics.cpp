@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -839,23 +841,55 @@ TEST_CASE("An empty grouping-set list is the set of all groups", "[optimizer][re
 	REQUIRE(mixed->cardinality == 500);
 }
 
+static unique_ptr<LogicalOperator> CreateConstantPairProjection(TableIndex get_index, TableIndex projection_index,
+                                                                int32_t value) {
+	vector<vector<unique_ptr<Expression>>> rows;
+	for (idx_t row_idx = 0; row_idx < 100; row_idx++) {
+		vector<unique_ptr<Expression>> row;
+		row.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		rows.push_back(std::move(row));
+	}
+	auto get = make_uniq<LogicalExpressionGet>(get_index, vector<LogicalType> {LogicalType::INTEGER}, std::move(rows));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(expressions));
+	projection->children.push_back(std::move(get));
+	return std::move(projection);
+}
+
 TEST_CASE("Aggregate extraction reuses the caller's statistics snapshot", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
+	auto first_cte = TableIndex(30);
+	auto second_cte = TableIndex(31);
+	auto first = CreateConstantPairProjection(TableIndex(10), TableIndex(20), 1);
+	auto second = CreateConstantPairProjection(TableIndex(11), TableIndex(21), 2);
+	vector<LogicalType> types {LogicalType::INTEGER, LogicalType::INTEGER};
+	vector<Identifier> names {Identifier("a"), Identifier("b")};
 	auto union_index = TableIndex(40);
-	auto setop = make_uniq<LogicalSetOperation>(union_index, 1, CreateProjectedDummy(TableIndex(10), TableIndex(20)),
-	                                            CreateProjectedDummy(TableIndex(11), TableIndex(21)),
-	                                            LogicalOperatorType::LOGICAL_UNION, true);
-	auto union_binding = ColumnBinding(union_index, ProjectionIndex(0));
-	auto child_stats = CreateStats({union_binding}, {2}, 2);
+	auto setop = make_uniq<LogicalSetOperation>(
+	    union_index, 2, make_uniq<LogicalCTERef>(TableIndex(41), first_cte, types, names),
+	    make_uniq<LogicalCTERef>(TableIndex(42), second_cte, types, names), LogicalOperatorType::LOGICAL_UNION, true);
 	LogicalAggregate aggregate(TableIndex(50), TableIndex(60), vector<unique_ptr<Expression>>());
-	aggregate.groups.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, union_binding));
+	for (idx_t column_idx = 0; column_idx < 2; column_idx++) {
+		aggregate.groups.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(union_index, ProjectionIndex(column_idx))));
+	}
 	aggregate.children.push_back(std::move(setop));
-	RelationStatsExtractor extractor(*connection.context);
-	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats, extractor);
+	RelationStatsExtractor extractor(*connection.context, [&](TableIndex index) -> optional_ptr<LogicalOperator> {
+		if (index == first_cte) {
+			return first.get();
+		}
+		if (index == second_cte) {
+			return second.get();
+		}
+		return nullptr;
+	});
+	auto stats = extractor.Extract(aggregate);
 	REQUIRE(stats);
-	// the union walk must run on the caller's snapshot, not on a fresh extractor per aggregate
-	REQUIRE(extractor.ExtractedOperatorCount() > 0);
+	// only the caller's extractor resolves the CTE arms of the union
+	REQUIRE(stats->cardinality == 2);
 }
 
 TEST_CASE("DISTINCT establishes a new statistics source on supported and fallback targets",
