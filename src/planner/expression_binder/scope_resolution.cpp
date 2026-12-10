@@ -1,6 +1,5 @@
 #include "duckdb/planner/expression_binder.hpp"
 
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -210,7 +209,8 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			break;
 		}
-		auto scope = qualifier.ResolveLambdaArgumentScope(function);
+		// A generated receiver still contributes its table's scope.
+		auto scope = qualifier.ResolveLambdaArgumentScope(function, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
 		qualifier.VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
 			CollectResolvableColumns(qualifier, *child, lambda_params, result, !scope.unresolved);
 		});

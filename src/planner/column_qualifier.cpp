@@ -140,7 +140,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpression &expr,
-                                                                const Identifier &column_name, ErrorData &error) {
+                                                                const Identifier &column_name, ErrorData &error,
+                                                                ColumnBindType bind_type) {
 	auto using_binding = binder.bind_context.GetUsingBinding(column_name);
 	if (using_binding) {
 		// we are referencing a USING column
@@ -148,7 +149,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 		unique_ptr<Expression> expression;
 		if (using_binding->primary_binding.IsSet()) {
 			// we can! just assign the table name and re-bind
-			return binder.bind_context.CreateColumnReference(using_binding->primary_binding, column_name);
+			return binder.bind_context.CreateColumnReference(using_binding->primary_binding, column_name, bind_type);
 		} else {
 			// we cannot! we need to bind this as COALESCE between all the relevant columns
 			auto coalesce = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE);
@@ -180,12 +181,13 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// bind as a macro column
 	if (is_macro_column) {
-		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name,
+		                                                 bind_type);
 	}
 
 	// bind as a regular column
 	if (table_binding) {
-		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name, bind_type);
 	}
 
 	// it's not, find candidates and error
@@ -281,12 +283,13 @@ void FunctionResolution::Apply(FunctionExpression &function) {
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
-	auto resolved = ResolveFunction(function);
+	auto resolved = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
 	resolved.Apply(function);
 	return resolved.entry;
 }
 
-FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function) {
+FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function,
+                                                    ColumnBindType receiver_bind_type) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -334,7 +337,7 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 	} else {
 		colref = make_uniq<ColumnRefExpression>(name.Schema(), name.Catalog());
 	}
-	auto new_colref = QualifyColumnName(*colref, error);
+	auto new_colref = QualifyColumnName(*colref, error, receiver_bind_type);
 	if (!new_colref) {
 		new_colref = std::move(colref);
 	}
@@ -354,11 +357,12 @@ LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(FunctionExpression &
 	return {optional_idx(), !entry || entry->type == CatalogType::MACRO_ENTRY};
 }
 
-LambdaArgumentScope ColumnQualifier::ResolveLambdaArgumentScope(FunctionExpression &function) {
+LambdaArgumentScope ColumnQualifier::ResolveLambdaArgumentScope(FunctionExpression &function,
+                                                                ColumnBindType receiver_bind_type) {
 	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 		return {optional_idx(), true};
 	}
-	auto resolution = ResolveFunction(function);
+	auto resolution = ResolveFunction(function, receiver_bind_type);
 	if (resolution.entry && resolution.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && resolution.receiver) {
 		resolution.Apply(function);
 	}
@@ -412,7 +416,8 @@ void ColumnQualifier::VisitLambdaChildren(LambdaExpression &lambda, bool lambda_
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,
                                                                                     ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
+                                                                                    idx_t &struct_extract_start,
+                                                                                    ColumnBindType bind_type) {
 	// two or more dots (i.e. "part1.part2.part3.part4...")
 	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
 	// -> catalog.schema1.schema2...table.column.field...
@@ -439,7 +444,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
 				struct_extract_start = table_index + 2;
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name, bind_type);
 			}
 			idx_t priority = 0;
 			if (TableBindingExists(alias)) {
@@ -461,7 +466,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	}
 	// part1 could be a column
 	ErrorData unused_error;
-	auto result_expr = QualifyColumnName(col_ref, names[0], unused_error);
+	auto result_expr = QualifyColumnName(col_ref, names[0], unused_error, bind_type);
 	if (result_expr) {
 		// it is! add the struct extract calls
 		struct_extract_start = 1;
@@ -497,9 +502,10 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(ColumnRefExpression &col_ref,
-                                                                            ErrorData &error) {
+                                                                            ErrorData &error,
+                                                                            ColumnBindType bind_type) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, bind_type);
 	if (!result_expr) {
 		return nullptr;
 	}
@@ -512,8 +518,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(Colu
 	return result_expr;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpression &colref, ErrorData &error) {
-	auto qualified_colref = QualifyColumnNameInternal(colref, error);
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpression &colref, ErrorData &error,
+                                                                ColumnBindType bind_type) {
+	auto qualified_colref = QualifyColumnNameInternal(colref, error, bind_type);
 	if (!qualified_colref) {
 		if (alias_binder) {
 			return alias_binder->ResolveAlias(colref);
@@ -533,8 +540,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpress
 	return qualified_colref;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref,
-                                                                        ErrorData &error) {
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref, ErrorData &error,
+                                                                        ColumnBindType bind_type) {
 	if (!col_ref.IsQualified()) {
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
@@ -551,7 +558,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		// no dots (i.e. "part1")
 		// -> part1 refers to a column
 		// check if we can qualify the column name with the table name
-		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.GetColumnName(), error);
+		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.GetColumnName(), error, bind_type);
 		if (qualified_col_ref) {
 			// we could: return it
 			return qualified_col_ref;
@@ -570,12 +577,13 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
-			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
+			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName(),
+			                                                 bind_type);
 		}
 
 		// otherwise check if we can turn this into a struct extract
 		ErrorData other_error;
-		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.ColumnNames()[0], other_error);
+		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.ColumnNames()[0], other_error, bind_type);
 		if (qualified_col_ref) {
 			// we could: create a struct extract
 			return CreateStructExtract(std::move(qualified_col_ref), col_ref.ColumnNames()[1]);
@@ -585,7 +593,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 	}
 
 	// three or more dots
-	return QualifyColumnNameWithManyDots(col_ref, error);
+	return QualifyColumnNameWithManyDots(col_ref, error, bind_type);
 }
 
 } // namespace duckdb

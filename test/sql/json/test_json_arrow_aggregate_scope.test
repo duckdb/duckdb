@@ -64,6 +64,37 @@ SELECT (SELECT max(xs.list_transform(lambda j: j + 1)[1])) FROM (VALUES ([1]), (
 ----
 3
 
+# A generated receiver belongs to its table even when its expression is constant.
+statement ok
+CREATE TABLE generated_receiver(id INTEGER, xs INTEGER[] GENERATED ALWAYS AS ([4]));
+
+statement ok
+INSERT INTO generated_receiver(id) VALUES (1);
+
+statement error
+SELECT (SELECT 1 FROM generated_receiver WHERE max(xs.list_transform(lambda x: x + o.i)[1]) = 6)
+FROM range(3) o(i);
+----
+WHERE clause cannot contain aggregates!
+
+statement error
+SELECT (SELECT 1 FROM generated_receiver g WHERE max(g.xs.list_transform(lambda x: x + o.i)[1]) = 6)
+FROM range(3) o(i);
+----
+WHERE clause cannot contain aggregates!
+
+statement error
+SELECT (SELECT 1 FROM generated_receiver WHERE max(list_transform(xs, lambda x: x + o.i)[1]) = 6)
+FROM range(3) o(i);
+----
+WHERE clause cannot contain aggregates!
+
+query I
+SELECT (SELECT 1 WHERE max(g.xs.list_transform(lambda x: x + 1)[1]) = 5)
+FROM generated_receiver g;
+----
+1
+
 # An unexpanded macro argument need not contribute to the aggregate.
 statement ok
 CREATE MACRO discard(x) AS 7;
