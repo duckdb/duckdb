@@ -38,20 +38,20 @@ INSERT INTO secrets VALUES (1, 'top_secret'), (2, '42')
 statement ok
 CREATE TABLE allowed(id INTEGER)
 
-# Keep the hidden row inside the join-key range so static pruning cannot protect the unbarred cast.
+# Keep the unmatched row inside the join-key range so static pruning cannot discard it.
 statement ok
 INSERT INTO allowed VALUES (0), (2)
 
 statement ok
 SET disabled_optimizers='join_filter_pushdown'
 
-# without the barrier the cast is pushed past the join and is evaluated on the row the join removes
-statement error
+# The fallible WHERE is evaluated on the joined row.
+query T
 SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE sec.s::INT = 42
 ----
-<REGEX>:.*Conversion Error.*top_secret.*
+42
 
-# with the barrier it is not
+# An explicit barrier also keeps the cast above the join.
 query I
 SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
 ----

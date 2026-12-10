@@ -1,0 +1,117 @@
+# name: test/optimizer/pushdown/comma_join_arithmetic_key.test
+# description: Use nonthrowing candidate keys for arithmetic equalities in comma joins
+# group: [pushdown]
+
+statement ok
+CREATE TABLE ranks AS SELECT i FROM range(20) t(i);
+CREATE TABLE points(x SMALLINT, y SMALLINT);
+INSERT INTO points VALUES (0, 0), (1, 0), (4, 0), (0, 1);
+CREATE TABLE offsets(dx SMALLINT);
+INSERT INTO offsets VALUES (-1), (1);
+
+query I
+WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
+SELECT count(*) FROM ranked a, ranked b, ranked c
+WHERE a.rn = b.rn + 1 AND a.rn = c.rn - 1;
+----
+18
+
+query I
+WITH RECURSIVE flood(x, y) AS (
+	SELECT x, y FROM points WHERE x = 0 AND y = 0
+	UNION
+	SELECT dst.x, dst.y FROM flood src, offsets, points dst
+	WHERE src.x + offsets.dx = dst.x AND src.y = dst.y
+)
+SELECT count(*) FROM flood;
+----
+2
+
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
+SELECT count(*) FROM ranked a, ranked b, ranked c
+WHERE a.rn = b.rn + 1 AND a.rn = c.rn - 1;
+----
+physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"name": "HASH_JOIN".*
+
+# Pulling up the inlined filters leaves an arithmetic predicate over another filter.
+query II
+EXPLAIN (FORMAT JSON)
+WITH ranked AS MATERIALIZED (SELECT i, rank() OVER (ORDER BY i) AS rn FROM ranks),
+     lo AS NOT MATERIALIZED (SELECT * FROM ranked WHERE i < 10),
+     hi AS NOT MATERIALIZED (SELECT * FROM ranked WHERE i >= 10)
+SELECT count(*) FROM lo, hi WHERE lo.rn + 1 = hi.rn;
+----
+physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"Conditions": [^\n]*rn.*
+
+# The arithmetic operand belongs to the combined recursive input and offsets.
+query II
+EXPLAIN (FORMAT JSON)
+WITH RECURSIVE flood(x, y) AS (
+	SELECT x, y FROM points WHERE x = 0 AND y = 0
+	UNION
+	SELECT dst.x, dst.y FROM flood src, offsets, points dst
+	WHERE src.x + offsets.dx = dst.x AND src.y = dst.y
+)
+SELECT count(*) FROM flood;
+----
+physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"Conditions": \[[^\]]*dx[^\]]*\].*
+
+# Top N consumes the join input.
+query II
+EXPLAIN (FORMAT JSON)
+WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
+SELECT a.rn FROM ranked a, ranked b
+WHERE a.rn = b.rn + 1 ORDER BY a.rn LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*"name": "TOP_N".*"name": "HASH_JOIN".*
+
+# A streaming limit can stop before evaluating a later pair.
+query II
+EXPLAIN (FORMAT JSON)
+WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
+SELECT a.rn FROM ranked a, ranked b
+WHERE a.rn = b.rn + 1 LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*"name": "(STREAMING_)?LIMIT".*"name": "CROSS_PRODUCT".*
+
+statement ok
+CREATE SEQUENCE arithmetic_calls;
+
+# Candidate pruning must preserve the input to the volatile residual.
+query II
+EXPLAIN (FORMAT JSON)
+WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
+SELECT count(*) FROM ranked a, ranked b
+WHERE a.rn = b.rn + 1 AND nextval('arithmetic_calls') > 0;
+----
+physical_plan	<REGEX>:(?s).*"name": "CROSS_PRODUCT".*nextval.*
+
+statement ok
+SET disabled_optimizers='join_filter_pushdown';
+CREATE TABLE source(k INTEGER, x INTEGER);
+CREATE TABLE target(k INTEGER, y INTEGER, divisor INTEGER);
+INSERT INTO source VALUES (1, 0), (2, 2147483647), (3, 4), (NULL, NULL);
+INSERT INTO target VALUES (1, 1, 1), (1, 1, 2), (3, 5, 1), (NULL, NULL, 1);
+
+# Key-range pruning cannot remove the overflowing source row.
+query I
+SELECT count(*) FROM source, target
+WHERE source.k = target.k AND source.x + 1 = target.y AND 10 // target.divisor > 0;
+----
+3
+
+statement ok
+INSERT INTO target VALUES (3, 5, 0);
+
+# The original residual must still raise on a pair that passes both keys.
+statement error
+SELECT count(*) FROM source, target
+WHERE source.k = target.k AND source.x + 1 = target.y AND 10 // target.divisor > 0;
+----
+Division by zero

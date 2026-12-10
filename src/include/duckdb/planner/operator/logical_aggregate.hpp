@@ -62,6 +62,8 @@ public:
 	//! a function that neither depends on how often a value occurs nor on the order of its input (min, max, bool_and,
 	//! bool_or, ...), nothing is volatile and no aggregate state is exported
 	bool IgnoresDuplicates() const;
+	//! Whether this is a single unfiltered count(*) that consumes all input rows.
+	bool IsPlainCountStar() const;
 
 	const Expression &GetExpression(ColumnBinding binding) const;
 

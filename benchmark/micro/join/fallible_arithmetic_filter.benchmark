@@ -1,0 +1,17 @@
+# name: benchmark/micro/join/fallible_arithmetic_filter.benchmark
+# description: Integer addition above an inner join
+# group: [join]
+
+name Integer addition above an inner join
+group micro
+subgroup join
+
+load
+CREATE TABLE a AS SELECT i AS k, i AS x, i % 7 AS y FROM range(1000000) t(i);
+CREATE TABLE keys AS SELECT i::INTEGER AS k FROM range(1000000) t(i);
+
+run
+SELECT count(*) FROM a JOIN keys ON a.k = keys.k WHERE a.x + a.y = 10;
+
+result I
+1

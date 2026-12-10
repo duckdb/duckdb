@@ -1,0 +1,20 @@
+# name: benchmark/micro/join/fallible_parquet_cast_filter.benchmark
+# description: String-to-integer filter over a Parquet join
+# group: [join]
+
+name String-to-integer filter over a Parquet join
+group micro
+subgroup join
+
+require parquet
+
+load
+CREATE TABLE keys AS SELECT i::INTEGER AS k FROM range(1000000) t(i);
+COPY (SELECT k, k::VARCHAR AS value FROM keys) TO '${BENCHMARK_DIR}/join_fallible_cast.parquet' (FORMAT PARQUET);
+
+run
+SELECT count(*) FROM read_parquet('${BENCHMARK_DIR}/join_fallible_cast.parquet') p
+JOIN keys USING (k) WHERE p.value::INTEGER = 42;
+
+result I
+1

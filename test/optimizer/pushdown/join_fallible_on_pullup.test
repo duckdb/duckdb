@@ -1,0 +1,26 @@
+# name: test/optimizer/pushdown/join_fallible_on_pullup.test
+# description: Allow a safe filter above a fallible ON condition to imply a SEMI join probe restriction
+# group: [pushdown]
+
+statement ok
+CREATE TABLE outer_keys AS SELECT (range * 2)::INTEGER AS k FROM range(1000);
+CREATE TABLE on_numbers (k INTEGER, k2 INTEGER);
+INSERT INTO on_numbers VALUES (21, 2147483647);
+CREATE TABLE positive AS SELECT range::INTEGER AS k FROM range(1, 1001);
+
+# Only filter pull-up may derive a restriction on the probe's key from the inner WHERE.
+statement ok
+SET disabled_optimizers =
+    'join_to_semi_join,statistics_propagation,join_filter_pushdown,build_side_probe_side';
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT outer_keys.k
+FROM outer_keys
+SEMI JOIN (
+    SELECT on_numbers.k
+    FROM on_numbers JOIN positive ON on_numbers.k2 + positive.k > 0
+    WHERE on_numbers.k = 21
+) q USING (k);
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*[.]outer_keys"[^}]*"Filters": "[^"]*k = 21[^"]*".*"name": "BLOCKWISE_NL_JOIN".*"Condition": "[^"]*k2[^"]*".*

@@ -1,0 +1,32 @@
+# name: test/sql/join/runtime_filter_volatile_scan.test
+# description: A runtime join filter must not skip a volatile table function
+# group: [join]
+
+statement ok
+SET threads = 1;
+SET disabled_optimizers = 'statistics_propagation,join_order,build_side_probe_side,constant_propagation,filter_pushdown,filter_pullup';
+
+# Two build rows let the scheduler prioritize the outer runtime filter.
+statement ok
+CREATE TABLE build_input (k INTEGER, matched BOOLEAN);
+INSERT INTO build_input VALUES (1, true), (3, true);
+CREATE TABLE outer_keys (k INTEGER);
+INSERT INTO outer_keys VALUES (2);
+
+statement ok
+SET enable_logging = true;
+
+# If a runtime filter empties build_input, the join can skip its probe subtree.
+query I
+SELECT q.k
+FROM (
+	SELECT build_input.k
+	FROM (SELECT Success FROM disable_logging() WHERE CAST(Success::VARCHAR AS INTEGER) > 0) p
+	JOIN build_input ON p.Success = build_input.matched
+) q JOIN outer_keys USING (k);
+----
+
+query I
+SELECT current_setting('enable_logging');
+----
+0

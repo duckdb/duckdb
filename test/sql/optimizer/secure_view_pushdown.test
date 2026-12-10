@@ -139,31 +139,30 @@ INSERT INTO secrets VALUES (1, 'top_secret'), (2, '42')
 statement ok
 CREATE TABLE allowed(id INTEGER)
 
-# Keep the hidden row inside the join-key range so static pruning cannot protect the unbarred cast.
+# Keep the unmatched row inside the join-key range so static pruning cannot discard it.
 statement ok
 INSERT INTO allowed VALUES (0), (2)
 
 statement ok
 CREATE SECURE VIEW joined_secure_view AS SELECT sec.id, sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id)
 
-# the join filter pushdown would prune the hidden row at runtime before the cast ever sees it - disable it so that
-# the barrier is what keeps the value of the hidden row out of the error message
+# Exercise predicate placement independently of runtime join filters.
 statement ok
 SET disabled_optimizers='join_filter_pushdown'
 
-# without a barrier, the cast is pushed past the join and errors out on the row that the view hides
-statement error
+# The ordinary join evaluates the fallible WHERE on its output.
+query T
 SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE sec.s::INT = 42
 ----
-<REGEX>:.*Conversion Error.*top_secret.*
+42
 
-# the same query written with an explicit barrier does not
+# The same query with an explicit barrier returns the same row.
 query I
 SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
 ----
 42
 
-# ... and the secure view inserts that barrier itself
+# The secure view inserts that barrier itself.
 query II
 SELECT * FROM joined_secure_view WHERE s::INT = 42
 ----

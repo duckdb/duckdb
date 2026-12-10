@@ -550,6 +550,12 @@ void FilterTargetFinder::CollectEqualities(const LogicalOperator &op,
 
 bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+		// A scan can accept filters even when skipping the scan entirely would suppress a side effect.
+		if (op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+			return false;
+		}
+		break;
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:

@@ -1,0 +1,39 @@
+# name: test/sql/join/runtime_filter_fallible_probe_pruning.test
+# description: Runtime join filtering can skip a probe row group before evaluating a fallible cast
+# group: [join]
+
+statement ok
+SET threads = 1;
+SET disabled_optimizers = 'statistics_propagation,join_order,build_side_probe_side,constant_propagation,filter_pushdown,filter_pullup';
+
+# Put the invalid value in a row group containing neither endpoint.
+statement ok
+ATTACH ':memory:' AS small_groups (ROW_GROUP_SIZE 2048);
+CREATE TABLE small_groups.probe AS
+SELECT i AS k, CASE WHEN i = 5000 THEN 'bad' ELSE '7' END AS s
+FROM range(10000) t(i) ORDER BY k;
+CREATE TABLE matched AS SELECT i AS k FROM range(10000) t(i);
+CREATE TABLE endpoints (k BIGINT);
+INSERT INTO endpoints VALUES (0), (9999);
+
+statement ok
+CREATE VIEW endpoint_matches AS
+SELECT q.k FROM (
+	SELECT probe.k FROM small_groups.probe JOIN matched USING (k)
+	WHERE CAST(probe.s AS INTEGER) > 1
+) q JOIN endpoints USING (k);
+
+query I rowsort
+SELECT k FROM endpoint_matches;
+----
+0
+9999
+
+# Disabling just the runtime filter exposes the same invalid value.
+statement ok
+SET disabled_optimizers = current_setting('disabled_optimizers') || ',join_filter_pushdown';
+
+statement error
+SELECT k FROM endpoint_matches;
+----
+Could not convert string 'bad' to INT32

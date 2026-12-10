@@ -1,11 +1,17 @@
 #include "duckdb/optimizer/filter_statistics.hpp"
 
+#include "duckdb/function/scalar/operators.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -28,20 +34,90 @@ static bool HasMultipleBindings(const Expression &expr) {
 	return bindings.size() > 1;
 }
 
-bool FilterStatisticsOptimizer::HasMultiBindingFilter(const LogicalOperator &op) const {
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		for (auto &expr : op.Cast<LogicalFilter>().expressions) {
-			if (HasMultipleBindings(*expr)) {
-				return true;
-			}
+// Prove the checked addition on a copy, using only the original scan's column bounds.
+static bool AdditionIsSafeOnScan(ClientContext &context, LogicalGet &get, const BoundFunctionExpression &addition) {
+	vector<BaseStatistics> operands;
+	for (const auto &child : addition.GetChildren()) {
+		if (child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			operands.push_back(BaseStatistics::FromConstant(child->Cast<BoundConstantExpression>().GetValue()));
+			continue;
+		}
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+		const auto &ref = child->Cast<BoundColumnRefExpression>();
+		if (ref.Depth() != 0 || ref.Binding().table_index != get.table_index) {
+			return false;
+		}
+		auto stats =
+		    StatisticsPropagator::GetColumnStatistics(context, get, get.GetColumnIndex(ref.Binding().column_index));
+		if (!stats || stats->GetType() != ref.GetReturnType()) {
+			return false;
+		}
+		operands.push_back(std::move(*stats));
+	}
+	auto copy = addition.Copy();
+	auto &sum = copy->Cast<BoundFunctionExpression>();
+	FunctionStatisticsInput input(sum, sum.BindInfoMutable(), operands, &copy);
+	sum.Function().GetStatisticsCallback()(context, input);
+	return !copy->CanThrow();
+}
+
+static void PushDownSafeAddition(ClientContext &context, unique_ptr<LogicalOperator> &op) {
+	auto &filter = op->Cast<LogicalFilter>();
+	if (filter.HasProjectionMap() || filter.expressions.size() != 1 ||
+	    filter.children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return;
+	}
+	auto &join = filter.children[0]->Cast<LogicalComparisonJoin>();
+	const auto &predicate = *filter.expressions.front();
+	if (join.join_type != JoinType::INNER || !BoundComparisonExpression::IsComparison(predicate) ||
+	    !predicate.CanThrow() || ExpressionBarrier::Contains(predicate) || predicate.IsVolatile()) {
+		return;
+	}
+	const auto &comparison = predicate.Cast<BoundFunctionExpression>();
+	const auto &left = BoundComparisonExpression::Left(comparison);
+	const auto &right = BoundComparisonExpression::Right(comparison);
+	const bool constant_left = left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+	const auto &sum = constant_left ? right : left;
+	if ((!constant_left && right.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) ||
+	    sum.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !sum.GetReturnType().IsSigned()) {
+		return;
+	}
+	const auto &addition = sum.Cast<BoundFunctionExpression>();
+	if (addition.Function().GetName() != "+" || addition.GetChildren().size() != 2 ||
+	    addition.Function().GetStatisticsCallback() !=
+	        AddFunction::GetFunction(sum.GetReturnType(), sum.GetReturnType()).GetStatisticsCallback()) {
+		return;
+	}
+	if (!FilterPushdown::HasUnfilteredInputsAndSafeConditions(join)) {
+		return;
+	}
+	for (auto &input : join.children) {
+		if (AdditionIsSafeOnScan(context, input->Cast<LogicalGet>(), addition)) {
+			// The proof belongs to this input. Move the checked predicate without mirroring it to equivalent keys.
+			auto join_op = std::move(filter.children[0]);
+			filter.children[0] = std::move(input);
+			input = std::move(op);
+			op = std::move(join_op);
+			return;
 		}
 	}
-	for (auto &child : op.children) {
-		if (HasMultiBindingFilter(*child)) {
-			return true;
+}
+
+static void InspectFilters(ClientContext &context, unique_ptr<LogicalOperator> &op, bool pushdown,
+                           bool &has_multi_binding_filter) {
+	for (auto &child : op->children) {
+		InspectFilters(context, child, pushdown, has_multi_binding_filter);
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
+		for (auto &expr : op->expressions) {
+			has_multi_binding_filter = has_multi_binding_filter || HasMultipleBindings(*expr);
+		}
+		if (pushdown) {
+			PushDownSafeAddition(context, op);
 		}
 	}
-	return false;
 }
 
 bool FilterStatisticsOptimizer::ContainsDelimJoin(const LogicalOperator &op) const {
@@ -183,9 +259,6 @@ static bool ScansAllNullBinding(ClientContext &context, LogicalOperator &op, con
 }
 
 bool FilterStatisticsOptimizer::ComparesAllNullColumn(LogicalOperator &plan) const {
-	if (optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
-		return false;
-	}
 	column_binding_set_t bindings;
 	GetComparedBindings(plan, bindings);
 	if (bindings.empty()) {
@@ -197,12 +270,15 @@ bool FilterStatisticsOptimizer::ComparesAllNullColumn(LogicalOperator &plan) con
 }
 
 bool FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
-	if (ContainsDelimJoin(*plan)) {
+	if (optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) || ContainsDelimJoin(*plan)) {
 		return false;
 	}
 	// a comparison with a column that holds only NULLs never passes: propagating the statistics here removes
 	// the filters and joins on it before the join order is chosen
-	if (!HasMultiBindingFilter(*plan) && !ComparesAllNullColumn(*plan)) {
+	bool has_multi_binding_filter = false;
+	InspectFilters(optimizer.context, plan, !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN),
+	               has_multi_binding_filter);
+	if (!has_multi_binding_filter && !ComparesAllNullColumn(*plan)) {
 		return false;
 	}
 

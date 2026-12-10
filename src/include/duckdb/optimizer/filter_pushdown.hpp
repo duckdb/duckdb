@@ -30,6 +30,14 @@ public:
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
 	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
 
+	//! Add exact arithmetic join candidates before the first filter pushdown pass.
+	static bool AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op);
+	//! Prefer the original key when statistics have proven it safe at the same join.
+	static void RemoveRedundantArithmeticJoinKeys(ClientContext &context, LogicalOperator &op);
+
+	//! Add nonthrowing keys for eligible fallible WHERE equalities before join ordering.
+	static void AddCastJoinKeys(ClientContext &context, LogicalOperator &op);
+
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
@@ -47,6 +55,8 @@ public:
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
+	//! Whether both inputs are unfiltered native scans and the join conditions have no observable effects.
+	static bool HasUnfilteredInputsAndSafeConditions(LogicalComparisonJoin &join);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -92,6 +102,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	//! Rewrite a join without moving fallible filters into its inputs.
+	unique_ptr<LogicalOperator> RewriteJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op
@@ -113,8 +125,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownWindow(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalSecureView op
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
-	//! Remove the filters carrying a barrier from the current filter set and return them
-	vector<unique_ptr<Expression>> ExtractBarrierFilters();
+	//! Hold back barred filters and, when requested, filters whose evaluation is observable.
+	vector<unique_ptr<Expression>> ExtractProtectedFilters(bool (*additional)(const Expression &) = nullptr);
 	// Pushdown an inner join
 	unique_ptr<LogicalOperator> PushdownInnerJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,

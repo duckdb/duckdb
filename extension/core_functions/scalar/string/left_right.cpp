@@ -114,8 +114,17 @@ static void RightFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	    str_vec, pos_vec, result, [&](string_t str, int64_t pos) { return RightScalarFunction<OP>(result, str, pos); });
 }
 
+static unique_ptr<FunctionData> RightBind(BindScalarFunctionInput &input) {
+	auto count = input.TryGetConstant(1);
+	if (count && !count->IsNull() && count->GetValue<int64_t>() > 0) {
+		// A positive count keeps both the suffix length and its one-based start within the substring bounds.
+		input.GetBoundFunction().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
+	return nullptr;
+}
+
 ScalarFunction RightFun::GetFunction() {
-	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>);
+	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>, RightBind);
 	function.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
 	// throws if the resulting substring is out of the supported range
 	function.SetFallible();
@@ -123,7 +132,7 @@ ScalarFunction RightFun::GetFunction() {
 }
 
 ScalarFunction RightGraphemeFun::GetFunction() {
-	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightGrapheme>);
+	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightGrapheme>, RightBind);
 	function.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
 	// throws if the resulting substring is out of the supported range
 	function.SetFallible();

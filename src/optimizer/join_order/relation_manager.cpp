@@ -377,9 +377,9 @@ static bool OperatorNeedsRelation(LogicalOperatorType op_type) {
 static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
-		// Preserve the input rows on which volatile predicates are evaluated.
+		// Preserve the input rows on which observable predicates are evaluated.
 		for (auto &expression : op.expressions) {
-			if (expression->IsVolatile()) {
+			if (ExpressionBarrier::Required(*expression)) {
 				return true;
 			}
 		}
@@ -587,8 +587,25 @@ static optional<RelationStats> CombineNonReorderableStats(LogicalOperator &op, c
 	return result;
 }
 
+static void BindFilterReferences(LogicalOperator &filter) {
+	vector<ColumnBinding> bindings;
+	for (auto &expression : filter.expressions) {
+		ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+		    expression, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &child) {
+			    if (bindings.empty()) {
+				    bindings = filter.children[0]->GetColumnBindings();
+			    }
+			    child =
+			        make_uniq<BoundColumnRefExpression>(ref.GetAlias(), ref.GetReturnType(), bindings.at(ref.Index()));
+		    });
+	}
+}
+
 static void OptimizeChild(JoinOrderOptimizer &optimizer, LogicalOperator &op, idx_t child_index,
                           optional_ptr<RelationStats> stats) {
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		BindFilterReferences(op);
+	}
 	auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, child_index);
 	vector<ColumnBinding> old_bindings;
 	if (projection_map) {
@@ -666,17 +683,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
 			// Bind positions before optimizing children can change their output layout.
 			// Read-only extraction binds its copies in ExtractEdges instead.
-			vector<ColumnBinding> bindings;
-			for (auto &expression : op->expressions) {
-				ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
-				    expression, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &child) {
-					    if (bindings.empty()) {
-						    bindings = op->children[0]->GetColumnBindings();
-					    }
-					    child = make_uniq<BoundColumnRefExpression>(ref.GetAlias(), ref.GetReturnType(),
-					                                                bindings.at(ref.Index()));
-				    });
-			}
+			BindFilterReferences(*op);
 			unary_filters.push_back(*op);
 			for (auto &expression : op->expressions) {
 				has_throwing_predicate |= expression->CanThrow();

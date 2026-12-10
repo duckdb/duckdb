@@ -20,24 +20,28 @@ CREATE TABLE t (f VARCHAR);
 statement ok
 INSERT INTO t (f) VALUES ('42'), ('43');
 
-# right(...) should be pushed to both scans
+foreach fun right right_grapheme
+
+# A positive suffix length is safe to mirror on equivalent strings.
 query II
-explain SELECT *
+EXPLAIN (FORMAT JSON) SELECT *
 FROM t AS t1
 JOIN t AS t2 on t1.f = t2.f
-WHERE right(t1.f, 1) = '2'
+WHERE {fun}(t1.f, 1) = '2'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<REGEX>:(?s).*"Filters": [^\n]*right.*"Filters": [^\n]*right.*
 
 
 # same for a LEFT join. The filter must be pushed to the right side
 query II
-explain SELECT *
+EXPLAIN (FORMAT JSON) SELECT *
 FROM t AS t1
 LEFT JOIN t AS t2 on t1.f = t2.f
-WHERE right(t1.f, 1) = '2'
+WHERE {fun}(t1.f, 1) = '2'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<REGEX>:(?s).*"Filters": [^\n]*right.*"Filters": [^\n]*right.*
+
+endloop
 
 
 # volatile expressions must NOT be propagated across the join
