@@ -193,7 +193,22 @@ string ExtensionHelper::ExtensionDirectory(DatabaseInstance &db, FileSystem &fs)
 	{
 		if (!fs.DirectoryExists(extension_directory)) {
 			string home_directory = fs.GetHomeDirectory();
-			if (extension_directory.rfind(home_directory, 0) == 0 && !fs.DirectoryExists(home_directory)) {
+			if (home_directory.empty()) {
+				// no home directory (HOME unset, as in containers and serverless runtimes): the default extension
+				// directory lives under the home directory and cannot be derived, an explicitly configured extension
+				// directory does not depend on it and is created as is
+				auto &config = db.config;
+				if (Settings::Get<ExtensionDirectorySetting>(config).empty() &&
+				    config.GetExtensionDirectories().empty()) {
+					throw IOException(
+					    "Can't find the home directory: no home directory is set\nSpecify a home directory "
+					    "using the SET GLOBAL home_directory='/path/to/dir' option, or an extension "
+					    "directory using the SET extension_directories=['/path/to/dir'] option.");
+				}
+			} else if (StringUtil::StartsWith(extension_directory, home_directory) &&
+			           !fs.DirectoryExists(home_directory)) {
+				// the default extension directory lives under the home directory: report a home directory that does
+				// not exist instead of failing to create a directory below it
 				throw IOException("Can't find the home directory at '%s'\nSpecify a home directory using the SET "
 				                  "home_directory='/path/to/dir' option.",
 				                  home_directory);
