@@ -58,9 +58,6 @@ public:
 
 public:
 	static constexpr const PhysicalType TYPE = PhysicalType::VARCHAR;
-	void SetCurrentResult(Vector &result) const {
-		current_plain_result = &result;
-	}
 
 public:
 	StringColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema);
@@ -70,8 +67,8 @@ public:
 public:
 	static bool IsValid(const char *str_data, uint32_t str_len, bool is_varchar);
 	static bool IsValid(const string &str, bool is_varchar);
-	string_t VerifyString(const char *str_data, uint32_t str_len, bool is_varchar) const;
-	string_t VerifyString(const char *str_data, uint32_t str_len) const;
+	string_t VerifyString(const char *str_data, uint32_t str_len, bool is_varchar);
+	string_t VerifyString(const char *str_data, uint32_t str_len);
 
 	static void ReferenceBlock(Vector &result, shared_ptr<ResizeableBuffer> &block, BufferManager &buffer_manager);
 
@@ -85,6 +82,7 @@ protected:
 	void PlainSkip(ByteBuffer &plain_data, uint8_t *defines, idx_t num_values) override;
 	void PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t *defines, idx_t num_values, Vector &result,
 	                 const SelectionVector &sel, idx_t count) override;
+	void ResetPage() override;
 
 	bool SupportsDirectFilter() const override {
 		return true;
@@ -94,35 +92,32 @@ protected:
 	}
 
 private:
-	mutable optional_ptr<Vector> current_plain_result;
-};
+	friend class DeltaLengthByteArrayDecoder;
 
-struct StringParquetValueConversion {
-	template <bool CHECKED>
-	static string_t PlainRead(ByteBuffer &plain_data, ColumnReader &reader) {
-		auto &scr = reader.Cast<StringColumnReader>();
-		uint32_t str_len =
-		    scr.fixed_width_string_length == 0 ? plain_data.Read<uint32_t>() : scr.fixed_width_string_length;
-		plain_data.Available(str_len);
-		auto plain_str = char_ptr_cast(plain_data.GetCurrentLoc());
-		auto ret_str = scr.VerifyString(plain_str, str_len);
-		plain_data.Inc(str_len);
-		return ret_str;
-	}
-	template <bool CHECKED>
-	static void PlainSkip(ByteBuffer &plain_data, ColumnReader &reader) {
-		auto &scr = reader.Cast<StringColumnReader>();
-		uint32_t str_len =
-		    scr.fixed_width_string_length == 0 ? plain_data.Read<uint32_t>() : scr.fixed_width_string_length;
-		plain_data.Inc(str_len);
-	}
-	static bool PlainAvailable(const ByteBuffer &plain_data, const idx_t count) {
-		return false;
-	}
+	//! VerifyString repairs invalid UTF8 into this scope's destination heap.
+	class ResultGuard {
+	public:
+		ResultGuard(StringColumnReader &reader_p, Vector &result) : reader(reader_p) {
+			D_ASSERT(!reader.current_plain_result);
+			reader.current_plain_result = &result;
+		}
+		~ResultGuard() {
+			reader.current_plain_result = nullptr;
+		}
+		ResultGuard(const ResultGuard &) = delete;
+		ResultGuard &operator=(const ResultGuard &) = delete;
 
-	static idx_t PlainConstantSize() {
-		return 0;
-	}
+	private:
+		StringColumnReader &reader;
+	};
+
+	template <bool VALIDATE>
+	struct PlainConversion;
+
+	enum class ASCIIState : uint8_t { FIRST_READ, CHECK_REMAINDER, ASCII, NOT_ASCII };
+	bool PlainDataIsASCII(const ByteBuffer &plain_data);
+	optional_ptr<Vector> current_plain_result;
+	ASCIIState ascii_state = ASCIIState::FIRST_READ;
 };
 
 } // namespace duckdb

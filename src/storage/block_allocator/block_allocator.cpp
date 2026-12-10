@@ -715,10 +715,6 @@ public:
 		auto pool = GetPool(size);
 		return pool && pool->IsInPool(pointer);
 	}
-	bool HasSparseBacking(const_data_ptr_t pointer, idx_t size) const {
-		auto pool = GetPool(size);
-		return pool && pool->backing_granularity < pool->block_size && pool->IsInPool(pointer);
-	}
 	bool TryResizeInPlace(const_data_ptr_t pointer, idx_t old_size, idx_t size) {
 		auto pool = GetPool(old_size);
 		if (!pool || pool.get() != GetPool(size).get() || !pool->IsInPool(pointer)) {
@@ -1287,7 +1283,14 @@ idx_t BlockAllocatorPool::GetBackingSize(idx_t size) const {
 
 bool BlockAllocatorPool::TrimBacking(data_ptr_t pointer, idx_t size) const {
 	const auto retained = GetBackingSize(size);
-	return retained == block_size || OnDeallocation(pointer + retained, block_size - retained);
+	if (retained == block_size) {
+		return true;
+	}
+	// A previous huge allocation may have advised pages that the smaller prefix no longer owns.
+	if (!DisableHugePages(pointer, block_size)) {
+		return false;
+	}
+	return OnDeallocation(pointer + retained, block_size - retained);
 }
 
 data_ptr_t BlockAllocatorPool::TryAllocate(idx_t size) const {
@@ -1419,10 +1422,10 @@ static idx_t GetHugePageSize() {
 }
 #endif
 
-static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCache &allocation_cache) {
+static void AdviseHugePages(data_ptr_t pointer, idx_t size) {
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
 	static constexpr idx_t MIN_ADVISE_SIZE = 8ULL * 1024 * 1024;
-	if (size >= MIN_ADVISE_SIZE && !allocation_cache.HasSparseBacking(pointer, size)) {
+	if (size >= MIN_ADVISE_SIZE) {
 		static const idx_t huge_page_size = GetHugePageSize();
 		if (huge_page_size != 0 && size / huge_page_size >= 4) {
 			const auto base = reinterpret_cast<uintptr_t>(pointer);
@@ -1437,7 +1440,7 @@ static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCach
 
 data_ptr_t BlockAllocator::AllocateHugeData(const idx_t size) const {
 	auto pointer = AllocateData(size);
-	AdviseHugePages(pointer, size, *allocation_cache);
+	AdviseHugePages(pointer, size);
 	return pointer;
 }
 
@@ -1608,11 +1611,11 @@ idx_t BlockAllocatorPool::GetReclaimableBlockCount(const ReclaimMode mode, const
 	return available - MinValue(available, retention.Target(RetentionTimeMillis()));
 }
 
-idx_t BlockAllocator::FlushPool(const optional_idx block_limit, const optional_idx task_limit, const ReclaimMode mode,
-                                const optional_idx cache_limit) const noexcept {
+idx_t BlockAllocator::FlushPool(const optional_idx block_limit, const optional_idx task_limit,
+                                const ReclaimMode mode) const noexcept {
 	try {
 		ReturnThreadLocalBlocks();
-		return pool->FreeInternal(block_limit, task_limit, mode, cache_limit);
+		return pool->FreeInternal(block_limit, task_limit, mode);
 	} catch (...) {
 		// Failed reclamation leaves blocks available for reuse.
 		return 0;
@@ -1653,29 +1656,52 @@ idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) c
 	return freed;
 }
 
-void BlockAllocator::TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit) const noexcept {
+idx_t BlockAllocator::GetLargeCachedMemory() const {
+	return allocation_cache->GetCachedMemory();
+}
+
+idx_t CacheTrimBudget::Headroom() const {
+	const auto used = pool ? pool->GetUsedMemory(false) : 0;
+	return limit - MinValue(limit, used);
+}
+
+void BlockAllocator::TrimCachedMemory(const CacheTrimBudget &budget, optional_idx pool_block_limit) const noexcept {
+	const auto allowance = allocation_cache->GetPressureCacheAllowance();
+	const auto get_headroom = [&]() {
+		const auto headroom = budget.Headroom();
+		return headroom + MinValue(allowance, NumericLimits<idx_t>::Maximum() - headroom);
+	};
 	const auto cached = allocation_cache->GetCachedMemory();
-	memory_headroom +=
-	    MinValue(allocation_cache->GetPressureCacheAllowance(), NumericLimits<idx_t>::Maximum() - memory_headroom);
+	const auto memory_headroom = get_headroom();
 	// Avoid reading the fixed pool's per-thread counters when even its capacity fits.
 	if (cached <= memory_headroom && (pool->GetUsableBlockCount() * block_size <= memory_headroom - cached ||
 	                                  pool->GetCachedPoolMemory() <= memory_headroom - cached)) {
 		return;
 	}
-	idx_t pool_headroom;
 	{
 		annotated_lock_guard<annotated_mutex> guard(flush_lock);
 		const auto total = GetCachedMemory();
-		if (total <= memory_headroom) {
+		const auto headroom = get_headroom();
+		if (total <= headroom) {
 			return;
 		}
 		idx_t fallback_freed = 0;
-		allocation_cache->Flush(total - memory_headroom, optional_idx(), &fallback_freed);
+		allocation_cache->Flush(total - headroom, optional_idx(), &fallback_freed);
 		estimated_unflushed_memory.fetch_add(fallback_freed, std::memory_order_relaxed);
-		const auto remaining = allocation_cache->GetCachedMemory();
-		pool_headroom = memory_headroom - MinValue(memory_headroom, remaining);
 	}
-	FlushPool(pool_block_limit, optional_idx(), ReclaimMode::FORCE, pool->DivBlockSize(pool_headroom));
+	// Released reservations can leave room for more cached backing. Recheck
+	// the budget before each batch claim.
+	const auto get_pool_limit = [&]() -> optional_idx {
+		const auto large_cached = allocation_cache->GetCachedMemory();
+		const auto headroom = get_headroom();
+		return pool->DivBlockSize(headroom - MinValue(headroom, large_cached));
+	};
+	try {
+		ReturnThreadLocalBlocks();
+		pool->FreeBatches(pool_block_limit, optional_idx(), ReclaimMode::FORCE, get_pool_limit);
+	} catch (...) {
+		// Failed reclamation leaves blocks available for reuse.
+	}
 }
 
 void BlockAllocator::FlushAll() const noexcept {
@@ -1689,19 +1715,21 @@ void BlockAllocator::FlushOnShutdown() const noexcept {
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const idx_t memory_headroom) const noexcept {
-	TrimCachedMemory(memory_headroom, pool->DivBlockSize(extra_memory));
+void BlockAllocator::FlushForAllocation(const idx_t extra_memory, const CacheTrimBudget &budget) const noexcept {
+	TrimCachedMemory(budget, pool->DivBlockSize(extra_memory));
 	FlushFallbackAllocator(estimated_unflushed_memory.exchange(0, std::memory_order_relaxed));
 }
 
-bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memory_headroom) const noexcept {
+bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const CacheTrimBudget &budget) const noexcept {
 	// Pool pages are discarded directly; only fallback frees wait for the allocator purge.
-	TrimCachedMemory(memory_headroom);
+	TrimCachedMemory(budget);
 	auto deallocated = estimated_unflushed_memory.load(std::memory_order_relaxed);
+	idx_t memory_headroom;
 	do {
 		if (deallocated == 0 || deallocated < threshold || !Allocator::SupportsFlush()) {
 			return false;
 		}
+		memory_headroom = budget.Headroom();
 		if (deallocated <= memory_headroom && GetCachedMemory() <= memory_headroom - deallocated) {
 			return false;
 		}
@@ -1748,6 +1776,14 @@ void BlockAllocator::FlushFallbackAllocator(const idx_t deallocated) const noexc
 idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const optional_idx task_limit,
                                        const ReclaimMode mode, const optional_idx cache_limit,
                                        idx_t *freed_blocks) const {
+	return FreeBatches(
+	    block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
+}
+
+template <class GET_CACHE_LIMIT>
+idx_t BlockAllocatorPool::FreeBatches(const optional_idx block_limit, const optional_idx task_limit,
+                                      const ReclaimMode mode, const GET_CACHE_LIMIT &get_cache_limit,
+                                      idx_t *freed_blocks) const {
 	if (!IsInitialized()) {
 		return 0;
 	}
@@ -1755,7 +1791,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	idx_t remaining;
 	{
 		annotated_lock_guard<annotated_mutex> guard(flush_lock);
-		remaining = GetReclaimableBlockCount(mode, cache_limit);
+		remaining = GetReclaimableBlockCount(mode, get_cache_limit());
 	}
 	if (block_limit.IsValid()) {
 		remaining = MinValue(remaining, block_limit.GetIndex());
@@ -1769,7 +1805,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 		idx_t count;
 		{
 			annotated_lock_guard<annotated_mutex> guard(flush_lock);
-			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, cache_limit));
+			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, get_cache_limit()));
 			if (eligible == 0) {
 				return 0;
 			}
@@ -1829,6 +1865,9 @@ bool BlockAllocatorPool::FreeContiguousBlocks(const uint32_t block_id_start,
 	const auto pointer = GetPointer(block_id_start);
 	const auto num_blocks = block_id_end_including - block_id_start + 1;
 	const auto size = num_blocks * block_size;
+	if (backing_granularity < block_size && !DisableHugePages(pointer, size)) {
+		return false;
+	}
 	return OnDeallocation(pointer, size);
 }
 

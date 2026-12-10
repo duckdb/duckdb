@@ -78,3 +78,33 @@ TEST_CASE("Test error replacement scan", "[capi]") {
 	// error
 	REQUIRE_FAIL(tester.Query("SELECT * FROM nonexistant"));
 }
+
+void decline_replacement_scan(duckdb_replacement_scan_info info, const char *table_name, void *data) {
+}
+
+TEST_CASE("Test duckdb_replacement_scans() lists a scan added through the C API", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	result = tester.Query("SELECT count(*) FROM duckdb_replacement_scans()");
+	REQUIRE_NO_FAIL(*result);
+	auto before = result->Fetch<int64_t>(0, 0);
+
+	duckdb_add_replacement_scan(tester.database, decline_replacement_scan, NULL, NULL);
+
+	// one scan more, appended after the ones already there
+	result = tester.Query("SELECT count(*) FROM duckdb_replacement_scans()");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == before + 1);
+
+	// registered directly, outside any extension loader, so no name, not internal, no extension
+	result = tester.Query("SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE position = "
+	                      "(SELECT max(position) FROM duckdb_replacement_scans())");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->IsNull(0, 0));
+	REQUIRE(result->Fetch<bool>(1, 0) == false);
+	REQUIRE(result->IsNull(2, 0));
+}

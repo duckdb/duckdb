@@ -70,7 +70,9 @@ private:
 		block_count = 0;
 	}
 
-	void WriteValueInternal(WriteStream &writer, const int64_t &value) {
+	//! T is the signed integer type of the Parquet physical type (int32_t for INT32, int64_t for INT64)
+	template <class T>
+	void WriteValueInternal(WriteStream &writer, const T &value) {
 		// 1. Compute the differences between consecutive elements. For the first element in the block,
 		// use the last element in the previous block or, in the case of the first block,
 		// use the first value of the whole sequence, stored in the header.
@@ -81,7 +83,12 @@ private:
 		// so that the original values are correctly restituted.
 		// This may require explicit care in some programming languages
 		// (for example by doing all arithmetic in the unsigned domain).
-		const auto delta = static_cast<int64_t>(static_cast<uint64_t>(value) - static_cast<uint64_t>(previous_value));
+		// Writers must not use more bits when bit packing the miniblock data than would be required
+		// to PLAIN encode the physical type (e.g. INT32 data must not use more than 32 bits).
+
+		// Wrap the delta in the width of T so that INT32 deltas and their minimum fit in 32 bits
+		using UNSIGNED_T = typename std::make_unsigned<T>::type;
+		const int64_t delta = static_cast<T>(static_cast<UNSIGNED_T>(value) - static_cast<UNSIGNED_T>(previous_value));
 		previous_value = value;
 		// Compute the frame of reference (the minimum of the deltas in the block).
 		min_delta = MinValue(min_delta, delta);
@@ -198,32 +205,33 @@ inline void DbpEncoder::BeginWrite(WriteStream &writer, const int64_t &first_val
 
 template <>
 inline void DbpEncoder::BeginWrite(WriteStream &writer, const uint32_t &first_value) {
-	BeginWriteInternal(writer, first_value);
+	// UINT_32 is stored as INT32, so write the first value as the int32_t with the same bit pattern
+	BeginWriteInternal(writer, static_cast<int32_t>(first_value));
 }
 
 template <>
 inline void DbpEncoder::BeginWrite(WriteStream &writer, const uint64_t &first_value) {
-	BeginWriteInternal(writer, first_value);
+	BeginWriteInternal(writer, static_cast<int64_t>(first_value));
 }
 
 template <>
-inline void DbpEncoder::WriteValue(WriteStream &writer, const int32_t &first_value) {
-	WriteValueInternal(writer, first_value);
+inline void DbpEncoder::WriteValue(WriteStream &writer, const int32_t &value) {
+	WriteValueInternal<int32_t>(writer, value);
 }
 
 template <>
-inline void DbpEncoder::WriteValue(WriteStream &writer, const int64_t &first_value) {
-	WriteValueInternal(writer, first_value);
+inline void DbpEncoder::WriteValue(WriteStream &writer, const int64_t &value) {
+	WriteValueInternal<int64_t>(writer, value);
 }
 
 template <>
-inline void DbpEncoder::WriteValue(WriteStream &writer, const uint32_t &first_value) {
-	WriteValueInternal(writer, first_value);
+inline void DbpEncoder::WriteValue(WriteStream &writer, const uint32_t &value) {
+	WriteValueInternal<int32_t>(writer, static_cast<int32_t>(value));
 }
 
 template <>
-inline void DbpEncoder::WriteValue(WriteStream &writer, const uint64_t &first_value) {
-	WriteValueInternal(writer, first_value);
+inline void DbpEncoder::WriteValue(WriteStream &writer, const uint64_t &value) {
+	WriteValueInternal<int64_t>(writer, static_cast<int64_t>(value));
 }
 
 } // namespace duckdb

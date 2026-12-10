@@ -765,6 +765,10 @@ bool BaseFileSystem::IsLocalFileSystem() const {
 	return false;
 }
 
+bool BaseFileSystem::IsCAPIFileSystem() const {
+	return false;
+}
+
 bool BaseFileSystem::OnDiskFile(FileHandle &handle) {
 	throw NotImplementedException("%s: OnDiskFile is not implemented!", GetName());
 }

@@ -1,13 +1,16 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
 
 namespace duckdb::capiv2 {
 
@@ -49,16 +52,68 @@ struct CV2VirtualFileSystemConfig {
 
 class CV2VirtualFileSystem;
 
+static optional_ptr<ClientContext> &ConnectionOperationClient() {
+	static thread_local optional_ptr<ClientContext> client;
+	return client;
+}
+
+CV2FileSystemOperation::CV2FileSystemOperation(const CV2FileSystem &slot) : previous(ConnectionOperationClient()) {
+	ConnectionOperationClient() = slot.of_connection ? slot.query.TryGetClientContext() : nullptr;
+}
+
+CV2FileSystemOperation::CV2FileSystemOperation() : previous(ConnectionOperationClient()) {
+	ConnectionOperationClient() = nullptr;
+}
+
+CV2FileSystemOperation::~CV2FileSystemOperation() {
+	ConnectionOperationClient() = previous;
+}
+
+optional_ptr<ClientContext> CV2FileSystemOperation::ConnectionClient() {
+	return ConnectionOperationClient();
+}
+
+// The context of an operation the engine performs for a client while it holds the client's lock: in a query, or as
+// one ends. A call through it uses the active transaction, or after a commit runs in one of its own, without taking
+// the lock again. While a transaction ends no other can begin, so a call that needs one fails.
+class CV2EngineOperationContext final : public CV2Context {
+public:
+	explicit CV2EngineOperationContext(ClientContext &context) : CV2Context(context) {
+	}
+
+	void WithContext(const std::function<void(ClientContext &)> &fn) override {
+		auto &transaction = context.transaction;
+		if (transaction.HasActiveTransaction() || !transaction.IsAutoCommit()) {
+			fn(context);
+			return;
+		}
+		if (transaction.IsEnding()) {
+			// What the registered states are told when a transaction ends cannot begin another.
+			throw TransactionException("No transaction is active while a transaction ends, and none can begin to "
+			                           "serve a call through the context of a file system callback");
+		}
+		transaction.BeginTransaction();
+		try {
+			fn(context);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			transaction.Rollback(error);
+			throw;
+		}
+		transaction.Commit();
+	}
+};
+
 // What every callback receives about the operation it serves: the context when there is one, and the way back to
 // the file system.
 class CV2VirtualFileSystemInfo {
 public:
 	optional_ptr<Context> context;
 	optional_ptr<CV2VirtualFileSystem> owner;
+	//! Whether the operation came through a connection's file system, decided when it reached this file system.
+	bool from_connection = false;
 	//! The client context as a handle, built the first time a callback asks for it.
-	unique_ptr<CV2CallbackContext> context_handle;
-	//! The file system as a handle, built the first time a callback asks for it.
-	unique_ptr<CV2FileSystem> file_system_handle;
+	unique_ptr<CV2Context> context_handle;
 
 	auto ContextHandle() -> duckdb_v2_context_handle {
 		auto client = context ? context->TryGetClientContext() : nullptr;
@@ -66,7 +121,12 @@ public:
 			return nullptr;
 		}
 		if (!context_handle) {
-			context_handle = make_uniq<CV2CallbackContext>(*client);
+			// Only a caller outside the client's queries may take the client's lock: the engine already holds it.
+			if (from_connection) {
+				context_handle = make_uniq<CV2ConnectionContext>(*client);
+			} else {
+				context_handle = make_uniq<CV2EngineOperationContext>(*client);
+			}
 		}
 		return Convert(context_handle.get());
 	}
@@ -153,6 +213,8 @@ template <class FN>
 static CV2ErrorInfo VfsTryInvokeCallback(FN &&fn) {
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
+	// What the callback does is not the operation that reached this file system.
+	CV2FileSystemOperation callback_operation;
 	fn(err_ptr);
 	return err;
 }
@@ -200,15 +262,19 @@ public:
 		return config.user_data ? config.user_data->GetData() : nullptr;
 	}
 
-	//! The file system as a borrowed consumer handle, for callbacks that delegate. It runs on the context of the
-	//! operation, so requests through it see the settings and secrets of the query; operations on an open file
-	//! have no context, and delegate through the database's.
-	CV2FileSystem &DelegateSlot(CV2VirtualFileSystemInfo &info) {
-		if (!info.file_system_handle) {
-			auto &services = info.context ? *info.context : db.GetContext();
-			info.file_system_handle = make_uniq<CV2FileSystem>(services.GetFileSystem(), services);
+	//! The file system as a borrowed consumer handle, for callbacks that delegate: one for the life of this file
+	//! system, on the database's context, built the first time a callback asks for it.
+	CV2FileSystem &Delegate() {
+		lock_guard<mutex> guard(delegate_lock);
+		if (!delegate) {
+			auto &services = db.GetContext();
+			delegate = make_uniq<CV2FileSystem>(services.GetFileSystem(), services);
 		}
-		return *info.file_system_handle;
+		return *delegate;
+	}
+
+	bool IsCAPIFileSystem() const override {
+		return true;
 	}
 
 	//===--------------------------------------------------------------------===//
@@ -235,7 +301,8 @@ protected:
 		}
 
 		CV2VirtualFileOpenInfo info;
-		auto system_info = SystemInfo(&context);
+		// A handle shared between clients outlives the client opening it, so its open must not see that client.
+		auto system_info = SystemInfo(flags.MultiClientAccess() ? nullptr : &context);
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);
@@ -276,10 +343,6 @@ protected:
 	}
 
 public:
-	static bool OpenedForWriting(const CV2VirtualFile &handle) {
-		return handle.flags.OpenForWriting() || handle.flags.OpenForAppending();
-	}
-
 	void CloseFile(CV2VirtualFile &handle) {
 		if (!config.callbacks.close) {
 			return;
@@ -317,18 +380,28 @@ public:
 	void Read(FileHandle &handle_p, void *buffer, int64_t nr_bytes, idx_t location) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
 		auto total = NumericCast<idx_t>(nr_bytes);
+		// The engine's contract here is all or nothing.
+		auto done = ReadUpTo(handle, buffer, total, location);
+		if (done < total) {
+			throw IOException("Could not read all bytes from file \"%s\": wanted %llu bytes at offset %llu, but "
+			                  "the file ended after %llu",
+			                  handle.path, total, location, done);
+		}
+	}
+
+	//! Reads at an offset until the buffer is full or the file ends, which is what `file_read_at` promises.
+	idx_t ReadUpTo(CV2VirtualFile &handle, void *buffer, idx_t total, idx_t location) {
 		auto *out = static_cast<data_ptr_t>(buffer);
-		// The callback may come up short; the engine's contract here is all or nothing.
+		// The callback may come up short anywhere, and only a zero says that the file ended.
 		idx_t done = 0;
 		while (done < total) {
 			auto read = ReadAt(handle, out + done, total - done, location + done);
 			if (read == 0) {
-				throw IOException("Could not read all bytes from file \"%s\": wanted %llu bytes at offset %llu, but "
-				                  "the file ended after %llu",
-				                  handle.path, total, location, done);
+				break;
 			}
 			done += read;
 		}
+		return done;
 	}
 
 	void Write(FileHandle &handle_p, void *buffer, int64_t nr_bytes, idx_t location) override {
@@ -372,6 +445,7 @@ public:
 
 	void Seek(FileHandle &handle_p, idx_t location) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
+		RequireOpen(handle, "seek");
 		if (!handle.is_seekable && location != handle.position) {
 			throw NotImplementedException("File \"%s\" of file system \"%s\" is not seekable", handle.path,
 			                              config.name);
@@ -413,6 +487,7 @@ public:
 			return;
 		}
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
+		RequireOpen(handle, "sync");
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			config.callbacks.sync(Convert(&handle.op_info), EmptyOperationInfo<duckdb_v2_vfs_file_sync_info_handle>(),
 			                      handle.Data(), &err);
@@ -422,13 +497,15 @@ public:
 	void Truncate(FileHandle &handle_p, int64_t new_size) override {
 		auto &handle = handle_p.Cast<CV2VirtualFile>();
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "truncate");
 		RequireCallback(cb.truncate, "truncate");
 		handle.written = true;
-		handle.end = NumericCast<idx_t>(new_size);
 		VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			cb.truncate(Convert(&handle.op_info), EmptyOperationInfo<duckdb_v2_vfs_file_truncate_info_handle>(),
 			            handle.Data(), NumericCast<idx_t>(new_size), &err);
 		});
+		// Only a truncate that happened moves the end that appends continue from.
+		handle.end = NumericCast<idx_t>(new_size);
 	}
 
 	bool OnDiskFile(FileHandle &handle) override {
@@ -521,7 +598,8 @@ public:
 			cb.create_directory(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_create_directory_info_handle>(),
 			                    directory.data(), directory.size(), &err);
 		});
-		return true;
+		// The callback does not say whether it created the directory or found it there, so nothing may remove it.
+		return false;
 	}
 
 	void RemoveDirectory(Context &context, const string &directory) override {
@@ -530,16 +608,12 @@ public:
 
 	bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                             const RemoveDirectoryOptions &options) override {
+		if (options.mode == RemoveDirectoryMode::SINGLE) {
+			// The callback removes everything inside, which a single removal must never do: decline it.
+			return false;
+		}
 		auto &cb = config.callbacks;
 		RequireCallback(cb.remove_directory, "remove directory");
-		if (options.mode == RemoveDirectoryMode::SINGLE) {
-			// The callback removes everything inside, which a single removal must never do.
-			CV2FileListing listing;
-			RequireCallback(cb.list, "list");
-			if (!TryList(context, directory, listing) || !listing.entries.empty()) {
-				return false;
-			}
-		}
 		auto path = SystemInfo(&context);
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			cb.remove_directory(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_remove_directory_info_handle>(),
@@ -610,7 +684,7 @@ protected:
 					result.push_back(ToOpenFileInfo(entry));
 				}
 			}
-		} else if (!cb.stat_path || FileExists(context, path)) {
+		} else if (!cb.stat_path || IsOpenable(StatPath(context, path))) {
 			// Globbing is opt-in: without the callback every path names one file, whatever characters it holds.
 			// Without a stat callback there is no way to check that it exists, so let the open fail.
 			result.emplace_back(path);
@@ -637,6 +711,8 @@ private:
 		CV2VirtualFileSystemInfo info;
 		info.context = context;
 		info.owner = this;
+		auto connection_client = CV2FileSystemOperation::ConnectionClient();
+		info.from_connection = context && connection_client && context->TryGetClientContext() == connection_client;
 		return info;
 	}
 
@@ -645,6 +721,14 @@ private:
 		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 		entry.metadata->FillOptions(*info.extended_info);
 		return info;
+	}
+
+	//! A file that was closed or aborted reaches no callback any more.
+	void RequireOpen(const CV2VirtualFile &handle, const char *what) const {
+		if (handle.closed) {
+			throw IOException("Cannot %s file \"%s\" of file system \"%s\": it was closed", what, handle.path,
+			                  config.name);
+		}
 	}
 
 	//! A file that is not seekable is only ever read or written from where the previous call ended.
@@ -658,6 +742,7 @@ private:
 
 	idx_t ReadAt(CV2VirtualFile &handle, void *buffer, idx_t count, idx_t location) {
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "read");
 		RequireCallback(cb.read_at, "read at");
 		RequireSequential(handle, "read", location);
 		idx_t bytes_read = 0;
@@ -678,6 +763,7 @@ private:
 
 	idx_t WriteAt(CV2VirtualFile &handle, const_data_ptr_t buffer, idx_t count, idx_t location) {
 		auto &cb = config.callbacks;
+		RequireOpen(handle, "write");
 		RequireCallback(cb.write_at, "write at");
 		RequireSequential(handle, "write", location);
 		handle.written = true;
@@ -706,6 +792,7 @@ private:
 		auto &cb = config.callbacks;
 		CV2FileMetadata info;
 		if (cb.stat) {
+			RequireOpen(handle, "stat");
 			unique_ptr<CV2FileMetadata> reported;
 			VfsInvokeCallback([&](duckdb_v2_error_info_handle err) {
 				duckdb_v2_file_metadata_handle out_metadata = nullptr;
@@ -733,6 +820,11 @@ private:
 
 	static bool HasType(const optional<FileMetadata> &metadata, FileType type) {
 		return metadata && metadata->file_type == type;
+	}
+
+	//! Whether a path names something to open as a file: a regular file or a pipe.
+	static bool IsOpenable(const optional<FileMetadata> &metadata) {
+		return HasType(metadata, FileType::FILE_TYPE_REGULAR) || HasType(metadata, FileType::FILE_TYPE_FIFO);
 	}
 
 	//! What the stat callback reports about a path, or nothing for a path that does not exist.
@@ -796,14 +888,9 @@ CV2VirtualFile::CV2VirtualFile(CV2VirtualFileSystem &fs, string path_p, FileOpen
 }
 
 CV2VirtualFile::~CV2VirtualFile() {
-	// Reached unclosed only when an error unwound past whoever was writing: abandon the write if we can.
+	// Storage destroys its handles without closing them, so an unclosed file is closed: only AbortWrite aborts.
 	try {
-		auto &fs = file_system.Cast<CV2VirtualFileSystem>();
-		if (!closed && CV2VirtualFileSystem::OpenedForWriting(*this) && fs.CanAbort()) {
-			fs.AbortFileWrite(*this);
-		} else {
-			Close();
-		}
+		Close();
 	} catch (...) { // NOLINT: a destructor must not throw
 	}
 }
@@ -839,11 +926,13 @@ public:
 			    "callback.");
 		}
 		auto fs = make_uniq<CV2VirtualFileSystem>(config, db);
-		FileSystem::GetFileSystem(db).RegisterSubSystem(std::move(fs));
+		VirtualFileSystem::Get(db).RegisterSubSystem(std::move(fs), extension_name);
 	}
 
 public:
 	CV2VirtualFileSystemConfig config;
+	//! The extension registering the file system, empty for a connection's.
+	string extension_name;
 
 private:
 	DatabaseInstance &db;
@@ -874,6 +963,10 @@ static idx_t FileFlagBit(DUCKDB_V2_FILE_FLAG flag) {
 		return FileOpenFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
 	case DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS:
 		return FileOpenFlags::FILE_FLAGS_PARALLEL_ACCESS;
+	case DUCKDB_V2_FILE_FLAG_PRIVATE:
+		return FileOpenFlags::FILE_FLAGS_PRIVATE;
+	case DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING:
+		return FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING;
 	default:
 		// Includes FILE_FLAG_INVALID, which names no behaviour.
 		throw InvalidInputException("'%d' is not a file flag.", static_cast<int>(flag));
@@ -901,7 +994,9 @@ static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags) {
 	                                                    DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE,
 	                                                    DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS,
 	                                                    DUCKDB_V2_FILE_FLAG_SHARED_LOCK,
-	                                                    DUCKDB_V2_FILE_FLAG_EXCLUSIVE_LOCK};
+	                                                    DUCKDB_V2_FILE_FLAG_EXCLUSIVE_LOCK,
+	                                                    DUCKDB_V2_FILE_FLAG_PRIVATE,
+	                                                    DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING};
 	vector<DUCKDB_V2_FILE_FLAG> result;
 	for (auto flag : ALL_FLAGS) {
 		if (HasFlag(flags, flag)) {
@@ -909,6 +1004,15 @@ static vector<DUCKDB_V2_FILE_FLAG> FlagList(const FileOpenFlags &flags) {
 		}
 	}
 	return result;
+}
+
+optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t count, idx_t location) {
+	// Every handle this file system opens is a CV2VirtualFile.
+	if (!handle.file_system.IsCAPIFileSystem()) {
+		return nullopt;
+	}
+	auto &file = handle.Cast<CV2VirtualFile>();
+	return file.file_system.Cast<CV2VirtualFileSystem>().ReadUpTo(file, buffer, count, location);
 }
 
 } // namespace duckdb::capiv2
@@ -939,8 +1043,9 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_create_with_extension(duckdb_v2_extension_handle e
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &db = GetExtensionLoader(extension).GetDatabaseInstance();
-		auto builder = duckdb::make_uniq<CV2VirtualFileSystemBuilder>(db);
+		auto &loader = GetExtensionLoader(extension);
+		auto builder = duckdb::make_uniq<CV2VirtualFileSystemBuilder>(loader.GetDatabaseInstance());
+		builder->extension_name = loader.GetRegisteredExtensionName().GetIdentifierName();
 		*file_system = Convert(builder.release());
 	});
 }
@@ -1133,8 +1238,7 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_info_handle inf
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
-	return WithErrorHandler(err,
-	                        [&]() { *file_system = Convert(&Convert(info)->owner->DelegateSlot(*Convert(info))); });
+	return WithErrorHandler(err, [&]() { *file_system = Convert(&Convert(info)->owner->Delegate()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vfs_info_try_get_context(duckdb_v2_vfs_info_handle info, duckdb_v2_context_handle *context,

@@ -12,7 +12,8 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	ErrorData error;
 	unique_ptr<Expression> operand;
 	bool share_operand = false;
-	vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>> checks;
+	auto checks = vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>>::WithCapacity(
+	    expr.SimpleChecks().size() + expr.CaseChecks().size());
 	// A grouped predicate can be NULL when the operand is present in a different grouping set.
 	// Try the complete WHEN condition first, then its individual alternatives.
 	unique_ptr<ParsedExpression> searched;
@@ -31,7 +32,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 				continue;
 			}
 		}
-		vector<unique_ptr<Expression>> conditions;
+		auto conditions = vector<unique_ptr<Expression>>::WithCapacity(arm.when.size());
 		for (idx_t i = 0; i < arm.when.size(); i++) {
 			if (predicate && arm.when.size() > 1) {
 				auto &alternative = predicate->Cast<ConjunctionExpression>().GetChildren()[i];
@@ -95,6 +96,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 
 	// bind all the individual components of the CASE statement
 	auto result = make_uniq<BoundCaseExpression>(return_type);
+	result->CaseChecksMutable().reserve(checks.size());
 	for (auto &check : checks) {
 		BoundCaseCheck result_check;
 		result_check.when_expr =

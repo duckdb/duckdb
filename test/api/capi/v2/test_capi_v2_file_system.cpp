@@ -2,7 +2,9 @@
 #include "test_capi_v2.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -350,6 +352,22 @@ TEST_CASE("V2 file system: truncate and abort", "[capi_v2][file_system]") {
 	REQUIRE(duckdb_v2_file_truncate(nullptr, 4, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_file_destroy(&handle);
 
+	// A positional read after a truncate through the same file comes up short at the new end.
+	auto reread_path = duckdb::TestCreatePath("v2_fs_truncate_read.bin");
+	auto reread =
+	    FsOpen(fs, reread_path, {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write_at(reread, "abcdef", 6, 0, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	char buffer[6];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(reread, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 6);
+	REQUIRE(duckdb_v2_file_truncate(reread, 2, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(reread, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "ab");
+	duckdb_v2_file_destroy(&reread);
+
 	// Aborting a file created exclusively removes it, and leaves the handle to be destroyed.
 	auto aborted_path = duckdb::TestCreatePath("v2_fs_abort.bin");
 	std::remove(aborted_path.c_str());
@@ -362,6 +380,54 @@ TEST_CASE("V2 file system: truncate and abort", "[capi_v2][file_system]") {
 	duckdb_v2_file_destroy(&aborted);
 	REQUIRE(!std::filesystem::exists(aborted_path));
 }
+
+TEST_CASE("V2 file system: a positional read comes up short after another handle truncates", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_truncate_other.bin");
+	auto a = FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW});
+	auto b = FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE});
+	idx_t written = 0;
+	REQUIRE(duckdb_v2_file_write(a, "abcdef", 6, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	char buffer[6];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 6);
+
+	// `a` last saw 6 bytes, but `b` truncated the file since.
+	REQUIRE(duckdb_v2_file_truncate(b, 2, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 6, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "ab");
+	REQUIRE(duckdb_v2_file_truncate(b, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_read_at(a, buffer, 2, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 0);
+	duckdb_v2_file_destroy(&b);
+	duckdb_v2_file_destroy(&a);
+}
+
+#ifdef __linux__
+TEST_CASE("V2 file system: a positional read of a file that reports no size", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	// Files in /proc report a size of 0 whatever they hold.
+	auto handle = FsOpen(fs, "/proc/self/status", {DUCKDB_V2_FILE_FLAG_READ});
+	char buffer[4];
+	idx_t bytes_read = 0;
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 4, 0, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 4);
+	REQUIRE(std::string(buffer, 4) == "Name");
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 2, 2, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 2);
+	REQUIRE(std::string(buffer, 2) == "me");
+	// The read left the position where it was.
+	REQUIRE(FsTell(handle) == 0);
+	REQUIRE(duckdb_v2_file_read(handle, buffer, 4, &bytes_read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bytes_read == 4);
+	REQUIRE(std::string(buffer, 4) == "Name");
+	duckdb_v2_file_destroy(&handle);
+}
+#endif
 
 TEST_CASE("V2 file system: positional read and write null arguments", "[capi_v2][file_system]") {
 	EnvFixture fx;
@@ -500,6 +566,49 @@ TEST_CASE("V2 file system: metadata value null arguments and reserved names", "[
 	duckdb_v2_file_metadata_destroy(&metadata);
 }
 
+#ifndef _WIN32
+TEST_CASE("V2 file system: a directory that cannot be read is not reported missing", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto root = duckdb::TestCreatePath("v2_fs_unreadable");
+	auto sub = root + "/sub";
+	std::filesystem::create_directories(sub);
+	std::filesystem::permissions(sub, std::filesystem::perms::none);
+	auto sub_str = std::string_view(sub);
+	duckdb_v2_file_listing_handle listing = nullptr;
+	auto rc = duckdb_v2_file_system_list(fs, sub_str.data(), sub_str.size(), &listing, nullptr);
+	std::filesystem::permissions(sub, std::filesystem::perms::owner_all);
+	std::filesystem::remove_all(root);
+	if (rc == DUCKDB_V2_ERROR_NONE) {
+		// Running with the privilege to read it anyway.
+		duckdb_v2_file_listing_destroy(&listing);
+		return;
+	}
+	REQUIRE(rc == DUCKDB_V2_ERROR_IO_GENERAL);
+}
+#endif
+
+TEST_CASE("V2 file system: PRIVATE creates a file only its owner can access", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_private.bin");
+	std::remove(path.c_str());
+
+	auto handle =
+	    FsOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_PRIVATE});
+	FsWrite(handle, "secret");
+	duckdb_v2_file_destroy(&handle);
+#ifndef _WIN32
+	auto permissions = std::filesystem::status(path).permissions();
+	REQUIRE((permissions & std::filesystem::perms::all) ==
+	        (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+	// Its permissions could not be set on a file that exists, so that is refused.
+	REQUIRE(FsTryOpen(fs, path, {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_PRIVATE},
+	                  &handle) != DUCKDB_V2_ERROR_NONE);
+#endif
+	std::remove(path.c_str());
+}
+
 TEST_CASE("V2 file system: owned metadata and listings are read through views", "[capi_v2][file_system]") {
 	EnvFixture fx;
 
@@ -566,8 +675,12 @@ TEST_CASE("V2 file system: owned metadata and listings are read through views", 
 	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(!known);
 
-	// An entry's view stays valid while more entries are added.
+	// An entry's view and its borrowed path stay valid while more entries are added.
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 0, &entry, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *path = nullptr;
+	idx_t path_length = 0;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(listing_view, 0, &path, &path_length, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
 	for (idx_t i = 0; i < 100; i++) {
 		auto name = "more_" + std::to_string(i);
 		REQUIRE(duckdb_v2_file_listing_add_entry(listing, name.data(), name.size(), DUCKDB_V2_FILE_TYPE_REGULAR,
@@ -575,6 +688,11 @@ TEST_CASE("V2 file system: owned metadata and listings are read through views", 
 	}
 	REQUIRE(duckdb_v2_file_metadata_view_get_size(entry, &size, &known, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(size == 7);
+	const char *path_after = nullptr;
+	REQUIRE(duckdb_v2_file_listing_view_get_entry_path(listing_view, 0, &path_after, &path_length, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(path_after == path);
+	REQUIRE(std::string(path, path_length) == "a.bin");
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_count(listing_view, &count, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(count == 103);
 	REQUIRE(duckdb_v2_file_listing_view_get_entry_metadata(listing_view, 103, &entry, nullptr) ==
@@ -741,6 +859,66 @@ TEST_CASE("V2 file system: glob, move and remove", "[capi_v2][file_system]") {
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_file_system_path_remove(nullptr, moved_str.data(), moved_str.size(), nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2 file system: parallel positional reads of an empty file keep the position", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto path = duckdb::TestCreatePath("v2_fs_empty_parallel.bin");
+	auto file = FsOpen(fs, path,
+	                   {DUCKDB_V2_FILE_FLAG_READ, DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW,
+	                    DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
+	REQUIRE(duckdb_v2_file_seek(file, 123, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::atomic<int> failures {0};
+	std::vector<std::thread> threads;
+	for (idx_t t = 0; t < 4; t++) {
+		threads.emplace_back([&, t]() {
+			for (int i = 0; i < 2000; i++) {
+				char c;
+				idx_t bytes_read = 0;
+				// Past the end of the empty file, so every read returns 0 bytes.
+				if (duckdb_v2_file_read_at(file, &c, 1, t + 1, &bytes_read, nullptr) != DUCKDB_V2_ERROR_NONE ||
+				    bytes_read != 0) {
+					failures++;
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	auto position = FsTell(file);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(failures == 0);
+	REQUIRE(position == 123);
+}
+
+TEST_CASE("V2 file system: a file error a callback passes on keeps one prefix", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto init = [](duckdb_v2_context_handle context, void *, duckdb_v2_context_state_handle,
+	               duckdb_v2_error_info_handle *err) {
+		duckdb_v2_file_system_handle fs = nullptr;
+		if (duckdb_v2_context_get_file_system(context, &fs, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		auto path = std::string_view("missing_dir/missing.csv");
+		DUCKDB_V2_FILE_FLAG flags[] = {DUCKDB_V2_FILE_FLAG_READ};
+		duckdb_v2_file_handle file = nullptr;
+		// The open fails and reports into the callback's own error slot.
+		duckdb_v2_file_system_open(fs, path.data(), path.size(), flags, 1, nullptr, &file, err);
+	};
+	auto key = std::string_view("passes_on_a_file_error");
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(duckdb_v2_connection_get_or_create_state(fx.conn, key.data(), key.size(), init, nullptr, nullptr, &err) ==
+	        DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND);
+	const char *text = nullptr;
+	idx_t length = 0;
+	REQUIRE(duckdb_v2_error_info_get_text(err, &text, &length) == DUCKDB_V2_ERROR_NONE);
+	auto message = std::string(text, length);
+	duckdb_v2_error_info_destroy(&err);
+	INFO(message);
+	REQUIRE(message.find(" Error: ") == message.rfind(" Error: "));
+	REQUIRE(message.find("missing.csv") != std::string::npos);
 }
 
 } // namespace test_capi_v2

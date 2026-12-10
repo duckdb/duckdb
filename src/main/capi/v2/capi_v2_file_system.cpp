@@ -51,6 +51,12 @@ static void ApplyFileFlag(FileOpenFlags &flags, DUCKDB_V2_FILE_FLAG flag) {
 	case DUCKDB_V2_FILE_FLAG_EXTERNAL_FILE_CACHE:
 		flags.SetCachingMode(CachingMode::ALWAYS_CACHE);
 		break;
+	case DUCKDB_V2_FILE_FLAG_PRIVATE:
+		flags |= FileOpenFlags::FILE_FLAGS_PRIVATE;
+		break;
+	case DUCKDB_V2_FILE_FLAG_DISABLE_LOGGING:
+		flags |= FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING;
+		break;
 	default:
 		// Includes FILE_FLAG_INVALID, which names no behaviour.
 		throw InvalidInputException("'%d' is not a file flag.", static_cast<int>(flag));
@@ -123,6 +129,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_open(duckdb_v2_file_system_handle file_sys
 	*out_file_handle = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		if (!flags || flag_count == 0) {
 			throw duckdb::InvalidInputException(
 			    "No flags were passed, so the open cannot say whether the file is being read or written.");
@@ -167,6 +174,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_stat(duckdb_v2_file_system_handle file_sys
 	*exists = false;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto engine_metadata =
 		    slot.fs.GetStatsIfExists(duckdb::OpenFileInfo(duckdb::string(Convert(path, path_length))));
 		if (!engine_metadata) {
@@ -191,10 +199,15 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_list(duckdb_v2_file_system_handle file_sys
 	*listing = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto p = duckdb::string(Convert(path, path_length));
 		auto result = duckdb::make_uniq<CV2FileListing>();
 		auto found = slot.fs.ListFiles(p, [&](duckdb::OpenFileInfo &info) { result->Add(info); });
 		if (!found) {
+			// A directory that is there but could not be listed, for want of permission say, is not a missing one.
+			if (slot.fs.DirectoryExists(p)) {
+				throw duckdb::IOException("Could not list directory \"%s\"", p);
+			}
 			throw duckdb::FileNotFoundException("Cannot list \"%s\": no such directory", p);
 		}
 		*listing = Convert(result.release());
@@ -207,6 +220,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_create_directory(duckdb_v2_file_system_han
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		slot.fs.CreateDirectoryExtended(duckdb::string(Convert(path, path_length)),
 		                                {duckdb::CreateDirectoryMode::RECURSIVE});
 	});
@@ -218,6 +232,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_remove_directory(duckdb_v2_file_system_han
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
 		auto p = duckdb::string(Convert(path, path_length));
 		if (slot.fs.RemoveDirectoryExtended(p, {duckdb::RemoveDirectoryMode::RECURSIVE})) {
 			return;
@@ -235,8 +250,11 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_exists(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_ARG(file_system);
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	DUCKDB_CHECK_ARG(out_exists);
-	return WithErrorHandler(
-	    err, [&]() { *out_exists = Convert(file_system)->fs.FileExists(duckdb::string(Convert(path, path_length))); });
+	return WithErrorHandler(err, [&]() {
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		*out_exists = slot.fs.FileExists(duckdb::string(Convert(path, path_length)));
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_system_path_is_remote(duckdb_v2_file_system_handle file_system, const char *path,
@@ -256,7 +274,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_expand(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	DUCKDB_CHECK_ARG(sink);
 	return WithErrorHandler(err, [&]() {
-		auto expanded = Convert(file_system)->fs.ExpandPath(duckdb::string(Convert(path, path_length)));
+		duckdb::string expanded;
+		{
+			auto &slot = *Convert(file_system);
+			CV2FileSystemOperation operation(slot);
+			expanded = slot.fs.ExpandPath(duckdb::string(Convert(path, path_length)));
+		}
 		InvokeTextSink(sink, expanded, user_data);
 	});
 }
@@ -269,7 +292,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_glob(duckdb_v2_file_system_handle fil
 	DUCKDB_CHECK_STR_ARG(pattern, pattern_length);
 	DUCKDB_CHECK_ARG(callback);
 	return WithErrorHandler(err, [&]() {
-		auto matches = Convert(file_system)->fs.Glob(duckdb::string(Convert(pattern, pattern_length)));
+		duckdb::vector<duckdb::OpenFileInfo> matches;
+		{
+			auto &slot = *Convert(file_system);
+			CV2FileSystemOperation operation(slot);
+			matches = slot.fs.Glob(duckdb::string(Convert(pattern, pattern_length)));
+		}
 		for (auto &match : matches) {
 			CV2ErrorInfo info;
 			auto handle = Convert(&info);
@@ -288,9 +316,10 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_move(duckdb_v2_file_system_handle fil
 	DUCKDB_CHECK_STR_ARG(source, source_length);
 	DUCKDB_CHECK_STR_ARG(target, target_length);
 	return WithErrorHandler(err, [&]() {
-		Convert(file_system)
-		    ->fs.MoveFile(duckdb::string(Convert(source, source_length)),
-		                  duckdb::string(Convert(target, target_length)));
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		slot.fs.MoveFile(duckdb::string(Convert(source, source_length)),
+		                 duckdb::string(Convert(target, target_length)));
 	});
 }
 
@@ -300,7 +329,9 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_path_remove(duckdb_v2_file_system_handle f
 	DUCKDB_CHECK_ARG(file_system);
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
-		auto removed = Convert(file_system)->fs.TryRemoveFile(duckdb::string(Convert(path, path_length)));
+		auto &slot = *Convert(file_system);
+		CV2FileSystemOperation operation(slot);
+		auto removed = slot.fs.TryRemoveFile(duckdb::string(Convert(path, path_length)));
 		if (out_removed) {
 			*out_removed = removed;
 		}
@@ -335,6 +366,49 @@ DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, const void *buf
 	});
 }
 
+namespace {
+
+//! How much of a read of `count` bytes at `location` lies before the end of the file, as it reports it now.
+idx_t ClampToEnd(CV2File &f, idx_t count, idx_t location) {
+	auto size = duckdb::NumericCast<idx_t>(f.Handle().GetFileSize());
+	f.known_size = size;
+	return location >= size ? 0 : duckdb::MinValue<idx_t>(count, size - location);
+}
+
+//! Reads at `location` through the file's position, which is put back afterwards.
+idx_t ReadThroughPosition(CV2File &f, void *buffer, idx_t count, idx_t location) {
+	duckdb::lock_guard<duckdb::mutex> guard(f.position_lock);
+	auto &handle = f.Handle();
+	auto position = handle.SeekPosition();
+	auto *out = static_cast<duckdb::data_ptr_t>(buffer);
+	idx_t done = 0;
+	try {
+		handle.Seek(location);
+		while (done < count) {
+			auto read = handle.Read(f.query, out + done, count - done);
+			if (read <= 0) {
+				break;
+			}
+			done += duckdb::NumericCast<idx_t>(read);
+		}
+	} catch (...) {
+		handle.Seek(position);
+		throw;
+	}
+	handle.Seek(position);
+	return done;
+}
+
+//! A file that cannot seek, such as a pipe, is only read and written at its position.
+void RequireSeekable(CV2File &f, const char *what) {
+	if (!f.Handle().CanSeek()) {
+		throw duckdb::NotImplementedException("Cannot %s file \"%s\" at an offset: it is not seekable", what,
+		                                      f.Handle().GetPath());
+	}
+}
+
+} // namespace
+
 DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size, idx_t location,
                                        idx_t *bytes_read, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(file);
@@ -343,16 +417,37 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 	*bytes_read = 0;
 	return WithErrorHandler(err, [&]() {
 		auto &f = *Convert(file);
+		// Reading a file that cannot seek would move its position.
+		RequireSeekable(f, "read");
+		// A registered file system reads like pread, and says where the file ends without being asked its size.
+		if (auto read = TryReadVirtualFileAt(f.Handle(), buffer, buffer_size, location)) {
+			*bytes_read = *read;
+			return;
+		}
 		// The engine's positional read is all or nothing, so a read crossing the end of the file is clamped to it.
 		auto count = buffer_size;
 		if (count > duckdb::NumericLimits<idx_t>::Maximum() - location || location + count > f.known_size) {
 			// The file may have grown since it last reported its size.
-			auto size = duckdb::NumericCast<idx_t>(f.Handle().GetFileSize());
-			f.known_size = size;
-			count = location >= size ? 0 : duckdb::MinValue<idx_t>(count, size - location);
+			count = ClampToEnd(f, buffer_size, location);
 		}
 		if (count > 0) {
-			f.Handle().Read(f.query, buffer, count, location);
+			try {
+				f.Handle().Read(f.query, buffer, count, location);
+			} catch (duckdb::IOException &) {
+				// The file may have shrunk since, through another handle: retry once up to where it ends now.
+				auto clamped = ClampToEnd(f, buffer_size, location);
+				if (clamped >= count) {
+					throw;
+				}
+				count = clamped;
+				if (count > 0) {
+					f.Handle().Read(f.query, buffer, count, location);
+				}
+			}
+		}
+		if (count == 0 && buffer_size > 0 && f.known_size == 0) {
+			// A special file, such as one in /proc, reports a size of 0 whatever it holds.
+			count = ReadThroughPosition(f, buffer, buffer_size, location);
 		}
 		*bytes_read = count;
 	});
@@ -367,6 +462,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_write_at(duckdb_v2_file_handle file, const void *
 	return WithErrorHandler(err, [&]() {
 		auto *data = const_cast<void *>(buffer); // NOLINT: the engine's signature is not const-correct
 		auto &f = *Convert(file);
+		// Writing a file that cannot seek would move its position.
+		RequireSeekable(f, "write");
 		// The engine's positional write is all or nothing.
 		f.Handle().Write(f.query, data, buffer_size, location);
 		*bytes_written = buffer_size;
@@ -415,7 +512,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_sync(duckdb_v2_file_handle file, duckdb_v2_error_
 
 DUCKDB_V2_ERROR duckdb_v2_file_truncate(duckdb_v2_file_handle file, idx_t size, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(file);
-	return WithErrorHandler(err, [&]() { Convert(file)->Handle().Truncate(duckdb::NumericCast<int64_t>(size)); });
+	return WithErrorHandler(err, [&]() {
+		auto &f = *Convert(file);
+		f.Handle().Truncate(FileSizeFromCaller(size, "The size to truncate to"));
+		// What a read knew about the end of the file is gone.
+		f.known_size = 0;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_abort(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err) {
@@ -555,7 +657,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_type(duckdb_v2_file_metadata_handle 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_size(duckdb_v2_file_metadata_handle metadata, idx_t size,
                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(metadata);
-	return WithErrorHandler(err, [&]() { Convert(metadata)->data.file_size = duckdb::NumericCast<int64_t>(size); });
+	return WithErrorHandler(err,
+	                        [&]() { Convert(metadata)->data.file_size = FileSizeFromCaller(size, "The file size"); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_last_modified(duckdb_v2_file_metadata_handle metadata,

@@ -15,6 +15,7 @@
 #include "parquet_writer.hpp"
 #include "parquet_shredding.hpp"
 #include "zstd_file_system.hpp"
+#include "parquet_compression.hpp"
 #include "writer/primitive_column_writer.hpp"
 #include "writer/variant_column_writer.hpp"
 #include "reader/variant_column_reader.hpp"
@@ -1087,6 +1088,7 @@ static unique_ptr<FunctionData> ParquetCopyFromBind(ClientContext &context, Copy
 static void LoadInternal(ExtensionLoader &loader) {
 	auto &db_instance = loader.GetDatabaseInstance();
 	VirtualFileSystem::Get(db_instance).RegisterCompressionFilesystem(make_uniq<ZStdFileSystem>());
+	RegisterParquetCompressionFunctions(loader);
 
 	auto scan_fun = MultiFileReader::CreateFunctionSet(ParquetScanFunction::GetMultiFileFunction("read_parquet"));
 	scan_fun.SetName("read_parquet");
@@ -1170,7 +1172,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(parquet_key_fun);
 
 	auto &config = DBConfig::GetConfig(db_instance);
-	config.replacement_scans.emplace_back(ParquetScanReplacement);
+	loader.RegisterReplacementScan(ReplacementScan("read_parquet", ParquetScanReplacement));
 	config.AddExtensionOption("binary_as_string", "In Parquet files, interpret binary data as a string.",
 	                          LogicalType::BOOLEAN, Value(false));
 	config.AddExtensionOption("parquet_can_have_nan",

@@ -206,7 +206,9 @@ bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWi
 		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	} else if (wexpr.WindowFunction() && wexpr.WindowFunction()->HasCanStreamCallback()) {
-		return wexpr.WindowFunction()->CanStream(client, wexpr, StreamingWindowState::MAX_BUFFER);
+		int64_t delta = 0;
+		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) &&
+		       UnsafeNumericCast<idx_t>(std::abs(delta)) < StreamingWindowState::MAX_BUFFER;
 	} else {
 		return false;
 	}
