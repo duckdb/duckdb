@@ -22,10 +22,6 @@ struct VariantPathFunction {
 	                                           const LogicalType &return_type, bool path_optional = true,
 	                                           init_local_state_t init_state = nullptr);
 
-	//! Returns the element at a 0-based index of an ARRAY, negative indexes count from the end. Returns nullopt if the
-	//! node is not an ARRAY or the index is out of range.
-	static optional<VariantNode> ResolveIndex(const VariantNode &node, int64_t index);
-
 	//! Executes scalar VARIANT functions that accept an optional constant path argument.
 	//! The function may be called as f(VARIANT), f(VARIANT, VARCHAR), f(VARIANT, VARCHAR[]) or f(VARIANT, BIGINT).
 	//! The callback `write_fn` writes the result for one row.
@@ -62,7 +58,6 @@ struct VariantPathFunction {
 		ExecuteUnary<RESULT_TYPE>(variant_vec, info.paths[0], result, count, write_fn);
 	}
 
-private:
 	//! Executes a single path and writes RESULT_TYPE per input row.
 	template <class RESULT_TYPE, class WRITE_FUNCTION>
 	static void ExecuteUnary(const Vector &input, const vector<VariantPathComponent> &path, Vector &result,
@@ -85,6 +80,7 @@ private:
 		}
 	}
 
+private:
 	//! Executes a list of paths and writes LIST<RESULT_TYPE> per input row.
 	template <class RESULT_TYPE, class WRITE_FUNCTION>
 	static void ExecuteMany(const Vector &input, const VariantPathBindData &info, Vector &result, const idx_t count,
@@ -131,6 +127,10 @@ private:
 	//! Resolves every path for 'root' into 'selected', the single key paths in one pass over the children of the object
 	static void ResolvePaths(const VariantNode &root, const VariantPathBindData &info,
 	                         vector<vector<TypedFieldLookup>> &lookups, vector<optional<VariantNode>> &selected);
+
+	//! Returns the element at a 0-based index of an ARRAY, negative indexes count from the end. Returns nullopt if the
+	//! node is not an ARRAY or the index is out of range.
+	static optional<VariantNode> ResolveIndex(const VariantNode &node, int64_t index);
 
 	//! Walks the VARIANT using a path, which may be either (partially) shredded or unshredded. Returns nullopt if the
 	//! path is missing in the VARIANT, and the present value with VariantNode otherwise.
@@ -186,9 +186,8 @@ private:
 		}
 		//! leftover and unshredded fields are never missing
 		for (const auto raw_count = children.GetRawCount(); raw_pos < raw_count; raw_pos++) {
-			const auto entry = children.RawEntry(raw_pos);
-			if (entry.key == key) {
-				return entry.value;
+			if (children.RawKey(raw_pos) == key) {
+				return children.RawEntry(raw_pos).value;
 			}
 		}
 		return {};

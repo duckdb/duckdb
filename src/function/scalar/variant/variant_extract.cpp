@@ -170,54 +170,13 @@ static bool TryFromShreddedExtract(const Vector &variant_vec, const vector<Varia
 	}
 }
 
-//! The first child of an OBJECT with the key, or nothing
-static optional<VariantNode> ResolveExtractKey(const VariantNode &node, const string &key) {
-	if (node.IsNull() || node.IsMissing() || node.GetTypeId() != LogicalTypeId::STRUCT) {
-		return {};
+//! Writes the extracted value, or a NULL if it is missing or a VARIANT null
+static void WriteExtractResult(const optional<VariantNode> &node, VectorWriter<VectorVariantType> &writer) {
+	if (!node || node->IsNull() || node->IsMissing() || node->GetTypeId() == LogicalTypeId::SQLNULL) {
+		writer.WriteNull();
+		return;
 	}
-	const string_t key_str(key.c_str(), NumericCast<uint32_t>(key.size()));
-	for (const auto &entry : node.GetObjectChildren()) {
-		if (entry.key == key_str) {
-			return entry.value;
-		}
-	}
-	return {};
-}
-
-//! The value at the path, or nothing if a step does not exist or the value is a VARIANT null
-static optional<VariantNode> ResolveExtractPath(const VariantNode &root,
-                                                const vector<VariantPathComponent> &components) {
-	auto node = root;
-	for (auto &component : components) {
-		const auto child = component.lookup_mode == VariantChildLookupMode::BY_INDEX
-		                       ? VariantPathFunction::ResolveIndex(node, component.index)
-		                       : ResolveExtractKey(node, component.key);
-		if (!child || child->IsMissing() || child->GetTypeId() == LogicalTypeId::SQLNULL) {
-			return {};
-		}
-		node = *child;
-	}
-	return node;
-}
-
-//! Extracts from a shredded vector without unshredding it, by copying the extracted values
-static void ExtractFromShreddedVector(const Vector &variant_vec, const vector<VariantPathComponent> &components,
-                                      Vector &result, idx_t count) {
-	auto variants = variant_vec.Values<VectorVariantType>();
-	auto writer = FlatVector::Writer<VectorVariantType>(result, count);
-	for (idx_t i = 0; i < count; i++) {
-		const auto root = variants[i];
-		if (root.IsNull()) {
-			writer.WriteNull();
-			continue;
-		}
-		const auto node = ResolveExtractPath(root, components);
-		if (!node) {
-			writer.WriteNull();
-			continue;
-		}
-		writer.WriteValue(*node);
-	}
+	writer.WriteValue(*node);
 }
 
 void VariantUtils::VariantExtract(const Vector &variant_vec, const vector<VariantPathComponent> &components,
@@ -226,7 +185,9 @@ void VariantUtils::VariantExtract(const Vector &variant_vec, const vector<Varian
 		return;
 	}
 	if (variant_vec.GetVectorType() == VectorType::SHREDDED_VECTOR) {
-		ExtractFromShreddedVector(variant_vec, components, result, count);
+		//! Extract without unshredding, by copying the extracted values
+		VariantPathFunction::ExecuteUnary<VectorVariantType>(variant_vec, components, result, count,
+		                                                     WriteExtractResult);
 		return;
 	}
 
