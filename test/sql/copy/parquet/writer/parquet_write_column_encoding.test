@@ -137,6 +137,31 @@ SELECT count(*), min(u), max(u) FROM '{TEST_DIR}/encoding.parquet'
 ----
 1024	0	4294967295
 
+# the wrapped layout stores -1 and 0 with 2-bit miniblocks, unwrapped 33-bit miniblocks take over 4000 bytes
+query I
+SELECT total_compressed_size < 1000 FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'u'
+----
+true
+
+# an INTEGER column whose deltas overflow the int32 range
+statement ok
+COPY (SELECT (CASE WHEN i % 2 = 0 THEN 2147483647 ELSE -2147483648 END)::INTEGER AS i FROM range(1024) t(i)) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COMPRESSION UNCOMPRESSED, COLUMN_ENCODING {i: 'DELTA_BINARY_PACKED'});
+
+query I
+SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'i'
+----
+DELTA_BINARY_PACKED
+
+query III
+SELECT count(*), min(i), max(i) FROM '{TEST_DIR}/encoding.parquet'
+----
+1024	-2147483648	2147483647
+
+query I
+SELECT total_compressed_size < 1000 FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path_in_schema = 'i'
+----
+true
+
 mode unskip
 
 # BYTE_STREAM_SPLIT: columns stored as INT32, INT64, FLOAT, DOUBLE or FIXED_LEN_BYTE_ARRAY
@@ -519,12 +544,12 @@ Binder Error: Column name "u.ELEMENT1" specified in COLUMN_ENCODING is ambiguous
 
 # the other members of such a UNION can be addressed
 statement ok
-COPY (SELECT union_value(element1 := 'hello')::UNION(element1 VARCHAR, b INTEGER) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {u: {b: 'DELTA_BINARY_PACKED'}});
+COPY (SELECT union_value(element1 := 'hello')::UNION(element1 VARCHAR, b INTEGER) AS u) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {u: {b: 'BYTE_STREAM_SPLIT'}});
 
 query II
 SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
 ----
-u, b	DELTA_BINARY_PACKED
+u, b	BYTE_STREAM_SPLIT
 u, element1	DELTA_BINARY_PACKED
 u, element1	DELTA_LENGTH_BYTE_ARRAY
 
