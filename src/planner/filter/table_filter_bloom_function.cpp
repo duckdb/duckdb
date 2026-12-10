@@ -472,93 +472,163 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 	return approved_count;
 }
 
-// Return zero when the inclusive range is missing or exceeds the caller's budget.
-template <class T, class VISITOR>
-static idx_t VisitIntegralRange(const BaseStatistics &stats, idx_t limit, VISITOR &visit) {
-	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
+// Zero means the inclusive range is inverted or exceeds the budget.
+template <class T>
+static idx_t BoundedWidth(T min, T max, idx_t budget) {
+	if (min > max) {
 		return 0;
 	}
-	const auto min = NumericStats::GetMin<T>(stats);
-	const auto max = NumericStats::GetMax<T>(stats);
-	T distance;
-	idx_t range;
-	if (min > max || !TrySubtractOperator::Operation(max, min, distance) || !TryCast::Operation(distance, range) ||
-	    range >= limit) {
-		return 0;
+	uint64_t distance;
+	if constexpr (std::is_integral<T>::value) {
+		// Unsigned subtraction also works for signed ranges that cross zero.
+		distance = static_cast<uint64_t>(max) - static_cast<uint64_t>(min);
+	} else {
+		T difference;
+		if (!TrySubtractOperator::Operation(max, min, difference) || !TryCast::Operation(difference, distance)) {
+			return 0;
+		}
 	}
-	T val = min;
-	for (idx_t i = 0; i <= range; i++) {
-		visit(Hash(val));
-		val += i < range;
-	}
-	return range + 1;
+	return distance < budget ? distance + 1 : 0;
 }
 
-template <class VISITOR>
-static idx_t VisitIntegralRange(const BaseStatistics &stats, idx_t limit, VISITOR visit) {
-	switch (stats.GetType().InternalType()) {
-	case PhysicalType::UINT8:
-		return VisitIntegralRange<uint8_t>(stats, limit, visit);
-	case PhysicalType::UINT16:
-		return VisitIntegralRange<uint16_t>(stats, limit, visit);
-	case PhysicalType::UINT32:
-		return VisitIntegralRange<uint32_t>(stats, limit, visit);
-	case PhysicalType::UINT64:
-		return VisitIntegralRange<uint64_t>(stats, limit, visit);
-	case PhysicalType::UINT128:
-		return VisitIntegralRange<uhugeint_t>(stats, limit, visit);
-	case PhysicalType::INT8:
-		return VisitIntegralRange<int8_t>(stats, limit, visit);
-	case PhysicalType::INT16:
-		return VisitIntegralRange<int16_t>(stats, limit, visit);
-	case PhysicalType::INT32:
-		return VisitIntegralRange<int32_t>(stats, limit, visit);
-	case PhysicalType::INT64:
-		return VisitIntegralRange<int64_t>(stats, limit, visit);
-	case PhysicalType::INT128:
-		return VisitIntegralRange<hugeint_t>(stats, limit, visit);
-	default:
-		return 0;
+struct BloomKeyRange {
+	Value min;
+	idx_t width = 0;
+
+	template <class VISITOR>
+	auto WithMinimum(VISITOR visit) const -> decltype(visit(int8_t(0))) {
+		switch (min.type().InternalType()) {
+		case PhysicalType::UINT8:
+			return visit(min.GetValueUnsafe<uint8_t>());
+		case PhysicalType::UINT16:
+			return visit(min.GetValueUnsafe<uint16_t>());
+		case PhysicalType::UINT32:
+			return visit(min.GetValueUnsafe<uint32_t>());
+		case PhysicalType::UINT64:
+			return visit(min.GetValueUnsafe<uint64_t>());
+		case PhysicalType::UINT128:
+			return visit(min.GetValueUnsafe<uhugeint_t>());
+		case PhysicalType::INT8:
+			return visit(min.GetValueUnsafe<int8_t>());
+		case PhysicalType::INT16:
+			return visit(min.GetValueUnsafe<int16_t>());
+		case PhysicalType::INT32:
+			return visit(min.GetValueUnsafe<int32_t>());
+		case PhysicalType::INT64:
+			return visit(min.GetValueUnsafe<int64_t>());
+		case PhysicalType::INT128:
+			return visit(min.GetValueUnsafe<hugeint_t>());
+		default:
+			throw InternalException("Expected an integral Bloom filter key");
+		}
+	}
+
+	bool Initialize(const BaseStatistics &stats, idx_t budget) {
+		if (!TypeIsIntegral(stats.GetType().InternalType()) || !NumericStats::HasMin(stats) ||
+		    !NumericStats::HasMax(stats)) {
+			return false;
+		}
+		min = NumericStats::Min(stats);
+		const auto max = NumericStats::Max(stats);
+		width =
+		    WithMinimum([&](auto first) { return BoundedWidth(first, max.GetValueUnsafe<decltype(first)>(), budget); });
+		return width != 0;
+	}
+
+	template <class VISITOR>
+	bool AnyHash(VISITOR matches) const {
+		return WithMinimum([&](auto value) {
+			for (idx_t i = 0; i < width; i++) {
+				if (matches(Hash(value))) {
+					return true;
+				}
+				value += i + 1 < width;
+			}
+			return false;
+		});
+	}
+};
+
+struct BloomKeyCursor : BloomKeyRange {
+	idx_t offset = 0;
+	hash_t hash;
+
+	void UpdateHash() {
+		// Add in at least 32 bits so a TINYINT range can span all 256 values.
+		hash = WithMinimum(
+		    [&](auto first) { return Hash(static_cast<decltype(first)>(first + static_cast<int32_t>(offset))); });
+	}
+
+	bool Advance() {
+		if (++offset == width) {
+			offset = 0;
+		}
+		UpdateHash();
+		return offset != 0;
+	}
+};
+
+static bool TupleRangeMayMatch(const BloomFilter::ReadView &view, array_ptr<BloomKeyCursor> keys, idx_t widest) {
+	// Vary the widest key in the inner loop so the other column hashes can be reused.
+	// Always combine them in join-key order, even when the first column has the widest range.
+	for (idx_t i = 0; i < keys.size(); i++) {
+		if (i != widest) {
+			keys[i].UpdateHash();
+		}
+	}
+	for (;;) {
+		hash_t prefix = 0;
+		for (idx_t i = 0; i < widest; i++) {
+			prefix = i == 0 ? keys[i].hash : CombineHashScalar(prefix, keys[i].hash);
+		}
+		if (keys[widest].AnyHash([&](hash_t hash) {
+			    if (widest != 0) {
+				    hash = CombineHashScalar(prefix, hash);
+			    }
+			    for (idx_t i = widest + 1; i < keys.size(); i++) {
+				    hash = CombineHashScalar(hash, keys[i].hash);
+			    }
+			    return view.LookupOne(hash);
+		    })) {
+			return true;
+		}
+		idx_t i = 0;
+		for (; i < keys.size(); i++) {
+			if (i != widest && keys[i].width > 1 && keys[i].Advance()) {
+				break;
+			}
+		}
+		if (i == keys.size()) {
+			return false;
+		}
 	}
 }
 
 static FilterPropagateResult PruneCompositeBloom(const BloomFilter::ReadView &view,
                                                  const FunctionStatisticsPruneInput &input) {
-	// Keep the Cartesian product small. A row group with wider ranges can use the regular scan filter.
-	constexpr idx_t MAX_TUPLES = 64;
-	hash_t buffers[2][MAX_TUPLES];
-	auto prefixes = buffers[0];
-	auto extended = buffers[1];
-	idx_t prefix_count = 1;
-	const auto &keys = input.function.GetChildren();
-	for (idx_t key = 0; key < keys.size(); key++) {
-		auto stats = input.ChildStats(key);
-		if (!stats || stats->CanHaveNull() || stats->GetType() != keys[key]->GetReturnType() ||
-		    !stats->GetType().IsIntegral()) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-		idx_t count = 0;
-		auto width = VisitIntegralRange(*stats, MAX_TUPLES / prefix_count, [&](hash_t column_hash) {
-			if (key == 0) {
-				extended[count++] = column_hash;
-			} else {
-				for (idx_t i = 0; i < prefix_count; i++) {
-					extended[count++] = CombineHashScalar(prefixes[i], column_hash);
-				}
-			}
-		});
-		if (width == 0) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-		prefix_count = count;
-		std::swap(prefixes, extended);
+	const auto &children = input.function.GetChildren();
+	constexpr idx_t INLINE_KEYS = 2;
+	BloomKeyCursor local[INLINE_KEYS];
+	vector<BloomKeyCursor> extra;
+	if (children.size() > INLINE_KEYS) {
+		extra.resize(children.size());
 	}
-	for (idx_t i = 0; i < prefix_count; i++) {
-		if (view.LookupOne(prefixes[i])) {
+	array_ptr<BloomKeyCursor> keys(extra.empty() ? local : extra.data(), children.size());
+	idx_t remaining = DEFAULT_STANDARD_VECTOR_SIZE;
+	idx_t widest = 0;
+	for (idx_t i = 0; i < keys.size(); i++) {
+		auto stats = input.ChildStats(i);
+		if (!stats || stats->CanHaveNull() || stats->GetType() != children[i]->GetReturnType() ||
+		    !stats->GetType().IsIntegral() || !keys[i].Initialize(*stats, remaining)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		remaining /= keys[i].width;
+		if (keys[i].width >= keys[widest].width) {
+			widest = i;
 		}
 	}
-	return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	return TupleRangeMayMatch(view, keys, widest) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+	                                              : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 }
 
 ScalarFunction BloomFilterScalarFun::GetFunction(const LogicalType &input_type) {
@@ -600,16 +670,22 @@ FilterPropagateResult BloomFilterScalarFun::FilterPrune(const FunctionStatistics
 	if (!data.filters_null_values || !stats || stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	idx_t hits = 0;
-	auto width =
-	    VisitIntegralRange(*stats, DEFAULT_STANDARD_VECTOR_SIZE, [&](hash_t hash) { hits += view.LookupOne(hash); });
-	if (width == 0) {
+	BloomKeyRange range;
+	if (!range.Initialize(*stats, DEFAULT_STANDARD_VECTOR_SIZE)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	const auto hits = range.WithMinimum([&](auto value) {
+		idx_t count = 0;
+		for (idx_t i = 0; i < range.width; i++) {
+			count += view.LookupOne(Hash(value));
+			value += i + 1 < range.width;
+		}
+		return count;
+	});
 	if (hits == 0) {
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
-	return hits == width ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	return hits == range.width ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
 ScalarFunction TableFilterBloomFilterFun::GetFunction() {

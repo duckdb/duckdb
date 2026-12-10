@@ -20,15 +20,17 @@ using namespace duckdb;
 TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build order", "[filter][bloom_filter]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	const vector<LogicalType> types {LogicalType::SMALLINT, LogicalType::UBIGINT, LogicalType::INTEGER};
+	const vector<LogicalType> types {LogicalType::TINYINT, LogicalType::UBIGINT, LogicalType::INTEGER,
+	                                 LogicalType::HUGEINT};
 	const auto last = NumericLimits<uint64_t>::Maximum();
-	auto first = BaseStatistics::FromConstant(Value::SMALLINT(-8));
-	first.Merge(BaseStatistics::FromConstant(Value::SMALLINT(-1)));
+	auto first = BaseStatistics::FromConstant(Value::TINYINT(-8));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-1)));
 	auto second = BaseStatistics::FromConstant(Value::UBIGINT(last - 3));
 	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last)));
 	auto third = BaseStatistics::FromConstant(Value::INTEGER(42));
 	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(43)));
-	vector<optional_ptr<const BaseStatistics>> bounds {first, second, third};
+	auto fourth = BaseStatistics::FromConstant(Value::HUGEINT(-4));
+	vector<optional_ptr<const BaseStatistics>> bounds {first, second, third, fourth};
 
 	vector<unique_ptr<Expression>> refs;
 	for (idx_t i = 0; i < types.size(); i++) {
@@ -48,14 +50,15 @@ TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build
 	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 8 * 4 * 2 = 64
 	bounds.pop_back();
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	bounds.push_back(third);
+	bounds.push_back(fourth);
 
 	// Build with the vectorized join hash. The row group's last possible tuple must keep the group.
 	DataChunk tuple;
 	tuple.Initialize(*con.context, types, 1);
-	tuple.data[0].SetValue(0, Value::SMALLINT(-1));
+	tuple.data[0].SetValue(0, Value::TINYINT(-1));
 	tuple.data[1].SetValue(0, Value::UBIGINT(last));
 	tuple.data[2].SetValue(0, Value::INTEGER(43));
+	tuple.data[3].SetValue(0, Value::HUGEINT(-4));
 	tuple.SetChildCardinality(1);
 	Vector hashes(LogicalType::HASH, 1);
 	ChunkHasher::HashColumns(tuple, hashes);
@@ -66,10 +69,36 @@ TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build
 
 	bitmap->Initialize(*con.context, 1);
 	bitmap->Seal(*con.context);
-	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(44)));
-	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // 8 * 4 * 3 > 64
-	third.Copy(BaseStatistics::FromConstant(Value::INTEGER(42)));
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(105)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 8 * 4 * 64 = 2,048
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(106)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// The budget applies to the product. Any single key can use all of it.
+	first.Copy(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	third.Copy(BaseStatistics::FromConstant(Value::INTEGER(43)));
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2047)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // the final tuple is in the build
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2048)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // 2,049
 	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(0)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// All 256 signed TINYINT values fit, even though max - min doesn't fit in a TINYINT.
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-128)));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(127)));
+	second.Copy(BaseStatistics::FromConstant(Value::UBIGINT(last)));
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(50)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 256 * 8
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 }
 

@@ -59,3 +59,35 @@ SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_veri
 FROM read_text('{TEST_DIR}/composite_bloom_groups.json');
 ----
 true
+
+# Each group has 32 * 64 possible pairs. Both columns can match a build key in every group,
+# but only the low/low and high/high groups contain a pair from the build.
+statement ok
+CREATE TABLE boundary_probe AS SELECT i AS id,
+    ((CASE WHEN i//2048%2=0 THEN 0 ELSE 4064 END)+i%32)::SMALLINT a,
+    ((CASE WHEN i//2048%4<2 THEN 0 ELSE 4032 END)+(i//32)%64)::UBIGINT b
+FROM range(131072) r(i);
+
+statement ok
+CREATE TABLE boundary_build AS SELECT (i%2*4095)::SMALLINT a, (i%2*4095)::UBIGINT b FROM range(256) r(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET enable_profiling='json';
+
+query II
+SELECT count(*), sum(p.id) FROM boundary_probe p JOIN boundary_build b ON p.a=b.a AND p.b=b.b;
+----
+4096	268433408
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
+    OR hash(1)=hash(2) OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='33'
+FROM read_text('{TEST_DIR}/composite_bloom_groups.json');
+----
+true
