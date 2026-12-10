@@ -610,12 +610,13 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
+			// macro bodies are not bound, so their literal extract keys are checked
 			if (info.type == CatalogType::MACRO_ENTRY) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-				    *function->Cast<ScalarMacroFunction>().expression);
+				    *function->Cast<ScalarMacroFunction>().expression, true);
 			} else {
-				storage_manager.CheckQueryEmptyMemberNamesAreSupported(
-				    *function->Cast<TableMacroFunction>().query_node);
+				storage_manager.CheckQueryEmptyMemberNamesAreSupported(*function->Cast<TableMacroFunction>().query_node,
+				                                                       true);
 			}
 		}
 
@@ -987,6 +988,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				}
 			}
 		}
+		// a deferred view is not bound, so its literal extract keys are checked
+		const auto deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
@@ -1000,7 +1003,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);

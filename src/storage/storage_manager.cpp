@@ -9,6 +9,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -505,15 +506,32 @@ static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
 	return false;
 }
 
-//! Whether the expression itself (not its children) holds an empty alias, member, column or argument name
-static bool HasEmptyName(const ParsedExpression &expr) {
+//! Whether the function is a union_extract or struct_extract with an empty constant key, which older engines reject
+static bool HasEmptyExtractKey(const FunctionExpression &function) {
+	auto &name = function.FunctionName();
+	if (!(name == "union_extract" || name == "struct_extract")) {
+		return false;
+	}
+	// the key is the last argument, a method call such as u.union_extract('') holds only the key
+	auto &arguments = function.GetArguments();
+	if (arguments.empty() || arguments.size() > 2 ||
+	    arguments.back().GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &literal = arguments.back().GetExpression().Cast<ConstantExpression>().GetLiteral();
+	return literal.kind == LiteralKind::STRING && literal.text.empty();
+}
+
+//! Whether the expression itself (not its children) holds an empty alias, member, column or argument name, or an
+//! empty literal extract key when checking those
+static bool HasEmptyName(const ParsedExpression &expr, bool check_extract_keys) {
 	if (IsEmptyName(expr.GetAlias())) {
 		return true;
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
-		return HasEmptyArgumentName(function.GetArguments());
+		return HasEmptyArgumentName(function.GetArguments()) || (check_extract_keys && HasEmptyExtractKey(function));
 	}
 	case ExpressionClass::WINDOW:
 		return HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
@@ -583,7 +601,8 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 	}
 }
 
-void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const {
+void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
+                                                                 bool check_extract_keys) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
@@ -595,7 +614,7 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 	while (!work.empty()) {
 		auto &expr = work.back().get();
 		work.pop_back();
-		if (HasEmptyName(expr)) {
+		if (HasEmptyName(expr, check_extract_keys)) {
 			ThrowEmptyMemberNamesNotSupported();
 		}
 		switch (expr.GetExpressionClass()) {
@@ -607,7 +626,8 @@ void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExp
 			break;
 		}
 		case ExpressionClass::SUBQUERY:
-			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
+			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node,
+			                                       check_extract_keys);
 			break;
 		default:
 			break;
@@ -675,12 +695,15 @@ static bool HasEmptyName(const QueryNode &node) {
 	}
 }
 
-void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const {
+void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionEmptyMemberNamesAreSupported(*child); },
+	    node,
+	    [&](unique_ptr<ParsedExpression> &child) {
+		    CheckExpressionEmptyMemberNamesAreSupported(*child, check_extract_keys);
+	    },
 	    [&](TableRef &ref) {
 		    if (HasEmptyName(ref)) {
 			    ThrowEmptyMemberNamesNotSupported();
@@ -702,7 +725,7 @@ void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder
 	}
 }
 
-void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info) const {
+void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info, bool check_extract_keys) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
@@ -710,7 +733,7 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 		ThrowEmptyMemberNamesNotSupported();
 	}
 	if (info.query) {
-		CheckQueryEmptyMemberNamesAreSupported(*info.query->node);
+		CheckQueryEmptyMemberNamesAreSupported(*info.query->node, check_extract_keys);
 	}
 }
 
