@@ -396,6 +396,14 @@ idx_t ReadThroughPosition(CV2File &f, void *buffer, idx_t count, idx_t location)
 	return done;
 }
 
+//! A file that cannot seek, such as a pipe, is only read and written at its position.
+void RequireSeekable(CV2File &f, const char *what) {
+	if (!f.Handle().CanSeek()) {
+		throw duckdb::NotImplementedException("Cannot %s file \"%s\" at an offset: it is not seekable", what,
+		                                      f.Handle().GetPath());
+	}
+}
+
 } // namespace
 
 DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size, idx_t location,
@@ -406,15 +414,12 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 	*bytes_read = 0;
 	return WithErrorHandler(err, [&]() {
 		auto &f = *Convert(file);
+		// Reading a file that cannot seek would move its position.
+		RequireSeekable(f, "read");
 		// A registered file system reads like pread, and says where the file ends without being asked its size.
 		if (auto read = TryReadVirtualFileAt(f.Handle(), buffer, buffer_size, location)) {
 			*bytes_read = *read;
 			return;
-		}
-		if (!f.Handle().CanSeek()) {
-			// A pipe reports a size of 0 whatever it holds, so the end of the file cannot be told from no data.
-			throw duckdb::NotImplementedException("Cannot read file \"%s\" at an offset: it is not seekable",
-			                                      f.Handle().GetPath());
 		}
 		// The engine's positional read is all or nothing, so a read crossing the end of the file is clamped to it.
 		auto count = buffer_size;
@@ -437,7 +442,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, void *buffer,
 				}
 			}
 		}
-		if (count == 0 && buffer_size > 0 && f.known_size == 0 && f.Handle().CanSeek()) {
+		if (count == 0 && buffer_size > 0 && f.known_size == 0) {
 			// A special file, such as one in /proc, reports a size of 0 whatever it holds.
 			count = ReadThroughPosition(f, buffer, buffer_size, location);
 		}
@@ -454,6 +459,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_write_at(duckdb_v2_file_handle file, const void *
 	return WithErrorHandler(err, [&]() {
 		auto *data = const_cast<void *>(buffer); // NOLINT: the engine's signature is not const-correct
 		auto &f = *Convert(file);
+		// Writing a file that cannot seek would move its position.
+		RequireSeekable(f, "write");
 		// The engine's positional write is all or nothing.
 		f.Handle().Write(f.query, data, buffer_size, location);
 		*bytes_written = buffer_size;

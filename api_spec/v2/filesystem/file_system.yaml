@@ -639,8 +639,8 @@ functions:
       afterwards. Such reads of one file run one at a time, and must not run alongside `[[file_read]]`, `[[file_write]]`
       or `[[file_seek]]` on the same file.
 
-      The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe, cannot be read at
-      an offset: read it with `[[file_read]]` instead.
+      The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe or a file its
+      virtual file system reports as not seekable, cannot be read at an offset: read it with `[[file_read]]` instead.
     parameters:
       file:
         type: file
@@ -679,8 +679,9 @@ functions:
       makes this safe to call from several threads at once -- provided the file was opened with
       `FILE_FLAG_PARALLEL_ACCESS`, and that the threads write disjoint ranges.
 
-      The file must have been opened with `FILE_FLAG_WRITE`. Writes may be buffered; use `[[file_sync]]` to force them
-      out.
+      The file must have been opened with `FILE_FLAG_WRITE`. A file that cannot seek, such as a pipe or a file its
+      virtual file system reports as not seekable, cannot be written at an offset: write it with `[[file_write]]`
+      instead. Writes may be buffered; use `[[file_sync]]` to force them out.
     parameters:
       file:
         type: file

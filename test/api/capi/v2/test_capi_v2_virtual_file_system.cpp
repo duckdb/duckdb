@@ -1763,13 +1763,59 @@ TEST_CASE("V2 virtual file system: a file that cannot seek is only accessed in o
 	REQUIRE(ErrorTextOf(&err).find("not seekable") != std::string::npos);
 	REQUIRE(mem.read_at_calls == calls);
 
-	// Continuing from where the previous read ended is fine, by offset as well.
-	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 4, 4, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
+	// Even at the position, a positional read would move it, so it is rejected too.
+	REQUIRE(duckdb_v2_file_read_at(handle, buffer, 4, 4, &read, &err) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorTextOf(&err).find("not seekable") != std::string::npos);
+	REQUIRE(mem.read_at_calls == calls);
+
+	// Continuing from where the previous read ended is fine.
+	REQUIRE(duckdb_v2_file_read(handle, buffer, 4, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(std::string(buffer, read) == "4567");
 	REQUIRE(duckdb_v2_file_read(handle, buffer, 4, &read, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(std::string(buffer, read) == "89");
 	REQUIRE(!mem.read_out_of_order);
 	duckdb_v2_file_destroy(&handle);
+}
+
+TEST_CASE("V2 virtual file system: a positional read of a file that cannot seek leaves it alone", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://s.txt"] = "0123456789";
+	mem.seekable = false;
+	RegisterMemFs(fx.conn, mem);
+	auto file = VfsOpen(VfsEngineFs(fx.conn), "mem://s.txt", {DUCKDB_V2_FILE_FLAG_READ});
+	char buffer[4];
+	idx_t bytes_read = 0;
+	auto rc = duckdb_v2_file_read_at(file, buffer, 4, 0, &bytes_read, nullptr);
+	idx_t position = 0;
+	REQUIRE(duckdb_v2_file_tell(file, &position, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(position == 0);
+}
+
+TEST_CASE("V2 virtual file system: a positional write to a file that cannot seek leaves it alone", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.seekable = false;
+	RegisterMemFs(fx.conn, mem);
+	auto file = VfsOpen(VfsEngineFs(fx.conn), "mem://w.txt", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE});
+	idx_t written = 0;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_file_write_at(file, "abc", 3, 0, &written, &err);
+	REQUIRE(rc == DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
+	REQUIRE(ErrorTextOf(&err).find("not seekable") != std::string::npos);
+	REQUIRE(written == 0);
+	REQUIRE(mem.write_at_calls == 0);
+	idx_t position = 0;
+	REQUIRE(duckdb_v2_file_tell(file, &position, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(position == 0);
+	// A sequential write still works, starting at the position.
+	REQUIRE(duckdb_v2_file_write(file, "abc", 3, &written, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(written == 3);
+	REQUIRE(duckdb_v2_file_close(file, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_destroy(&file);
+	REQUIRE(mem.files["mem://w.txt"] == "abc");
 }
 
 TEST_CASE("V2 virtual file system: the open callback sees flags and attached values", "[capi_v2][vfs]") {

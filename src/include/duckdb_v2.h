@@ -3969,8 +3969,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_write(duckdb_v2_file_handle file, co
  * afterwards. Such reads of one file run one at a time, and must not run alongside `duckdb_v2_file_read()`,
  * `duckdb_v2_file_write()` or `duckdb_v2_file_seek()` on the same file.
  *
- * The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe, cannot be read at an
- * offset: read it with `duckdb_v2_file_read()` instead.
+ * The file must have been opened with `FILE_FLAG_READ`. A file that cannot seek, such as a pipe or a file its virtual
+ * file system reports as not seekable, cannot be read at an offset: read it with `duckdb_v2_file_read()` instead.
  *
  * history:
  * - unstable: v2.0.0
@@ -3999,8 +3999,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_read_at(duckdb_v2_file_handle file, 
  * what makes this safe to call from several threads at once -- provided the file was opened with
  * `FILE_FLAG_PARALLEL_ACCESS`, and that the threads write disjoint ranges.
  *
- * The file must have been opened with `FILE_FLAG_WRITE`. Writes may be buffered; use `duckdb_v2_file_sync()` to force
- * them out.
+ * The file must have been opened with `FILE_FLAG_WRITE`. A file that cannot seek, such as a pipe or a file its virtual
+ * file system reports as not seekable, cannot be written at an offset: write it with `duckdb_v2_file_write()` instead.
+ * Writes may be buffered; use `duckdb_v2_file_sync()` to force them out.
  *
  * history:
  * - unstable: v2.0.0
