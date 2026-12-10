@@ -23,6 +23,7 @@ public:
 	void Skip(const uint8_t *defines, idx_t skip_count);
 
 private:
+	[[noreturn]] void CorruptPage(const char *reason) const;
 	void CheckValueCount(idx_t value_count, idx_t row_count) const;
 
 	template <class T>

@@ -43,3 +43,59 @@ SELECT count_if(list_contains(string_split(encodings, ', '), 'ALP')), count_if(c
 FROM parquet_metadata('{DATA_DIR}/parquet-testing/alp_extended.zstd.parquet')
 ----
 30	10
+
+# Each numeric column starts with three dictionary-encoded rows, followed by one
+# GZIP-compressed V2 ALP page whose last vector has three values.
+statement ok
+CREATE VIEW alp_mixed AS
+SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/alp_mixed_v2_gzip.parquet', file_row_number = true);
+
+query II
+SELECT count(*), count_if(
+    f IS DISTINCT FROM (file_row_number % 32)::FLOAT
+    OR d IS DISTINCT FROM (file_row_number % 32 - 16)::DOUBLE
+)
+FROM alp_mixed
+----
+8198	0
+
+# The keep filter rejects the first scan batches of the same ALP page.
+# The reader must resume inside that page and decode the selected rows.
+query IIII
+SELECT min(file_row_number), max(file_row_number), sum(f)::BIGINT, sum(d)::BIGINT
+FROM alp_mixed
+WHERE keep = true
+----
+6145	6150	21	-75
+
+query I
+SELECT count(*) FROM parquet_metadata('{DATA_DIR}/parquet-testing/alp_mixed_v2_gzip.parquet')
+WHERE compression = 'GZIP' AND contains(encodings, 'ALP') AND contains(encodings, 'RLE_DICTIONARY')
+----
+2
+
+# V2 repetition and definition levels stay outside the GZIP stream.
+# The list columns exercise null elements, empty lists and null lists.
+query II
+WITH expected(row_id, f, d) AS (
+    VALUES
+        (0, [1, NULL, 3]::FLOAT[], [-1, NULL, -3]::DOUBLE[]),
+        (1, []::FLOAT[], []::DOUBLE[]),
+        (2, NULL::FLOAT[], NULL::DOUBLE[]),
+        (3, [4, 5]::FLOAT[], [-4, -5]::DOUBLE[])
+)
+SELECT count(*), count_if(actual.f_list IS DISTINCT FROM expected.f OR actual.d_list IS DISTINCT FROM expected.d)
+FROM read_parquet('{DATA_DIR}/parquet-testing/alp_list_v2_gzip.parquet', file_row_number = true) actual
+JOIN expected ON actual.file_row_number = expected.row_id
+----
+4	0
+
+statement error
+SELECT f FROM read_parquet('{DATA_DIR}/parquet-testing/alp_corrupt_offsets*.parquet');
+----
+<REGEX>:Data Corruption Error:.*alp_corrupt_offsets\.parquet.*column "f".*truncated vector offset table.*
+
+statement error
+SELECT f FROM read_parquet('{DATA_DIR}/parquet-testing/alp_corrupt_vector.parquet');
+----
+<REGEX>:Data Corruption Error:.*alp_corrupt_vector\.parquet.*column "f".*invalid vector length.*

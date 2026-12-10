@@ -2,6 +2,7 @@
 
 #include "column_reader.hpp"
 #include "decode_utils.hpp"
+#include "parquet_reader.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/compression/alp/algorithm/alp.hpp"
@@ -19,13 +20,27 @@ static T ReadAlpLE(ByteBuffer &buffer) {
 AlpDecoder::AlpDecoder(ColumnReader &reader) : reader(reader) {
 }
 
+void AlpDecoder::CorruptPage(const char *reason) const {
+	throw DataCorruptionException("Failed to read file \"%s\": invalid Parquet ALP data in column \"%s\": %s",
+	                              reader.Reader().GetFileName(), reader.Schema().name, reason);
+}
+
 void AlpDecoder::InitializePage(idx_t page_value_count) {
 	const auto type = reader.Schema().parquet_type;
 	if (type != duckdb_parquet::Type::FLOAT && type != duckdb_parquet::Type::DOUBLE) {
 		throw InvalidInputException("Parquet ALP encoding is only supported for FLOAT and DOUBLE");
 	}
 
+	const auto expected_type = type == duckdb_parquet::Type::FLOAT ? PhysicalType::FLOAT : PhysicalType::DOUBLE;
+	if (reader.Type().InternalType() != expected_type) {
+		throw InvalidInputException("Failed to read file \"%s\": Parquet ALP column \"%s\" has incompatible type %s",
+		                            reader.Reader().GetFileName(), reader.Schema().name, reader.Type().ToString());
+	}
+
 	auto &block = *reader.block;
+	if (block.GetRemaining() < 3 * sizeof(uint8_t) + sizeof(int32_t)) {
+		CorruptPage("truncated page header");
+	}
 	const auto mode = block.Read<uint8_t>();
 	const auto integer_encoding = block.Read<uint8_t>();
 	if (mode != 0 || integer_encoding != 0) {
@@ -34,11 +49,11 @@ void AlpDecoder::InitializePage(idx_t page_value_count) {
 	}
 	const auto log_vector_size = block.Read<uint8_t>();
 	if (log_vector_size < 3 || log_vector_size > 15) {
-		throw InvalidInputException("Invalid Parquet ALP vector size (log2 = %u)", log_vector_size);
+		CorruptPage("invalid vector size");
 	}
 	const auto count = ReadAlpLE<int32_t>(block);
 	if (count < 0 || idx_t(count) > page_value_count) {
-		throw InvalidInputException("Invalid Parquet ALP value count (%d)", count);
+		CorruptPage("invalid page value count");
 	}
 
 	num_values = idx_t(count);
@@ -47,9 +62,11 @@ void AlpDecoder::InitializePage(idx_t page_value_count) {
 	offsets_start = block.GetOffset();
 	offsets_size = vector_count * sizeof(uint32_t);
 	payload_size = block.GetRemaining();
-	block.Available(offsets_size);
+	if (offsets_size > payload_size) {
+		CorruptPage("truncated vector offset table");
+	}
 	if (vector_count == 0 ? payload_size != 0 : LoadLE<uint32_t>(block.GetCurrentLoc()) != offsets_size) {
-		throw InvalidInputException("Invalid Parquet ALP vector offset table");
+		CorruptPage("invalid vector offset table");
 	}
 
 	value_offset = 0;
@@ -69,7 +86,10 @@ void AlpDecoder::DecodeVector(idx_t vector_start) {
 	const auto next_offset_index = offset_index + sizeof(uint32_t);
 	const idx_t end = next_offset_index < offsets_size ? LoadLE<uint32_t>(offsets + next_offset_index) : payload_size;
 	if (start < offsets_size || start >= end || end > payload_size) {
-		throw InvalidInputException("Invalid Parquet ALP vector offsets");
+		CorruptPage("invalid vector offsets");
+	}
+	if (end - start < 3 * sizeof(uint8_t) + sizeof(uint16_t) + sizeof(unsigned_t)) {
+		CorruptPage("truncated vector header");
 	}
 	ByteBuffer input(offsets + start, end - start);
 	const auto count = MinValue(vector_size, num_values - vector_start);
@@ -80,14 +100,14 @@ void AlpDecoder::DecodeVector(idx_t vector_start) {
 	const auto bit_width = input.Read<uint8_t>();
 	if (exponent > AlpTypedConstants<T>::MAX_EXPONENT || factor > exponent || exception_count > count ||
 	    bit_width > sizeof(unsigned_t) * 8) {
-		throw InvalidInputException("Invalid Parquet ALP vector header");
+		CorruptPage("invalid vector header");
 	}
 
 	const idx_t packed_size = (count * bit_width + 7) / 8;
 	const auto position_bytes = exception_count * sizeof(uint16_t);
 	const auto exception_bytes = exception_count * sizeof(T);
 	if (input.GetRemaining() != packed_size + position_bytes + exception_bytes) {
-		throw InvalidInputException("Invalid Parquet ALP vector length");
+		CorruptPage("invalid vector length");
 	}
 	ByteBuffer packed(input.GetCurrentLoc(), packed_size);
 	input.Inc(packed_size);
@@ -122,7 +142,7 @@ void AlpDecoder::DecodeVector(idx_t vector_start) {
 	for (idx_t i = 0; i < exception_count; i++) {
 		const auto position = LoadLE<uint16_t>(positions + i * sizeof(uint16_t));
 		if (position >= count) {
-			throw InvalidInputException("Invalid Parquet ALP exception position");
+			CorruptPage("invalid exception position");
 		}
 		//! Copy IEEE 754 bits directly, including signed zero and NaN payloads.
 		Store(ReadAlpLE<unsigned_t>(input), output + position * sizeof(T));
@@ -135,7 +155,7 @@ void AlpDecoder::DecodeVector(idx_t vector_start) {
 void AlpDecoder::CheckValueCount(idx_t value_count, idx_t row_count) const {
 	const auto remaining = num_values - value_offset;
 	if (value_count > remaining || (row_count == reader.page_rows_available && value_count != remaining)) {
-		throw InvalidInputException("Parquet ALP value count does not match the definition levels");
+		CorruptPage("value count does not match the definition levels");
 	}
 }
 
