@@ -2,6 +2,10 @@
 # description: Join ordering accounts for the fact scan work saved by a selective dimension build
 # group: [joins]
 
+# Keep compression projections from obscuring the join structure in debug builds.
+statement ok
+SET disabled_optimizers='compressed_materialization';
+
 statement ok
 CREATE TABLE facts AS
 SELECT (i%200000)::INTEGER d,i::INTEGER c,(i*131%200000)::INTEGER cd,i::BIGINT v
