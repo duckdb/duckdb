@@ -388,7 +388,8 @@ public:
 	              optional_ptr<PrefixRangeBuildStates> prefix_range_states = nullptr,
 	              bool prefix_range_parallel = false);
 	//! Select exact membership after all in-memory finalize tasks and filter merges have completed.
-	void TryEnableExactMembershipLookup();
+	//! Returns true if exact membership took over and released the buckets.
+	bool TryEnableExactMembershipLookup();
 	//! Probe the HT with the given input chunk, resulting in the given result
 	void Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state, ProbeState &probe_state,
 	           optional_ptr<Vector> precomputed_hashes = nullptr);
@@ -799,6 +800,9 @@ public:
 	//! Whether the filter is complete and rejects enough for pushing it into a scan to pay off
 	bool HasPublishableBloomFilter(idx_t key_idx) const;
 
+	//! Choose a bounded, exact integer bitmap for this join. A scan may subsequently adopt the filter.
+	void TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
+	void MarkPrefixRangeFilterPublished(idx_t key_idx);
 	void InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits);
 
 	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) {

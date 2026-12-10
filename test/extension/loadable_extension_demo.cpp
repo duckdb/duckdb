@@ -30,6 +30,7 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/function/copy_function.hpp"
+#include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -44,6 +45,8 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -312,7 +315,9 @@ public:
 		Vector arg;
 	};
 
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		//	We don't need buffering
+		delta = 0;
 		//	We use the default framing.
 		return true;
 	}
@@ -1419,6 +1424,22 @@ public:
 };
 
 //===--------------------------------------------------------------------===//
+// Replacement scan
+//===--------------------------------------------------------------------===//
+static unique_ptr<TableRef> DemoReplacementScan(ClientContext &context, ReplacementScanInput &input,
+                                                optional_ptr<ReplacementScanData> data) {
+	// claims the single name demo_replacement_scan_target with range(1) and declines every other name
+	if (StringUtil::Lower(input.table_name) != "demo_replacement_scan_target") {
+		return nullptr;
+	}
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(ConstantExpression::Integer(1));
+	auto table_function = make_uniq<TableFunctionRef>();
+	table_function->function = make_uniq<FunctionExpression>("range", std::move(children));
+	return std::move(table_function);
+}
+
+//===--------------------------------------------------------------------===//
 // Extension load + setup
 //===--------------------------------------------------------------------===//
 extern "C" {
@@ -1609,5 +1630,8 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	CopyFunction demo_copy_function("demo_copy");
 	demo_copy_function.extension = "demo";
 	loader.RegisterFunction(std::move(demo_copy_function));
+	// Register a named replacement scan, so system table functions can attribute it to this extension and a
+	// query against the name it claims shows the listed scan is the one the binder uses
+	loader.RegisterReplacementScan(ReplacementScan("demo_replacement_scan", DemoReplacementScan));
 }
 }

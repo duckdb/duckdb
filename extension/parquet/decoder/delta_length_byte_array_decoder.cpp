@@ -100,6 +100,18 @@ void DeltaLengthByteArrayDecoder::Select(shared_ptr<ResizeableBuffer> &block, ui
 	}
 }
 
+// Advance over rejected values while initializing their slots in the full-width result vector.
+static idx_t WriteRejectedStrings(const uint32_t *lengths, idx_t count, VectorWriter<string_t> &result) {
+	idx_t bytes = 0;
+	for (idx_t i = 0; i < count; i++) {
+		bytes += lengths[i];
+	}
+	for (idx_t i = 0; i < count; i++) {
+		result.WriteStringRef(string_t(uint32_t(0)));
+	}
+	return bytes;
+}
+
 template <bool HAS_DEFINES, bool SELECTED>
 void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &block_ref, uint8_t *const defines,
                                                const idx_t read_count, Vector &result, const idx_t result_offset,
@@ -134,14 +146,25 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 	auto result_data = FlatVector::Writer<string_t>(result, read_count, result_offset);
 	idx_t selection_idx = 0;
 
-	for (idx_t row_idx = 0; row_idx < read_count; row_idx++) {
+	for (idx_t row_idx = 0; row_idx < read_count;) {
 		bool selected = true;
-		if (SELECTED) {
-			// The scan supplies sorted, unique row indices. All rows still advance the length and byte cursors.
-			selected = selection_idx < approved_tuple_count && sel->get_index(selection_idx) == row_idx;
+		if constexpr (SELECTED) {
+			const auto next_selected =
+			    selection_idx < approved_tuple_count ? sel->get_index(selection_idx) : read_count;
+			D_ASSERT(row_idx <= next_selected && next_selected <= read_count);
+			if constexpr (!HAS_DEFINES) {
+				if (row_idx < next_selected) {
+					auto gap = next_selected - row_idx;
+					current_ptr += WriteRejectedStrings(length_data + length_idx, gap, result_data);
+					length_idx += gap;
+					row_idx = next_selected;
+					continue;
+				}
+			}
+			selected = row_idx == next_selected;
 			selection_idx += selected;
 		}
-		const auto result_idx = result_offset + row_idx;
+		const auto result_idx = result_offset + row_idx++;
 		if (HAS_DEFINES) {
 			if (defines[result_idx] != reader.MaxDefine()) {
 				result_data.WriteNull();
@@ -158,7 +181,7 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 
 		if (SELECTED && !selected) {
 			// Keep the full vector initialized: its selection is applied by the caller.
-			result_data.WriteStringRef(string_t("", 0));
+			result_data.WriteStringRef(string_t(uint32_t(0)));
 		} else if (needs_full_individual_validation) {
 			auto verified = string_column_reader.VerifyString(char_ptr_cast(current_ptr), str_len);
 			// The page is retained below; any sanitized value already belongs to this result's string heap.

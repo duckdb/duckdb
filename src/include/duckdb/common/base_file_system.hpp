@@ -326,6 +326,8 @@ public:
 
 	//! Whether this is a LocalFileSystem instance.
 	DUCKDB_API virtual bool IsLocalFileSystem() const;
+	//! Whether this is a file system registered through the C API.
+	DUCKDB_API virtual bool IsCAPIFileSystem() const;
 
 	//! Return the name of the filesystem. Used for forming diagnosis messages.
 	DUCKDB_API virtual std::string GetName() const = 0;

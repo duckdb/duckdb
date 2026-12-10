@@ -257,8 +257,12 @@ void BuiltinFunctions::RegisterReadFunctions() {
 	ReadCSVTableFunction::RegisterFunction(*this);
 	AddFunction(MultiFileReader::CreateFunctionSet(ReadDuckDBTableFunction::GetFunction()));
 	auto &config = DBConfig::GetConfig(transaction.db);
-	config.replacement_scans.emplace_back(ReadCSVReplacement);
-	config.replacement_scans.emplace_back(ReadDuckDBTableFunction::ReplacementScan);
+	ReplacementScan read_csv_scan("read_csv", ReadCSVReplacement);
+	read_csv_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_csv_scan));
+	ReplacementScan read_duckdb_scan("read_duckdb", ReadDuckDBTableFunction::ReplacementScan);
+	read_duckdb_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_duckdb_scan));
 }
 
 } // namespace duckdb
