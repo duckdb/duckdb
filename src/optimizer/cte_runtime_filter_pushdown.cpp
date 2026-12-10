@@ -11,6 +11,7 @@
 namespace duckdb {
 
 void JoinFilterPushdownOptimizer::Optimize(LogicalOperator &op) {
+	invariant_columns.clear();
 	// A DML CTE can invalidate the scan statistics before the scan runs.
 	use_scan_statistics = !op.CTEContainsDML();
 	if (!CTEFilterInfo::ContainsRecursiveCTE(op)) {
