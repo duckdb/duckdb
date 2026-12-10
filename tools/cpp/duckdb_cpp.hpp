@@ -108,6 +108,7 @@ class CustomType;
 class CastFunction;
 class PragmaFunction;
 class LogSink;
+class IndexType;
 class MacroFunction;
 class ReplacementScan;
 class VirtualCatalog;
@@ -1644,6 +1645,12 @@ public:
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
 	/// DuckDB provides itself or by one registered before.
 	auto Register(LogSink &log_sink) -> void;
+	/// Registers the index type, making it known under its name to every connection. Not transactional; the index
+	/// type lives as long as the database. It has no behaviour yet: `duckdb_index_types()` lists it, and
+	/// `CREATE INDEX ... USING <name>` fails.
+	/// @throws InvalidInputException When the name is missing.
+	/// @throws Exception When the name is taken, by an index type DuckDB provides itself or by one registered before.
+	auto Register(IndexType &index_type) -> void;
 
 	/// The file system of this database, with its GLOBAL settings and secrets. Borrowed, and valid only while the
 	/// instance is.
@@ -1750,6 +1757,12 @@ public:
 	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
 	/// are already registered.
 	auto Register(SecretFunction &secret_function) -> void;
+	/// Registers the index type, making it known under its name to every connection. Not transactional; the index
+	/// type lives as long as the database. It has no behaviour yet: `duckdb_index_types()` lists it, and
+	/// `CREATE INDEX ... USING <name>` fails.
+	/// @throws InvalidInputException When the name is missing.
+	/// @throws Exception When the name is taken, by an index type DuckDB provides itself or by one registered before.
+	auto Register(IndexType &index_type) -> void;
 
 private:
 	explicit Extension(void *impl);
@@ -7651,6 +7664,41 @@ public:
 
 		void *GetUserDataInternal() const;
 	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Index Type
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A user-defined index type: the name `CREATE INDEX ... USING <name>` refers to. Create one through a `Factory` of
+/// the database it will be registered in, give it a name, then register it with `Instance::Register` or
+/// `Extension::Register`. The index type object may be destroyed after registration; the registered index type lives
+/// as long as the database.
+///
+/// An index type has no behaviour yet: `duckdb_index_types()` lists it under its name, and
+/// `CREATE INDEX ... USING <name>` fails.
+class IndexType final : public detail::Handle<IndexType> {
+	friend detail::HandleFactory;
+	friend class Instance;
+	friend class Extension;
+
+public:
+	IndexType(IndexType &&) noexcept = default;
+	IndexType &operator=(IndexType &&) noexcept = default;
+
+	~IndexType() override;
+
+	/// Creates an empty IndexType through `factory`. Register it through an `Instance` or an `Extension` of the
+	/// factory's database.
+	static auto Create(Factory &factory) -> IndexType;
+
+	/// Sets the name `CREATE INDEX ... USING <name>` refers to the index type by, matched case-insensitively.
+	auto SetName(const std::string &name) & -> IndexType &;
+
+private:
+	explicit IndexType(void *impl);
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
 };
 
 //----------------------------------------------------------------------------------------------------------------------

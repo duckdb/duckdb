@@ -193,6 +193,10 @@ struct HandleTraits<LogSink> {
 	using handle = duckdb_v2_log_sink_handle;
 };
 template <>
+struct HandleTraits<IndexType> {
+	using handle = duckdb_v2_index_type_handle;
+};
+template <>
 struct HandleTraits<PragmaFunction> {
 	using handle = duckdb_v2_pragma_function_handle;
 };
@@ -1503,6 +1507,16 @@ auto Instance::Register(LogSink &log_sink) -> void {
 auto Extension::Register(LogSink &log_sink) -> void {
 	log_sink.PrepareRegistration();
 	CheckedAPICall(duckdb_v2_extension_register_log_sink, handle(), log_sink.handle());
+}
+
+auto Instance::Register(IndexType &index_type) -> void {
+	index_type.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_instance_register_index_type, handle(), index_type.handle());
+}
+
+auto Extension::Register(IndexType &index_type) -> void {
+	index_type.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_extension_register_index_type, handle(), index_type.handle());
 }
 
 Extension::~Extension() {
@@ -7648,6 +7662,33 @@ auto LogSink::Entry::GetThreadId() const -> std::optional<idx_t> {
 
 void *LogSink::FlushInput::GetUserDataInternal() const {
 	return RequireLogSinkUserData(*static_cast<const LogSinkInfo *>(user_data));
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Index Type
+//----------------------------------------------------------------------------------------------------------------------
+
+IndexType::IndexType(void *impl) : detail::Handle<IndexType>(impl) {
+}
+
+IndexType::~IndexType() {
+	auto _h = handle();
+	duckdb_v2_index_type_destroy(&_h);
+}
+
+auto IndexType::Create(Factory &factory) -> IndexType {
+	duckdb_v2_index_type_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_index_type_create, factory.handle(), &_h);
+	return detail::HandleFactory::Make<IndexType>(_h);
+}
+
+auto IndexType::SetName(const std::string &name) & -> IndexType & {
+	auto view = ToStr(name);
+	CheckedAPICall(duckdb_v2_index_type_set_name, handle(), view.data(), view.size());
+	return *this;
+}
+
+auto IndexType::PrepareRegistration() -> void {
 }
 
 //----------------------------------------------------------------------------------------------------------------------

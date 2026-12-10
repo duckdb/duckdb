@@ -52,6 +52,12 @@ static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, 
 	return shared_ptr<const BoundIndex>(std::move(index));
 }
 
+//! Whether the index type has every callback the generic index creation plan calls
+static bool SupportsGenericBuild(const IndexType &index_type) {
+	return index_type.build_bind && index_type.build_global_init && index_type.build_local_init &&
+	       index_type.build_sink && index_type.build_combine && index_type.build_finalize;
+}
+
 static PhysicalOperator &AddFilter(PhysicalPlanGenerator &plan, LogicalCreateIndex &op, PhysicalOperator &prev) {
 	auto cardinality = op.estimated_cardinality;
 
@@ -158,6 +164,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	dependencies.AddDependency(op.table);
 	D_ASSERT(op.info->scan_types.size() - 1 <= op.info->names.size());
 	D_ASSERT(op.info->scan_types.size() - 1 <= op.info->column_ids.size());
+
+	if (!index_type->create_plan && !SupportsGenericBuild(*index_type)) {
+		throw NotImplementedException("Index type \"%s\" does not support creating indexes", index_type->name);
+	}
 
 	D_ASSERT(op.children.size() == 1);
 	auto &get = op.children[0]->Cast<LogicalGet>();

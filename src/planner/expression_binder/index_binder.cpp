@@ -461,6 +461,10 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		                                "extension that provides this index type before table %s can be modified.",
 		                                unbound_index.GetTableName(), index_type_name, unbound_index.GetTableName());
 	}
+	if (!index_type->create_instance) {
+		throw NotImplementedException("Cannot bind index %s, index type \"%s\" does not support creating indexes",
+		                              unbound_index.GetTableName(), index_type_name);
+	}
 
 	auto &create_info = unbound_index.GetCreateInfo();
 	auto &storage_info = unbound_index.GetStorageInfo();

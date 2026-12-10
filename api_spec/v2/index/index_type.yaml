@@ -1,0 +1,169 @@
+module: index type
+#
+# Registration of user-defined index types. An index type is the name that `CREATE INDEX ... USING <name>` refers to,
+# and the kind of index that statement builds.
+#
+# An index type registered through these functions has no behaviour yet: it is listed by `duckdb_index_types()` under
+# its name, and `CREATE INDEX ... USING <name>` fails with an error, until the callbacks that create, build and scan
+# an index can be set on it.
+#
+# The handle follows the function families: create it through a factory, configure it with the setters, make it
+# available with `[[instance_register_index_type]]` or `[[extension_register_index_type]]`, and destroy it with
+# `[[index_type_destroy]]`.
+#
+# Registration is not transactional: a registered index type lives for as long as the instance does.
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Handles
+#-----------------------------------------------------------------------------------------------------------------------
+handles:
+  index_type:
+    description: |
+      An owned opaque handle to an index type being built. Created with `[[index_type_create]]`, configured with
+      `[[index_type_set_name]]`, made available with `[[instance_register_index_type]]` or
+      `[[extension_register_index_type]]`, and destroyed with `[[index_type_destroy]]`.
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Functions
+#-----------------------------------------------------------------------------------------------------------------------
+functions:
+  #---------------------------------------------------------------------------------------------------------------------
+  # Constructors
+  #---------------------------------------------------------------------------------------------------------------------
+  index_type_create:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Creates a new index type through a factory.
+
+      The index type starts out empty: configure it with `[[index_type_set_name]]`, then make it available with
+      `[[instance_register_index_type]]` or `[[extension_register_index_type]]`. The caller owns the returned handle and
+      must destroy it with `[[index_type_destroy]]`, also after registration.
+
+      The index type can only be registered on the instance the factory belongs to.
+    role: constructor
+    belongs_to: index_type
+    parameters:
+      factory:
+        type: factory
+        description: The factory to create the index type through.
+      type:
+        type: index_type
+        indirection: 1
+        kind: OUT
+        description: On success, receives the newly created index type. Owned by the caller.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Properties
+  #---------------------------------------------------------------------------------------------------------------------
+  index_type_set_name:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Sets the name of the index type.
+
+      This is the name `CREATE INDEX ... USING <name>` refers to the index type by, matched case-insensitively, and the
+      name `duckdb_index_types()` lists it under. The name is borrowed and copied. Calling this again replaces the
+      previous name. A name must be set before registration.
+    parameters:
+      type:
+        type: index_type
+        description: The index type to set the name of.
+      name:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name to set. Borrowed and copied.
+      name_length:
+        type: idx
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Register
+  #---------------------------------------------------------------------------------------------------------------------
+  instance_register_index_type:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Registers the index type on the instance, making it known under its name to every connection.
+
+      A registered index type has no behaviour yet: `duckdb_index_types()` lists it, and `CREATE INDEX ... USING <name>`
+      fails with an error. Registration is not transactional, requires a name, and fails when the name is taken: by an
+      index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be
+      unregistered. The index type must have been created through a factory of the same instance. The caller still owns
+      the handle after registration and must destroy it with `[[index_type_destroy]]`, which does not affect the
+      registered index type.
+    role: method
+    belongs_to: instance
+    parameters:
+      instance:
+        type: instance
+        description: The instance to register on.
+      type:
+        type: index_type
+        description: The index type to register.
+      err:
+        type: error_info
+        indirection: 1
+        description: "Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`."
+    return_type: ERROR
+
+  extension_register_index_type:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Registers the index type on the loading extension's instance, making it known under its name to every connection.
+
+      The index type is attributed to the extension. Use this from the extension's load callback. A registered index
+      type has no behaviour yet: `duckdb_index_types()` lists it, and `CREATE INDEX ... USING <name>` fails with an
+      error. Registration is not transactional, requires a name, and fails when the name is taken: by an index type
+      DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be
+      unregistered. The index type must have been created through a factory of the same instance. The caller still owns
+      the handle after registration and must destroy it with `[[index_type_destroy]]`, which does not affect the
+      registered index type.
+    role: method
+    belongs_to: extension
+    parameters:
+      extension:
+        type: extension
+        description: The loading extension.
+      type:
+        type: index_type
+        description: The index type to register.
+      err:
+        type: error_info
+        indirection: 1
+        description: "Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`."
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Destroy
+  #---------------------------------------------------------------------------------------------------------------------
+  index_type_destroy:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Destroys the index type, releasing its resources.
+
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered index type.
+    parameters:
+      type:
+        type: index_type
+        description: The index type to destroy.
+        indirection: 1
+    return_type: ERROR
