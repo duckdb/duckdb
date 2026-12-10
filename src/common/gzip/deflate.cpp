@@ -1,4 +1,5 @@
 #include "duckdb/common/gzip/deflate.hpp"
+#include "duckdb/common/crc.hpp"
 #include "duckdb/common/gzip/deflate_internal.hpp"
 #include "duckdb/common/helper.hpp"
 
@@ -8,6 +9,10 @@
 #include <utility>
 
 namespace duckdb {
+
+uint32_t GZipCRC32(uint32_t crc, const void *data, idx_t size) {
+	return CRC::Crc32Ieee(crc, data, size);
+}
 
 using namespace deflate_internal; // NOLINT
 
