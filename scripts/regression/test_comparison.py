@@ -138,6 +138,22 @@ class TestPlanCostComparison(unittest.TestCase):
                     self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
                     self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
 
+    def test_bimodal_samples_with_medians_in_different_modes(self):
+        def costs(low, high, high_count):
+            result = []
+            for index in range(plan_cost_runner.PROFILE_RUNS):
+                cost = PlanCost()
+                cost.total, cost.build_side = 52994, 26398
+                cost.probe_side = high if index < high_count else low
+                result.append(cost)
+            return result
+
+        for old_high, new_high, expected in ((4, 6, True), (3, 6, True), (4, 7, True), (2, 6, False), (2, 9, False)):
+            with self.subTest(old_high=old_high, new_high=new_high):
+                old, new = costs(80813, 89262, old_high), costs(80813, 89262, new_high)
+                self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
     def test_runner_confirms_hot_regression_for_small_work_increase(self):
         old, new = PlanCost(), PlanCost()
         old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0

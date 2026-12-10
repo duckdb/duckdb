@@ -28,6 +28,8 @@ RETRIES = 2
 PROFILE_RUNS = 10
 # Overlapping cost samples whose medians differ by more than this are still compared.
 MEDIAN_TOLERANCE = 0.05
+# Beyond the median tolerance, samples count as one distribution while neither binary dominates the other this often.
+SHIFT_LIMIT = 2 / 3
 
 
 def run_command(command, **kwargs):
@@ -259,9 +261,18 @@ def within_run_variation(old_costs, new_costs):
         if max(old_values) < min(new_values) or max(new_values) < min(old_values):
             return False
         old_median, new_median = statistics.median_low(old_values), statistics.median_low(new_values)
-        if abs(old_median - new_median) > MEDIAN_TOLERANCE * max(old_median, new_median):
+        if abs(old_median - new_median) <= MEDIAN_TOLERANCE * max(old_median, new_median):
+            continue
+        # Multimodal costs can put the two medians in different modes of the same distribution.
+        if not (1 - SHIFT_LIMIT <= sample_superiority(old_values, new_values) <= SHIFT_LIMIT):
             return False
     return True
+
+
+def sample_superiority(old_values, new_values):
+    # Probability that a new sample exceeds an old one, counting ties as half.
+    greater = sum((new > old) + 0.5 * (new == old) for new in new_values for old in old_values)
+    return greater / (len(old_values) * len(new_values))
 
 
 def query_plan_costs(old, new, dbname, query, query_name="query", extensions=()):
