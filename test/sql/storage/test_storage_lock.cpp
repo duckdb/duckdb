@@ -66,17 +66,15 @@ TEST_CASE("StorageLock checkpoint-upgrade keys wake waiters in either release or
 		auto exclusive = lock.TryUpgradeCheckpointLock(shared);
 		REQUIRE(exclusive);
 
-		std::promise<void> writer_started;
 		std::promise<void> reader_started;
 		std::atomic<bool> writer_acquired {false};
 		std::atomic<bool> reader_acquired {false};
 
-		std::thread writer([&]() {
-			writer_started.set_value();
+		auto acquire_exclusive = [&]() {
 			auto key = lock.GetExclusiveLock();
 			writer_acquired.store(static_cast<bool>(key));
 			key.Reset();
-		});
+		};
 
 		std::thread reader([&]() {
 			reader_started.set_value();
@@ -85,13 +83,25 @@ TEST_CASE("StorageLock checkpoint-upgrade keys wake waiters in either release or
 			key.Reset();
 		});
 
-		writer_started.get_future().wait();
 		reader_started.get_future().wait();
 
+		std::thread writer;
 		if (release_exclusive_first) {
 			exclusive.Reset();
+			// Start writer after releasing exclusive so only a shared release can wake it
+			writer = std::thread(acquire_exclusive);
+			while (lock.try_lock_shared()) {
+				lock.unlock_shared();
+				std::this_thread::yield();
+			}
 			shared.Reset();
 		} else {
+			std::promise<void> writer_started;
+			writer = std::thread([&]() {
+				writer_started.set_value();
+				acquire_exclusive();
+			});
+			writer_started.get_future().wait();
 			shared.Reset();
 			exclusive.Reset();
 		}
