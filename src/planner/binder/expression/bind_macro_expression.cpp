@@ -67,9 +67,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 
 		bool bind_macro_parameter = false;
 		if (col_ref.IsQualified()) {
-			// Qualified parameters refer to this binding's generated alias.
-			auto &names = col_ref.ColumnNames();
-			bind_macro_parameter = names.size() == 2 && names[0] == macro_binding->GetAlias();
+			bind_macro_parameter = macro_binding->IsMacroParameter(col_ref);
 		} else {
 			bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 		}

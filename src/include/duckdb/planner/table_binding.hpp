@@ -172,6 +172,8 @@ public:
 
 	//! Returns a copy of the col_ref parameter as a parsed expression
 	unique_ptr<ParsedExpression> ParamToArg(ColumnRefExpression &col_ref);
+	//! Whether a qualified column reference refers to this macro's parameter binding.
+	bool IsMacroParameter(const ColumnRefExpression &col_ref);
 };
 
 //! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term

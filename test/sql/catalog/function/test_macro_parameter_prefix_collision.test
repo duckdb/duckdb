@@ -183,3 +183,14 @@ query III
 SELECT scalar_m(3), outer_m(), struct_m({'col': 7});
 ----
 5	8	7
+
+# Qualified PIVOT columns must not be deferred just because their table name has the
+# internal macro-parameter prefix.
+statement ok
+CREATE TABLE "0_macro_parameters_t"(col INTEGER);
+
+statement error
+CREATE MACRO pv_prefixed(col) AS TABLE
+    PIVOT "0_macro_parameters_t" ON col IN (1,2) USING sum("0_macro_parameters_t".col);
+----
+PIVOT expression cannot contain qualified columns

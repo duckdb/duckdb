@@ -339,6 +339,20 @@ DummyBinding::DummyBinding(vector<LogicalType> types, vector<Identifier> names, 
       dummy_name(std::move(dummy_name)) {
 }
 
+bool DummyBinding::IsMacroParameter(const ColumnRefExpression &col_ref) {
+	if (!col_ref.IsQualified()) {
+		return false;
+	}
+	const auto &names = col_ref.ColumnNames();
+	if (names.size() != 2 || !HasMatchingBinding(col_ref.GetColumnName())) {
+		return false;
+	}
+	// The generated alias is used by current databases. The deterministic alias is retained for
+	// databases serialized by pre-v2.1 versions.
+	const auto legacy_alias = Identifier(StringUtil::Format("%s%s", DUMMY_NAME, dummy_name));
+	return names[0] == GetAlias() || names[0] == legacy_alias;
+}
+
 BindResult DummyBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
 	column_t column_index;
 	if (!TryGetBindingIndex(colref.GetColumnName(), column_index)) {

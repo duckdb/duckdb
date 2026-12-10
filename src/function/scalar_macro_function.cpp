@@ -32,12 +32,19 @@ unique_ptr<MacroFunction> ScalarMacroFunction::Copy() const {
 	return std::move(result);
 }
 
-void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
+void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr,
+                                 const vector<unique_ptr<ParsedExpression>> &parameters) {
 	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
 	    *root_expr, [&](ColumnRefExpression &col_ref) {
 		    auto &col_names = col_ref.ColumnNamesMutable();
-		    if (col_names.size() == 2 && col_names[0].StartsWith(DummyBinding::DUMMY_NAME)) {
-			    col_names.erase(col_names.begin());
+		    if (col_names.size() != 2 || !col_names[0].StartsWith(DummyBinding::DUMMY_NAME)) {
+			    return;
+		    }
+		    for (const auto &parameter : parameters) {
+			    if (parameter->Cast<ColumnRefExpression>().GetColumnName() == col_ref.GetColumnName()) {
+				    col_names.erase(col_names.begin());
+				    break;
+			    }
 		    }
 	    });
 }
@@ -45,7 +52,7 @@ void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
 string ScalarMacroFunction::ToSQL() const {
 	// In case of nested macro's we need to fix it a bit
 	auto expression_copy = expression->Copy();
-	RemoveQualificationRecursive(expression_copy);
+	RemoveQualificationRecursive(expression_copy, parameters);
 	return MacroFunction::ToSQL() + StringUtil::Format("(%s)", expression_copy->ToString());
 }
 
