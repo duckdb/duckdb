@@ -143,11 +143,6 @@ void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, &append_indexes);
-}
-
-void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-                                                optional_ptr<TableIndexList> append_indexes) const {
 	auto entry_lock = lock.GetSharedLock();
 	if (owned_index->GetConstraintType() == IndexConstraintType::NONE || !owned_index->IsBound()) {
 		return;
@@ -160,8 +155,8 @@ void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	auto constraint_type = bound_index.GetConstraintType();
 	delete_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	// Deferred constraints have no append index: transaction-local rows are verified when committing.
-	if (append_indexes && !IsDeferred()) {
-		append_indexes->AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
+	if (!IsDeferred()) {
+		append_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	}
 }
 

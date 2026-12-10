@@ -251,9 +251,6 @@ private:
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
-	void InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-	                                    optional_ptr<TableIndexList> append_indexes) const;
-
 	//! Records an error of a building entry, rethrowing errors that invalidate the database
 	void RecordBuildError(std::exception &ex);
 	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
