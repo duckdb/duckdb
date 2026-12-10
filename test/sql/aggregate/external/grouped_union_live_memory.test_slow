@@ -24,7 +24,7 @@ SET memory_limit='64MB';
 foreach worker_count 1 2 4
 
 statement ok
-SET threads=${worker_count};
+SET threads={worker_count};
 
 query III
 SELECT count(*), count(k), sum(total_v) FROM (
