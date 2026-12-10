@@ -125,7 +125,7 @@ statement ok
 CREATE TABLE f2 AS SELECT range AS k, range % 89 AS z FROM range(1000);
 
 statement ok
-CREATE TABLE big AS SELECT range % 1000 AS k FROM range(1000000);
+CREATE TABLE big AS SELECT range % 1000 AS k FROM range(100000);
 
 statement ok
 ANALYZE;
@@ -159,4 +159,4 @@ EXPLAIN (FORMAT compact)
 SELECT count(*) FROM big JOIN (SELECT f1.k, hash(f1.k) AS h, count(*) AS c FROM f1 JOIN f2 ON f1.k = f2.k
                                WHERE f1.z = 3 AND f2.z = 4 GROUP BY ALL) g USING (k);
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=105\).*
+physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=10\).*
