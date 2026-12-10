@@ -47,6 +47,15 @@ void MaddExec(duckdb::cxx::ScalarFunction::ExecInput &input) {
 void DropEntry(duckdb::cxx::LogSink::Entry &) {
 }
 
+// Claims the single name cpp_demo_scan_target with a one-row query and declines every other name.
+void ClaimDemoTarget(duckdb::cxx::ReplacementScan::Input &input) {
+	const auto name = input.GetName();
+	if (name.GetPart(name.GetPartCount() - 1) != "cpp_demo_scan_target") {
+		return;
+	}
+	input.SetSubquery("SELECT 42 AS answer");
+}
+
 } // namespace
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) {
@@ -69,4 +78,9 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::
 	auto sink = duckdb::cxx::LogSink::Create(context.GetFactory());
 	sink.SetName("cpp_demo_sink").SetWriteCallback(DropEntry);
 	extension.Register(sink);
+
+	// Register a replacement scan through the extension, so the listing attributes it to this extension.
+	auto scan = duckdb::cxx::ReplacementScan::Create(context.GetFactory());
+	scan.SetCallback(ClaimDemoTarget);
+	extension.Register(scan);
 }

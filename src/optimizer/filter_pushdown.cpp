@@ -89,6 +89,8 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		// we can just push directly through these operations without any rewriting
 		RewriteChild(*op, 0);
 		return op;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+		return PushdownRecursiveCTE(std::move(op));
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return PushdownMaterializedCTE(std::move(op));
 	case LogicalOperatorType::LOGICAL_GET:
