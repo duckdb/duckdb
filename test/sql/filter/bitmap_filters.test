@@ -24,7 +24,8 @@ SELECT (SELECT count(*) FROM av WHERE v = 50),   (SELECT count(*) FROM av WHERE 
 ----
 30	2970	1470	1500	1500	1530	0	3000	30	2971
 
-# AND on one column stays a bitmap between the children; across columns the dense selection is promoted again
+# AND on one column stays a bitmap between the children. Across columns the later filter starts from the first
+# column's index selection, which is never turned back into a bitmap, so it takes the per-row path
 query IIIII
 SELECT (SELECT count(*) FROM av WHERE v BETWEEN 50 AND 60),
        (SELECT count(*) FROM av WHERE v > 10 AND v < 90),
@@ -83,8 +84,8 @@ SELECT (SELECT count(*) FROM fl WHERE f > 1),  (SELECT count(*) FROM fl WHERE f 
 endloop
 
 # ---- Mixed chains with a predicate the bitmap cannot take (VARCHAR LIKE) ----
-# The adaptive reordering can run either child first, so the comparison sees an identity input, a dense index
-# selection (promoted to a bitmap) or a sparse one (the per-row loop); the counts must not depend on it.
+# The adaptive reordering can run either child first, so the comparison sees an identity input (evaluated as a
+# bitmap) or the index selection LIKE leaves behind (the per-row loop), and the counts must not depend on it.
 statement ok
 CREATE TABLE mixed_t AS SELECT i a, CASE WHEN i % 5 = 0 THEN 'xyz' ELSE 'abc' END b FROM range(10000) tbl(i);
 

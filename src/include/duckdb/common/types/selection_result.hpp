@@ -16,18 +16,15 @@
 
 namespace duckdb {
 
-//! The rows a filter selected: an index selection, or a bitmap over the first span rows of a vector.
-//! Filters combine bitmaps word-wise; Flattened() emits the indices, the only form that leaves the filter.
+//! The rows a filter selected, as an index selection or as a bitmap over the first span rows of a vector.
+//! Filters combine bitmaps word-wise and Flattened() emits the indices, the only form that leaves the filter.
 class SelectionResult {
 public:
 	static constexpr idx_t MAX_SPAN = STANDARD_VECTOR_SIZE;
 	static constexpr idx_t WORDS = (MAX_SPAN + 63) / 64;
 
 public:
-	bool IsBitmap() const {
-		return is_bitmap;
-	}
-	//! Whether rows are deselected at all; an unset result is the identity
+	//! Whether rows are deselected at all, an unset result is the identity
 	bool IsSet() const {
 		return is_bitmap || indices.IsSet();
 	}
@@ -40,7 +37,7 @@ public:
 		is_bitmap = false;
 		indices = SelectionVector();
 	}
-	//! Whether a bitmap can be applied without converting indices: the identity, or already a bitmap
+	//! Whether a bitmap can be applied without converting indices, so the identity or already a bitmap
 	bool AcceptsBitmap() const {
 		return !indices.IsSet();
 	}
