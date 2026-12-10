@@ -61,11 +61,11 @@ foreach c (-9223372036854775807-1) -9223372036854775807 0 9223372036854775806 92
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
-  EXCEPT ALL SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE trunc(bi) {op} {c}::BIGINT
+  SELECT bi FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
+  EXCEPT ALL SELECT bi FROM edge_bi WHERE trunc(CASE WHEN random() >= 0 THEN bi END) {op} {c}::BIGINT
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT bi FROM edge_bi OFFSET 0) WHERE trunc(bi) {op} {c}::BIGINT
-  EXCEPT ALL SELECT 1 FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
+  SELECT bi FROM edge_bi WHERE trunc(CASE WHEN random() >= 0 THEN bi END) {op} {c}::BIGINT
+  EXCEPT ALL SELECT bi FROM edge_bi WHERE trunc(bi) {op} {c}::BIGINT
 );
 ----
 0
@@ -141,11 +141,11 @@ foreach c 0 9223372036854775807 9223372036854775808 18446744073709551615
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_u WHERE trunc(u64) {op} {c}::UBIGINT
-  EXCEPT ALL SELECT 1 FROM (SELECT u64 FROM edge_u OFFSET 0) WHERE trunc(u64) {op} {c}::UBIGINT
+  SELECT u64 FROM edge_u WHERE trunc(u64) {op} {c}::UBIGINT
+  EXCEPT ALL SELECT u64 FROM edge_u WHERE trunc(CASE WHEN random() >= 0 THEN u64 END) {op} {c}::UBIGINT
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT u64 FROM edge_u OFFSET 0) WHERE trunc(u64) {op} {c}::UBIGINT
-  EXCEPT ALL SELECT 1 FROM edge_u WHERE trunc(u64) {op} {c}::UBIGINT
+  SELECT u64 FROM edge_u WHERE trunc(CASE WHEN random() >= 0 THEN u64 END) {op} {c}::UBIGINT
+  EXCEPT ALL SELECT u64 FROM edge_u WHERE trunc(u64) {op} {c}::UBIGINT
 );
 ----
 0
@@ -190,11 +190,11 @@ foreach c (-170141183460469231731687303715884105727::HUGEINT-1) 0::HUGEINT 17014
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_hi WHERE trunc(h) {op} {c}
-  EXCEPT ALL SELECT 1 FROM (SELECT h FROM edge_hi OFFSET 0) WHERE trunc(h) {op} {c}
+  SELECT h FROM edge_hi WHERE trunc(h) {op} {c}
+  EXCEPT ALL SELECT h FROM edge_hi WHERE trunc(CASE WHEN random() >= 0 THEN h END) {op} {c}
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT h FROM edge_hi OFFSET 0) WHERE trunc(h) {op} {c}
-  EXCEPT ALL SELECT 1 FROM edge_hi WHERE trunc(h) {op} {c}
+  SELECT h FROM edge_hi WHERE trunc(CASE WHEN random() >= 0 THEN h END) {op} {c}
+  EXCEPT ALL SELECT h FROM edge_hi WHERE trunc(h) {op} {c}
 );
 ----
 0
@@ -247,11 +247,11 @@ foreach c -99999999999999999999999999999999999.999 -5.000 0.000 2.500 9999999999
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_dec38 WHERE -d {op} {c}::DECIMAL(38, 3)
-  EXCEPT ALL SELECT 1 FROM (SELECT d FROM edge_dec38 OFFSET 0) WHERE -d {op} {c}::DECIMAL(38, 3)
+  SELECT d FROM edge_dec38 WHERE -d {op} {c}::DECIMAL(38, 3)
+  EXCEPT ALL SELECT d FROM edge_dec38 WHERE -(CASE WHEN random() >= 0 THEN d END) {op} {c}::DECIMAL(38, 3)
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT d FROM edge_dec38 OFFSET 0) WHERE -d {op} {c}::DECIMAL(38, 3)
-  EXCEPT ALL SELECT 1 FROM edge_dec38 WHERE -d {op} {c}::DECIMAL(38, 3)
+  SELECT d FROM edge_dec38 WHERE -(CASE WHEN random() >= 0 THEN d END) {op} {c}::DECIMAL(38, 3)
+  EXCEPT ALL SELECT d FROM edge_dec38 WHERE -d {op} {c}::DECIMAL(38, 3)
 );
 ----
 0
@@ -343,15 +343,39 @@ foreach c (-9223372036854775807-1) -9223372036854775806 0 9223372036854775806
 
 query I
 SELECT count(*) FROM (
-  SELECT 1 FROM edge_ts_ns WHERE epoch_ns(t) {op} {c}::BIGINT
-  EXCEPT ALL SELECT 1 FROM (SELECT t FROM edge_ts_ns OFFSET 0) WHERE epoch_ns(t) {op} {c}::BIGINT
+  SELECT t FROM edge_ts_ns WHERE epoch_ns(t) {op} {c}::BIGINT
+  EXCEPT ALL SELECT t FROM edge_ts_ns WHERE epoch_ns(CASE WHEN random() >= 0 THEN t END) {op} {c}::BIGINT
 ) UNION ALL SELECT count(*) FROM (
-  SELECT 1 FROM (SELECT t FROM edge_ts_ns OFFSET 0) WHERE epoch_ns(t) {op} {c}::BIGINT
-  EXCEPT ALL SELECT 1 FROM edge_ts_ns WHERE epoch_ns(t) {op} {c}::BIGINT
+  SELECT t FROM edge_ts_ns WHERE epoch_ns(CASE WHEN random() >= 0 THEN t END) {op} {c}::BIGINT
+  EXCEPT ALL SELECT t FROM edge_ts_ns WHERE epoch_ns(t) {op} {c}::BIGINT
 );
 ----
 0
 0
+
+endloop
+
+endloop
+
+foreach fn decade century millennium isoyear era epoch epoch_us
+
+foreach op = < <= > >=
+
+foreach c 0 1 2 21 202 2020 1592222400
+
+query I
+SELECT count(*) FROM (
+  SELECT t FROM edge_ts_ns WHERE {fn}(t) {op} {c}
+  EXCEPT ALL SELECT t FROM edge_ts_ns WHERE {fn}(CASE WHEN random() >= 0 THEN t END) {op} {c}
+) UNION ALL SELECT count(*) FROM (
+  SELECT t FROM edge_ts_ns WHERE {fn}(CASE WHEN random() >= 0 THEN t END) {op} {c}
+  EXCEPT ALL SELECT t FROM edge_ts_ns WHERE {fn}(t) {op} {c}
+);
+----
+0
+0
+
+endloop
 
 endloop
 

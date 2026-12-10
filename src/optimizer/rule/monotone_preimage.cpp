@@ -91,7 +91,7 @@ static bool GetFiniteDomain(const LogicalType &type, hugeint_t &lo, hugeint_t &h
 	case LogicalTypeId::DECIMAL: {
 		// the unscaled integer of a fixed-size decimal is exact like the integer types
 		const auto width = DecimalType::GetWidth(type);
-		if (width > Decimal::MAX_WIDTH_INT128) {
+		if (Decimal::IsWide(width)) {
 			return false;
 		}
 		hi = Hugeint::POWERS_OF_TEN[width] - 1;
