@@ -58,9 +58,9 @@ LogicalPlanVerificationFunctionIdentity LogicalPlanSQLExportHelpers::LogicalSour
 
 LogicalPlanVerificationFunctionIdentity LogicalPlanSQLExportHelpers::LogicalSourceIdentity(const LogicalGet &get) {
 	LogicalPlanVerificationFunctionIdentity source;
-	source.catalog = get.function.GetCatalogName().GetIdentifierName();
-	source.schema = get.function.GetSchemaName().GetIdentifierName();
-	source.name = get.function.GetName().GetIdentifierName();
+	source.catalog = get.function.GetCatalogName();
+	source.schema = get.function.GetSchemaName();
+	source.name = get.function.GetName();
 	for (auto &parameter : get.parameters) {
 		source.arguments.push_back(parameter.type());
 	}

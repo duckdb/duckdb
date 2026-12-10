@@ -100,6 +100,10 @@ public:
 	bool has_fixed_type_id = false;
 	//! The size of the physical payload of this layer
 	idx_t type_size = 0;
+	//! STRUCT: the field names
+	vector<string_t> field_names;
+	//! STRUCT: the field indexes sorted by field name
+	vector<idx_t> sorted_fields;
 };
 
 class VariantNode;

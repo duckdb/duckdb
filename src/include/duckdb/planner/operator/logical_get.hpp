@@ -54,6 +54,8 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
+	//! Estimated rows after single-column filters, used to decide whether and when to apply runtime filters.
+	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;
 	//! The set of named input parameters for the table function
@@ -93,15 +95,17 @@ public:
 
 	const LogicalType &GetColumnType(const ColumnIndex &column_index) const;
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
+	//! Name exposed to scan callbacks, including the path of a pushed-down field.
 	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
-
 	//! Whether this scan mode permits TableFilter pushdown.
 	bool SupportsFilterPushdown() const;
-	//! Ask the reader to accept a logical predicate over exactly one declared scan projection.
-	//! The reader callback may rewrite expression. On acceptance, bind that resulting expression to
-	//! the same scan_inputs with ExpressionFilter::ToScanExpression before installing it.
-	bool CanPushdownExpression(ClientContext &context, Expression &expression,
-	                           array_ptr<const ProjectionIndex> scan_inputs) const;
+	//! The sole logical projection referenced by an expression, or an invalid index for zero/multiple inputs.
+	ProjectionIndex GetExpressionColumn(const Expression &expression) const;
+	//! Bind the provider's accepted expression and its final inputs together. Rejection leaves the input unchanged.
+	//! Rewrites and restored plans may call admission again; acceptance must remain valid for equivalent inputs.
+	unique_ptr<ExpressionFilter> BindPushdownExpression(ClientContext &context, const Expression &expression) const;
+	//! Whether changing the relative order of required scan predicates preserves their evaluation obligations.
+	bool CanReorderFilters() const;
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
@@ -112,6 +116,7 @@ public:
 	vector<ColumnIndex> &GetMutableColumnIds();
 	vector<ColumnBinding> GetColumnBindings() override;
 	idx_t EstimateCardinality(ClientContext &context) override;
+	idx_t EstimateRuntimeFilterInput() const;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
 	//! Capture the source point and bound with one callback, before consuming bind data.
@@ -134,6 +139,8 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
+	//! Validate restored filters and bind row predicates with the receiving reader.
+	bool RebindTableFilters(ClientContext &context);
 
 	const ColumnIndex &GetColumnIndex(ColumnBinding binding) const;
 	const ColumnIndex &GetColumnIndex(ProjectionIndex proj_index) const;

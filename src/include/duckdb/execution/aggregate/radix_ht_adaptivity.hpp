@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/execution/radix_ht_adaptivity.hpp
+// duckdb/execution/aggregate/radix_ht_adaptivity.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -36,7 +36,7 @@ private:
 	//! Grow a profitable table within the memory budget, resuming lookups on success.
 	static bool TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate);
 	//! Consider skipping lookups using the completed cycle, before abandonment.
-	void MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht);
+	void MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, const RadixHTLocalSinkState &lstate);
 	//! Periodically retry lookups at the existing capacity, after abandonment.
 	void MaybeResumeLookups(GroupedAggregateHashTable &ht) const;
 

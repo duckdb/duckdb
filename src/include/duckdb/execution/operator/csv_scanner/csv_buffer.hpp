@@ -55,6 +55,10 @@ public:
 	CSVBuffer(ClientContext &context, idx_t requested_size, idx_t actual_size, idx_t global_csv_start, idx_t buffer_idx,
 	          bool last_buffer);
 
+	//! Constructor for a block of a compressed file that is read in blocks: allocates the buffer the block is decoded
+	//! into, SetDecodedSize sets its size once it was
+	CSVBuffer(ClientContext &context, idx_t buffer_size, idx_t buffer_idx);
+
 	//! Creates a new buffer with the next part of the CSV File
 	shared_ptr<CSVBuffer> Next(CSVFileHandle &file_handle, idx_t buffer_size) const;
 
@@ -66,6 +70,7 @@ public:
 
 	//! Gets the buffer actual size
 	idx_t GetBufferSize() const;
+	void SetDecodedSize(idx_t size, bool is_last);
 
 	//! If this buffer is the last buffer of the CSV File
 	bool IsCSVFileLastBuffer() const;

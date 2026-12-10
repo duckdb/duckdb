@@ -1615,7 +1615,7 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const FunctionBinding 
 		auto result = result_func->Function().GetBindExpressionCallback()(input);
 		if (result) {
 			// the callback constructs the expression itself
-			if (!alias.empty()) {
+			if (alias.IsSet()) {
 				result->SetAlias(std::move(alias));
 			}
 			if (query_location.IsValid()) {

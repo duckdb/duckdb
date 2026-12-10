@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/execution/aggregate_state_spilling.hpp
+// duckdb/execution/aggregate/aggregate_state_spilling.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -9,8 +9,9 @@
 #pragma once
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
-#include "duckdb/common/types/row/partitioned_tuple_data.hpp"
+#include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 #include <functional>
 
@@ -26,16 +27,40 @@ struct AggregateStateSpillPlan {
 	vector<LogicalType> exported_types;
 };
 
+//! Reusable conversion buffers for exporting native partitions of one aggregate layout.
+class AggregateStateExporter {
+public:
+	AggregateStateExporter(ClientContext &context, const AggregateStateSpillPlan &plan, TupleDataCollection &source,
+	                       idx_t batch_size);
+
+public:
+	//! Append one native partition to its spillable column collection.
+	void Export(TupleDataCollection &source, ColumnDataCollection &exported);
+
+private:
+	//! Borrowed query context and immutable spill metadata.
+	ClientContext &context;
+	const AggregateStateSpillPlan &plan;
+	//! Maximum rows serialized together within the sink's conversion budget.
+	const idx_t batch_size;
+
+	//! Accounted serialization buffers, reused across chunks and partitions.
+	ArenaAllocator allocator;
+	DataChunk group_chunk;
+	DataChunk exported_chunk;
+	Vector state_addresses;
+
+	//! Reusable scan and append state.
+	TupleDataScanState scan_state;
+	ColumnDataAppendState append_state;
+};
+
 //! Converts native aggregate states to and from a spillable columnar representation.
 class AggregateStateSpilling {
 public:
 	//! Returns a spill plan if the layout contains arena-backed states that can be serialized
 	//! safely, or nullptr if the layout's states cannot or need not be spilled
 	static unique_ptr<AggregateStateSpillPlan> TryCreateSpillPlan(const TupleDataLayout &layout);
-	//! Serializes native rows into hash-partitioned column collections
-	static void ExportStates(ClientContext &context, const TupleDataLayout &layout, const AggregateStateSpillPlan &plan,
-	                         TupleDataCollection &source, vector<unique_ptr<ColumnDataCollection>> &exported,
-	                         idx_t exported_radix_bits, ArenaAllocator &allocator);
 	//! Imports and combines one chunk of exported states at a time
 	static void ImportStates(ClientContext &context, const shared_ptr<TupleDataLayout> &layout,
 	                         const AggregateStateSpillPlan &plan, ColumnDataCollection &exported,
