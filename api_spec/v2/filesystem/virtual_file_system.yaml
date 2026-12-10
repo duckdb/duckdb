@@ -1443,13 +1443,14 @@ functions:
 
       The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
       the engine performs for a query receives the query's context, also one as the query ends, such as writing its
-      profile: a call through it uses the query's transaction, or one of its own once that has ended. An operation
-      through `[[connection_get_file_system]]` receives the connection's context: a call through it joins the
-      connection's transaction, or runs in one of its own when there is none. That file system is for use outside the
-      connection's queries: a callback of a query on the connection uses the file system of the context it receives
-      instead. The open of a file the engine shares between clients, such as an attached database or its WAL, returns
-      null, since that file outlives the query that opens it, and so does an operation that no client performs, such as
-      one through `[[vfs_info_get_file_system]]`.
+      profile: a call through it uses the query's transaction, or one of its own once that has ended. While the query's
+      transaction commits or rolls back, no other can begin, so a call through it then fails with
+      `ERROR_DATABASE_TRANSACTION`. An operation through `[[connection_get_file_system]]` receives the connection's
+      context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
+      file system is for use outside the connection's queries: a callback of a query on the connection uses the file
+      system of the context it receives instead. The open of a file the engine shares between clients, such as an
+      attached database or its WAL, returns null, since that file outlives the query that opens it, and so does an
+      operation that no client performs, such as one through `[[vfs_info_get_file_system]]`.
 
       A call through the connection's context takes the connection's lock, which a query on the connection holds while
       it calls into the file system. A file system must therefore not hold a lock of its own across a call through the

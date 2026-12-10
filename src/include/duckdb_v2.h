@@ -1852,7 +1852,8 @@ typedef void (*duckdb_v2_context_state_transaction_begin_callback_fn)(duckdb_v2_
 /*!
  * Called when a transaction ends on the connection: after it committed, or after it was rolled back, either explicitly
  * or because its statement failed. A transaction whose commit fails is reported as rolled back. No transaction is
- * active any longer.
+ * active any longer, and none can begin until the callbacks return: a call through the context of a virtual file system
+ * callback reached from here, such as a secret lookup, fails with `ERROR_DATABASE_TRANSACTION`.
  *
  * The callback cannot fail: the transaction has already ended, and its fate does not depend on the callback.
  */
@@ -17052,13 +17053,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  *
  * The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
  * the engine performs for a query receives the query's context, also one as the query ends, such as writing its
- * profile: a call through it uses the query's transaction, or one of its own once that has ended. An operation through
- * `duckdb_v2_connection_get_file_system()` receives the connection's context: a call through it joins the connection's
- * transaction, or runs in one of its own when there is none. That file system is for use outside the connection's
- * queries: a callback of a query on the connection uses the file system of the context it receives instead. The open of
- * a file the engine shares between clients, such as an attached database or its WAL, returns null, since that file
- * outlives the query that opens it, and so does an operation that no client performs, such as one through
- * `duckdb_v2_vfs_info_get_file_system()`.
+ * profile: a call through it uses the query's transaction, or one of its own once that has ended. While the query's
+ * transaction commits or rolls back, no other can begin, so a call through it then fails with
+ * `ERROR_DATABASE_TRANSACTION`. An operation through `duckdb_v2_connection_get_file_system()` receives the connection's
+ * context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
+ * file system is for use outside the connection's queries: a callback of a query on the connection uses the file system
+ * of the context it receives instead. The open of a file the engine shares between clients, such as an attached
+ * database or its WAL, returns null, since that file outlives the query that opens it, and so does an operation that no
+ * client performs, such as one through `duckdb_v2_vfs_info_get_file_system()`.
  *
  * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
  * calls into the file system. A file system must therefore not hold a lock of its own across a call through the
