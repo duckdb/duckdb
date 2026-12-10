@@ -235,3 +235,17 @@ query II
 EXPLAIN SELECT 'm' < ALL (SELECT c FROM stripes)
 ----
 physical_plan	<REGEX>:.*Aggregate.*CAST\(#0 AS VARCHAR\).*
+
+# a STRUCT compared as a VARIANT: the VARIANT orders the fields by key, the column by declaration
+statement ok
+CREATE TABLE variant_order AS SELECT * FROM (VALUES ({'b': 1, 'a': 9}), ({'b': 2, 'a': 0})) input(value)
+
+query IIII
+SELECT {'a': 1, 'b': 5}::VARIANT > ANY (SELECT value FROM variant_order), (SELECT bool_or({'a': 1, 'b': 5}::VARIANT > value) FROM variant_order), {'a': 1, 'b': 5}::VARIANT <= ALL (SELECT value FROM variant_order), (SELECT bool_and({'a': 1, 'b': 5}::VARIANT <= value) FROM variant_order)
+----
+true	true	false	false
+
+query II
+EXPLAIN SELECT {'a': 1, 'b': 5}::VARIANT > ANY (SELECT value FROM variant_order)
+----
+physical_plan	<REGEX>:.*Aggregate.*CAST\(.* AS VARIANT\).*
