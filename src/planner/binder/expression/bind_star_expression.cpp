@@ -22,12 +22,11 @@
 namespace duckdb {
 
 string GetColumnsStringValue(ParsedExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
-		auto &colref = expr.Cast<ColumnRefExpression>();
-		return colref.GetColumnName().GetIdentifierName();
-	} else {
-		return expr.ToString();
+	auto column_ref = Binder::GetResolvedColumnExpression(expr);
+	if (column_ref) {
+		return column_ref->Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
 	}
+	return expr.ToString();
 }
 
 static const vector<FunctionArgument> &GetFunctionArguments(const ParsedExpression &expr) {
