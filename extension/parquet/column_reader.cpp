@@ -63,10 +63,6 @@ using duckdb_parquet::Encoding;
 using duckdb_parquet::PageType;
 using duckdb_parquet::Type;
 
-void ByteBuffer::ThrowOutOfBuffer() {
-	throw std::runtime_error("Out of buffer");
-}
-
 const uint64_t ParquetDecodeUtils::BITPACK_MASKS[] = {0,
                                                       1,
                                                       3,
@@ -132,10 +128,6 @@ const uint64_t ParquetDecodeUtils::BITPACK_MASKS[] = {0,
                                                       4611686018427387903,
                                                       9223372036854775807,
                                                       18446744073709551615ULL};
-
-const uint64_t ParquetDecodeUtils::BITPACK_MASKS_SIZE = sizeof(ParquetDecodeUtils::BITPACK_MASKS) / sizeof(uint64_t);
-
-const uint8_t ParquetDecodeUtils::BITPACK_DLEN = 8;
 
 ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema_p)
     : column_schema(schema_p), reader(reader), page_rows_available(0), dictionary_decoder(*this),
@@ -1209,11 +1201,17 @@ void ColumnReader::DirectSelect(ColumnReaderInput &input, Vector &result, const 
 	auto read_now = ReadPageHeaders(to_read);
 
 	// we can only push the filter into the decoder if we are reading the ENTIRE vector in one go
-	if (!page_is_filtered_out && read_now == to_read && encoding == ColumnEncoding::PLAIN) {
+	const bool select_delta_lengths = encoding == ColumnEncoding::DELTA_LENGTH_BYTE_ARRAY &&
+	                                  DeltaLengthByteArrayDecoder::PrefersSelect(approved_tuple_count, read_now);
+	if (!page_is_filtered_out && read_now == to_read && (encoding == ColumnEncoding::PLAIN || select_delta_lengths)) {
 		BlockPinGuard pin_guard(*this);
 		const auto all_valid = PrepareRead(read_now, define_out, repeat_out, 0);
 		const auto define_ptr = all_valid ? nullptr : static_cast<uint8_t *>(define_out);
-		PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		if (select_delta_lengths) {
+			delta_length_byte_array_decoder.Select(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		} else {
+			PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		}
 
 		page_rows_available -= read_now;
 		FinishRead(to_read);

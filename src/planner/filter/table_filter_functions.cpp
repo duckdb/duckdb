@@ -115,6 +115,9 @@ unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expr
 	auto function = SelectivityOptionalFilterScalarFun::GetFunction(target_type);
 	function.SetErrorMode(child_expr && child_expr->CanThrow() ? FunctionErrors::CAN_THROW_RUNTIME_ERROR
 	                                                           : FunctionErrors::CANNOT_ERROR);
+	if (child_expr && child_expr->IsVolatile()) {
+		function.SetVolatile();
+	}
 	auto bind_data = make_uniq<SelectivityOptionalFilterFunctionData>(std::move(child_expr), selectivity_threshold,
 	                                                                  n_vectors_to_check);
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));

@@ -7,6 +7,8 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -113,6 +115,13 @@ void CSVReaderOptions::SetHeader(bool input) {
 }
 
 void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
+	auto client_context = context.TryGetClientContext();
+	if (!FileCompressionType::IsBuiltIn(compression_p) && client_context &&
+	    FileCompressionFunction::Exists(*client_context, compression_p)) {
+		// a codec defined by functions in the compression schema
+		this->compression = FileCompressionType(StringUtil::Lower(compression_p));
+		return;
+	}
 	this->compression = VirtualFileSystem::Get(context.GetDatabase()).ParseCompression(compression_p);
 }
 

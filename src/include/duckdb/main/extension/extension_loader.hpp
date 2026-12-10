@@ -24,7 +24,9 @@ class TableFunctionCatalogEntry;
 class BaseFileSystem;
 class DatabaseInstance;
 class IndexType;
+class LogSink;
 class LogType;
+class StorageExtension;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -128,6 +130,9 @@ public:
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
 
+	//! Registers a log sink (SET logging_sink = name), attributed to this extension
+	DUCKDB_API void RegisterLogSink(const string &name, shared_ptr<LogSink> sink);
+
 	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
 
@@ -136,6 +141,8 @@ public:
 
 	//! Registers a file system (FROM 'prefix://...'), attributed to this extension
 	DUCKDB_API void RegisterFileSystem(unique_ptr<BaseFileSystem> fs);
+	//! Registers a storage extension (ATTACH ... (TYPE name)), attributed to this extension
+	DUCKDB_API void RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
