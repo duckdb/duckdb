@@ -173,7 +173,7 @@ static inline bool DispatchWidthImpl(uint32_t width, FUNC &&func, std::index_seq
 template <uint32_t MAX_WIDTH, class FUNC>
 static inline void DispatchWidth(uint32_t width, FUNC &&func) {
 	if (!DispatchWidthImpl(width, std::forward<FUNC>(func), std::make_index_sequence<MAX_WIDTH + 1> {})) {
-		// std, not InternalException: this namespace stays header-only/link-free so it can be benchmarked standalone
+		// std rather than InternalException, this namespace stays header-only/link-free to be benchmarked standalone
 		throw std::logic_error("Invalid bit width for bitpacking");
 	}
 }
