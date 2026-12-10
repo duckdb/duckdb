@@ -19,8 +19,11 @@ add_library_unity(
   parser_packrat.cpp
   peg_parser.cpp
   parsed_grammar.cpp
+  peg_rule_id.cpp
   passthrough_dialect.cpp
   sql_formatter.cpp)
+add_library_unity(duckdb_parser_peg_syntax_error OBJECT syntax_error.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_parser_peg>
+    $<TARGET_OBJECTS:duckdb_parser_peg_syntax_error>
     PARENT_SCOPE)

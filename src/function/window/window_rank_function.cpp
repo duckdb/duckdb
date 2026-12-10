@@ -87,7 +87,7 @@ void WindowPeerLocalState::Finalizer(ExecutionContext &context, CollectionPtr co
 	if (local_tree) {
 		auto &local_tokens = local_tree->Cast<WindowMergeSortTreeLocalState>();
 		local_tokens.Finalize(context, sink.interrupt_state);
-		local_tokens.window_tree.Build();
+		local_tokens.window_tree.Build(context.client);
 	}
 }
 
@@ -131,7 +131,8 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const ValidityMask &order_mask);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
@@ -161,6 +162,11 @@ struct WindowRankExecutor : public WindowPeerExecutor {
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
+
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
 
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
@@ -196,7 +202,9 @@ WindowFunction RankFun::GetFunction() {
 	                   WindowRankExecutor::GetBounds, WindowRankExecutor::GetSharing, WindowRankExecutor::GetGlobal,
 	                   WindowRankExecutor::GetLocal, WindowRankLocalState::Sinker, WindowRankLocalState::Finalizer,
 	                   WindowRankExecutor::GetData);
+	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRankExecutor::StreamData);
 	return fun;
@@ -253,6 +261,11 @@ struct WindowDenseRankExecutor : public WindowPeerExecutor {
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
 
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
+
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
@@ -280,7 +293,9 @@ WindowFunction DenseRankFun::GetFunction() {
 	                   WindowDenseRankExecutor::GetBounds, nullptr, WindowDenseRankExecutor::GetGlobal,
 	                   WindowDenseRankExecutor::GetLocal, nullptr, nullptr, WindowDenseRankExecutor::GetData);
 	fun.SetCanOrderBy(false);
+	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowDenseRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowDenseRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowDenseRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowDenseRankExecutor::StreamData);
 	return fun;
@@ -399,6 +414,7 @@ WindowFunction PercentRankFun::GetFunction() {
 	                   WindowPercentRankExecutor::GetGlobal, WindowPercentRankExecutor::GetLocal,
 	                   WindowPercentRankLocalState::Sinker, WindowPercentRankLocalState::Finalizer,
 	                   WindowPercentRankExecutor::GetData);
+	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowPercentRankExecutor::CanStream);
 	fun.SetStreamingStateCallback(WindowPercentRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowPercentRankExecutor::StreamData);
@@ -498,6 +514,7 @@ WindowFunction CumeDistFun::GetFunction() {
 	    Name, {}, LogicalType::DOUBLE, ExpressionType::WINDOW_CUME_DIST, nullptr, WindowCumeDistExecutor::GetBounds,
 	    WindowCumeDistExecutor::GetSharing, WindowCumeDistExecutor::GetGlobal, WindowCumeDistExecutor::GetLocal,
 	    WindowCumeDistLocalState::Sinker, WindowCumeDistLocalState::Finalizer, WindowCumeDistExecutor::GetData);
+	fun.SetIsRanking(true);
 	//	Not streamable?
 	return fun;
 }

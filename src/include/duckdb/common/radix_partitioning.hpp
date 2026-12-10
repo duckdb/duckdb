@@ -79,30 +79,10 @@ protected:
 	//===--------------------------------------------------------------------===//
 	// Radix Partitioning interface implementation
 	//===--------------------------------------------------------------------===//
-	idx_t BufferSize() const override {
-		switch (radix_bits) {
-		case 1:
-		case 2:
-		case 3:
-		case 4:
-			return GetBufferSize(1 << 1);
-		case 5:
-			return GetBufferSize(1 << 2);
-		case 6:
-			return GetBufferSize(1 << 3);
-		default:
-			return GetBufferSize(1 << 4);
-		}
-	}
-
 	void InitializeAppendStateInternal(PartitionedColumnDataAppendState &state) const override;
 	void ComputePartitionIndices(PartitionedColumnDataAppendState &state, DataChunk &input) override;
 	idx_t MaxPartitionIndex() const override {
 		return RadixPartitioning::NumberOfPartitions(radix_bits) - 1;
-	}
-
-	static constexpr idx_t GetBufferSize(idx_t div) {
-		return STANDARD_VECTOR_SIZE / div == 0 ? 1 : STANDARD_VECTOR_SIZE / div;
 	}
 
 private:
@@ -116,16 +96,13 @@ private:
 class RadixPartitionedTupleData : public PartitionedTupleData {
 public:
 	RadixPartitionedTupleData(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
-	                          idx_t radix_bits_p, idx_t hash_col_idx_p, QueryContext context = QueryContext());
+	                          idx_t radix_bits_p, idx_t hash_col_idx_p, Context &context);
 	RadixPartitionedTupleData(RadixPartitionedTupleData &other);
 	~RadixPartitionedTupleData() override;
 
 	idx_t GetRadixBits() const {
 		return radix_bits;
 	}
-
-	void ResetAppendState(PartitionedTupleDataAppendState &state,
-	                      TupleDataPinProperties properties = TupleDataPinProperties::UNPIN_AFTER_DONE) const override;
 
 private:
 	void Initialize();
@@ -134,12 +111,10 @@ protected:
 	//===--------------------------------------------------------------------===//
 	// Radix Partitioning interface implementation
 	//===--------------------------------------------------------------------===//
-	void InitializeAppendStateInternal(PartitionedTupleDataAppendState &state,
-	                                   TupleDataPinProperties properties) const override;
 	void ComputePartitionIndices(PartitionedTupleDataAppendState &state, DataChunk &input,
 	                             const SelectionVector &append_sel, const idx_t append_count) override;
 	void ComputePartitionIndices(Vector &row_locations, idx_t count, Vector &partition_indices,
-	                             unique_ptr<Vector> &utility_vector) const override;
+	                             unique_ptr<Vector> &utility_vector, const SelectionVector &append_sel) const override;
 	idx_t MaxPartitionIndex() const override {
 		return RadixPartitioning::NumberOfPartitions(radix_bits) - 1;
 	}

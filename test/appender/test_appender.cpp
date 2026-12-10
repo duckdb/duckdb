@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/main/appender.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -504,41 +505,19 @@ TEST_CASE("Test appending to a different database file", "[appender]") {
 
 	result = con.Query("SELECT SUM(i) FROM append_to_other.tbl");
 	REQUIRE(CHECK_COLUMN(result, 0, {400}));
-	bool failed;
 
-	try {
-		failed = false;
-		Appender appender_invalid(con, "invalid_database", "main", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Catalog Error") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(Appender(con, "invalid_database", "main", "tbl"), std::exception,
+	                       ExceptionMatches(ExceptionType::CATALOG, Catch::Contains("invalid_database")));
 
-	try {
-		failed = false;
-		Appender appender_invalid(con, "append_to_other", "invalid_schema", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Catalog Error") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(Appender(con, "append_to_other", "invalid_schema", "tbl"), std::exception,
+	                       ExceptionMatches(ExceptionType::CATALOG, Catch::Contains("invalid_schema")));
 
 	// Attach as readonly.
 	REQUIRE_NO_FAIL(con.Query("DETACH append_to_other"));
 	REQUIRE_NO_FAIL(con.Query(attach_query + " (readonly)"));
 
-	try {
-		failed = false;
-		Appender appender_readonly(con, "append_to_other", "main", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Cannot append to a readonly database") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(Appender(con, "append_to_other", "main", "tbl"),
+	                    Catch::Contains("Cannot append to a readonly database"));
 }
 
 TEST_CASE("Test appending to different database files", "[appender]") {
@@ -562,17 +541,8 @@ TEST_CASE("Test appending to different database files", "[appender]") {
 	appender.Append<int32_t>(2);
 	appender.EndRow();
 
-	bool failed;
-	try {
-		failed = false;
-		appender.Close();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("a single transaction can only write to a single attached database") !=
-		        std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.Close(),
+	                    Catch::Contains("a single transaction can only write to a single attached database"));
 	REQUIRE_NO_FAIL(con.Query("COMMIT TRANSACTION"));
 }
 
@@ -711,39 +681,14 @@ TEST_CASE("Test edge cases for the active column configuration", "[appender]") {
 	appender.AddColumn("i");
 	appender.AddColumn("j");
 
-	bool failed;
 	// Cannot add columns that do not exist.
-	try {
-		failed = false;
-		appender.AddColumn("hello");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("the column must exist in the table") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("hello"), Catch::Contains("the column must exist in the table"));
 
 	// Cannot add generated columns.
-	try {
-		failed = false;
-		appender.AddColumn("l");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("cannot add a generated column to the appender") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("l"), Catch::Contains("cannot add a generated column to the appender"));
 
 	// Cannot add the same column twice.
-	try {
-		failed = false;
-		appender.AddColumn("j");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("cannot add the same column twice") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("j"), Catch::Contains("cannot add the same column twice"));
 	appender.Close();
 }
 
@@ -850,16 +795,8 @@ TEST_CASE("Interrupted QueryAppender flow: interrupt -> clear -> close finishes"
 	}
 	REQUIRE(reached_execution);
 
-	bool interrupted = false;
-	try {
-		flush.get();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		INFO(error.Message());
-		REQUIRE(error.Type() == ExceptionType::INTERRUPT);
-		interrupted = true;
-	}
-	REQUIRE(interrupted);
+	REQUIRE_THROWS_MATCHES(flush.get(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
 	REQUIRE(execution_count.load() == 1);
 
 	idx_t rows_to_discard = 0;
@@ -896,11 +833,11 @@ TEST_CASE("Interrupted QueryAppender flow: interrupt -> clear -> close finishes"
 	}
 }
 
-TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
+static void TestAppenderAllocatorFlushThreshold(idx_t row_count) {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);
 	Connection con(db);
-	const size_t blob_size = 100 * 1024;
+	const idx_t blob_size = 10 * 1024;
 	std::vector<uint8_t> data(blob_size, 'A');
 	auto value = duckdb::Value::BLOB(data.data(), data.size());
 	REQUIRE_NO_FAIL(con.Query("SET GLOBAL memory_limit='1GB'"));
@@ -908,7 +845,7 @@ TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
 
 	// Flush when call `EndRow`
 	Appender appender_1(con, "my_table", 16 * 1024 * 1024);
-	for (int i = 0; i < 10000; i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		appender_1.BeginRow();
 		appender_1.Append(value);
 		appender_1.EndRow();
@@ -917,12 +854,25 @@ TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
 
 	// Flush when call `FlushChunk`
 	Appender appender_2(con, "my_table", 64 * 1024);
-	for (int i = 0; i < 10000; i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		appender_2.BeginRow();
 		appender_2.Append(value);
 		appender_2.EndRow();
 	}
 	appender_2.Close();
+	result = con.Query("SELECT count(*) = " + to_string(2 * row_count) +
+	                   " AND sum(octet_length(b)) = count(*) * 10240 "
+	                   "AND bool_and(b = repeat('A', 10240)::BLOB) FROM my_table");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+}
+
+TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
+	// Cross both the allocation threshold and a chunk boundary, including a final partial chunk.
+	TestAppenderAllocatorFlushThreshold(MaxValue<idx_t>(2049, STANDARD_VECTOR_SIZE + 1));
+}
+
+TEST_CASE("Stress appender_allocator_flush_threshold", "[appender][.]") {
+	TestAppenderAllocatorFlushThreshold(10000);
 }
 
 TEST_CASE("Test appender on a temp table in a read only database", "[appender]") {
@@ -984,13 +934,21 @@ TEST_CASE("Test appender when the search path resolves into a read only database
 	REQUIRE(info->qualified_name.Catalog() == "ro_attached");
 	REQUIRE(info->readonly == true);
 
-	bool failed = false;
-	try {
-		Appender appender(con, "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Cannot append to a readonly database") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(Appender(con, "tbl"), Catch::Contains("Cannot append to a readonly database"));
+}
+
+TEST_CASE("Test appender on a view keeps the open transaction", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE u(k INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW vw AS SELECT 1 AS k"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO u VALUES (1)"));
+	REQUIRE_THROWS_WITH(Appender(con, "vw"), Catch::Matchers::Contains("vw' could not be found"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO u VALUES (2)"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+
+	auto result = con.Query("SELECT k FROM u ORDER BY k");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
 }

@@ -52,6 +52,14 @@ StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpressi
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	auto stack_checker = StackCheck(*expr);
 
+	if (binder.HasEnclosingScope()) {
+		// an expression an enclosing query groups by is a reference to that group, e.g. `(SELECT x::DATE)`
+		// inside a query that groups by `x::DATE`
+		auto owner = ResolveOuterGroupOwner(*expr);
+		if (owner.IsValid()) {
+			return BindGroupInEnclosingScope(expr, owner.GetIndex(), depth);
+		}
+	}
 	auto &expr_ref = *expr;
 	switch (expr_ref.GetExpressionClass()) {
 	case ExpressionClass::BETWEEN:
@@ -165,11 +173,12 @@ BindResult ExpressionBinder::BindInEnclosingScope(ColumnRefExpression &col_ref, 
 	return BindResult(std::move(bind_error));
 }
 
-unique_ptr<Expression> ExpressionBinder::BindChild(unique_ptr<ParsedExpression> &expr, idx_t depth, ErrorData &error) {
+unique_ptr<Expression> ExpressionBinder::BindChild(unique_ptr<ParsedExpression> &expr, idx_t depth, ErrorData &error,
+                                                   const Identifier &alias) {
 	if (!expr) {
 		return nullptr;
 	}
-	auto result = Bind(expr, depth);
+	auto result = Bind(expr, depth, false, alias);
 	if (result.HasError()) {
 		if (!error.HasError()) {
 			error = std::move(result.error);
@@ -286,7 +295,7 @@ unique_ptr<Expression> ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr
 				result = BoundCastExpression::AddCastToType(context, std::move(result), exchanged_type);
 			}
 		}
-		if (result->GetReturnType().id() == LogicalTypeId::UNKNOWN) {
+		if (ContainsType(result->GetReturnType(), LogicalTypeId::UNKNOWN)) {
 			throw ParameterNotResolvedException();
 		}
 	}
@@ -296,16 +305,17 @@ unique_ptr<Expression> ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr
 	return result;
 }
 
-BindResult ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
+BindResult ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression,
+                                  const Identifier &alias_p) {
 	auto query_location = expr->GetQueryLocation();
-	auto alias = expr->GetAlias();
+	auto alias = alias_p.IsSet() ? alias_p : expr->GetAlias();
 	BindResult result = BindExpression(expr, depth, root_expression);
 	if (result.HasError()) {
 		return result;
 	}
 	// carry the location and alias of the parsed node over to the bound expression
 	result.expression->SetQueryLocation(query_location);
-	if (!alias.empty()) {
+	if (alias.IsSet()) {
 		result.expression->SetAlias(alias);
 	}
 	return result;

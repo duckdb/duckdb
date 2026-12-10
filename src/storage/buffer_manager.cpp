@@ -23,13 +23,11 @@ const BufferManager &BufferManager::GetBufferManager(const DatabaseInstance &db)
 }
 
 BufferManager &BufferManager::GetBufferManager(ClientContext &context) {
-	auto &client_data = ClientData::Get(context);
-	return *client_data.client_buffer_manager;
+	return context.GetContext().GetBufferManager();
 }
 
 const BufferManager &BufferManager::GetBufferManager(const ClientContext &context) {
-	auto &client_data = ClientData::Get(context);
-	return *client_data.client_buffer_manager;
+	return context.GetContext().GetBufferManager();
 }
 
 BufferManager &BufferManager::GetBufferManager(AttachedDatabase &db) {
@@ -54,7 +52,7 @@ shared_ptr<BlockHandle> BufferManager::RegisterSmallMemory(MemoryTag tag, const 
 	throw NotImplementedException("This type of BufferManager can not create 'small-memory' blocks");
 }
 
-Allocator &BufferManager::GetBufferAllocator() {
+BufferAllocator &BufferManager::GetBufferAllocator() {
 	throw NotImplementedException("This type of BufferManager does not have an Allocator");
 }
 
@@ -111,26 +109,25 @@ void BufferManager::AddToEvictionQueue(shared_ptr<BlockHandle> &handle) {
 	throw NotImplementedException("This type of BufferManager does not support 'AddToEvictionQueue");
 }
 
-BufferHandle BufferManager::Allocate(QueryContext context, MemoryTag tag, idx_t block_size, bool can_destroy) {
+BufferHandle BufferManager::Allocate(Context &context, MemoryTag tag, idx_t block_size, bool can_destroy) {
 	return Allocate(tag, block_size, can_destroy);
 }
 
-BufferHandle BufferManager::Allocate(QueryContext context, MemoryTag tag, BlockManager *block_manager,
-                                     bool can_destroy) {
+BufferHandle BufferManager::Allocate(Context &context, MemoryTag tag, BlockManager *block_manager, bool can_destroy) {
 	return Allocate(tag, block_manager, can_destroy);
 }
 
-vector<unique_ptr<AsyncTask>> BufferManager::CreatePrefetchTasks(QueryContext context,
+vector<unique_ptr<AsyncTask>> BufferManager::CreatePrefetchTasks(Context &context,
                                                                  vector<shared_ptr<BlockHandle>> &handles) {
 	Prefetch(context, handles);
 	return vector<unique_ptr<AsyncTask>>();
 }
 
-void BufferManager::WriteTemporaryBuffer(QueryContext context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) {
+void BufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) {
 	throw NotImplementedException("This type of BufferManager does not support 'WriteTemporaryBuffer");
 }
 
-unique_ptr<FileBuffer> BufferManager::ReadTemporaryBuffer(QueryContext context, MemoryTag tag, BlockHandle &block,
+unique_ptr<FileBuffer> BufferManager::ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
                                                           unique_ptr<FileBuffer> buffer) {
 	throw NotImplementedException("This type of BufferManager does not support 'ReadTemporaryBuffer");
 }

@@ -47,7 +47,7 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		}
 		column_name_set.insert(col_name);
 		if (!table.ColumnExists(col_name)) {
-			throw BinderException("Column with name \"%s\" does not exist", col_name);
+			throw BinderException("Column with name %s does not exist", col_name);
 		}
 		auto &col = table.GetColumn(col_name);
 		// ignore generated column
@@ -64,7 +64,7 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		}
 		select_list.push_back(std::move(result.expression));
 	}
-	info.columns = non_generated_column_names;
+	info.columns = std::move(non_generated_column_names);
 
 	auto &column_ids = get.GetColumnIds();
 	D_ASSERT(select_list.size() == column_ids.size());

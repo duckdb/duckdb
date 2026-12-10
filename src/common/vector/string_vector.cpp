@@ -5,11 +5,6 @@
 
 namespace duckdb {
 
-VectorWriter<string_t>::VectorWriter(Vector &vector, idx_t count, idx_t offset)
-    : vector(vector), data(FlatVector::GetDataMutable<string_t>(vector)), validity(FlatVector::ValidityMutable(vector)),
-      count(offset + count), current_idx(offset) {
-}
-
 void VectorWriter<string_t>::InitializeHeap() {
 	heap = StringVector::GetStringHeap(vector);
 }
@@ -34,6 +29,11 @@ VectorStringBuffer::VectorStringBuffer(Allocator &allocator)
 
 VectorStringBuffer::VectorStringBuffer(Allocator &allocator, capacity_t capacity)
     : StandardVectorBuffer(allocator, capacity, sizeof(string_t)) {
+	buffer_type = VectorBufferType::STRING_BUFFER;
+}
+
+VectorStringBuffer::VectorStringBuffer(AllocatedData allocation, capacity_t capacity)
+    : StandardVectorBuffer(std::move(allocation), capacity, sizeof(string_t)) {
 	buffer_type = VectorBufferType::STRING_BUFFER;
 }
 
@@ -91,6 +91,7 @@ void VectorStringBuffer::CopyInternal(const Vector &source, const SelectionVecto
 }
 
 void VectorStringBuffer::SetValue(const LogicalType &type, idx_t index, const Value &val) {
+	EnsureDataAllocated();
 	if (!val.IsNull() && val.type() != type) {
 		SetValue(type, index, val.DefaultCastAs(type));
 		return;
@@ -138,19 +139,21 @@ void VectorStringBuffer::VerifyInternal(const LogicalType &type, const Selection
 
 buffer_ptr<VectorBuffer> VectorStringBuffer::SliceInternal(const LogicalType &type, idx_t offset, idx_t end) {
 	auto type_size = GetTypeIdSize(type.InternalType());
-	auto offset_ptr = data_ptr + type_size * offset;
+	auto offset_ptr = data_ptr ? data_ptr + type_size * offset : nullptr;
 	auto count = count_t(end - offset);
 	auto result = make_buffer<VectorStringBuffer>(offset_ptr, count);
 	result->GetValidityMask().Slice(validity, offset, count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(shared_from_this()));
+	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
 	return result;
 }
 
 buffer_ptr<VectorBuffer> VectorStringBuffer::ConstantSliceInternal(const LogicalType &type, count_t count) {
-	auto result = make_buffer<VectorStringBuffer>(data_ptr, count);
+	// a constant has one physical entry - the logical count is tracked separately from the physical capacity
+	auto result = make_buffer<VectorStringBuffer>(data_ptr, count_t(1ULL));
 	result->GetValidityMask().Set(0, validity.RowIsValid(0));
 	result->SetVectorType(VectorType::CONSTANT_VECTOR);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(shared_from_this()));
+	result->SetVectorSize(count);
+	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
 	return result;
 }
 

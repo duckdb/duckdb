@@ -10,7 +10,7 @@ functions:
 
   environment_create:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: "Creates the V2 environment. Call once at program start."
     role: constructor
     belongs_to: environment
@@ -29,13 +29,12 @@ functions:
 
   environment_destroy:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys the environment.
 
-      Refuses with ERROR_RESOURCE_IN_USE while any instance created through
-      this environment is still alive; destroy those instances first, then
-      retry. On success the handle is set to null.
+      Refuses with ERROR_RESOURCE_IN_USE while any instance created through this environment is still alive; destroy
+      those instances first, then retry. On success the handle is set to null.
     role: destructor
     belongs_to: environment
     parameters:
@@ -47,13 +46,12 @@ functions:
 
   environment_get_instance_count:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the number of instances currently alive under the environment.
 
-      A diagnostic accessor, for tracking down leaked instances when
-      `[[environment_destroy]]` returns ERROR_RESOURCE_IN_USE. The count is a
-      snapshot and may change before the next call.
+      A diagnostic accessor, for tracking down leaked instances when `[[environment_destroy]]` returns
+      ERROR_RESOURCE_IN_USE. The count is a snapshot and may change before the next call.
     role: getter
     belongs_to: environment
     parameters:

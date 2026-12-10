@@ -18,6 +18,7 @@
 
 namespace duckdb {
 class Allocator;
+class CompressedFileReader;
 class FileSystem;
 struct CSVReaderOptions;
 
@@ -25,6 +26,10 @@ class CSVFileHandle {
 public:
 	CSVFileHandle(ClientContext &context, unique_ptr<FileHandle> file_handle_p, const OpenFileInfo &file,
 	              const CSVReaderOptions &options);
+	//! A compressed file that is read in blocks of decompressed data
+	CSVFileHandle(ClientContext &context, shared_ptr<CompressedFileReader> compressed_reader, const OpenFileInfo &file,
+	              const CSVReaderOptions &options);
+	~CSVFileHandle();
 
 	mutex main_mutex;
 
@@ -59,20 +64,39 @@ public:
 	FileCompressionType compression_type;
 
 	double GetProgress() const;
+	//! The reader of a compressed file that is read in blocks, nullptr if the file is read as a stream
+	optional_ptr<CompressedFileReader> GetCompressedReader() const {
+		return compressed_reader.get();
+	}
+	void AddUncompressedBytesRead(idx_t bytes) {
+		uncompressed_bytes_read.fetch_add(bytes, std::memory_order_relaxed);
+	}
 	//! The number of (decompressed) bytes that have been read from the file
 	idx_t UncompressedBytesRead() const {
 		return uncompressed_bytes_read.load(std::memory_order_relaxed);
 	}
+	//! The bytes of the stored file read since the last call - for a compressed file, its compressed bytes. Bytes read
+	//! again are not returned again
+	idx_t TakeStoredBytesRead() {
+		return stored_bytes_untaken.exchange(0);
+	}
+	void AddStoredBytesRead(idx_t bytes) {
+		stored_bytes_untaken += bytes;
+	}
 
 private:
-	QueryContext context;
+	Context &context;
 	unique_ptr<FileHandle> file_handle;
+	shared_ptr<CompressedFileReader> compressed_reader;
 	CSVEncoder encoder;
 	const OpenFileInfo file;
 	bool can_seek = false;
 	bool on_disk_file = false;
 	bool is_pipe = false;
 	atomic<idx_t> uncompressed_bytes_read {0};
+	atomic<idx_t> stored_bytes_untaken {0};
+	//! How far into the stored file sequential reads have counted, so a read again after a seek is not counted twice
+	idx_t stored_bytes_counted = 0;
 
 	idx_t file_size = 0;
 

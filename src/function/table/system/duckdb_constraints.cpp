@@ -14,7 +14,6 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -128,17 +127,12 @@ struct ExtraConstraintInfo {
 	vector<Identifier> referenced_columns;
 };
 
-void ExtractReferencedColumns(const ParsedExpression &root_expr, vector<Identifier> &result) {
-	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
-	    root_expr, [&](const ColumnRefExpression &colref) { result.emplace_back(colref.GetColumnName()); });
-}
-
 ExtraConstraintInfo GetExtraConstraintInfo(const TableCatalogEntry &table, const Constraint &constraint) {
 	ExtraConstraintInfo result;
 	switch (constraint.type) {
 	case ConstraintType::CHECK: {
 		auto &check_constraint = constraint.Cast<CheckConstraint>();
-		ExtractReferencedColumns(*check_constraint.expression, result.column_names);
+		result.column_names = check_constraint.GetReferencedColumns(table.name);
 		break;
 	}
 	case ConstraintType::NOT_NULL: {

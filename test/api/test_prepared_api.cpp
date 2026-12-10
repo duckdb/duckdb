@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/planner/planner_extension.hpp"
+#include "duckdb/parser/sql_statement.hpp"
 
 using namespace duckdb;
 
@@ -601,6 +603,89 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(TestExecutePrepared(con, "PREPARE p AS SELECT count(*) FROM t WHERE i = 1"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("API-prepared EXECUTE follows a re-PREPARE of its statement", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 1"));
+	auto prepared = con.Prepare("EXECUTE p");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 2"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 'three'"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"three"}));
+	REQUIRE_NO_FAIL(con.Query("DEALLOCATE p"));
+	REQUIRE_FAIL(prepared->Execute());
+}
+
+TEST_CASE("API-prepared PREPARE fails after its table is dropped", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	auto prepared = con.Prepare("PREPARE p AS SELECT i FROM t");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(prepared->Execute());
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE t"));
+	auto result = prepared->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("does not exist") != string::npos);
+}
+
+TEST_CASE("API-prepared COPY FROM DATABASE copies tables created after the prepare", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS src"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dst"));
+	auto prepared = con.Prepare("COPY FROM DATABASE src TO dst (SCHEMA)");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src.t(i INTEGER)"));
+	REQUIRE_NO_FAIL(prepared->Execute());
+	auto result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'dst'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
+}
+
+TEST_CASE("Prepared PRAGMA show_tables follows schema changes", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA a.b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.b.nested_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b.top_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("USE a.b"));
+
+	auto prepared = con.Prepare("PRAGMA show_tables");
+	REQUIRE(!prepared->HasError());
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"nested_table"}));
+
+	REQUIRE_NO_FAIL(con.Query("USE b"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"top_table"}));
+
+	REQUIRE_NO_FAIL(con.Query("USE a.b"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"nested_table"}));
+}
+
 class TestExtensionState : public ClientContextState {
 public:
 	bool CanRequestRebind() override {
@@ -614,7 +699,7 @@ TEST_CASE("Test prepared statements with extension that can request a rebind", "
 	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE t1 (c1 INTEGER)"));
 
 	// https://github.com/duckdb/duckdb/pull/11096
-	con.context->registered_state->Insert("test_extension", make_shared_ptr<TestExtensionState>());
+	con.context->GetContext().GetRegisteredState().Insert("test_extension", make_shared_ptr<TestExtensionState>());
 
 	// SelectStatement
 	REQUIRE_NO_FAIL(con.Prepare("SELECT ?")->Execute(42));
@@ -627,4 +712,56 @@ TEST_CASE("Test prepared statements with extension that can request a rebind", "
 
 	// SetVariableStatement
 	REQUIRE_NO_FAIL(con.Prepare("SET VARIABLE test_var = ?")->Execute(42));
+}
+
+static atomic<idx_t> execute_pre_binds {0};
+static atomic<idx_t> post_binds {0};
+
+static void CountExecutePreBind(PlannerExtensionInput &input, SQLStatement &statement) {
+	if (statement.type == StatementType::EXECUTE_STATEMENT) {
+		execute_pre_binds++;
+	}
+}
+
+static void CountPostBind(PlannerExtensionInput &input, BoundStatement &statement) {
+	post_binds++;
+}
+
+TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.pre_bind_function = CountExecutePreBind;
+	extension.post_bind_function = CountPostBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	// a statement without a data source re-uses its cached plan: only the pre-bind hook sees the EXECUTE
+	REQUIRE_NO_FAIL(con.Query("PREPARE constant AS SELECT $1::INTEGER + 1"));
+	execute_pre_binds = 0;
+	post_binds = 0;
+	auto result = con.Query("EXECUTE constant(41)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(execute_pre_binds == 1);
+	REQUIRE(post_binds == 0);
+
+	auto prepared = con.Prepare("SELECT $1::INTEGER + 1");
+	REQUIRE(!prepared->HasError());
+	execute_pre_binds = 0;
+	post_binds = 0;
+	result = prepared->Execute(41);
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(execute_pre_binds == 1);
+	REQUIRE(post_binds == 0);
+
+	// a statement reading a table is planned again: the post-bind hooks see the re-planned statement and the EXECUTE
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (42)"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE scan AS SELECT i FROM t"));
+	execute_pre_binds = 0;
+	post_binds = 0;
+	result = con.Query("EXECUTE scan");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(execute_pre_binds == 1);
+	REQUIRE(post_binds == 2);
 }

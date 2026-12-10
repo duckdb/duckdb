@@ -56,31 +56,12 @@ static void ExtractParameters(LambdaExpression &expr, vector<Identifier> &column
 		throw BinderException(error_message);
 	}
 
+	column_names.reserve(column_names.size() + column_refs.size());
+	column_aliases.reserve(column_aliases.size() + column_refs.size());
 	for (const auto &column_ref : column_refs) {
 		ExtractParameter(column_ref.get(), column_names, column_aliases);
 	}
 	D_ASSERT(!column_names.empty());
-}
-
-static bool IsDoubleArrowRHS(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
-		return false;
-	}
-	auto &func = expr.Cast<FunctionExpression>();
-	return func.IsOperator() && func.FunctionName() == "->>" && func.GetArguments().size() == 2;
-}
-
-static unique_ptr<ParsedExpression> RestructureArrowChain(LambdaExpression &expr) {
-	auto &rhs_func = expr.RightMutable()->Cast<FunctionExpression>();
-	auto inner_lambda = make_uniq<LambdaExpression>(
-	    std::move(expr.LeftMutable()), std::move(rhs_func.GetArgumentsMutable()[0].GetExpressionMutable()));
-	inner_lambda->GetLambdaSyntaxTypeMutable() = expr.GetLambdaSyntaxType();
-	vector<unique_ptr<ParsedExpression>> children;
-	children.push_back(std::move(inner_lambda));
-	children.push_back(std::move(rhs_func.GetArgumentsMutable()[1].GetExpressionMutable()));
-	auto restructured = make_uniq<FunctionExpression>("->>", std::move(children));
-	restructured->IsOperatorMutable() = true;
-	return std::move(restructured);
 }
 
 BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
@@ -92,13 +73,6 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 	}
 
 	if (!bind_lambda_function) {
-		// The PEG parser produces A -> (B ->> C) where the standard parser left-associates to (A -> B) ->> C.
-		// Restructure to match standard behavior before binding.
-		if (IsDoubleArrowRHS(expr.Right())) {
-			unique_ptr<ParsedExpression> restructured = RestructureArrowChain(expr);
-			return BindExpression(restructured, depth);
-		}
-
 		// This is not a lambda expression, but the JSON arrow operator.
 		// Remember the original expression in case of a binding error.
 		if (!expr.CopiedExprMutable()) {
@@ -111,7 +85,7 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 		// The arrow_expr now might contain bound nodes.
 		// Restore the original expression.
 		if (bind_result.HasError()) {
-			D_ASSERT(arrow_expr.GetChildrenMutable().size() == 2);
+			D_ASSERT(arrow_expr.GetChildren().size() == 2);
 			expr.LeftMutable() = std::move(arrow_expr.GetChildrenMutable()[0]);
 			expr.RightMutable() = std::move(arrow_expr.GetChildrenMutable()[1]);
 		}
@@ -119,10 +93,10 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 	}
 
 	// extract and verify lambda parameters to create dummy columns
-	vector<LogicalType> column_types;
 	vector<Identifier> column_names;
 	vector<string> column_aliases;
 	ExtractParameters(expr, column_names, column_aliases);
+	auto column_types = vector<LogicalType>::WithCapacity(column_names.size());
 	for (idx_t i = 0; i < column_names.size(); i++) {
 		column_types.push_back((*bind_lambda_function)(context, function_child_types, i, bind_lambda_context));
 	}
@@ -138,8 +112,7 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 	if (!lambda_bindings) {
 		lambda_bindings = &local_bindings;
 	}
-	DummyBinding new_lambda_binding(column_types, column_names, table_alias);
-	lambda_bindings->push_back(new_lambda_binding);
+	lambda_bindings->emplace_back(std::move(column_types), column_names, std::move(table_alias));
 
 	if (expr.CopiedExprMutable()) {
 		expr.RightMutable() = std::move(expr.CopiedExprMutable());
@@ -200,7 +173,7 @@ void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &ori
 		auto logical_type = (*bind_lambda_function)(context, function_child_types,
 		                                            bound_lambda_ref.Binding().column_index, bind_lambda_context);
 		auto index = bound_lambda_expr.ParameterCount() - bound_lambda_ref.Binding().column_index - 1;
-		replacement = make_uniq<BoundReferenceExpression>(alias, logical_type, index);
+		replacement = make_uniq<BoundReferenceExpression>(std::move(alias), std::move(logical_type), index);
 		return;
 	}
 
@@ -210,7 +183,7 @@ void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &ori
 		offset += GetLambdaParamCount(*lambda_bindings);
 	}
 	offset += bound_lambda_expr.ParameterCount();
-	offset += bound_lambda_expr.CapturesMutable().size();
+	offset += bound_lambda_expr.Captures().size();
 
 	replacement = make_uniq<BoundReferenceExpression>(original->GetAlias(), original->GetReturnType(), offset);
 	bound_lambda_expr.CapturesMutable().push_back(std::move(original));

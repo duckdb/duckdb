@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -14,21 +15,7 @@
 namespace duckdb {
 
 optional_idx AggregateRewriteHelper::GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
-	auto bindings = input.GetColumnBindings();
-	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto index = expression.Cast<BoundReferenceExpression>().Index();
-		return index < bindings.size() ? optional_idx(index) : optional_idx();
-	}
-	if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		return optional_idx();
-	}
-	auto binding = expression.Cast<BoundColumnRefExpression>().Binding();
-	for (idx_t index = 0; index < bindings.size(); index++) {
-		if (bindings[index] == binding) {
-			return optional_idx(index);
-		}
-	}
-	return optional_idx();
+	return ColumnOriginHelper::GetDirectReferenceIndex(expression, input);
 }
 
 vector<Identifier> AggregateRewriteHelper::GenerateColumnNames(const string &prefix, idx_t column_count) {
@@ -44,12 +31,13 @@ static void RebindExpression(unique_ptr<Expression> &expr, const column_binding_
 	if (!expr || replacement_map.empty()) {
 		return;
 	}
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &) {
+	expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
 		    auto entry = replacement_map.find(colref.Binding());
-		    if (entry != replacement_map.end()) {
-			    colref.BindingMutable() = entry->second;
+		    if (entry == replacement_map.end()) {
+			    return nullptr;
 		    }
+		    return colref.WithBinding(entry->second);
 	    });
 }
 
@@ -105,7 +93,7 @@ void AggregateRewriteHelper::StageVolatileAggregateInputs(Optimizer &optimizer, 
 			StageVolatileExpression(child_expr, projection_index, projection->expressions);
 		}
 		if (aggregate.GetOrderBys()) {
-			for (auto &order : aggregate.GetOrderBysMutable()->orders) {
+			for (auto &order : aggregate.GetOrderBys()->orders) {
 				StageVolatileExpression(order.expression, projection_index, projection->expressions);
 			}
 		}

@@ -23,14 +23,14 @@ add_library_unity(
   bind_merge_into.cpp
   bind_pragma.cpp
   bind_prepare.cpp
-  bind_relation.cpp
   bind_select.cpp
   bind_set.cpp
   bind_summarize.cpp
   bind_transaction.cpp
   bind_update.cpp
   bind_update_extensions.cpp
-  bind_vacuum.cpp)
+  bind_vacuum.cpp
+  legacy_case.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_bind_statement>
     PARENT_SCOPE)

@@ -11,7 +11,7 @@ ExternalResourceStatement::ExternalResourceStatement(ExternalResourceOperation o
 }
 
 ExternalResourceStatement::ExternalResourceStatement(const ExternalResourceStatement &other)
-    : SQLStatement(other), operation(other.operation), type(other.type), name(other.name), all(other.all) {
+    : SQLStatement(other), operation(other.operation), type(other.type), name(other.name) {
 	if (other.handle) {
 		handle = other.handle->Copy();
 	}
@@ -29,7 +29,7 @@ string ExternalResourceStatement::ToString() const {
 	switch (operation) {
 	case ExternalResourceOperation::CREATE:
 		result = "CREATE EXTERNAL RESOURCE " + SQLString(type);
-		if (!name.GetIdentifierName().empty()) {
+		if (!name.empty()) {
 			result += " AS " + SQLIdentifier(name);
 		}
 		if (!options.empty()) {
@@ -43,16 +43,13 @@ string ExternalResourceStatement::ToString() const {
 		break;
 	case ExternalResourceOperation::REGISTER:
 		result = "REGISTER EXTERNAL RESOURCE " + SQLString(type);
-		if (!name.GetIdentifierName().empty()) {
+		if (!name.empty()) {
 			result += " AS " + SQLIdentifier(name);
 		}
 		result += " FROM " + (handle ? handle->ToString() : string());
 		break;
 	case ExternalResourceOperation::DESTROY:
 		result = "DESTROY EXTERNAL RESOURCE " + SQLIdentifier(name);
-		break;
-	case ExternalResourceOperation::SHOW:
-		result = all ? "SHOW ALL EXTERNAL RESOURCES" : "SHOW EXTERNAL RESOURCES";
 		break;
 	}
 	return result;

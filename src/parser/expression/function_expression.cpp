@@ -2,6 +2,7 @@
 
 #include <utility>
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -24,7 +25,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name,
 	for (auto &child : children_p) {
 		arguments.emplace_back(std::move(child));
 	}
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		order_bys = make_uniq<OrderModifier>();
 	}
@@ -44,7 +45,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name, vecto
       qualified_name(function_name.WithName(Identifier(StringUtil::Lower(function_name.Name().GetIdentifierName())))),
       is_operator(is_operator), arguments(std::move(children)), distinct(distinct), filter(std::move(filter)),
       order_bys(std::move(order_bys_p)), export_state(export_state) {
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		this->order_bys = make_uniq<OrderModifier>();
 	}
@@ -110,7 +111,7 @@ string FunctionExpression::ToString() const {
 }
 
 void FunctionExpression::Verify() const {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 optional_ptr<ParsedExpression> FunctionExpression::IsLambdaFunction() {
@@ -158,6 +159,10 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 		// the catalog/schema properties above cannot represent a nested schema path
 		serializer.WriteProperty<QualifiedName>(210, "qualified_name", qualified_name);
 	}
+
+	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+		serializer.WritePropertyWithDefault<bool>(211, "is_legacy_function_call", is_legacy_function_call);
+	}
 }
 
 unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -171,8 +176,11 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
-			auto alias = child->GetAlias();
-			result->arguments.emplace_back(alias, std::move(child));
+			if (!child) {
+				throw SerializationException("Failed to deserialize FUNCTION expression: missing child expression");
+			}
+			auto name = child->GetAlias();
+			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 
 		// Mark this function expression as a legacy function call, so that the binder can handle it accordingly.
@@ -181,6 +189,10 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(203, "filter", result->filter);
 	auto order_bys = deserializer.ReadPropertyWithDefault<unique_ptr<ResultModifier>>(204, "order_bys");
+	if (order_bys && order_bys->type != ResultModifierType::ORDER_MODIFIER) {
+		throw SerializationException(
+		    "Failed to deserialize FUNCTION expression: order_bys is not an ORDER BY modifier");
+	}
 	result->order_bys = unique_ptr_cast<ResultModifier, OrderModifier>(std::move(order_bys));
 	deserializer.ReadPropertyWithDefault<bool>(205, "distinct", result->distinct);
 	deserializer.ReadPropertyWithDefault<bool>(206, "is_operator", result->is_operator);
@@ -199,11 +211,17 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 		result->SetQualifiedName(std::move(qualified_name));
 	}
 
+	bool is_legacy_function_call = false;
+	deserializer.ReadPropertyWithDefault<bool>(211, "is_legacy_function_call", is_legacy_function_call);
+	if (is_legacy_function_call) {
+		result->is_legacy_function_call = true;
+	}
+
 	return std::move(result);
 }
 
 hash_t FunctionArgument::Hash() const {
-	hash_t result = duckdb::Hash<const char *>(name.c_str());
+	hash_t result = CombineHash(duckdb::Hash<const char *>(name.c_str()), duckdb::Hash<bool>(name.IsSet()));
 	if (expression) {
 		result = CombineHash(result, expression->Hash());
 	}

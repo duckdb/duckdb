@@ -1,9 +1,26 @@
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 
 namespace duckdb {
+
+ColumnBinding JoinOrderUtil::GetEquivalenceBinding(const Expression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &colref = expression.Cast<BoundColumnRefExpression>();
+		return colref.Depth() == 0 ? colref.Binding() : ColumnBinding();
+	}
+	if (BoundCastExpression::IsCast(expression)) {
+		auto &cast = expression.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) &&
+		    BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast), cast.GetReturnType())) {
+			return GetEquivalenceBinding(BoundCastExpression::Child(cast));
+		}
+	}
+	return ColumnBinding();
+}
 
 ExpressionType JoinOrderUtil::GetJoinPredicateComparisonType(const FilterInfo &filter) {
 	if (!filter.filter) {
@@ -70,7 +87,8 @@ JoinPredicate::JoinPredicate(idx_t index, FilterInfo &filter, JoinPredicateClass
                              ColumnBinding left_equality_binding, ColumnBinding right_equality_binding)
     : index(index), filter(filter), predicate_class(predicate_class),
       comparison_type(JoinOrderUtil::GetJoinPredicateComparisonType(filter)),
-      left_equality_binding(left_equality_binding), right_equality_binding(right_equality_binding) {
+      is_volatile(filter.filter && filter.filter->IsVolatile()), left_equality_binding(left_equality_binding),
+      right_equality_binding(right_equality_binding) {
 }
 
 idx_t JoinPredicate::GetIndex() const {
@@ -93,6 +111,10 @@ ExpressionType JoinPredicate::GetComparisonType() const {
 	return comparison_type;
 }
 
+bool JoinPredicate::IsVolatile() const {
+	return is_volatile;
+}
+
 JoinRelationSet &JoinPredicate::GetSet() const {
 	return filter.get().set;
 }
@@ -113,6 +135,14 @@ optional_ptr<JoinRelationSet> JoinPredicate::GetLeftSetOptional() const {
 
 optional_ptr<JoinRelationSet> JoinPredicate::GetRightSetOptional() const {
 	return filter.get().right_set;
+}
+
+optional_ptr<JoinRelationSet> JoinPredicate::GetSemanticLeftSetOptional() const {
+	return filter.get().semantic_left_set;
+}
+
+optional_ptr<JoinRelationSet> JoinPredicate::GetSemanticRightSetOptional() const {
+	return filter.get().semantic_right_set;
 }
 
 const ColumnBinding &JoinPredicate::GetStatsBinding(bool left) const {
@@ -155,13 +185,21 @@ bool JoinPredicate::IsEquivalencePredicate() const {
 	return CanBuildEqualityClosure();
 }
 
-void JoinPredicate::SetEqualityClassIndex(optional_idx equality_class_index) {
-	this->equality_class_index = equality_class_index;
-	filter.get().edge_equivalence_index = equality_class_index;
-}
-
-optional_idx JoinPredicate::GetEqualityClassIndex() const {
-	return equality_class_index;
+bool JoinPredicate::IsResidualFilter() const {
+	auto &info = filter.get();
+	if (info.join_type != JoinType::INNER) {
+		return false;
+	}
+	// FILTERs collected from inside this join region are not included in leaf statistics.
+	// An unsupported expression still has one fallback estimate and one runtime owner.
+	if (info.from_logical_filter && !CanBuildEqualityClosure() && !CanBuildSelectivityDomain()) {
+		return true;
+	}
+	if (info.set.get().count < 2 && !info.source_operator_index.IsValid()) {
+		return false;
+	}
+	return info.must_remain_filter || info.from_residual_predicate ||
+	       (info.filter && info.filter->GetExpressionType() == ExpressionType::CONJUNCTION_OR);
 }
 
 void JoinPredicate::SetCompositeJoinPair(JoinRelationSet &pair) {
@@ -224,15 +262,72 @@ bool RelationPairEqualitySummary::HasDirectCompositeEquality() const {
 	       second_relation_bindings.size() >= 2;
 }
 
+void JoinEqualityClosure::Clear() {
+	equality_classes.clear();
+	predicate_classes.clear();
+}
+
+void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicates,
+                                const unordered_set<idx_t> &deferred_filters) {
+	Clear();
+	JoinEqualityGroups equality_groups;
+	for (auto predicate_ref : predicates) {
+		auto &predicate = predicate_ref.get();
+		if (predicate.CanBuildEqualityClosure() && !deferred_filters.count(predicate.GetIndex())) {
+			equality_groups.AddEquality(predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false));
+		}
+	}
+	// Then assign stable final ids to every equality edge using the final roots.
+	unordered_map<idx_t, idx_t> root_to_equivalence_id;
+	vector<vector<reference<JoinPredicate>>> equality_class_predicates;
+	for (auto predicate_ref : predicates) {
+		auto &predicate = predicate_ref.get();
+		if (!predicate.CanBuildEqualityClosure() || deferred_filters.count(predicate.GetIndex())) {
+			continue;
+		}
+		auto root = equality_groups.GetGroup(predicate.GetEqualityBinding(true));
+		auto entry = root_to_equivalence_id.find(root);
+		if (entry == root_to_equivalence_id.end()) {
+			entry = root_to_equivalence_id.insert(make_pair(root, root_to_equivalence_id.size())).first;
+			equality_class_predicates.emplace_back();
+		}
+		equality_class_predicates[entry->second].push_back(predicate);
+	}
+
+	for (idx_t equality_class_index = 0; equality_class_index < equality_class_predicates.size();
+	     equality_class_index++) {
+		JoinEqualityClass equality_class;
+		equality_class.index = equality_class_index;
+		for (auto predicate_ref : equality_class_predicates[equality_class_index]) {
+			auto &predicate = predicate_ref.get();
+			auto &left_binding = predicate.GetEqualityBinding(true);
+			auto &right_binding = predicate.GetEqualityBinding(false);
+			auto left_relation = JoinOrderUtil::GetBindingRelation(left_binding);
+			auto right_relation = JoinOrderUtil::GetBindingRelation(right_binding);
+			equality_class.columns.insert(left_binding);
+			equality_class.columns.insert(right_binding);
+			equality_class.relations.insert(left_relation);
+			equality_class.relations.insert(right_relation);
+			equality_class.edges.emplace_back(predicate, left_relation, right_relation, left_binding, right_binding);
+		}
+		AddEqualityClass(std::move(equality_class));
+	}
+}
+
+void JoinPredicateModel::BuildEqualityClosure() {
+	equality_closure.Build(all_predicates);
+}
+
+const JoinEqualityClosure &JoinPredicateModel::GetEqualityClosure() const {
+	return equality_closure;
+}
+
 void JoinPredicateModel::Clear() {
 	predicates.clear();
 	all_predicates.clear();
-	equality_join_predicates.clear();
 	selectivity_predicates.clear();
 	graph_predicates.clear();
-	has_left_join_predicates = false;
-	equality_classes.clear();
-	equality_pairs.clear();
+	equality_closure.Clear();
 }
 
 JoinPredicate &JoinPredicateModel::RegisterPredicate(FilterInfo &filter, JoinPredicateClass predicate_class,
@@ -243,9 +338,6 @@ JoinPredicate &JoinPredicateModel::RegisterPredicate(FilterInfo &filter, JoinPre
 	auto &result = *predicate;
 	predicates.push_back(std::move(predicate));
 	all_predicates.push_back(result);
-	if (predicate_class == JoinPredicateClass::LEFT_JOIN) {
-		has_left_join_predicates = true;
-	}
 	if (result.HasDisjointJoinEndpoints()) {
 		graph_predicates.push_back(result);
 	}
@@ -256,24 +348,35 @@ JoinPredicate &JoinPredicateModel::RegisterPredicate(FilterInfo &filter, JoinPre
 }
 
 void JoinPredicateModel::AddEqualityClass(JoinEqualityClass equality_class) {
+	equality_closure.AddEqualityClass(std::move(equality_class));
+}
+
+void JoinEqualityClosure::AddEqualityClass(JoinEqualityClass equality_class) {
 	D_ASSERT(equality_class.index == equality_classes.size());
 	for (auto &edge : equality_class.edges) {
-		equality_join_predicates.push_back(edge.predicate);
+		auto index = edge.predicate.get().GetIndex();
+		if (index >= predicate_classes.size()) {
+			predicate_classes.resize(index + 1);
+		}
+		predicate_classes[index] = optional_idx(equality_class.index);
 	}
 	equality_classes.push_back(std::move(equality_class));
 }
 
-void JoinPredicateModel::AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index,
-                                                    ColumnBinding first_binding, ColumnBinding second_binding) {
-	equality_pairs[pair].AddEquality(equality_class_index, first_binding, second_binding);
+optional_ptr<const JoinPredicate> JoinPredicateModel::GetPredicateByFilterIndex(idx_t filter_index) const {
+	if (filter_index >= all_predicates.size()) {
+		return nullptr;
+	}
+	auto &predicate = all_predicates[filter_index].get();
+	D_ASSERT(predicate.GetIndex() == filter_index);
+	if (predicate.GetFilter().filter_index != filter_index) {
+		return nullptr;
+	}
+	return predicate;
 }
 
 const vector<reference<JoinPredicate>> &JoinPredicateModel::GetPredicates() const {
 	return all_predicates;
-}
-
-const vector<reference<JoinPredicate>> &JoinPredicateModel::GetEqualityJoinPredicates() const {
-	return equality_join_predicates;
 }
 
 const vector<reference<JoinPredicate>> &JoinPredicateModel::GetSelectivityPredicates() const {
@@ -284,20 +387,13 @@ const vector<reference<JoinPredicate>> &JoinPredicateModel::GetGraphPredicates()
 	return graph_predicates;
 }
 
-const vector<JoinEqualityClass> &JoinPredicateModel::GetEqualityClasses() const {
+const vector<JoinEqualityClass> &JoinEqualityClosure::GetClasses() const {
 	return equality_classes;
 }
 
-bool JoinPredicateModel::HasLeftJoinPredicates() const {
-	return has_left_join_predicates;
-}
-
-bool JoinPredicateModel::HasDirectCompositeEquality(JoinRelationSet &pair) const {
-	auto entry = equality_pairs.find(pair);
-	if (entry == equality_pairs.end()) {
-		return false;
-	}
-	return entry->second.HasDirectCompositeEquality();
+optional_idx JoinEqualityClosure::GetClassIndex(const JoinPredicate &predicate) const {
+	auto index = predicate.GetIndex();
+	return index < predicate_classes.size() ? predicate_classes[index] : optional_idx();
 }
 
 } // namespace duckdb

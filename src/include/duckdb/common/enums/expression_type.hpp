@@ -123,6 +123,7 @@ enum class ExpressionType : uint8_t {
 	ARRAY_CONSTRUCTOR = 156,
 	ARROW = 157,
 	OPERATOR_TRY = 158,
+	OPERATOR_HAS_ERROR = 159,
 
 	// -----------------------------
 	// Subquery IN/EXISTS
@@ -157,7 +158,8 @@ enum class ExpressionType : uint8_t {
 	LAMBDA = 231,
 	POSITIONAL_REFERENCE = 232,
 	BOUND_LAMBDA_REF = 233,
-	BOUND_EXPANDED = 234
+	BOUND_EXPANDED = 234,
+	CASE_OPERAND = 235
 };
 
 //===--------------------------------------------------------------------===//
@@ -210,6 +212,7 @@ enum class ExpressionClass : uint8_t {
 	BOUND_UNNEST = 40,
 	BOUND_LAMBDA = 41,
 	BOUND_LAMBDA_REF = 42,
+	BOUND_CASE_OPERAND = 43,
 	//===--------------------------------------------------------------------===//
 	// Miscellaneous
 	//===--------------------------------------------------------------------===//

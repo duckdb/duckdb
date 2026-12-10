@@ -6,6 +6,7 @@
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 namespace duckdb {
 
@@ -62,7 +63,6 @@ static string GetUnionInvalidReasonMessage(UnionInvalidReason reason) {
 
 bool StructToUnionCast::Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &cast_data = parameters.cast_data->Cast<StructBoundCastData>();
-	auto &lstate = parameters.local_state->Cast<StructCastLocalState>();
 
 	D_ASSERT(source.GetType().id() == LogicalTypeId::STRUCT);
 	D_ASSERT(result.GetType().id() == LogicalTypeId::UNION);
@@ -75,13 +75,15 @@ bool StructToUnionCast::Cast(Vector &source, Vector &result, idx_t count, CastPa
 	for (idx_t i = 0; i < source_children.size(); i++) {
 		auto &result_child_vector = target_children[i];
 		auto &source_child_vector = source_children[i];
-		CastParameters child_parameters(parameters, cast_data.child_cast_info[i].GetCastData(), lstate.local_states[i]);
-		if (!cast_data.child_cast_info[i].Cast(source_child_vector, result_child_vector, count, child_parameters)) {
+		if (!parameters.CastChild(i, source_child_vector, result_child_vector, count)) {
 			// the failing values have been set to NULL by the (TRY_CAST) member cast
 			all_converted = false;
 		}
-		// we flatten the child because we use FlatVector::SetNull below and we may get non-flat from source/cast
-		result_child_vector.Flatten();
+		// copy the member into a flat vector we own - the member cast may reference the source, and we set NULLs below
+		Vector member(result_child_vector.GetType(), count);
+		VectorOperations::Copy(result_child_vector, member, count, 0, 0);
+		FlatVector::SetSize(member, count_t(count));
+		result_child_vector.Reference(member);
 	}
 
 	if (source.GetVectorType() == VectorType::CONSTANT_VECTOR) {
@@ -132,28 +134,20 @@ bool StructToUnionCast::Cast(Vector &source, Vector &result, idx_t count, CastPa
 
 // Bind cast
 
-unique_ptr<BoundCastData> StructToUnionCast::BindData(BindCastInput &input, const LogicalType &source,
-                                                      const LogicalType &target) {
-	vector<BoundCastInfo> child_cast_info;
+BoundCastInfo StructToUnionCast::Bind(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
 	D_ASSERT(source.id() == LogicalTypeId::STRUCT);
 	D_ASSERT(target.id() == LogicalTypeId::UNION);
 
 	auto result_child_count = StructType::GetChildCount(target);
 	D_ASSERT(result_child_count == StructType::GetChildCount(source));
 
+	BoundCastInfo result(&StructToUnionCast::Cast, make_uniq<StructBoundCastData>(target, result_child_count));
 	for (idx_t i = 0; i < result_child_count; i++) {
 		auto &source_child = StructType::GetChildType(source, i);
 		auto &target_child = StructType::GetChildType(target, i);
-
-		auto child_cast = input.GetCastFunction(source_child, target_child);
-		child_cast_info.push_back(std::move(child_cast));
+		result.AddChildCast(input.GetCastFunction(source_child, target_child));
 	}
-	return make_uniq<StructBoundCastData>(std::move(child_cast_info), target);
-}
-
-BoundCastInfo StructToUnionCast::Bind(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
-	auto cast_data = StructToUnionCast::BindData(input, source, target);
-	return BoundCastInfo(&StructToUnionCast::Cast, std::move(cast_data), StructBoundCastData::InitStructCastLocalState);
+	return result;
 }
 
 } // namespace duckdb

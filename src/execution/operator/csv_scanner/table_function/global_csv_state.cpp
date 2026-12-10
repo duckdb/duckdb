@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/global_csv_state.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
@@ -8,37 +9,28 @@
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
-#include "duckdb/parallel/callback_async_task.hpp"
 
 namespace duckdb {
 
 CSVGlobalState::CSVGlobalState(ClientContext &context_p, ReadCSVData &csv_data_p,
-                               const vector<Identifier> &column_names_p, idx_t total_file_count_p,
+                               const vector<Identifier> &column_names_p, idx_t file_count,
                                optional_ptr<const PhysicalOperator> scan_op_p)
-    : context(context_p), csv_data(csv_data_p), scan_op(scan_op_p), total_file_count(total_file_count_p),
-      column_names(column_names_p), sniffer_mismatch_error(csv_data_p.options.sniffer_user_mismatch_error) {
+    : context(context_p), csv_data(csv_data_p), scan_op(scan_op_p), column_names(column_names_p),
+      sniffer_mismatch_error(csv_data_p.options.sniffer_user_mismatch_error) {
 	auto &options = csv_data.options;
 	// There are situations where we only support single threaded scanning
 	auto system_threads = context.db->NumberOfThreads();
-	bool many_csv_files = total_file_count > 1 && total_file_count > system_threads * 2;
+	bool many_csv_files = file_count > 1 && file_count > system_threads * 2;
 	single_threaded = many_csv_files || !options.parallel;
 	scanner_idx = 0;
 	initialized = false;
 }
 
-// A task that loads the buffer on the async pool, sized for the read-ahead I/O budget
-static unique_ptr<AsyncTask> BufferLoadTask(const shared_ptr<CSVBufferManager> &manager, const idx_t buffer_idx) {
-	const idx_t io_size =
-	    manager->HasKnownBufferRanges() ? manager->KnownBufferSize(buffer_idx) : manager->GetBufferSize();
-	return make_uniq<CallbackAsyncTask>([manager, buffer_idx] { manager->GetBuffer(buffer_idx); }, io_size);
-}
-
-// Adds a load task when the buffer is not in memory
+// Adds the tasks that load the buffer when it is not in memory
 static void TryPushBufferLoadTask(const shared_ptr<CSVBufferManager> &manager, const idx_t buffer_idx,
                                   vector<unique_ptr<AsyncTask>> &io_tasks) {
-	shared_ptr<CSVBufferHandle> buffer_handle;
-	if (manager->GetBufferResidency(buffer_idx, buffer_handle) == CSVBufferResidency::NEEDS_LOAD) {
-		io_tasks.push_back(BufferLoadTask(manager, buffer_idx));
+	for (auto &task : manager->ScheduleBufferLoad(buffer_idx)) {
+		io_tasks.push_back(std::move(task));
 	}
 }
 
@@ -51,10 +43,19 @@ vector<unique_ptr<AsyncTask>> CSVCollectClaimIOTasks(CSVLocalState &lstate) {
 		// the claim starts past the last buffer (e.g. skipping the header consumed the whole file)
 		return io_tasks;
 	}
+	idx_t start_buffer_size = manager->GetBufferSize();
+	if (manager->HasKnownBufferRanges()) {
+		start_buffer_size = manager->KnownBufferSize(start_buffer_idx);
+	} else if (manager->HasPredictableBufferRanges()) {
+		auto extent = manager->GetBufferExtent(start_buffer_idx);
+		if (!extent.exists) {
+			return io_tasks;
+		}
+		start_buffer_size = extent.size;
+	}
 	TryPushBufferLoadTask(manager, start_buffer_idx, io_tasks);
 	if (lstate.iterator.IsBoundarySet() &&
-	    (!manager->HasKnownBufferRanges() ||
-	     lstate.iterator.GetEndPos() >= manager->KnownBufferSize(start_buffer_idx))) {
+	    (!manager->HasKnownBufferRanges() || lstate.iterator.GetEndPos() >= start_buffer_size)) {
 		// a boundary reaching the end of its buffer also touches the next one, for straddling values
 		// and first-line detection
 		TryPushBufferLoadTask(manager, start_buffer_idx + 1, io_tasks);
@@ -186,7 +187,7 @@ void FillScanErrorTable(InternalAppender &scan_appender, idx_t scan_idx, idx_t f
 	std::ostringstream columns;
 	columns << "{";
 	for (idx_t i = 0; i < types.size(); i++) {
-		columns << "'" << names[i] << "': '" << types[i].ToString() << "'";
+		columns << SQLString::ToString(names[i]) << ": " << SQLString::ToString(types[i].ToString());
 		if (i != types.size() - 1) {
 			columns << ",";
 		}
@@ -236,11 +237,7 @@ void CSVGlobalState::FillRejectsTable(CSVFileScan &scan) {
 	InternalAppender scans_appender(context, scans_table);
 	idx_t scan_idx = context.transaction.GetActiveQuery();
 
-	// the files of a scan report under a block of indexes, so that the index of a file within its scan identifies
-	// it - that keeps the indexes deterministic when files are read in parallel, and keeps the files of one scan
-	// apart from those of another scan in the same query
-	const idx_t rejects_file_idx =
-	    rejects->GetFileIndexBase(scan_idx, scan_op.get(), total_file_count) + scan.GetFileIndex();
+	const idx_t rejects_file_idx = rejects->GetFileIndex(scan_idx, scan_op, scan.GetFileIndex());
 	scan.error_handler->FillRejectsTable(errors_appender, rejects_file_idx, scan_idx, scan, *rejects, column_names,
 	                                     limit);
 	if (rejects->count != 0) {

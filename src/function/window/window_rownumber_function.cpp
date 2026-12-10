@@ -80,7 +80,7 @@ void WindowRowNumberLocalState::Finalizer(ExecutionContext &context, CollectionP
 	if (local_tree) {
 		auto &local_tokens = local_tree->Cast<WindowMergeSortTreeLocalState>();
 		local_tokens.Finalize(context, sink.interrupt_state);
-		local_tokens.window_tree.Build();
+		local_tokens.window_tree.Build(context.client);
 	}
 }
 
@@ -116,8 +116,14 @@ struct WindowRowNumberExecutor {
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
+
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
@@ -135,7 +141,9 @@ WindowFunction RowNumberFun::GetFunction() {
 	    Name, {}, LogicalType::BIGINT, ExpressionType::WINDOW_ROW_NUMBER, nullptr, WindowRowNumberExecutor::GetBounds,
 	    WindowRowNumberExecutor::GetSharing, WindowRowNumberExecutor::GetGlobal, WindowRowNumberExecutor::GetLocal,
 	    WindowRowNumberLocalState::Sinker, WindowRowNumberLocalState::Finalizer, WindowRowNumberExecutor::GetData);
+	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRowNumberExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRowNumberExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRowNumberExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRowNumberExecutor::StreamData);
 
@@ -232,7 +240,9 @@ WindowFunction NtileFun::GetFunction() {
 	                   WindowNtileExecutor::GetBounds, WindowNtileExecutor::GetSharing, WindowNtileExecutor::GetGlobal,
 	                   WindowNtileExecutor::GetLocal, WindowNtileLocalState::Sinker, WindowNtileLocalState::Finalizer,
 	                   WindowNtileExecutor::GetData);
+	fun.SetIsRanking(true);
 	fun.GetSignature().AddParameter("num_buckets", LogicalType::BIGINT);
+	fun.SetFallible(); // non-positive bucket counts are rejected at runtime
 	return fun;
 }
 

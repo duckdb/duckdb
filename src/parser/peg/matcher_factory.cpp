@@ -172,6 +172,10 @@ Matcher &MatcherFactory::CreateMatcher(string_t rule_name, vector<reference<Matc
 	if (compiled_rule.suppress_suggestions || no_suggestion_rules.count(rule_name)) {
 		matcher.Cast<ListMatcher>().suppress_suggestions = true;
 	}
+	auto label_entry = rule_labels.find(rule_name);
+	if (label_entry != rule_labels.end()) {
+		matcher.SetLabel(label_entry->second);
+	}
 	return matcher;
 }
 
@@ -203,6 +207,11 @@ void MatcherFactory::SuppressSuggestions(const char *name) {
 	no_suggestion_rules.insert(name);
 }
 
+void MatcherFactory::LabelRule(const char *name, const char *label) {
+	// rules missing from the grammar (e.g. the small grammars built by tests) simply stay unlabelled
+	rule_labels.emplace(name, label);
+}
+
 MatcherFactory::MatcherFactory(MatcherAllocator &allocator, const ParsedGrammar &grammar_p,
                                const compiled_rules_map_t &rules, const PEGKeywordHelper &keyword_helper_p,
                                terminal_rule_overrides_t terminal_rule_overrides_p)
@@ -221,11 +230,15 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	//===--------------------------------------------------------------------===//
 	AddPackratMemoizedRule("Expression");
 	AddPackratMemoizedRule("TableRef");
+	AddPackratMemoizedRule("ParensTableRef");
 	AddPackratMemoizedRule("Identifier");
 	AddPackratMemoizedRule("ColId");
 	AddPackratMemoizedRule("CatalogQualification");
 	AddPackratMemoizedRule("SchemaQualification");
 	AddPackratMemoizedRule("ReservedSchemaQualification");
+	AddPackratMemoizedRule("SelectParens");
+	AddPackratMemoizedRule("WithClause");
+	AddPackratMemoizedRule("JoinedTableRef");
 	//===--------------------------------------------------------------------===//
 	// END GENERATED PACKRAT MEMOIZED RULES
 	//===--------------------------------------------------------------------===//
@@ -233,6 +246,34 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	for (auto &entry : terminal_rule_overrides) {
 		AddRuleOverride(entry.first.c_str(), std::move(entry.second));
 	}
+
+	//===--------------------------------------------------------------------===//
+	// START GENERATED RULE LABELS
+	//===--------------------------------------------------------------------===//
+	LabelRule("Expression", "an expression");
+	LabelRule("LogicalOrExpression", "an expression");
+	LabelRule("LogicalAndExpression", "an expression");
+	LabelRule("LogicalNotExpression", "an expression");
+	LabelRule("IsExpression", "an expression");
+	LabelRule("IsDistinctFromExpression", "an expression");
+	LabelRule("ComparisonExpression", "an expression");
+	LabelRule("BetweenInLikeExpression", "an expression");
+	LabelRule("OtherOperatorExpression", "an expression");
+	LabelRule("InContainsExpression", "an expression");
+	LabelRule("BitwiseExpression", "an expression");
+	LabelRule("AdditiveExpression", "an expression");
+	LabelRule("MultiplicativeExpression", "an expression");
+	LabelRule("ExponentiationExpression", "an expression");
+	LabelRule("CollateExpression", "an expression");
+	LabelRule("AtTimeZoneExpression", "an expression");
+	LabelRule("PrefixExpression", "an expression");
+	LabelRule("PrefixedCustomExpression", "an expression");
+	LabelRule("BaseExpression", "an expression");
+	LabelRule("SingleExpression", "an expression");
+	LabelRule("Type", "a type");
+	//===--------------------------------------------------------------------===//
+	// END GENERATED RULE LABELS
+	//===--------------------------------------------------------------------===//
 
 	// Using SHOW to describe a table/query is deprecated - parse these forms but do not autocomplete them after SHOW
 	// (only setting names and the special SHOW forms are offered). DESCRIBE/SUMMARIZE still complete tables and
@@ -266,14 +307,58 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	return GetMatcher(root_rule);
 }
 
+void MatcherFactory::UseExistingMatchers(const case_insensitive_map_t<reference<Matcher>> &existing) {
+	for (auto &entry : existing) {
+		matchers.emplace(string_t(entry.first), entry.second);
+	}
+	// terminal rules the existing grammar has no matcher for
+	for (auto &entry : terminal_rule_overrides) {
+		if (!matchers.count(string_t(entry.first))) {
+			AddRuleOverride(entry.first.c_str(), std::move(entry.second));
+		}
+	}
+}
+
+vector<reference<Matcher>> MatcherFactory::CreateMatchers(const vector<string> &rule_names) {
+	// as in CreateRootMatcher, every named rule is registered before any body is constructed
+	for (auto &entry : grammar.rules) {
+		auto rule_name = string_t(entry.second->name);
+		if (!entry.second->recipe.parameters.empty() || matchers.count(rule_name)) {
+			continue;
+		}
+		auto &matcher = List();
+		matchers.emplace(rule_name, reference<Matcher>(matcher));
+		construction_state.Register(rule_name);
+	}
+	for (auto &rule_name : rule_names) {
+		CreateMatcher(string_t(rule_name));
+	}
+	while (construction_state.HasScheduled()) {
+		CreateMatcher(construction_state.TakeNext());
+	}
+	vector<reference<Matcher>> result;
+	for (auto &rule_name : rule_names) {
+		result.push_back(GetMatcher(rule_name));
+	}
+	return result;
+}
+
 unique_ptr<KeywordMatcher> MatcherFactory::CreateKeyword(const string &keyword, const KeywordInfo &info) const {
 	return make_uniq<CompiledKeywordMatcher>(keyword, info, keyword_helper);
 }
 
 template <class T, class... ARGS>
-static unique_ptr<T> MakeStructural(ARGS &&... args) {
+static unique_ptr<T> MakeStructural(ARGS &&...args) {
 	auto result = make_uniq<T>(std::forward<ARGS>(args)...);
 	result->SetStructural();
+	return result;
+}
+
+template <class T, class... ARGS>
+static unique_ptr<T> MakeChoice(ARGS &&...args) {
+	auto result = MakeStructural<T>(std::forward<ARGS>(args)...);
+	// This helper creates only the built-in selectors below, not factory overrides.
+	result->SetSelectionStatePreserving();
 	return result;
 }
 
@@ -288,18 +373,18 @@ unique_ptr<ChoiceMatcher> MatcherFactory::CreateChoice(vector<reference<Matcher>
 		for (idx_t i = 0; i < matchers.size(); i++) {
 			auto &matcher = matchers[i].get();
 			if (matcher.Type() != MatcherType::KEYWORD) {
-				return MakeStructural<ChoiceMatcher>(std::move(matchers));
+				return MakeChoice<ChoiceMatcher>(std::move(matchers));
 			}
 			auto literal = matcher.Cast<KeywordMatcher>().GetDispatchLiteral(table);
 			if (!literal.IsValid()) {
-				return MakeStructural<ChoiceMatcher>(std::move(matchers));
+				return MakeChoice<ChoiceMatcher>(std::move(matchers));
 			}
 			// Preserve the first alternative when spellings share an ID.
 			literal_children.emplace(static_cast<uint32_t>(literal.GetIndex()), i);
 		}
-		return MakeStructural<LiteralChoiceMatcher>(std::move(matchers), table, std::move(literal_children));
+		return MakeChoice<LiteralChoiceMatcher>(std::move(matchers), table, std::move(literal_children));
 	}
-	return MakeStructural<ChoiceMatcher>(std::move(matchers));
+	return MakeChoice<ChoiceMatcher>(std::move(matchers));
 }
 
 unique_ptr<OptionalMatcher> MatcherFactory::CreateOptional(Matcher &matcher) const {

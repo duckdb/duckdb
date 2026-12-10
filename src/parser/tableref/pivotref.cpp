@@ -67,7 +67,7 @@ string PivotColumn::ToString() const {
 				}
 				result += ")";
 			}
-			if (!entry.alias.empty()) {
+			if (entry.alias.IsSet()) {
 				result += " AS " + SQLIdentifier(entry.alias);
 			}
 		}
@@ -79,7 +79,7 @@ string PivotColumn::ToString() const {
 }
 
 bool PivotColumnEntry::Equals(const PivotColumnEntry &other) const {
-	if (alias != other.alias) {
+	if (alias.IsSet() != other.alias.IsSet() || alias != other.alias) {
 		return false;
 	}
 	if (values.size() != other.values.size()) {
@@ -238,7 +238,7 @@ string PivotRef::ToString() const {
 				result += ", ";
 			}
 			result += aggregates[aggr_idx]->ToString();
-			if (!aggregates[aggr_idx]->GetAlias().empty()) {
+			if (aggregates[aggr_idx]->HasAlias()) {
 				result += " AS " + SQLIdentifier(aggregates[aggr_idx]->GetAlias());
 			}
 		}
@@ -340,7 +340,7 @@ unique_ptr<TableRef> PivotRef::Copy() {
 	copy->groups = groups;
 	copy->column_name_alias = column_name_alias;
 	copy->include_nulls = include_nulls;
-	copy->alias = alias;
+	CopyProperties(*copy);
 	return std::move(copy);
 }
 

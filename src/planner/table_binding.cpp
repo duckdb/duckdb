@@ -17,23 +17,20 @@ namespace duckdb {
 
 Binding::Binding(BindingType binding_type, BindingAlias alias_p, vector<LogicalType> coltypes,
                  vector<Identifier> colnames, TableIndex index)
-    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)) {
-	names.reserve(colnames.size());
-	for (auto &colname : colnames) {
-		names.emplace_back(std::move(colname));
-	}
+    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)),
+      names(std::move(colnames)) {
 	Initialize();
 }
 
 void Binding::Initialize() {
 	D_ASSERT(types.size() == names.size());
+	name_map.reserve(names.size());
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto &name = names[i];
-		D_ASSERT(!name.empty());
-		if (name_map.find(name) != name_map.end()) {
+		D_ASSERT(name.IsSet());
+		if (!name_map.emplace(name, i).second) {
 			throw BinderException("table %s has duplicate column name %s", alias.GetAlias(), name);
 		}
-		name_map[name] = i;
 	}
 }
 
@@ -65,12 +62,14 @@ void Binding::SetColumnType(idx_t col_idx, LogicalType type_p) {
 	types[col_idx] = std::move(type_p);
 }
 
-void Binding::SetNullExtended() {
-	null_extended = true;
+void Binding::SetNullExtended(LogicalOperator &input) {
+	if (!null_extended_input) {
+		null_extended_input = input;
+	}
 }
 
-bool Binding::IsNullExtended() const {
-	return null_extended;
+optional_ptr<LogicalOperator> Binding::GetNullExtendedInput() const {
+	return null_extended_input;
 }
 
 const Identifier &Binding::GetAlias() const {
@@ -90,7 +89,7 @@ bool Binding::TryGetBindingIndex(const Identifier &column_name, column_t &result
 column_t Binding::GetBindingIndex(const Identifier &column_name) {
 	column_t result;
 	if (!TryGetBindingIndex(column_name, result)) {
-		throw InternalException("Binding index for column \"%s\" not found", column_name);
+		throw InternalException("Binding index for column %s not found", column_name);
 	}
 	return result;
 }
@@ -102,11 +101,7 @@ bool Binding::HasMatchingBinding(const Identifier &column_name) {
 
 void Binding::AddColumnAlias(const Identifier &column_alias, column_t column_index) {
 	D_ASSERT(column_index < names.size());
-	if (name_map.find(column_alias) != name_map.end()) {
-		// a column with this name already exists - the alias is not required
-		return;
-	}
-	name_map[column_alias] = column_index;
+	name_map.emplace(column_alias, column_index);
 }
 
 const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name) {
@@ -115,7 +110,7 @@ const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name
 }
 
 void Binding::SetBoundColumnAlias(ColumnRefExpression &colref) {
-	if (!colref.GetAlias().empty()) {
+	if (colref.HasAlias()) {
 		return;
 	}
 	colref.SetAlias(GetRegisteredColumnName(colref.GetColumnName()));
@@ -184,8 +179,7 @@ TableBinding::TableBinding(const Identifier &alias, vector<LogicalType> types_p,
 		auto &name = ventry.second.name;
 		if (idx < VIRTUAL_COLUMN_START) {
 			throw BinderException(
-			    "Virtual column index must be larger than VIRTUAL_COLUMN_START - found %d for column \"%s\"", idx,
-			    name);
+			    "Virtual column index must be larger than VIRTUAL_COLUMN_START - found %d for column %s", idx, name);
 		}
 		if (idx == COLUMN_IDENTIFIER_EMPTY) {
 			// the empty column cannot be queried by the user
@@ -195,9 +189,7 @@ TableBinding::TableBinding(const Identifier &alias, vector<LogicalType> types_p,
 			// the row_number column cannot be queried by the user
 			continue;
 		}
-		if (name_map.find(name) == name_map.end()) {
-			name_map[name] = idx;
-		}
+		name_map.emplace(name, idx);
 	}
 }
 
@@ -383,6 +375,10 @@ CTEBinding::CTEBinding(BindingAlias alias_p, shared_ptr<CTEBindState> bind_state
 
 bool CTEBinding::CanBeReferenced() const {
 	return cte_type == CTEType::CAN_BE_REFERENCED;
+}
+
+bool CTEBinding::IsRecursiveSelfReference() const {
+	return cte_type == CTEType::CANNOT_BE_REFERENCED_RECURSIVE;
 }
 
 bool CTEBinding::IsReferenced() const {

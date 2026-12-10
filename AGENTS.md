@@ -33,6 +33,25 @@ build/reldebug/test/unittest "*"
 
 It is recommended to use `make reldebug` and `build/reldebug/test/unittest` unless a good reason exists to use the debug build - the debug build is much slower than the reldebug build.
 
+### Testing Exceptions
+
+Do not rely on DuckDB exception C++ types in tests: their RTTI identities are not stable across dynamic shared object boundaries. Avoid typed `catch` clauses and `REQUIRE_THROWS_AS` / `CHECK_THROWS_AS` with DuckDB exception classes. Assert that an operation throws and match a stable substring of its message instead:
+
+```cpp
+REQUIRE_THROWS_WITH(operation(), Catch::Contains("specific error message"));
+```
+
+When the error category also matters, use `ExceptionMatches` from `test_exception_matcher.hpp` with `std::exception`. This checks the serialized error category without relying on DuckDB exception RTTI:
+
+```cpp
+REQUIRE_THROWS_MATCHES(operation(), std::exception,
+                      ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("specific error message")));
+```
+
+Keep manual catches for handling errors, cleanup, or inspecting structured error data, rather than just asserting that an operation throws.
+
+When injecting allocation failures that DuckDB catches internally, return `nullptr` from the allocation callback and let DuckDB's allocator throw the exception. This keeps the throw and its typed catch in the same shared object.
+
 ### Debugging with LLDB
 
 Before using LLDB to investigate DuckDB code or a failing sqllogictest, or modifying the LLDB helpers, read [scripts/lldb/AGENTS.md](scripts/lldb/AGENTS.md). It covers SQL-aware breakpoints, smart-pointer and array printing, and stepping past wrapper checks.
@@ -53,7 +72,7 @@ The setting is `LOCAL` by default; use `SET GLOBAL max_execution_time=...` to ap
 build/reldebug/duckdb -c "SET max_execution_time=5000; SELECT ..."
 ```
 
-The deadline is enforced at `ClientContext::InterruptCheck()` call sites, so it only fires once execution reaches one of them. Queries that check in frequently abort close to the limit, but time spent in planning or inside a long non-interruptible stretch is not bounded by it.
+The deadline is enforced at `ClientContext::InterruptCheck()` and `FastInterruptCheck()` call sites, so it only fires once execution reaches one of them. Queries that check in frequently abort close to the limit, but time spent in planning or inside a long non-interruptible stretch is not bounded by it.
 
 
 ### Test File Format
@@ -89,6 +108,10 @@ Test directives:
 Slow tests should use `.test_slow` extension instead of `.test`.
 
 Do not add `PRAGMA enable_verification` to tests - it should no longer be used in new tests.
+
+Tests must not emit DuckDB warnings (e.g. from deprecated pragmas or settings). The `test/configs/warnings_as_errors.json` config (`--warnings-as-errors`) fails any statement that logs a warning; tests that check a warning on purpose should `SET enable_logging=true; SET warnings_as_errors=true;` and expect the warning with `statement error`.
+
+Do not loop over `enable_optimizer` (or similar settings) in tests - tests are already run with optimizers disabled through the `configs/disable_optimizer.json` config.
 
 ## Code Formatting
 
@@ -234,6 +257,7 @@ DuckDB supports two types of extensions:
 - Full list in `.github/config/out_of_tree_extensions.cmake`
 - When changes have to be made, they have to be made in patch files stored in `.github/patches`
 - Before adapting an out-of-tree extension, changing its pinned revision, or modifying `.github/patches/extensions`, read and follow `.github/patches/extensions/AGENTS.md`.
+- Some out-of-tree extensions (e.g. `iceberg`) need vcpkg. If a build fails with `VCPKG_TOOLCHAIN_PATH is not set`, follow "Installing vcpkg" in `extension/README.md`.
 
 Building with extensions:
 ```bash
@@ -260,6 +284,13 @@ DUCKDB_EXTENSIONS='json;icu' make
 - Use `shared_ptr<T>` only when necessary
 - `optional_ptr<T>` for nullable references, `reference<T>` for non-nullable references
 - Never use raw pointers
+
+### Static Lifetimes
+- Queries can still run on other threads while the process exits, so a static with a destructor can be used after it was destroyed
+- First-party code must not need an exit-time destructor or a global constructor: clang `-Wexit-time-destructors -Wglobal-constructors`, enabled with `-DSTATIC_LIFETIME_WARNINGS=1` (CI's `tidy-check` does this)
+- Prefer trivially destructible statics: constexpr data, enums, `static constexpr` arrays of `const char *`; `StaticStringSet` / `StaticStringMap` (`duckdb/common/static_string_table.hpp`) look up in them without a static set or map
+- Otherwise use a function-local `static NoDestructor<T>` (`duckdb/common/no_destructor.hpp`)
+- Only where a destructor must run (`thread_local` cleanup) or a constructor must run before `main`, wrap the declaration in `DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN/END` and say why
 
 ### Type System
 - `LogicalType` - Abstract data type representation
@@ -393,7 +424,7 @@ random access (`writer[idx] = value`, `writer.SetInvalid(idx)`).
 - Lines should not exceed 120 columns (run formatter)
 - Use `[u]int(8|16|32|64)_t` instead of `int`, `long`, etc.
 - Use `idx_t` instead of `size_t` for offsets/indices/counts
-- Use `const` references for non-trivial objects
+- Use `const` references to borrow non-trivial objects; follow the [ownership conventions](CONTRIBUTING.md#c-guidelines) when taking ownership
 - Use C++11 range-based for loops when possible
 - Always use braces for if statements and loops
 - Never use `const_cast`
@@ -471,13 +502,16 @@ Some files are auto-generated. After modifying their sources, run:
 make generate-files
 ```
 This regenerates:
-- C API bindings
+- C API bindings (V1 only; V2 is regenerated with `./scripts/capi_v2_regen.sh`)
 - Function registration
 - Settings
 - Serialization code
 - Storage info
 - Metric enums
 - Enum utilities
+
+Before changing anything under `api_spec/`, `src/main/capi/` or `tools/cpp/`, or a generated C API
+header, read [api_spec/AGENTS.md](api_spec/AGENTS.md).
 
 ## Documentation
 

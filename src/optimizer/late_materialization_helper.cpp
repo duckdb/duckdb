@@ -15,13 +15,12 @@ unique_ptr<LogicalGet> LateMaterializationHelper::CreateLHSGet(const LogicalGet 
 	new_get->input_table_types = rhs.input_table_types;
 	new_get->input_table_names = rhs.input_table_names;
 	auto &column_ids = rhs.GetColumnIds();
-	for (auto &filter_entry : rhs.table_filters) {
+	for (auto &filter_entry : rhs.table_filters.ColumnFilters()) {
 		auto &expr_filter = filter_entry.Filter().Cast<ExpressionFilter>();
 		if (ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME)) {
 			continue;
 		}
-		auto col_idx = column_ids[filter_entry.GetIndex()].GetPrimaryIndex();
-		auto &col_type = rhs.returned_types[col_idx];
+		auto &col_type = rhs.GetColumnType(column_ids[filter_entry.GetIndex()]);
 		auto optional_expr = CreateOptionalFilterExpression(expr_filter.expr->Copy(), col_type);
 		new_get->table_filters.PushFilter(filter_entry.GetIndex(),
 		                                  make_uniq<ExpressionFilter>(std::move(optional_expr)));

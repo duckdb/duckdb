@@ -74,6 +74,18 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 
 	if (!output_dictionary || current_input_dictionary_id != input_dictionary_id) {
 		// We haven't seen this dictionary before
+		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
+			if (col_idx == input_col_idx.GetIndex()) {
+				continue;
+			}
+			if (args.data[col_idx].GetVectorType() != VectorType::CONSTANT_VECTOR) {
+				// these arguments are foldable, so ExpressionExecutor::Execute normalized them to constant vectors -
+				// replaying a vector sized to args.size() over the dictionary entries would read it out of bounds
+				throw InternalException(
+				    "Dictionary expression execution of %s: foldable argument %llu is not a constant vector",
+				    expr.Function().GetName(), col_idx);
+			}
+		}
 		const auto chunk_fill_ratio = static_cast<double>(args.size()) / STANDARD_VECTOR_SIZE;
 		if (input_dictionary_size > STANDARD_VECTOR_SIZE && chunk_fill_ratio <= CHUNK_FILL_RATIO_THRESHOLD) {
 			// If the dictionary size is <= STANDARD_VECTOR_SIZE, we always do the optimization
@@ -140,7 +152,15 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundFunct
 
 	result->Finalize();
 	if (expr.Function().HasInitStateCallback()) {
-		result->local_state = expr.Function().GetInitStateCallback()(*result, expr, expr.BindInfo().get());
+		try {
+			result->local_state = expr.Function().GetInitStateCallback()(*result, expr, expr.BindInfo().get());
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (!root.inside_try || !Exception::IsExecutionError(error.Type())) {
+				throw;
+			}
+			result->init_error = std::move(error);
+		}
 	}
 	return std::move(result);
 }
@@ -246,13 +266,16 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 		}
 	}
 	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
+	if (execute_function_state.init_error.HasError()) {
+		execute_function_state.init_error.Throw();
+	}
 	if (all_constant) {
 		// if all arguments are constant temporarily set the child cardinality to 1
 		SetConstantArgumentCardinality(arguments, execute_function_state.constant_argument_buffers);
 	} else {
 		arguments.SetChildCardinality(count);
 	}
-	arguments.Verify(context);
+	arguments.Verify(context.GetDatabase());
 
 	auto dictionary_executed = expr.Function().HasFunctionCallback() && !all_constant &&
 	                           execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
@@ -301,13 +324,16 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 		}
 	}
 	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
+	if (execute_function_state.init_error.HasError()) {
+		execute_function_state.init_error.Throw();
+	}
 	if (all_constant) {
 		// if all arguments are constant we only need to run the function on one value
 		SetConstantArgumentCardinality(arguments, execute_function_state.constant_argument_buffers);
 	} else {
 		arguments.SetChildCardinality(count);
 	}
-	arguments.Verify(context);
+	arguments.Verify(context.GetDatabase());
 	if (all_constant) {
 		Vector result(LogicalType::BOOLEAN);
 		if (expr.Function().HasFunctionCallback()) {

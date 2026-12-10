@@ -17,9 +17,10 @@
 #include "duckdb/execution/index/index_pointer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
-#include "duckdb/storage/partial_block_manager.hpp"
 
 namespace duckdb {
+
+class PartialBlockManager;
 
 //! The FixedSizeAllocator provides pointers to fixed-size memory segments of pre-allocated memory buffers.
 //! The pointers are IndexPointers, and the leftmost byte (metadata) must always be zero.
@@ -53,14 +54,14 @@ public:
 	}
 
 	//! Returns a pointer of type T to a segment. If dirty is false, then T must be a const class.
-	//! DEPRECATED. Use segment handles.
+	//! DEPRECATED, kept for out-of-tree indexes. Use segment handles.
 	template <class T>
 	inline unsafe_optional_ptr<T> Get(const IndexPointer ptr, const bool dirty = true) {
 		return (T *)Get(ptr, dirty);
 	}
 
 	//! Returns the data_ptr_t to a segment, and sets the dirty flag of the buffer containing that segment.
-	//! DEPRECATED. Use segment handles.
+	//! DEPRECATED, kept for out-of-tree indexes. Use segment handles.
 	inline data_ptr_t Get(const IndexPointer ptr, const bool dirty = true) {
 		auto &buffer = GetBuffer(ptr);
 		auto offset = ptr.GetOffset() * segment_size + bitmask_offset;
@@ -80,28 +81,11 @@ public:
 		return buffer_it->second->InMemory();
 	}
 
-	//! Returns a pointer of type T to a segment, or nullptr, if the buffer is not in memory.
-	//! DEPRECATED. Use segment handles.
-	template <class T>
-	inline unsafe_optional_ptr<T> GetIfLoaded(const IndexPointer ptr) {
-		return (T *)GetIfLoaded(ptr);
-	}
-
-	//! Returns the data_ptr_t to a segment, or nullptr, if the buffer is not in memory.
-	//! DEPRECATED. Use segment handles.
-	inline data_ptr_t GetIfLoaded(const IndexPointer ptr) {
-		auto &buffer = GetBuffer(ptr);
-		if (!buffer.InMemory()) {
-			return nullptr;
-		}
-
-		auto buffer_ptr = buffer.GetDeprecated();
-		auto raw_ptr = buffer_ptr + ptr.GetOffset() * segment_size + bitmask_offset;
-		return raw_ptr;
-	}
-
 	//! Resets the allocator, e.g., during 'DELETE FROM table'
 	void Reset();
+	//! Resets the allocator without freeing the on-disk blocks of its buffers.
+	//! The blocks stay owned by the storage information the allocator was initialized from.
+	void DisownBuffers();
 
 	//! Returns the in-memory size in bytes
 	idx_t GetInMemorySize() const;

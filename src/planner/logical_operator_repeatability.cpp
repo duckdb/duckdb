@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
@@ -59,14 +60,15 @@ static LogicalOperatorRepeatability ClassifyOperatorType(LogicalOperator &op) {
 		return LogicalOperatorRepeatability::REPEATABLE;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op.Cast<LogicalGet>();
-		if (!SampleIsRepeatable(get.extra_info.sample_options.get()) || get.dynamic_filters) {
+		if (get.function.stability == FunctionStability::VOLATILE ||
+		    !SampleIsRepeatable(get.extra_info.sample_options.get()) || get.dynamic_filters) {
 			return LogicalOperatorRepeatability::NON_REPEATABLE;
 		}
-		if (get.GetTable()) {
-			return LogicalOperatorRepeatability::REPEATABLE;
-		}
-		if (!get.function.is_repeatable || !get.function.is_repeatable(get.bind_data.get())) {
-			return LogicalOperatorRepeatability::UNKNOWN;
+		for (auto filter : get.table_filters.GetFilters()) {
+			if (filter->filter_type != TableFilterType::EXPRESSION_FILTER ||
+			    filter->Cast<ExpressionFilter>().expr->IsVolatile()) {
+				return LogicalOperatorRepeatability::NON_REPEATABLE;
+			}
 		}
 		return LogicalOperatorRepeatability::REPEATABLE;
 	}
@@ -78,6 +80,7 @@ static LogicalOperatorRepeatability ClassifyOperatorType(LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_INVALID:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_TOP_N:
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 	case LogicalOperatorType::LOGICAL_COPY_DATABASE:
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
@@ -107,7 +110,6 @@ static LogicalOperatorRepeatability ClassifyOperatorType(LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_CREATE_TRIGGER:
 	case LogicalOperatorType::LOGICAL_EXPLAIN:
 	case LogicalOperatorType::LOGICAL_PREPARE:
-	case LogicalOperatorType::LOGICAL_EXECUTE:
 	case LogicalOperatorType::LOGICAL_EXPORT:
 	case LogicalOperatorType::LOGICAL_VACUUM:
 	case LogicalOperatorType::LOGICAL_SET:
@@ -124,10 +126,7 @@ static LogicalOperatorRepeatability ClassifyOperatorType(LogicalOperator &op) {
 	return LogicalOperatorRepeatability::UNKNOWN;
 }
 
-LogicalOperatorRepeatability ClassifyLogicalOperatorRepeatability(LogicalOperator &op) {
-	if (op.HasSideEffects()) {
-		return LogicalOperatorRepeatability::NON_REPEATABLE;
-	}
+LogicalOperatorRepeatability ClassifyLogicalOperatorLocalRepeatability(LogicalOperator &op) {
 	auto classification = ClassifyOperatorType(op);
 	if (classification != LogicalOperatorRepeatability::REPEATABLE) {
 		return classification;
@@ -138,6 +137,13 @@ LogicalOperatorRepeatability ClassifyLogicalOperatorRepeatability(LogicalOperato
 	});
 	return expressions_repeatable ? LogicalOperatorRepeatability::REPEATABLE
 	                              : LogicalOperatorRepeatability::NON_REPEATABLE;
+}
+
+LogicalOperatorRepeatability ClassifyLogicalOperatorRepeatability(LogicalOperator &op) {
+	if (op.HasSideEffects()) {
+		return LogicalOperatorRepeatability::NON_REPEATABLE;
+	}
+	return ClassifyLogicalOperatorLocalRepeatability(op);
 }
 
 bool LogicalSubtreeIsRepeatable(LogicalOperator &op) {

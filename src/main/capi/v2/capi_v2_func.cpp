@@ -1,9 +1,10 @@
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 namespace duckdb::capiv2 {
 
 const Identifier &CV2FunctionBindInfo::GetArgName(idx_t index) const {
-	static const Identifier variadic_name;
+	static const NoDestructor<Identifier> variadic_name;
 	const auto positional_count = function.GetPositionalArgumentCount();
 	if (index >= positional_count) {
 		return function.GetNamedArguments()[index - positional_count];
@@ -11,7 +12,7 @@ const Identifier &CV2FunctionBindInfo::GetArgName(idx_t index) const {
 	if (index < signature.GetPositionalParameterCount()) {
 		return signature.GetParameter(index).GetName();
 	}
-	return variadic_name;
+	return *variadic_name;
 }
 
 optional_idx CV2FunctionBindInfo::FindArg(const Identifier &name) const {
@@ -36,17 +37,24 @@ CV2ConstantBindInfo::CV2ConstantBindInfo(const BoundSimpleFunction &function, co
                                          void *user_data, const vector<Value> &positional,
                                          const named_argument_map_t &named)
     : CV2FunctionBindInfo(function, signature, user_data), positional(positional), named(named) {
-	D_ASSERT(function.GetPositionalArgumentCount() == positional.size());
+	// a table in-out function that takes its input from its arguments receives them as input rows, not here
+	D_ASSERT(positional.empty() || function.GetPositionalArgumentCount() == positional.size());
 }
 
 const Value &CV2ConstantBindInfo::GetArg(idx_t index) const {
-	if (index < positional.size()) {
+	const auto positional_count = function.GetPositionalArgumentCount();
+	if (index < positional_count) {
+		if (index >= positional.size()) {
+			throw InvalidInputException(
+			    "Argument %llu of %s is an input row of the function, it has no value when the function is bound",
+			    index, function.GetName().GetIdentifierName());
+		}
 		return positional[index];
 	}
-	const auto &name = function.GetNamedArguments()[index - positional.size()];
+	const auto &name = function.GetNamedArguments()[index - positional_count];
 	auto entry = named.find(name);
 	if (entry == named.end()) {
-		throw InternalException("Named argument \"%s\" of a function call has no value", name);
+		throw InternalException("Named argument %s of a function call has no value", name);
 	}
 	return entry->second;
 }
@@ -142,25 +150,27 @@ DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_value(duckdb_v2_function_bind_in
 }
 
 DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_name(duckdb_v2_function_bind_info_handle info, idx_t index,
-                                                     duckdb_v2_identifier_t *name, duckdb_v2_error_info_handle *err) {
+                                                     const char **name, idx_t *name_length,
+                                                     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(name);
+	DUCKDB_CHECK_ARG(name_length);
 	return WithErrorHandler(err, [&]() {
 		auto &bind_info = *Convert(info);
 		CheckArgIndex(bind_info, index, "duckdb_v2_function_bind_get_arg_name");
-		*name = Convert(bind_info.GetArgName(index));
+		SetStringOut(name, name_length, bind_info.GetArgName(index));
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_index(duckdb_v2_function_bind_info_handle info,
-                                                      const duckdb_v2_identifier_t *name, idx_t *index, bool *found,
+DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_index(duckdb_v2_function_bind_info_handle info, const char *name,
+                                                      idx_t name_length, idx_t *index, bool *found,
                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(name);
+	DUCKDB_CHECK_STR_ARG(name, name_length);
 	DUCKDB_CHECK_ARG(index);
 	DUCKDB_CHECK_ARG(found);
 	return WithErrorHandler(err, [&]() {
-		auto entry = Convert(info)->FindArg(duckdb::Identifier(ConvertIdentifierName(name)));
+		auto entry = Convert(info)->FindArg(duckdb::Identifier(ConvertIdentifierName(name, name_length)));
 		*found = entry.IsValid();
 		if (entry.IsValid()) {
 			*index = entry.GetIndex();

@@ -58,8 +58,8 @@ handles:
       `[[arrow_importer_append]]` takes an array, `[[arrow_importer_next_chunk]]` produces chunks from it, and
       `[[arrow_importer_destroy]]` frees the importer.
 
-      The importer borrows the context it was created with and must not outlive it. One array is in flight at a
-      time, and an importer must not be used from two threads at once.
+      The importer borrows the context it was created with and must not outlive it. One array is in flight at a time,
+      and an importer must not be used from two threads at once.
   arrow_exporter:
     description: |
       Converts DuckDB data chunks into Arrow arrays, for one fixed list of columns. Create it with
@@ -88,22 +88,22 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   arrow_importer_create:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Resolves an Arrow schema into a reusable importer.
 
       Works out every column's DuckDB logical type and the Arrow type information the conversion needs, once, so any
-      number of arrays of that shape can be imported without re-reading the schema. `schema` is read, not consumed:
-      the caller keeps ownership and still releases it.
+      number of arrays of that shape can be imported without re-reading the schema. `schema` is read, not consumed: the
+      caller keeps ownership and still releases it.
 
-      `batch_size` caps the rows per produced chunk. A long array is split across several chunks. Rows left over that
-      do not fill a batch are held back and joined with the next array, unless the append asked to flush. Pass 0 for
-      no maximum: each array becomes one chunk, however long it is.
+      `batch_size` caps the rows per produced chunk. A long array is split across several chunks. Rows left over that do
+      not fill a batch are held back and joined with the next array, unless the append asked to flush. Pass 0 for no
+      maximum: each array becomes one chunk, however long it is.
 
-      Resolving reads the catalog for extension types, so `context` must have an active transaction. The importer
-      keeps using that context for every conversion and must not outlive it. Within one connection the context is
-      the same throughout, so an importer created in a bind callback is usable from the matching exec callback.
-      `*out_importer` is set to NULL on failure.
+      Resolving reads the catalog for extension types, so `context` must have an active transaction. The importer keeps
+      using that context for every conversion and must not outlive it. Within one connection the context is the same
+      throughout, so an importer created in a bind callback is usable from the matching exec callback. `*out_importer`
+      is set to NULL on failure.
     role: constructor
     belongs_to: arrow_importer
     parameters:
@@ -113,6 +113,7 @@ functions:
       schema:
         type: ArrowSchema
         indirection: 1
+        const: true
         description: The schema to resolve. Read, not consumed; the caller keeps ownership.
       batch_size:
         type: idx
@@ -121,25 +122,27 @@ functions:
         type: arrow_importer
         indirection: 1
         kind: OUT
-        description: On success, receives the new importer. Owned by the caller; destroy via `[[arrow_importer_destroy]]`.
+        description: On success, receives the new importer. Owned by the caller; destroy via
+          `[[arrow_importer_destroy]]`.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_importer_get_schema:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the resolved DuckDB schema.
 
-      Writes an owned schema handle with the DuckDB name and logical type of every column the importer resolved.
-      This is how a caller learns the DuckDB shape of an ArrowSchema, to declare a table function's result columns
-      for instance, without reimplementing the mapping from Arrow format strings to logical types.
+      Writes an owned schema handle with the DuckDB name and logical type of every column the importer resolved. This is
+      how a caller learns the DuckDB shape of an ArrowSchema, to declare a table function's result columns for instance,
+      without reimplementing the mapping from Arrow format strings to logical types.
 
-      The fields were resolved at creation, so this reads no catalog and needs no transaction. `*out_schema` is set
-      to NULL on failure.
+      The fields were resolved at creation, so this reads no catalog and needs no transaction. `*out_schema` is set to
+      NULL on failure.
     role: getter
     belongs_to: arrow_importer
     parameters:
@@ -154,29 +157,30 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_importer_append:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Gives the importer one array to convert.
 
       Take the chunks with `[[arrow_importer_next_chunk]]` until that returns NULL. Appending while the previous array
       still has rows left is rejected with `ERROR_INPUT_INVALID`. An array whose shape does not match the resolved
-      schema -- a different child count, a child whose length differs from the array's, a null or already-released
-      child -- is rejected the same way, before anything is read.
+      schema -- a different child count, a child whose length differs from the array's, a null or already-released child
+      -- is rejected the same way, before anything is read.
 
-      `flush` marks the end of the input: rows that do not fill a batch then come out as a final short chunk instead
-      of being held back for the next array. Pass NULL for `array` with `flush` set to release the held rows without
+      `flush` marks the end of the input: rows that do not fill a batch then come out as a final short chunk instead of
+      being held back for the next array. Pass NULL for `array` with `flush` set to release the held rows without
       supplying more input.
 
       `consume` decides what happens to the caller's array.
 
       When true, the importer takes over the array and sets its `release` to NULL; the caller must not release it
-      afterwards. The produced chunks reference the Arrow buffers directly, without copying, and keep them alive, so
-      the chunks stay valid after the importer is destroyed. Prefer this path.
+      afterwards. The produced chunks reference the Arrow buffers directly, without copying, and keep them alive, so the
+      chunks stay valid after the importer is destroyed. Prefer this path.
 
       When false, the caller keeps the array and must keep it valid until the drain finishes. The produced chunks are
       copies, so they do not depend on the array, at the cost of one copy per chunk.
@@ -199,32 +203,33 @@ functions:
       consume:
         type: bool
         description: |
-          True to hand the array over for a zero-copy import; false to keep it, in which case every produced chunk is
-          a copy.
+          True to hand the array over for a zero-copy import; false to keep it, in which case every produced chunk is a
+          copy.
       flush:
         type: bool
         description: |
-          True to mark the end of the input, releasing held rows as a final short chunk. Pass NULL for `array` with
-          this set to flush without supplying more input.
+          True to mark the end of the input, releasing held rows as a final short chunk. Pass NULL for `array` with this
+          set to flush without supplying more input.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_importer_next_chunk:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Produces the next chunk of the appended array, or NULL once the array is drained.
 
       Call it in a loop until `*out_chunk` is NULL. An importer with no array appended also returns NULL. Each chunk
       holds at most the importer's `batch_size` rows, or the whole array when that is 0. A chunk may start with rows
-      held back from the previous array, and rows that do not fill a batch are held back in turn unless the append
-      asked to flush. So NULL means the array has been read, not that all of its rows have come out.
+      held back from the previous array, and rows that do not fill a batch are held back in turn unless the append asked
+      to flush. So NULL means the array has been read, not that all of its rows have come out.
 
-      The conversion runs under the context the importer was created with, which must still be alive. `*out_chunk`
-      is set to NULL on failure.
+      The conversion runs under the context the importer was created with, which must still be alive. `*out_chunk` is
+      set to NULL on failure.
     role: method
     belongs_to: arrow_importer
     parameters:
@@ -235,23 +240,24 @@ functions:
         type: data_chunk
         indirection: 1
         kind: OUT
-        description: On success, receives the next chunk, or NULL once the array is drained. Destroy via `[[data_chunk_destroy]]`.
+        description: On success, receives the next chunk, or NULL once the array is drained. Destroy via
+          `[[data_chunk_destroy]]`.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_importer_destroy:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Destroys an importer.
 
-      Null-safe: passing NULL, or a slot already set to NULL, is a no-op. Chunks already produced stay valid,
-      including the zero-copy ones, which keep the Arrow buffers alive themselves. An array appended with `consume`
-      true and not fully drained is released here. Rows held back for a next array are dropped. On success the slot
-      is set to NULL.
+      Null-safe: passing NULL, or a slot already set to NULL, is a no-op. Chunks already produced stay valid, including
+      the zero-copy ones, which keep the Arrow buffers alive themselves. An array appended with `consume` true and not
+      fully drained is released here. Rows held back for a next array are dropped. On success the slot is set to NULL.
     role: destructor
     belongs_to: arrow_importer
     parameters:
@@ -266,20 +272,20 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   arrow_exporter_create:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Creates an exporter for one fixed list of columns.
 
       Resolves the extension types and captures the session's Arrow settings, so every array this exporter produces
       matches the schema `[[arrow_exporter_get_schema]]` reports, even if a setting changes afterwards.
 
-      `batch_size` caps the rows per produced array. A long chunk is split across several arrays. Rows left over that
-      do not fill a batch are held back and joined with the next chunk, unless the append asked to flush. Pass 0 for
-      no maximum: each chunk becomes one array, however long it is.
+      `batch_size` caps the rows per produced array. A long chunk is split across several arrays. Rows left over that do
+      not fill a batch are held back and joined with the next chunk, unless the append asked to flush. Pass 0 for no
+      maximum: each chunk becomes one array, however long it is.
 
       `types` and `names` are parallel arrays of `count` entries, borrowed and copied; they may be NULL only when
-      `count` is 0. Resolving reads the catalog, so `context` must have an active transaction. `*out_exporter` is
-      set to NULL on failure.
+      `count` is 0. Resolving reads the catalog, so `context` must have an active transaction. `*out_exporter` is set to
+      NULL on failure.
     role: constructor
     belongs_to: arrow_exporter
     parameters:
@@ -292,13 +298,19 @@ functions:
         const: true
         description: An array of `count` column types. May be NULL only when `count` is 0.
       names:
-        type: str
+        type: readonly_char_ptr
+        indirection: 1
+        kind: IN
+        description: |
+          An array of `count` column names, parallel to `types`. Each name must be valid UTF-8. May be NULL only when
+          `count` is 0.
+      names_lengths:
+        type: idx
         indirection: 1
         const: true
         kind: IN
-        description: |
-          An array of `count` column names, parallel to `types`. Each name must be valid UTF-8.
-          May be NULL only when `count` is 0.
+        description: Byte lengths of the entries in `names`; element i is the length of `names[i]`. May be NULL only
+          when `names` is NULL.
       count:
         type: idx
         description: The number of columns, being the length of both `types` and `names`.
@@ -309,16 +321,18 @@ functions:
         type: arrow_exporter
         indirection: 1
         kind: OUT
-        description: On success, receives the new exporter. Owned by the caller; destroy via `[[arrow_exporter_destroy]]`.
+        description: On success, receives the new exporter. Owned by the caller; destroy via
+          `[[arrow_exporter_destroy]]`.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_exporter_get_schema:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the Arrow schema of the arrays this exporter produces.
 
@@ -339,30 +353,33 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_exporter_append:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Gives the exporter one chunk to convert.
 
-      The chunk is converted in full before this returns. The conversion copies into freshly allocated Arrow buffers,
-      so nothing of the caller's is retained. Every array completed by this chunk becomes available from
-      `[[arrow_exporter_next_array]]`; rows that do not complete a batch are held back and finished by the next
-      chunk. Completed arrays queue up, so appending again before they are taken is allowed.
+      The chunk is converted in full before this returns. The conversion copies into freshly allocated Arrow buffers, so
+      nothing of the caller's is retained. Every array completed by this chunk becomes available from
+      `[[arrow_exporter_next_array]]`; rows that do not complete a batch are held back and finished by the next chunk.
+      Completed arrays queue up, so appending again before they are taken is allowed.
 
-      `flush` marks the end of the input: the held rows are then finished as a final short array. Pass NULL for
-      `chunk` with `flush` set to release the held rows without supplying more input.
+      `flush` marks the end of the input: the held rows are then finished as a final short array. Pass NULL for `chunk`
+      with `flush` set to release the held rows without supplying more input.
 
       The chunk's types must match the ones the exporter was created with, or the call is rejected with
       `ERROR_INPUT_INVALID` before anything is read.
 
-      `consume` decides only what happens to the caller's handle, since the data is copied either way. When true the
-      chunk is destroyed and the slot set to NULL, saving a `[[data_chunk_destroy]]` for a chunk the caller owns.
-      When false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output
-      chunk of a table function's exec callback, which the caller does not own and must not destroy.
+      `consume` decides only what happens to the caller's handle, since the data is copied either way.
+
+      - When true the chunk is destroyed and the slot set to NULL, saving a `[[data_chunk_destroy]]` for a chunk the
+        caller owns.
+      - When false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output
+        chunk of a table function's exec callback, which the caller does not own and must not destroy.
     role: method
     belongs_to: arrow_exporter
     parameters:
@@ -379,17 +396,18 @@ functions:
       flush:
         type: bool
         description: |
-          True to mark the end of the input, releasing the held rows as a final short array. Pass NULL for `chunk`
-          with this set to flush without supplying more input.
+          True to mark the end of the input, releasing the held rows as a final short array. Pass NULL for `chunk` with
+          this set to flush without supplying more input.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_exporter_next_array:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Takes the next completed array, or reports that none is ready.
 
@@ -397,8 +415,8 @@ functions:
       Arrow C Data Interface signals "no array" and what a stream's `get_next` does at end of input. Rows held back
       towards an unfinished batch are not an array yet; they come out after a further append or a flush.
 
-      Each array is owned by the caller and released with `out_array->release(out_array)`, independently of the
-      exporter and of every other array.
+      Each array is owned by the caller and released with `out_array->release(out_array)`, independently of the exporter
+      and of every other array.
     role: method
     belongs_to: arrow_exporter
     parameters:
@@ -415,18 +433,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_exporter_destroy:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Destroys an exporter.
 
-      Null-safe: passing NULL, or a slot already set to NULL, is a no-op. Arrays already taken stay valid. Arrays
-      still queued inside are released here, and rows held back towards an unfinished batch are dropped. On success
-      the slot is set to NULL.
+      Null-safe: passing NULL, or a slot already set to NULL, is a no-op. Arrays already taken stay valid. Arrays still
+      queued inside are released here, and rows held back towards an unfinished batch are dropped. On success the slot
+      is set to NULL.
     role: destructor
     belongs_to: arrow_exporter
     parameters:
@@ -441,7 +460,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   statement_execute_arrow:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Executes a parsed statement. The result produces Arrow arrays.
 
@@ -456,11 +475,17 @@ functions:
         type: sql_statement
         description: The statement to execute. Not consumed.
       parameter_names:
-        type: identifier
+        type: readonly_char_ptr
+        indirection: 1
+        kind: IN
+        description: Optional. As in `[[statement_execute]]`.
+      parameter_names_lengths:
+        type: idx
         indirection: 1
         const: true
         kind: IN
-        description: Optional. As in `[[statement_execute]]`.
+        description: Byte lengths of the entries in `parameter_names`; element i is the length of `parameter_names[i]`.
+          May be NULL only when `parameter_names` is NULL.
       parameter_values:
         type: value
         indirection: 1
@@ -480,12 +505,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   prepared_statement_execute_arrow:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Executes a prepared statement. The result produces Arrow arrays.
 
@@ -497,11 +523,17 @@ functions:
         type: prepared_statement
         description: The prepared statement to execute. Not consumed.
       parameter_names:
-        type: identifier
+        type: readonly_char_ptr
+        indirection: 1
+        kind: IN
+        description: Optional. As in `[[prepared_statement_execute]]`.
+      parameter_names_lengths:
+        type: idx
         indirection: 1
         const: true
         kind: IN
-        description: Optional. As in `[[prepared_statement_execute]]`.
+        description: Byte lengths of the entries in `parameter_names`; element i is the length of `parameter_names[i]`.
+          May be NULL only when `parameter_names` is NULL.
       parameter_values:
         type: value
         indirection: 1
@@ -521,12 +553,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_destroy:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Destroys the result. Works like `[[result_destroy]]`.
     role: destructor
@@ -540,7 +573,7 @@ functions:
 
   arrow_result_step:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Runs a bounded amount of the query and returns without blocking.
 
@@ -565,12 +598,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_fetch_array:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Blocks until the next array is ready.
 
@@ -589,12 +623,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_wait:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Blocks until `[[arrow_result_step]]` can make progress. Works like `[[result_wait]]`.
     role: method
@@ -606,12 +641,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_drain:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Runs the query to the end and reports the changed-row count. Works like `[[result_drain]]`.
     role: method
@@ -628,12 +664,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_get_result_type:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Returns the shape of the result. Works like `[[result_get_result_type]]`.
     role: getter
@@ -650,12 +687,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_get_statement_type:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Returns the type of statement that produced the result. Works like `[[result_get_statement_type]]`.
     role: getter
@@ -672,12 +710,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_get_schema:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Returns the Arrow schema of the result's arrays.
 
@@ -696,17 +735,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   arrow_result_to_arrow_c_stream:
     lifecycle:
-      - [ "stable", "v2.0.0", "2026-09-30" ]
+      - ["unstable", "v2.0.0", "2026-09-30"]
     description: |
       Turns the result into an ArrowArrayStream.
 
-      On success the stream takes over the result and `*result` is set to NULL. Each `get_next` returns the next
-      array. Arrays already fetched are not repeated. Releasing the stream destroys the result.
+      On success the stream takes over the result and `*result` is set to NULL. Each `get_next` returns the next array.
+      Arrays already fetched are not repeated. Releasing the stream destroys the result.
 
       Converting runs no part of the query. The stream's `get_schema` can: for a statement that expands into several
       statements, such as PIVOT, it runs the ones before the statement that returns rows. A failing `get_next` or
@@ -727,5 +767,6 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
