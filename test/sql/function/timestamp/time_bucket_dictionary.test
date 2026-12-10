@@ -2,10 +2,12 @@
 # description: Reusable dictionary output for fixed-width timestamp buckets
 # group: [timestamp]
 
-# Deserialized plans bind the scalar implementation again.
+# Only check vector types when the configuration preserves the expected chunk layout.
 statement ok
 SET VARIABLE check_dictionary = NOT current_setting('debug_disable_optimizer')
-    AND NOT current_setting('debug_verify_serializer');
+    AND NOT current_setting('debug_verify_serializer')
+    AND current_setting('standard_vector_size') = 2048
+    AND current_setting('debug_verify_vector') = 'NONE';
 
 # Repeat each timestamp across chunks.
 statement ok
@@ -205,10 +207,11 @@ true	true
 statement ok
 CREATE TABLE sparse_buckets AS SELECT * FROM (VALUES (TIMESTAMP '2026-01-01'), (TIMESTAMP '2026-02-01')) t(ts);
 
-query T
-SELECT DISTINCT vector_type(time_bucket(INTERVAL '1 hour', ts)) FROM sparse_buckets;
+query I
+SELECT NOT getvariable('check_dictionary') OR bool_and(vector_type(time_bucket(INTERVAL '1 hour', ts)) = 'FLAT_VECTOR')
+FROM sparse_buckets;
 ----
-FLAT_VECTOR
+true
 
 # Finite endpoints around INT64_MIN can bracket the negative infinity sentinel.
 statement ok
@@ -222,3 +225,58 @@ SELECT i FROM extreme_buckets
 WHERE time_bucket(INTERVAL '68719476736 microseconds', ts, TIMESTAMP '1970-01-01') = TIMESTAMP '-infinity';
 ----
 1
+
+require parquet
+
+# These scans deliberately supply incorrect bounds, which the statistics verifier would reject.
+statement ok
+SET debug_verify_stats = false;
+
+statement ok
+COPY (SELECT ts, CASE WHEN i > 0 THEN ts END AS nullable_ts
+      FROM (SELECT i, TIMESTAMP 'epoch' + i * INTERVAL '1 minute' AS ts FROM range(180) t(i)))
+TO '{TEST_DIR}/bucket_bounds.parquet' (FORMAT parquet);
+
+# The last bucket must not be mistaken for the NULL entry.
+query TI
+SELECT time_bucket(INTERVAL '1 hour', nullable_ts) b, count(*)
+FROM read_parquet('{TEST_DIR}/bucket_bounds.parquet', column_statistics := MAP {'nullable_ts': MAP {
+    'min': '1970-01-01 00:01:00', 'max': '1970-01-01 01:59:00', 'count': '180', 'null_count': '1'}})
+GROUP BY b ORDER BY b NULLS LAST;
+----
+1970-01-01 00:00:00	59
+1970-01-01 01:00:00	60
+1970-01-01 02:00:00	60
+NULL	1
+
+# The first bucket precedes the reported minimum on the non-NULL path.
+query TI
+SELECT time_bucket(INTERVAL '1 hour', ts) b, count(*)
+FROM read_parquet('{TEST_DIR}/bucket_bounds.parquet', column_statistics := MAP {'ts': MAP {
+    'min': '1970-01-01 01:00:00', 'max': '1970-01-01 02:59:00', 'count': '180', 'null_count': '0'}})
+GROUP BY b ORDER BY b;
+----
+1970-01-01 00:00:00	60
+1970-01-01 01:00:00	60
+1970-01-01 02:00:00	60
+
+# Collect the actual buckets before counting them, since the scan claims there are no NULLs.
+query I
+SELECT list_count(list(time_bucket(INTERVAL '1 hour', nullable_ts)))
+FROM read_parquet('{TEST_DIR}/bucket_bounds.parquet', column_statistics := MAP {'nullable_ts': MAP {
+    'min': '1970-01-01 00:01:00', 'max': '1970-01-01 02:59:00', 'count': '180', 'null_count': '0'}});
+----
+179
+
+# The actual maximum is four microseconds above the reported maximum, but still in the same bucket.
+# Subtracting the negative origin must raise the same overflow as the scalar implementation.
+statement ok
+COPY (SELECT make_timestamp(CASE WHEN i % 2 = 0 THEN 9223372036854775790 ELSE 9223372036854775804 END) ts
+      FROM range(100) t(i)) TO '{TEST_DIR}/bucket_origin.parquet' (FORMAT parquet);
+
+statement error
+SELECT time_bucket(INTERVAL '10 microseconds', ts, make_timestamp(-5))
+FROM read_parquet('{TEST_DIR}/bucket_origin.parquet', column_statistics := MAP {'ts': MAP {
+    'min': '294247-01-10 04:00:54.775790', 'max': '294247-01-10 04:00:54.775800', 'count': '100', 'null_count': '0'}});
+----
+Overflow in subtraction of INT64

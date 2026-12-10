@@ -274,8 +274,9 @@ struct TimeBucket {
 struct TimeBucketBindData : public FunctionData {
 	static constexpr idx_t MAX_BUCKETS = 20000;
 
-	TimeBucketBindData(timestamp_t first_p, int64_t width_micros_p, idx_t count_p, bool can_have_null)
-	    : first(first_p), width_micros(width_micros_p), count(count_p),
+	TimeBucketBindData(timestamp_t first_p, timestamp_t max_timestamp_p, int64_t width_micros_p, idx_t count_p,
+	                   bool can_have_null)
+	    : first(first_p), max_timestamp(max_timestamp_p), width_micros(width_micros_p), count(count_p),
 	      entry(DictionaryVector::CreateReusableDictionary(LogicalType::TIMESTAMP, count + (can_have_null ? 1 : 0))) {
 		auto writer = FlatVector::Writer<timestamp_t>(entry->data, entry->data.size());
 		auto bucket = first;
@@ -295,8 +296,8 @@ struct TimeBucketBindData : public FunctionData {
 
 	bool Equals(const FunctionData &other_p) const override {
 		const auto &other = other_p.Cast<TimeBucketBindData>();
-		return first == other.first && width_micros == other.width_micros && count == other.count &&
-		       HasNullSlot() == other.HasNullSlot();
+		return first == other.first && max_timestamp == other.max_timestamp && width_micros == other.width_micros &&
+		       count == other.count && HasNullSlot() == other.HasNullSlot();
 	}
 
 	static idx_t GetBucketIndex(timestamp_t timestamp, timestamp_t first, int64_t width_micros) {
@@ -306,9 +307,7 @@ struct TimeBucketBindData : public FunctionData {
 	}
 
 	idx_t GetBucketIndex(timestamp_t timestamp) const {
-		const auto index = GetBucketIndex(timestamp, first, width_micros);
-		D_ASSERT(index < count);
-		return index;
+		return GetBucketIndex(timestamp, first, width_micros);
 	}
 
 	bool HasNullSlot() const {
@@ -316,6 +315,7 @@ struct TimeBucketBindData : public FunctionData {
 	}
 
 	timestamp_t first;
+	timestamp_t max_timestamp;
 	int64_t width_micros;
 	idx_t count;
 	buffer_ptr<DictionaryEntry> entry;
@@ -354,7 +354,17 @@ static bool TryCreateTimeBucketDictionary(ClientContext &context, FunctionStatis
 	if (last_index >= max_count) {
 		return false;
 	}
-	input.bind_data = make_uniq<TimeBucketBindData>(first, width_micros, last_index + 1, stats.CanHaveNull());
+	// Beyond the input maximum, subtracting the origin can overflow even within the last bucket.
+	if (!NumericStats::HasMinMax(input.child_stats[1])) {
+		return false;
+	}
+	const auto max_timestamp = NumericStats::GetMax<timestamp_t>(input.child_stats[1]);
+	if (!max_timestamp.IsFinite() || max_timestamp < first ||
+	    TimeBucketBindData::GetBucketIndex(max_timestamp, first, width_micros) != last_index) {
+		return false;
+	}
+	input.bind_data =
+	    make_uniq<TimeBucketBindData>(first, max_timestamp, width_micros, last_index + 1, stats.CanHaveNull());
 	return true;
 }
 
@@ -386,14 +396,28 @@ bool TryUseCompressedTimeBucket(DataChunk &args, ExpressionState &state, Vector 
 		selection.set_index(row, index);
 		differences |= index ^ selection.get_index(0);
 	};
+	auto try_set_index = [&](idx_t row, timestamp_t timestamp) {
+		if (!timestamp.IsFinite() || timestamp < bind_data.first || timestamp > bind_data.max_timestamp) {
+			return false;
+		}
+		const auto index = bind_data.GetBucketIndex(timestamp);
+		D_ASSERT(index < bind_data.count);
+		set_index(row, index);
+		return true;
+	};
 	if (!can_have_null) {
 		for (auto value : values) {
-			set_index(value.GetIndex(), bind_data.GetBucketIndex(value.GetValue()));
+			if (!try_set_index(value.GetIndex(), value.GetValue())) {
+				return false;
+			}
 		}
 	} else {
 		for (auto value : values) {
-			const auto index = value.IsValid() ? bind_data.GetBucketIndex(value.GetValue()) : bind_data.count;
-			set_index(value.GetIndex(), index);
+			if (!value.IsValid()) {
+				set_index(value.GetIndex(), bind_data.count);
+			} else if (!try_set_index(value.GetIndex(), value.GetValue())) {
+				return false;
+			}
 		}
 	}
 
