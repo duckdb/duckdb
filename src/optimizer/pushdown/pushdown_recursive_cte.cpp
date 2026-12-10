@@ -129,6 +129,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownRecursiveCTE(unique_ptr<Logi
 	    !LogicalSubtreeIsRepeatable(*cte.children[0]) || CTEFilterInfo::HasExternalCTEReferences(*cte.children[0])) {
 		return FinishPushdown(std::move(op));
 	}
+	// Push the seed's own filters before preserving computed outputs for the transferred filters.
+	CreateChildPushdown().RewriteChild(cte, 0);
 	// An output is invariant only if the recursive step forwards the same input position.
 	auto step_bindings = step.GetColumnBindings();
 	auto seed_bindings = cte.children[0]->GetColumnBindings();
@@ -138,9 +140,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownRecursiveCTE(unique_ptr<Logi
 		if (it != source.columns.end() && it->second == ProjectionIndex(i)) {
 			invariant_columns.Add(ColumnBinding(cte.table_index, ProjectionIndex(i)), seed_bindings[i]);
 		}
-	}
-	if (invariant_columns.Empty()) {
-		return FinishPushdown(std::move(op));
 	}
 	ColumnBindingReplacer replacer(invariant_columns);
 	auto seed_pushdown = CreateChildPushdown(ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
@@ -164,10 +163,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownRecursiveCTE(unique_ptr<Logi
 		seed_pushdown.filters.push_back(std::move(filter));
 	}
 	filters = std::move(remaining);
-	if (seed_pushdown.filters.empty()) {
-		return FinishPushdown(std::move(op));
+	if (!seed_pushdown.filters.empty()) {
+		seed_pushdown.RewriteChild(cte, 0);
 	}
-	seed_pushdown.RewriteChild(cte, 0);
 	CreateChildPushdown().RewriteChild(cte, 1);
 	return PushFinalFilters(std::move(op));
 }

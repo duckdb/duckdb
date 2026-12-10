@@ -175,6 +175,9 @@ TEST_CASE("Catalog-backed scans honor their declared stability", "[optimizer]") 
 	auto &scan = plan->children[0]->Cast<LogicalGet>();
 	REQUIRE(scan.GetTable());
 	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
+	scan.table_filters.PushFilter(ProjectionIndex(0),
+	                              ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(42)));
+	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
 	SECTION("Volatile scan") {
 		scan.function.stability = FunctionStability::VOLATILE;
 	}

@@ -201,6 +201,87 @@ SELECT currval('external_calls');
 ----
 1
 
+# A LEFT JOIN can emit a NULL key on the recursive reader's side.
+statement ok
+CREATE VIEW null_extended AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds WHERE k IS NOT NULL UNION ALL
+    SELECT w.k, coalesce(w.n, 0) + 1 FROM seeds t LEFT JOIN r w ON w.k IS NOT DISTINCT FROM t.k
+    WHERE t.k IS NULL AND (w.n IS NULL OR w.n < 1)
+) SELECT * FROM r;
+
+query I
+SELECT count(*) FROM null_extended WHERE k = 2;
+----
+1
+
+# Restricting the seed would change which key wins the step's LIMIT.
+statement ok
+CREATE VIEW limited AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    (SELECT k, n + 1 FROM r WHERE n = 0 ORDER BY k NULLS LAST LIMIT 1)
+) SELECT * FROM r;
+
+query I
+SELECT count(*) FROM limited WHERE k = 2;
+----
+1
+
+# The empty grouping set in the step emits a NULL key.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    SELECT k, max(n) + 1 FROM r WHERE n = 0 GROUP BY GROUPING SETS ((k), ()) HAVING count(*) > 0
+) SELECT count(*) FROM r WHERE k = 2;
+----
+2
+
+# For USING KEY the next iteration of k = 1 overwrites the seed row for k = 2.
+query I
+WITH RECURSIVE r(k, n) USING KEY (n) AS (
+    SELECT k, k - 1 FROM seeds WHERE k IS NOT NULL UNION SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT count(*) FROM r WHERE k = 2;
+----
+0
+
+# A volatile filter reads the sequence once per output row, including descendants.
+statement ok
+CREATE SEQUENCE outer_calls;
+
+statement ok
+CREATE TEMP TABLE outer_seen AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT n FROM r WHERE coalesce(k, 0) <= nextval('outer_calls') + 2;
+
+query I
+SELECT currval('outer_calls');
+----
+8
+
+statement ok
+CREATE VIEW crossed AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL SELECT r.k, r.n + w.n FROM r CROSS JOIN walls w WHERE r.n = 0
+) SELECT * FROM r;
+
+query I
+SELECT n FROM crossed WHERE k = 2 ORDER BY n;
+----
+0
+2
+
+# An invariant computed by the seed must only see rows surviving the seed's own filters.
+statement ok
+CREATE TABLE cast_input(s VARCHAR);
+
+statement ok
+INSERT INTO cast_input VALUES ('bad'), ('1'), ('2');
+
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT s::INTEGER, 0 FROM cast_input WHERE s <> 'bad' UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT sum(k) FROM r WHERE k > 1;
+----
+4
+
 statement ok
 SET enable_optimizer = true;
 
@@ -228,3 +309,35 @@ query II
 EXPLAIN (FORMAT JSON) SELECT node FROM paths WHERE (root < tenant OR tenant IS NULL) AND depth > 0;
 ----
 logical_opt	<REGEX>:.*root < tenant.*"name":\s*"COMPARISON_JOIN".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM null_extended WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"CTE Name":\s*"r".*"Expressions":\s*"\(k = 2\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM limited WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"CTE Name":\s*"r".*"Expressions":\s*"\(k = 2\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM crossed WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"Filters":\s*"\(k = 2\)".*"name":\s*"CROSS_PRODUCT".*
+
+# The seed's existing predicate can still inline a computed column into its scan.
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(k, n) AS (
+    SELECT root, 0 FROM (SELECT root, node::BIGINT AS v FROM roots) s WHERE v = 20
+    UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT * FROM r WHERE k <> 2;
+----
+logical_opt	<REGEX>:.*"Filters":\s*\[\s*"\(root != 2\)",\s*"\(CAST\(node AS BIGINT\) = 20\)"\s*\].*
+
+# Reuse the computed seed key when testing the transferred predicate.
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(h, n) AS (
+    SELECT md5(k::VARCHAR), n FROM seeds UNION ALL SELECT h, n + 1 FROM r WHERE n = 0
+) SELECT * FROM r WHERE h = md5('2');
+----
+logical_opt	<REGEX>:.*"Filters":\s*"".*"Expressions":\s*"\(h = '[^']+'\)".*"name":\s*"CTE_SCAN".*
