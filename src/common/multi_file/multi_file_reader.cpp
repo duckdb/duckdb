@@ -1558,7 +1558,7 @@ static vector<string> ParseColumnStatisticsKey(const string &key) {
 // Apply the statistics given for one (possibly nested) column to the statistics object of that column.
 static void ApplyColumnStatistics(Context &context, BaseStatistics &result, const Value &given, const string &key) {
 	Value min, max;
-	optional<idx_t> count, null_count, distinct_count;
+	optional<idx_t> count, null_count, distinct_count, nan_count;
 	for (auto &stat : MapValue::GetChildren(given)) {
 		auto &stat_key_value = StructValue::GetChildren(stat);
 		if (stat_key_value[0].IsNull() || stat_key_value[1].IsNull()) {
@@ -1570,7 +1570,8 @@ static void ApplyColumnStatistics(Context &context, BaseStatistics &result, cons
 			min = stat_value;
 		} else if (stat_name == "max") {
 			max = stat_value;
-		} else if (stat_name == "count" || stat_name == "null_count" || stat_name == "distinct_count") {
+		} else if (stat_name == "count" || stat_name == "null_count" || stat_name == "distinct_count" ||
+		           stat_name == "nan_count") {
 			string error;
 			auto parsed = stat_value.TryCastAs(context, LogicalType::UBIGINT, &error);
 			if (!parsed) {
@@ -1582,11 +1583,18 @@ static void ApplyColumnStatistics(Context &context, BaseStatistics &result, cons
 				count = parsed_count;
 			} else if (stat_name == "null_count") {
 				null_count = parsed_count;
-			} else {
+			} else if (stat_name == "distinct_count") {
 				distinct_count = parsed_count;
+			} else {
+				D_ASSERT(stat_name == "nan_count");
+				nan_count = parsed_count;
 			}
 		}
 		// other statistics a writer reports (column_size_bytes, has_nan, ...) say nothing the optimizer uses
+	}
+	if (nan_count.has_value() && *nan_count > 0 && !max.IsNull()) {
+		// writers report the max of the non-NaN values, but NaN sorts above every number
+		max = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN());
 	}
 	// Only what is given is claimed: the rest is left unknown
 	if (null_count.has_value()) {
