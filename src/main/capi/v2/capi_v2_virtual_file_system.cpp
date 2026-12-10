@@ -320,6 +320,9 @@ protected:
 			if (err.code == DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND && flags.ReturnNullIfNotExists()) {
 				return nullptr;
 			}
+			if (err.code == DUCKDB_V2_ERROR_IO_FILE_EXISTS && flags.ReturnNullIfExists()) {
+				return nullptr;
+			}
 			err.ThrowAsException();
 		}
 		if (!info.data.GetData()) {

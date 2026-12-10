@@ -84,6 +84,10 @@ void ThrowIOExec(PragmaFunction::ExecInput &) {
 	throw IOException("the exec pragma could not read");
 }
 
+void ThrowInvalidConfigurationExec(PragmaFunction::ExecInput &) {
+	throw InvalidConfigurationException("the exec pragma has an invalid configuration");
+}
+
 void ThrowPermissionExec(PragmaFunction::ExecInput &) {
 	throw PermissionException("the exec pragma is not allowed");
 }
@@ -191,7 +195,7 @@ TEST_CASE("Stable C++API: pragma callback errors and registration errors", "[cpp
 	}
 }
 
-TEST_CASE("Stable C++API: IO and permission errors keep their type", "[cpp_api]") {
+TEST_CASE("Stable C++API: IO, configuration and permission errors keep their type", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
@@ -201,6 +205,12 @@ TEST_CASE("Stable C++API: IO and permission errors keep their type", "[cpp_api]"
 	conn.Register(io_function);
 	REQUIRE_THROWS_MATCHES(conn.Execute("PRAGMA cpp_io_error").Drain(), IOException,
 	                       HasErrorCode(DUCKDB_V2_ERROR_IO_GENERAL));
+
+	auto configuration_function = PragmaFunction::Create(factory);
+	configuration_function.SetName("cpp_configuration_error").SetExecCallback(ThrowInvalidConfigurationExec);
+	conn.Register(configuration_function);
+	REQUIRE_THROWS_MATCHES(conn.Execute("PRAGMA cpp_configuration_error").Drain(), InvalidConfigurationException,
+	                       HasErrorCode(DUCKDB_V2_ERROR_CONFIGURATION_INVALID));
 
 	auto permission_function = PragmaFunction::Create(factory);
 	permission_function.SetName("cpp_permission_error").SetExecCallback(ThrowPermissionExec);

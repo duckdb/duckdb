@@ -407,10 +407,23 @@ public:
 	explicit FileNotFoundException(const std::string &message, std::string raw_message = {});
 };
 
+/// A file that already exists where it was to be created exclusively. A file system reports it from its open callback
+/// for `FileFlags::EXCLUSIVE_CREATE`, and a caller that asked to get no file in that case gets none.
+class FileExistsException : public Exception {
+public:
+	explicit FileExistsException(const std::string &message, std::string raw_message = {});
+};
+
 /// An I/O failure other than a missing file: a read, write or request that did not go through.
 class IOException : public Exception {
 public:
 	explicit IOException(const std::string &message, std::string raw_message = {});
+};
+
+/// A configuration that is not valid, e.g. a setting or a secret option whose value cannot be used.
+class InvalidConfigurationException : public Exception {
+public:
+	explicit InvalidConfigurationException(const std::string &message, std::string raw_message = {});
 };
 
 /// An operation the configuration does not allow, e.g. one that needs external access while `enable_external_access`
