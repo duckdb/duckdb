@@ -981,7 +981,7 @@ bool RowGroup::PrepareScan(ScanOptions options, CollectionScanState &state) {
 			continue;
 		}
 		// second, scan the version chunk manager to figure out which tuples to load for this transaction
-		idx_t count = GetSelVector(options, state.vector_index, state.valid_sel, max_count);
+		idx_t count = GetSelVector(options, state, max_count);
 		if (count == 0) {
 			// nothing to scan for this vector, skip the entire vector
 			NextVector(state);
@@ -1403,7 +1403,7 @@ optional_ptr<RowVersionManager> RowGroup::GetVersionInfoIfLoaded() const {
 	return version_info->GetIfLoaded();
 }
 
-idx_t RowGroup::GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count) {
+idx_t RowGroup::GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count) {
 	if (options.insert_type == InsertedScanType::ALL_ROWS &&
 	    options.delete_type == DeletedScanType::INCLUDE_ALL_DELETED) {
 		return max_count;
@@ -1412,7 +1412,14 @@ idx_t RowGroup::GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVec
 	if (!vinfo) {
 		return max_count;
 	}
-	return vinfo->GetSelVector(options, vector_idx, sel_vector, max_count);
+	// A previous scan output may still reference the current visibility offsets.
+	if (state.valid_sel.sel_data().use_count() > 1) {
+		if (state.spare_valid_sel.sel_data().use_count() != 1) {
+			state.spare_valid_sel.Initialize(STANDARD_VECTOR_SIZE);
+		}
+		std::swap(state.valid_sel, state.spare_valid_sel);
+	}
+	return vinfo->GetSelVector(options, state.vector_index, state.valid_sel, max_count);
 }
 
 idx_t RowGroup::Fetch(TransactionData transaction, const idx_t *offsets, idx_t fetch_count,

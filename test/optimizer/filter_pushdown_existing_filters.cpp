@@ -607,7 +607,7 @@ TEST_CASE("Scanned chunks retain their row selections across the next vector",
           "[storage][filter_pushdown][scan_filter_review]") {
 	const auto pushdown = GENERATE(false, true);
 	const auto sampled = GENERATE(false, true);
-	if (STANDARD_VECTOR_SIZE < 4) {
+	if (!sampled && STANDARD_VECTOR_SIZE < 4) {
 		return;
 	}
 	const idx_t row_count = 4 * STANDARD_VECTOR_SIZE + 3;
