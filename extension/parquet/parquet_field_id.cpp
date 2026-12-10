@@ -11,7 +11,6 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "parquet_writer.hpp"
@@ -186,7 +185,7 @@ void FieldID::GetFieldIDs(Context &context, const Value &field_ids_value, ChildF
 			field_id_value = &child_value;
 		}
 
-		// the node may already carry the requested encoding of the column; duplicate names are caught by the STRUCT
+		// the node may already carry the requested encoding of the column
 		auto &column = field_ids.GetOrAdd(Identifier(col_name));
 		D_ASSERT(!column.set);
 		if (field_id_value) {
@@ -303,8 +302,7 @@ static bool EncodingRequiresV2(ParquetWriteEncoding encoding) {
 	}
 }
 
-//! The children of a nested column, named like the nested FIELD_IDS: the fields of a STRUCT, "element" for a LIST or
-//! ARRAY, "key" and "value" for a MAP
+//! The children of a nested column, named like nested FIELD_IDS name them
 static bool TryGetNestedChildren(const LogicalType &type, child_list_t<LogicalType> &children) {
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT:
@@ -371,7 +369,7 @@ static void GetColumnEncodingsRecursive(const Value &encodings_value, ChildField
 			throw BinderException("Column \"%s\" with type VARIANT cannot have a COLUMN_ENCODING specification",
 			                      column_path);
 		}
-		// the node may already carry the field id of the column; duplicate names are caught by the STRUCT
+		// the node may already carry the field id of the column
 		auto &column = field_ids.GetOrAdd(col_name);
 		D_ASSERT(column.encoding == ParquetWriteEncoding::AUTO);
 		if (TryGetNestedChildren(*col_type, nested_children)) {

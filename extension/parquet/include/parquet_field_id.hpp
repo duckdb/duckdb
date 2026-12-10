@@ -23,7 +23,7 @@ class Serializer;
 
 //! The encoding of the data pages of a column, as requested through the COLUMN_ENCODING option of the Parquet writer
 enum class ParquetWriteEncoding : uint8_t {
-	//! Not requested: the writer chooses
+	//! The writer chooses the encoding
 	AUTO = 0,
 	PLAIN = 1,
 	//! Written as PLAIN_DICTIONARY (PARQUET_VERSION V1) or RLE_DICTIONARY (PARQUET_VERSION V2)
@@ -52,8 +52,7 @@ struct ChildFieldIDs {
 	static ChildFieldIDs Deserialize(Deserializer &source);
 };
 
-//! The properties the writer attaches to one column: the field id (FIELD_IDS) and the requested encoding
-//! (COLUMN_ENCODING), each set by its own option, plus the properties of the children of a nested column
+//! The field id and the requested encoding of one column, and those of its children
 struct FieldID {
 public:
 	static constexpr const auto DUCKDB_FIELD_ID = "__duckdb_field_id";
@@ -75,7 +74,7 @@ public:
 	static void GetFieldIDs(Context &context, const Value &field_ids_value, ChildFieldIDs &field_ids,
 	                        unordered_set<uint32_t> &unique_field_ids,
 	                        const case_insensitive_map_t<LogicalType> &name_to_type_map);
-	//! Parses and validates the value of the COLUMN_ENCODING option: a STRUCT of column names to encoding names
+	//! Parses and validates the COLUMN_ENCODING option
 	static void GetColumnEncodings(const Value &encodings_value, ChildFieldIDs &field_ids,
 	                               const vector<Identifier> &names, const vector<LogicalType> &sql_types,
 	                               ParquetVersion parquet_version, bool write_timestamp_as_int96);

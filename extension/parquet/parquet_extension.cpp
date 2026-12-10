@@ -282,7 +282,7 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				}
 			}
 		} else if (option_name == "column_encoding") {
-			// validated below: which encodings can be used depends on other options
+			// validated once the other options are known
 			column_encodings = &option_values[0];
 		} else if (option_name == "kv_metadata") {
 			auto &kv_struct = option_values[0];

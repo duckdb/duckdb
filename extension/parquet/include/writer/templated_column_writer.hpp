@@ -577,7 +577,7 @@ private:
 		}
 		const auto rows = NumericCast<idx_t>(row_group.num_rows);
 		if (requested_encoding == ParquetWriteEncoding::DICTIONARY) {
-			// dictionary encoding was requested: allow as many distinct values as the row group has rows
+			// a requested dictionary may have as many entries as the row group has rows
 			return rows;
 		}
 		return rows / 5;
