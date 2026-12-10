@@ -494,7 +494,7 @@ SELECT first(x) FROM overflowing_keys GROUP BY id::TINYINT;
 ----
 out of range
 
-# Both overflowing TRY_CAST keys become NULL and form one group.
+# All 1000 overflowing TRY_CAST keys become NULL and form one group.
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*)
 FROM (SELECT first(x ORDER BY id) AS k FROM overflowing_keys GROUP BY TRY_CAST(id AS TINYINT)) l

@@ -127,7 +127,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 		auto &group = *aggregate.groups[group_idx];
 		auto domain = RelationStatisticsHelper::ExtractExpressionDomain(
-		    group, bindings[group_idx], child_columns, child_stats.cardinality, extractor.GetContext());
+		    group, bindings[group_idx], child_columns, child_stats.cardinality, extractor.GetContext(), false);
 		if (!domain) {
 			return {};
 		}

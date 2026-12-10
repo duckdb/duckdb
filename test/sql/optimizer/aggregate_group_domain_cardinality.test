@@ -195,3 +195,49 @@ query II
 EXPLAIN (FORMAT compact) SELECT k % 2, count(*) FROM nullable_keys GROUP BY k % 2;
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3\).*
+
+# 1000 equal intervals with 1000 distinct month fields. year(v) splits them, so it keeps the half-input estimate
+statement ok
+CREATE TABLE intervals AS SELECT to_months((12 * range)::INTEGER) - to_days((360 * range)::INTEGER) AS v FROM range(1000);
+
+query II
+EXPLAIN (FORMAT compact) SELECT year(v), count(*) FROM intervals GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
+
+# a plain interval key, or a monotone function of it, groups through its monotone collation and keeps the count
+query II
+EXPLAIN (FORMAT compact) SELECT v, count(*) FROM intervals GROUP BY v;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1\).*
+
+query II
+EXPLAIN (FORMAT compact) SELECT v + INTERVAL 1 DAY, count(*) FROM intervals GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1\).*
+
+# functions and operators over year(v) read the fields as well
+query II
+EXPLAIN (FORMAT compact) SELECT year(v) + 1, count(*) FROM intervals GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
+
+query II
+EXPLAIN (FORMAT compact) SELECT coalesce(year(v), 0), count(*) FROM intervals GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
+
+# the type bound still caps a key that reads the fields, 100 real groups
+query II
+EXPLAIN (FORMAT compact) SELECT (year(v) % 100)::TINYINT, count(*) FROM intervals GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=257\).*
+
+# a projected year(v) keeps the input's distinct count, 40 real groups
+statement ok
+CREATE TABLE month_intervals AS SELECT to_months((range % 40)::INTEGER) AS v FROM range(100000);
+
+query II
+EXPLAIN (FORMAT compact) SELECT y, count(*) FROM (SELECT year(v) AS y FROM month_intervals) GROUP BY y;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=39\).*

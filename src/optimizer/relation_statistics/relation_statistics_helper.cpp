@@ -418,10 +418,28 @@ shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression 
 	return shared_ptr<BaseStatistics>(callback_stats.release());
 }
 
-optional<ExpressionDomain>
-RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, ColumnBinding binding,
-                                                  const RelationColumnStatsLookup &child_columns,
-                                                  CardinalityValue cardinality, ClientContext &context) {
+//! Whether the key is a chain of functions monotone in each argument, so equal inputs give equal keys
+static bool ReadsColumnsThroughMonotoneFunctions(const Expression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || expression.IsFoldable()) {
+		return true;
+	}
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	auto &children = function.GetChildren();
+	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+		if (!IsKnownMonotonic(function.Function().GetArgProperties(child_idx).monotonicity) ||
+		    !ReadsColumnsThroughMonotoneFunctions(*children[child_idx])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+optional<ExpressionDomain> RelationStatisticsHelper::ExtractExpressionDomain(
+    Expression &expression, ColumnBinding binding, const RelationColumnStatsLookup &child_columns,
+    CardinalityValue cardinality, ClientContext &context, bool split_keys_inherit_count) {
 	auto expression_binding = GetChildColumnBinding(expression);
 	DistinctCount distinct_count(cardinality, DistinctCountSource::CARDINALITY);
 	SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
@@ -444,7 +462,11 @@ RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, Column
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 		} else {
-			if (IsMultiColumnExpression(expression)) {
+			// interval equality folds values whose fields differ, so year(v) can split one input value
+			auto splits_input_values = !split_keys_inherit_count &&
+			                           expression_binding.expression->GetReturnType().id() == LogicalTypeId::INTERVAL &&
+			                           !ReadsColumnsThroughMonotoneFunctions(expression);
+			if (IsMultiColumnExpression(expression) || splits_input_values) {
 				input_column = nullptr;
 				has_known_domain = false;
 				distinct_count = DistinctCount(cardinality, DistinctCountSource::CARDINALITY);
@@ -490,8 +512,8 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 	RelationColumnStatsLookup child_columns(child_stats);
 	for (idx_t expression_idx = 0; expression_idx < projection.expressions.size(); expression_idx++) {
 		auto &expression = *projection.expressions[expression_idx];
-		auto domain =
-		    ExtractExpressionDomain(expression, bindings[expression_idx], child_columns, result.cardinality, context);
+		auto domain = ExtractExpressionDomain(expression, bindings[expression_idx], child_columns, result.cardinality,
+		                                      context, true);
 		if (!domain) {
 			return {};
 		}

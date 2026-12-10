@@ -79,10 +79,12 @@ public:
 	                                                    const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
 	                                                      const RelationStats &child_stats, ClientContext &context);
-	//! Value domains of an expression over the child columns, empty when a referenced column is unknown
+	//! Value domains of an expression over the child columns, empty when a referenced column is unknown.
+	//! split_keys_inherit_count keeps the input's count for a key that can split equal inputs (projections).
 	static optional<ExpressionDomain> ExtractExpressionDomain(Expression &expression, ColumnBinding binding,
 	                                                          const RelationColumnStatsLookup &child_columns,
-	                                                          CardinalityValue cardinality, ClientContext &context);
+	                                                          CardinalityValue cardinality, ClientContext &context,
+	                                                          bool split_keys_inherit_count);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats, ClientContext &context);
 	//! Reuse the caller snapshot for aggregate input refinements.
