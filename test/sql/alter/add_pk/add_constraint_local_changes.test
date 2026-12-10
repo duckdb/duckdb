@@ -108,3 +108,70 @@ query II
 SELECT count(*), sum(a) FROM tbl2
 ----
 3001	4503500
+
+# one deleted row in a table of several vectors: the deleted key can be inserted again
+statement ok
+CREATE TABLE p AS SELECT range::INTEGER AS i FROM range(3000)
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM p WHERE i = 5
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (i)
+
+statement ok
+INSERT INTO p VALUES (5)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT i) FROM p
+----
+3000	3000
+
+statement error
+INSERT INTO p VALUES (5)
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+# a delete on another table does not concern the key
+statement ok
+CREATE TABLE q(i INTEGER)
+
+statement ok
+INSERT INTO q VALUES (1)
+
+statement ok
+CREATE TABLE unrelated(i INTEGER)
+
+statement ok
+INSERT INTO unrelated VALUES (1)
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM unrelated
+
+statement ok
+ALTER TABLE q ADD PRIMARY KEY (i)
+
+statement ok
+INSERT INTO q VALUES (2)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM q
+----
+2	3
+
+statement error
+INSERT INTO q VALUES (1)
+----
+<REGEX>:.*[Dd]uplicate key.*

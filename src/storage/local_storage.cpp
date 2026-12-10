@@ -1000,7 +1000,7 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 	};
 
 	// the keys of the committed rows that the transaction deleted
-	if (transaction.GetUndoProperties().has_deletes) {
+	if (transaction.DeletedFrom(table)) {
 		table.ScanTransactionDeletes(transaction, storage_ids, [&](DataChunk &chunk, Vector &row_ids) {
 			if (!storage) {
 				storage = table_manager.GetOrCreateStorage(context.GetContext(), table);

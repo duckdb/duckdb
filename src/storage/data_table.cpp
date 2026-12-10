@@ -47,6 +47,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 namespace duckdb {
 
@@ -586,16 +587,19 @@ void DataTable::ScanTransactionDeletes(DuckTransaction &transaction, const vecto
 	visible_chunk.Initialize(allocator, {LogicalType::ROW_TYPE});
 	idx_t visible_pos = 0;
 	bool visible_done = false;
+	// the row ids of a vector without deletes come as a sequence vector
+	unique_ptr<VectorIterator<row_t>> visible_row_ids;
 	// both scans deliver their rows in row id order: a row of the first scan missing from the second is deleted
 	auto next_visible = [&](row_t &row_id) {
 		while (!visible_done) {
 			if (visible_pos < visible_chunk.size()) {
-				row_id = FlatVector::GetData<row_t>(visible_chunk.data[0])[visible_pos];
+				row_id = (*visible_row_ids)[visible_pos].GetValue();
 				return true;
 			}
 			visible_chunk.Reset();
 			visible_pos = 0;
 			visible_done = !visible_state.table_state.Scan(transaction, visible_chunk);
+			visible_row_ids = make_uniq<VectorIterator<row_t>>(visible_chunk.data[0]);
 		}
 		return false;
 	};

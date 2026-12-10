@@ -174,3 +174,99 @@ statement error
 INSERT INTO t VALUES (3, 31);
 ----
 <REGEX>:.*Constraint Error.*[Dd]uplicate key.*3.*
+
+# a delete on another table does not concern the index
+statement ok
+CREATE TABLE unrelated(i INTEGER);
+
+statement ok
+INSERT INTO unrelated VALUES (1);
+
+statement ok
+CREATE TABLE target(i INTEGER);
+
+statement ok
+INSERT INTO target VALUES (1);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM unrelated;
+
+statement ok
+CREATE UNIQUE INDEX target_i ON target(i);
+
+statement ok
+INSERT INTO target VALUES (2);
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM unrelated;
+----
+0
+
+statement error
+INSERT INTO target VALUES (1);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+# one deleted row in a table of several vectors
+statement ok
+CREATE TABLE wide AS SELECT range::INTEGER AS i FROM range(3000);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM wide WHERE i = 5;
+
+statement ok
+CREATE UNIQUE INDEX wide_i ON wide(i);
+
+statement ok
+INSERT INTO wide VALUES (5);
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT i) FROM wide;
+----
+3000	3000
+
+statement error
+INSERT INTO wide VALUES (2500);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+# deleted rows in several vectors, with vectors without deletes in between
+statement ok
+CREATE TABLE sparse AS SELECT range::INTEGER AS i FROM range(10000);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+DELETE FROM sparse WHERE i IN (1, 2049, 9999);
+
+statement ok
+CREATE UNIQUE INDEX sparse_i ON sparse(i);
+
+statement ok
+INSERT INTO sparse VALUES (1), (2049), (9999);
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT i) FROM sparse;
+----
+10000	10000
+
+statement error
+INSERT INTO sparse VALUES (5000);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*

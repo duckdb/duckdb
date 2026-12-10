@@ -117,6 +117,15 @@ void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, Row
 		std::copy_n(written.rows, written.count, delete_info->GetRows());
 	}
 	std::copy_n(written.previous_ids, written.previous_id_count, delete_info->GetPreviousIds());
+	if (type == UndoFlags::DELETE_TUPLE) {
+		lock_guard<mutex> guard(deleted_tables_lock);
+		deleted_tables.insert(*table_entry.GetStorage().GetDataTableInfo());
+	}
+}
+
+bool DuckTransaction::DeletedFrom(DataTable &table) {
+	lock_guard<mutex> guard(deleted_tables_lock);
+	return deleted_tables.find(*table.GetDataTableInfo()) != deleted_tables.end();
 }
 
 void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count) {
