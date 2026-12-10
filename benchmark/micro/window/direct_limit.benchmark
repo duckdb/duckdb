@@ -1,0 +1,26 @@
+# name: benchmark/micro/window/direct_limit.benchmark
+# description: Partition limit applied when single-key partitions bypass the sort
+# group: [window]
+
+name DirectLimit
+group micro
+subgroup window
+
+argument rows 10_000_000
+argument partitions 100
+argument k 10
+argument disabled ''
+argument threads 4
+
+load
+SET disabled_optimizers=${disabled};
+SET threads=${threads};
+CREATE OR REPLACE TABLE t AS (
+	SELECT i, i % ${partitions} AS g
+	FROM range(${rows}) tbl(i)
+);
+
+run
+SELECT i
+FROM t
+QUALIFY row_number() OVER (PARTITION BY g) <= ${k};

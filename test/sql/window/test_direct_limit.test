@@ -1,0 +1,94 @@
+# name: test/sql/window/test_direct_limit.test
+# description: Partition limits on unordered partitions that bypass the sort
+# group: [window]
+
+statement ok
+CREATE TABLE t AS
+	SELECT i, i % 10 AS g, i::VARCHAR AS v, [i, i + 1] AS l
+	FROM range(100_000) tbl(i);
+
+# Limit smaller than a chunk
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+	SELECT g, count(*) AS c
+	FROM (
+		SELECT g, i
+		FROM t
+		QUALIFY row_number() OVER (PARTITION BY g) <= 10
+	)
+	GROUP BY g
+);
+----
+10	10	10
+
+# Limit that is not a multiple of the chunk size
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+	SELECT g, count(*) AS c
+	FROM (
+		SELECT g, i
+		FROM t
+		QUALIFY row_number() OVER (PARTITION BY g) <= 3000
+	)
+	GROUP BY g
+);
+----
+10	3000	3000
+
+# Limit larger than the partitions
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+	SELECT g, count(*) AS c
+	FROM (
+		SELECT g, i
+		FROM t
+		QUALIFY row_number() OVER (PARTITION BY g) <= 20_000
+	)
+	GROUP BY g
+);
+----
+10	10000	10000
+
+# The surviving rows are intact and belong to their partition
+query IIII
+SELECT count(*), count(DISTINCT i), bool_and(i % 10 = g), bool_and(v = i::VARCHAR AND l = [i, i + 1])
+FROM (
+	SELECT *
+	FROM t
+	QUALIFY row_number() OVER (PARTITION BY g) <= 2500
+);
+----
+25000	25000	true	true
+
+# VARCHAR partition keys
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+	SELECT k, count(*) AS c
+	FROM (
+		SELECT (i % 7)::VARCHAR AS k, i
+		FROM t
+		QUALIFY row_number() OVER (PARTITION BY k) <= 5
+	)
+	GROUP BY k
+);
+----
+7	5	5
+
+# Partitions smaller than the limit mixed with larger ones
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+	SELECT k, count(*) AS c
+	FROM (
+		SELECT CASE WHEN i < 3 THEN -1 ELSE i % 4 END AS k, i
+		FROM t
+		QUALIFY row_number() OVER (PARTITION BY k) <= 100
+	)
+	GROUP BY k
+);
+----
+5	3	100
