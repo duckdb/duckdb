@@ -85,7 +85,6 @@ public:
 
 protected:
 	void Initialize();
-	//! Set the alias of the column reference to the name under which the column is registered in this binding
 	//! The name a column reference that binds to this binding is bound under
 	Identifier GetBoundColumnName(const ColumnRefExpression &colref);
 

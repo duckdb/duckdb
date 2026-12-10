@@ -28,8 +28,6 @@ protected:
 	                              BindResult &result) override;
 
 private:
-	BindResult BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression);
-
 	optional_ptr<ColumnAliasBinder> column_alias_binder;
 
 public:

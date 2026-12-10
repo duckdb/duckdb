@@ -28,11 +28,6 @@ unique_ptr<ParsedExpression> ExpressionBinder::CreateStructExtract(unique_ptr<Pa
 	return qualifier.CreateStructExtract(std::move(base), field_name);
 }
 
-unique_ptr<ParsedExpression> ExpressionBinder::CreateStructPack(const ColumnRefExpression &col_ref) {
-	ColumnQualifier qualifier(binder);
-	return qualifier.CreateStructPack(col_ref);
-}
-
 void ExpressionBinder::QualifyColumnNames(Binder &binder, unique_ptr<ParsedExpression> &expr,
                                           optional_ptr<ColumnAliasBinder> alias_binder) {
 	ColumnQualifier qualifier(binder, nullptr, alias_binder);

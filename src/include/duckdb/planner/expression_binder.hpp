@@ -148,8 +148,6 @@ public:
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
-	//! Returns a STRUCT_PACK function expression
-	unique_ptr<ParsedExpression> CreateStructPack(const ColumnRefExpression &col_ref);
 
 	BindResult BindQualifiedColumnName(const ColumnRefExpression &colref, const Identifier &table_name);
 
@@ -232,11 +230,11 @@ public:
 	                                        const vector<const_reference<ParsedExpression>> &children, idx_t owner,
 	                                        idx_t depth);
 
-	//! Bind a child expression, returning it. A null child, or one that fails to bind, returns null;
+	//! Bind a child expression, returning it. A child that fails to bind returns null;
 	//! the first error encountered is recorded in the accumulator.
 	[[nodiscard]] unique_ptr<Expression> BindChild(const ParsedExpression &expr, idx_t depth, ErrorData &error,
 	                                               const Identifier &alias = Identifier());
-	//! Bind an optional child expression - a null child returns null
+	//! Bind an optional child expression, returning null for a null child
 	[[nodiscard]] unique_ptr<Expression> BindChild(optional_ptr<const ParsedExpression> expr, idx_t depth,
 	                                               ErrorData &error);
 	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr);

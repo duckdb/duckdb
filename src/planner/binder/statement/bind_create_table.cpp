@@ -390,8 +390,6 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
 		if (column.HasDefaultValue()) {
-			// we bind a copy of the DEFAULT value because binding is destructive
-			// and we want to keep the original expression around for serialization
 			auto &default_value = column.DefaultValue();
 			if (default_value.HasParameter()) {
 				throw BinderException("DEFAULT values cannot contain parameters");
