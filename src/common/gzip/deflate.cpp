@@ -11,7 +11,7 @@
 namespace duckdb {
 
 uint32_t GZipCRC32(uint32_t crc, const void *data, idx_t size) {
-	return Crc32Ieee(crc, data, size);
+	return CRC::Crc32Ieee(crc, data, size);
 }
 
 using namespace deflate_internal; // NOLINT

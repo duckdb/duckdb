@@ -194,27 +194,27 @@ T PortableValue(T crc, const void *data, idx_t len) {
 // Public entry points
 //===--------------------------------------------------------------------===//
 
-uint32_t Crc32Ieee(uint32_t crc, const void *data, idx_t len) {
+uint32_t CRC::Crc32Ieee(uint32_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc32Ieee, MULTI_LANES_32>(crc, data, len);
 }
 
-uint32_t Crc32c(uint32_t crc, const void *data, idx_t len) {
+uint32_t CRC::Crc32c(uint32_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc32c, MULTI_LANES_32>(crc, data, len);
 }
 
-uint64_t Crc64Nvme(uint64_t crc, const void *data, idx_t len) {
+uint64_t CRC::Crc64Nvme(uint64_t crc, const void *data, idx_t len) {
 	return PortableValue<EngineCrc64Nvme, MULTI_LANES_64>(crc, data, len);
 }
 
-uint32_t Crc32IeeeCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
+uint32_t CRC::Crc32IeeeCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
 	return EngineCrc32Ieee::Combine(crc_a, crc_b, len_b);
 }
 
-uint32_t Crc32cCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
+uint32_t CRC::Crc32cCombine(uint32_t crc_a, uint32_t crc_b, idx_t len_b) {
 	return EngineCrc32c::Combine(crc_a, crc_b, len_b);
 }
 
-uint64_t Crc64NvmeCombine(uint64_t crc_a, uint64_t crc_b, idx_t len_b) {
+uint64_t CRC::Crc64NvmeCombine(uint64_t crc_a, uint64_t crc_b, idx_t len_b) {
 	return EngineCrc64Nvme::Combine(crc_a, crc_b, len_b);
 }
 
