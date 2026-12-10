@@ -448,25 +448,13 @@ static void ResetAttemptState(BaseRequest &request) {
 }
 
 static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
-	const auto action = request.retry_callback ? request.retry_callback(request, response) : HTTPRetryAction::DEFAULT;
-	switch (action) {
-	case HTTPRetryAction::NO_RETRY:
+	if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
 		return HTTPRetryDecision::Finish();
-	case HTTPRetryAction::DEFAULT:
-		if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
-			return HTTPRetryDecision::Finish();
-		}
-		break;
-	case HTTPRetryAction::RETRY:
-	case HTTPRetryAction::RETRY_THROTTLED:
-		break;
-	default:
-		throw InternalException("Invalid HTTP retry action");
 	}
 	if (response.HasRequestError()) {
 		return HTTPRetryDecision::Transient();
 	}
-	if (action == HTTPRetryAction::RETRY_THROTTLED || response.status == HTTPStatusCode::TooManyRequests_429 ||
+	if (response.status == HTTPStatusCode::TooManyRequests_429 ||
 	    response.status == HTTPStatusCode::ServiceUnavailable_503) {
 		return HTTPRetryDecision::Throttled(response.HasHeader("Retry-After") ? response.GetHeaderValue("Retry-After")
 		                                                                      : string());
@@ -474,7 +462,7 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
-// The consumer decides replay eligibility, core applies the shared budget and backoff.
+// Core retries eligible methods and responses within the shared budget.
 // A coordinator-owned budget waits for the consumer's final outcome report.
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
                                                            BaseRequest &request,

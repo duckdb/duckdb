@@ -320,8 +320,6 @@ enum class HTTPErrorPolicy : uint8_t;
 
 enum class HTTPRequestErrorType : uint8_t;
 
-enum class HTTPRetryAction : uint8_t;
-
 enum class HTTPRetryOutcomeOwner : uint8_t;
 
 enum class HTTPRetryStopReason : uint8_t;
@@ -1178,9 +1176,6 @@ const char* EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value);
-
-template<>
-const char* EnumUtil::ToChars<HTTPRetryAction>(HTTPRetryAction value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
@@ -2250,9 +2245,6 @@ HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value);
 
 template<>
 HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value);
-
-template<>
-HTTPRetryAction EnumUtil::FromString<HTTPRetryAction>(const char *value);
 
 template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);

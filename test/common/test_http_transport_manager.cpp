@@ -380,7 +380,10 @@ public:
 
 	unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
 		if (policy == HTTPTransportReusePolicy::CLIENT_FREE) {
-			return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+			state->response_attempt++;
+			return make_uniq<HTTPResponse>(state->response_mode == MockResponseMode::RETRYABLE_HTTP_ERROR
+			                                   ? HTTPStatusCode::InternalServerError_500
+			                                   : HTTPStatusCode::OK_200);
 		}
 		if (state->response_mode == MockResponseMode::NULL_RESPONSE) {
 			return nullptr;
@@ -1383,17 +1386,8 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
 		attempts += params.retries;
 	}
-	SECTION("exhausted consumer retries behind HTTP 200") {
-		request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
-			return HTTPRetryAction::RETRY;
-		};
-		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
-		attempts += params.retries;
-	}
-	SECTION("host quota refuses a consumer retry behind HTTP 200") {
-		request.retry_callback = [](const BaseRequest &, const HTTPResponse &) {
-			return HTTPRetryAction::RETRY;
-		};
+	SECTION("host quota refuses an HTTP retry") {
+		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
 		auto quota = provider->GetRetryQuota(request.proto_host_port);
 		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
 		stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
@@ -1403,7 +1397,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 		auto response = session.Request(request);
 		CHECK(response->retry_stop_reason == stop_reason);
 		CHECK_FALSE(response->HasRequestError());
-		CHECK(response->Success() == (provider->state->response_mode == MockResponseMode::SUCCESS));
+		CHECK_FALSE(response->Success());
 	} else {
 		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
 		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("Request returned HTTP")));
@@ -1415,7 +1409,6 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	auto last_client = provider->state->request_client_ids.back();
 
 	provider->state->response_mode = MockResponseMode::SUCCESS;
-	request.retry_callback = nullptr;
 	auto response = session.Request(request);
 	CHECK(response->Success());
 	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
@@ -1437,21 +1430,17 @@ TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]
 	if (empty_quota) {
 		REQUIRE(provider->GetRetryQuota(request.proto_host_port)->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
 	}
-	idx_t attempts = 0;
-	request.retry_callback = [&](const BaseRequest &, const HTTPResponse &) {
-		attempts++;
-		return HTTPRetryAction::RETRY;
-	};
+	provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
 	if (request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
 		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
-		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 200")));
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 500")));
 	} else {
 		auto response = session.Request(request);
-		CHECK(response->Success());
+		CHECK_FALSE(response->Success());
 		CHECK(response->retry_stop_reason ==
 		      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
 	}
-	CHECK(attempts == (empty_quota ? 1 : 2));
+	CHECK(provider->state->response_attempt == (empty_quota ? 1 : 2));
 	CHECK(provider->state->created == 0);
 	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
 }
@@ -1478,11 +1467,6 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 			throw HTTPException(response, "provider failure");
 		};
 	}
-	SECTION("consumer HTTP exception") {
-		request.retry_callback = [](const BaseRequest &, const HTTPResponse &response) -> HTTPRetryAction {
-			throw HTTPException(response, "consumer failure");
-		};
-	}
 
 	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS &&
 	    provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
@@ -1491,7 +1475,14 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
 		CHECK(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
 	} else {
-		REQUIRE_THROWS(session.Request(request));
+		const bool provider_exception = bool(provider->state->request_callback);
+		const auto message = provider_exception ? "provider failure"
+		                     : provider->state->response_mode == MockResponseMode::REQUEST_ERROR
+		                         ? "mock request error"
+		                         : "HTTP provider returned no response";
+		REQUIRE_THROWS_MATCHES(
+		    session.Request(request), std::exception,
+		    ExceptionMatches(provider_exception ? ExceptionType::HTTP : ExceptionType::IO, Catch::Contains(message)));
 	}
 	CHECK(provider->state->live == 0);
 	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
@@ -1499,7 +1490,6 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 
 	provider->state->response_mode = MockResponseMode::SUCCESS;
 	provider->state->request_callback = nullptr;
-	request.retry_callback = nullptr;
 	REQUIRE(session.Request(request)->Success());
 	CHECK(provider->state->created == created + 1);
 }

@@ -253,17 +253,6 @@ enum class HTTPErrorPolicy : uint8_t {
 	RETURN_ERRORS
 };
 
-enum class HTTPRetryAction : uint8_t {
-	//! Use the default response and method policy.
-	DEFAULT,
-	//! Stop replay without changing HTTP success or failure reporting.
-	NO_RETRY,
-	//! Permit replay, core classifies the response for retry admission.
-	RETRY,
-	//! Retry as throttling, request errors remain transient.
-	RETRY_THROTTLED
-};
-
 struct BaseRequest {
 	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
@@ -281,11 +270,6 @@ struct BaseRequest {
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
-	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
-	//! Consumers must ensure request inputs and response handlers can be replayed.
-	//! Retry decisions do not change HTTP success. Consumers must still validate returned responses.
-	//! When retrying a successful HTTP response, check retry_stop_reason before accepting it.
-	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -487,7 +471,7 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request with the consumer's retry policy and core retry admission.
+	//! Perform a checked request with retries for idempotent methods and retryable responses.
 	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
