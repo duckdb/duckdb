@@ -11,6 +11,7 @@
 
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/subtract.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -471,38 +472,93 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 	return approved_count;
 }
 
-template <class T>
-static FilterPropagateResult TemplatedBloomFilterPrune(const BloomFilter::ReadView &bf, const BaseStatistics &stats) {
-	if (!NumericStats::HasMinMax(stats)) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+// Return zero when the inclusive range is missing or exceeds the caller's budget.
+template <class T, class VISITOR>
+static idx_t VisitIntegralRange(const BaseStatistics &stats, idx_t limit, VISITOR &visit) {
+	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
+		return 0;
 	}
-
 	const auto min = NumericStats::GetMin<T>(stats);
 	const auto max = NumericStats::GetMax<T>(stats);
-	if (min > max) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	T range_typed;
+	T distance;
 	idx_t range;
-	if (!TrySubtractOperator::Operation(max, min, range_typed) || !TryCast::Operation(range_typed, range) ||
-	    range >= DEFAULT_STANDARD_VECTOR_SIZE) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	if (min > max || !TrySubtractOperator::Operation(max, min, distance) || !TryCast::Operation(distance, range) ||
+	    range >= limit) {
+		return 0;
 	}
-
 	T val = min;
-	idx_t hits = 0;
 	for (idx_t i = 0; i <= range; i++) {
-		hits += bf.LookupOne(Hash(val));
+		visit(Hash(val));
 		val += i < range;
 	}
+	return range + 1;
+}
 
-	if (hits == 0) {
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+template <class VISITOR>
+static idx_t VisitIntegralRange(const BaseStatistics &stats, idx_t limit, VISITOR visit) {
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::UINT8:
+		return VisitIntegralRange<uint8_t>(stats, limit, visit);
+	case PhysicalType::UINT16:
+		return VisitIntegralRange<uint16_t>(stats, limit, visit);
+	case PhysicalType::UINT32:
+		return VisitIntegralRange<uint32_t>(stats, limit, visit);
+	case PhysicalType::UINT64:
+		return VisitIntegralRange<uint64_t>(stats, limit, visit);
+	case PhysicalType::UINT128:
+		return VisitIntegralRange<uhugeint_t>(stats, limit, visit);
+	case PhysicalType::INT8:
+		return VisitIntegralRange<int8_t>(stats, limit, visit);
+	case PhysicalType::INT16:
+		return VisitIntegralRange<int16_t>(stats, limit, visit);
+	case PhysicalType::INT32:
+		return VisitIntegralRange<int32_t>(stats, limit, visit);
+	case PhysicalType::INT64:
+		return VisitIntegralRange<int64_t>(stats, limit, visit);
+	case PhysicalType::INT128:
+		return VisitIntegralRange<hugeint_t>(stats, limit, visit);
+	default:
+		return 0;
 	}
-	if (hits == range + 1) {
-		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+}
+
+static FilterPropagateResult PruneCompositeBloom(const BloomFilter::ReadView &view,
+                                                 const FunctionStatisticsPruneInput &input) {
+	// Keep the Cartesian product small. A row group with wider ranges can use the regular scan filter.
+	constexpr idx_t MAX_TUPLES = 64;
+	hash_t buffers[2][MAX_TUPLES];
+	auto prefixes = buffers[0];
+	auto extended = buffers[1];
+	idx_t prefix_count = 1;
+	const auto &keys = input.function.GetChildren();
+	for (idx_t key = 0; key < keys.size(); key++) {
+		auto stats = input.ChildStats(key);
+		if (!stats || stats->CanHaveNull() || stats->GetType() != keys[key]->GetReturnType() ||
+		    !stats->GetType().IsIntegral()) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		idx_t count = 0;
+		auto width = VisitIntegralRange(*stats, MAX_TUPLES / prefix_count, [&](hash_t column_hash) {
+			if (key == 0) {
+				extended[count++] = column_hash;
+			} else {
+				for (idx_t i = 0; i < prefix_count; i++) {
+					extended[count++] = CombineHashScalar(prefixes[i], column_hash);
+				}
+			}
+		});
+		if (width == 0) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		prefix_count = count;
+		std::swap(prefixes, extended);
 	}
-	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	for (idx_t i = 0; i < prefix_count; i++) {
+		if (view.LookupOne(prefixes[i])) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+	}
+	return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 }
 
 ScalarFunction BloomFilterScalarFun::GetFunction(const LogicalType &input_type) {
@@ -515,7 +571,8 @@ ScalarFunction BloomFilterScalarFun::GetFunction(const vector<LogicalType> &inpu
 	func.SetInitStateCallback(BloomFilterInitLocalState);
 	func.SetSelectCallback(BloomFilterSelect);
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	if (input_types.size() == 1) {
+	if (input_types.size() == 1 || std::all_of(input_types.begin(), input_types.end(),
+	                                           [](const LogicalType &type) { return type.IsIntegral(); })) {
 		func.SetFilterPruneCallback(BloomFilterScalarFun::FilterPrune);
 	}
 	func.SetSerializeCallback(TableFilterFunctionSerialize);
@@ -532,43 +589,27 @@ FilterPropagateResult BloomFilterScalarFun::FilterPrune(const FunctionStatistics
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &data = input.bind_data->Cast<BloomFilterFunctionData>();
-	if (!data.filter || !data.filter->IsInitialized()) {
+	if (!data.filter || !data.filter->IsInitialized() || !data.filter->IsSealed()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!data.filters_null_values) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	auto &stats = *column_stats;
 	const auto view = GetBloomFilterReadView(*data.filter, data.locality);
-
-	switch (data.key_type.InternalType()) {
-	case PhysicalType::UINT8:
-		return TemplatedBloomFilterPrune<uint8_t>(view, stats);
-	case PhysicalType::UINT16:
-		return TemplatedBloomFilterPrune<uint16_t>(view, stats);
-	case PhysicalType::UINT32:
-		return TemplatedBloomFilterPrune<uint32_t>(view, stats);
-	case PhysicalType::UINT64:
-		return TemplatedBloomFilterPrune<uint64_t>(view, stats);
-	case PhysicalType::UINT128:
-		return TemplatedBloomFilterPrune<uhugeint_t>(view, stats);
-	case PhysicalType::INT8:
-		return TemplatedBloomFilterPrune<int8_t>(view, stats);
-	case PhysicalType::INT16:
-		return TemplatedBloomFilterPrune<int16_t>(view, stats);
-	case PhysicalType::INT32:
-		return TemplatedBloomFilterPrune<int32_t>(view, stats);
-	case PhysicalType::INT64:
-		return TemplatedBloomFilterPrune<int64_t>(view, stats);
-	case PhysicalType::INT128:
-		return TemplatedBloomFilterPrune<hugeint_t>(view, stats);
-	default:
+	if (input.function.GetChildren().size() > 1) {
+		return PruneCompositeBloom(view, input);
+	}
+	auto stats = input.ChildStats(0);
+	if (!data.filters_null_values || !stats || stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	idx_t hits = 0;
+	auto width =
+	    VisitIntegralRange(*stats, DEFAULT_STANDARD_VECTOR_SIZE, [&](hash_t hash) { hits += view.LookupOne(hash); });
+	if (width == 0) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	if (hits == 0) {
+		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	}
+	return hits == width ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
 ScalarFunction TableFilterBloomFilterFun::GetFunction() {
