@@ -205,28 +205,25 @@ struct JSONDecodeSignal : public InterruptDoneSignalState {
 
 } // namespace
 
-idx_t JSONFileHandle::DecodeBlock(idx_t block_idx, char *pointer, optional_ptr<JSONReader> scanning_reader) {
+idx_t JSONFileHandle::DecodeBlock(idx_t block_idx, char *pointer) {
 	auto signal = make_shared_ptr<JSONDecodeSignal>();
 	const InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
 	idx_t block_bytes;
 	while (!compressed_reader->TryDecode(block_idx, data_ptr_cast(pointer), &interrupt_state, block_bytes)) {
-		// the decode waits for other reads, which may have failed after claiming the blocks it needs
+		// the decode waits for other reads; a failed read interrupts the context after recording its error
 		while (!signal->AwaitFor(std::chrono::milliseconds(50))) {
 			context.InterruptCheck();
-			if (scanning_reader && scanning_reader->HasThrown()) {
-				throw InterruptException();
-			}
 		}
 	}
 	return block_bytes;
 }
 
-idx_t JSONFileHandle::ReadBlocks(char *pointer, idx_t size, idx_t position, optional_ptr<JSONReader> scanning_reader) {
+idx_t JSONFileHandle::ReadBlocks(char *pointer, idx_t size, idx_t position) {
 	const auto block_size = compressed_reader->BlockSize();
 	D_ASSERT(position % block_size == 0);
 	idx_t total_size = 0;
 	for (idx_t block_idx = position / block_size; total_size < size; block_idx++) {
-		const auto block_bytes = DecodeBlock(block_idx, pointer + total_size, scanning_reader);
+		const auto block_bytes = DecodeBlock(block_idx, pointer + total_size);
 		total_size += block_bytes;
 		if (block_bytes < block_size) {
 			// the file ends with this block
@@ -250,14 +247,13 @@ void JSONFileHandle::CountCompressedBytes() {
 }
 
 idx_t JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
-                                     optional_ptr<FileHandle> override_handle,
-                                     optional_ptr<JSONReader> scanning_reader) {
+                                     optional_ptr<FileHandle> override_handle) {
 	if (IsPipe()) {
 		throw InternalException("ReadAtPosition is not supported for pipes");
 	}
 	if (compressed_reader) {
 		if (size != 0) {
-			size = ReadBlocks(pointer, size, position, scanning_reader);
+			size = ReadBlocks(pointer, size, position);
 		}
 	} else if (size != 0) {
 		auto &handle = override_handle ? *override_handle.get() : *file_handle.get();
@@ -286,7 +282,7 @@ bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size)
 		// whole blocks, so that reads at a position can continue from here. A position within a block means that the
 		// file ended with the block read before
 		const bool ended = read_position % compressed_reader->BlockSize() != 0;
-		read_size = ended ? 0 : ReadBlocks(pointer, BlockAlignedSize(requested_size), read_position, nullptr);
+		read_size = ended ? 0 : ReadBlocks(pointer, BlockAlignedSize(requested_size), read_position);
 		read_position += read_size;
 		if (read_size == 0) {
 			last_read_requested = true;
@@ -1503,9 +1499,8 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 
 		// Now read the file lock-free!
 		D_ASSERT(read_offset + scan_state.read_size + YYJSON_PADDING_SIZE <= scan_state.read_buffer.GetSize());
-		scan_state.read_size =
-		    file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size,
-		                               scan_state.read_position, scan_state.thread_local_filehandle, this);
+		scan_state.read_size = file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size,
+		                                                  scan_state.read_position, scan_state.thread_local_filehandle);
 	} else if (HasFileHandle() && GetFileHandle().HasCompressedReader()) {
 		// the file ended before this read: count it, so the file is closed once every read finished
 		GetFileHandle().ReadAtPosition(scan_state.buffer_ptr + read_offset, 0, scan_state.read_position);
