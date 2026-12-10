@@ -64,6 +64,8 @@ private:
 	static void ExecuteUnary(const Vector &input, const vector<VariantPathComponent> &path, Vector &result,
 	                         const idx_t count, const WRITE_FUNCTION &write_fn) {
 		const VectorIterator<VectorVariantType> variants(input);
+		//! The typed rows read the value straight from the typed layer, the others resolve the path from the root
+		const auto typed_path = variants.ResolveTypedPath(path);
 
 		vector<TypedFieldLookup> lookups(path.size());
 
@@ -71,6 +73,10 @@ private:
 		auto row_writer = FlatVector::Writer<RESULT_TYPE>(result, count);
 
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+			if (typed_path.IsTypedRow(row_idx)) {
+				write_fn(PresentValue(variants.GetTypedPathValue(typed_path, row_idx)), row_writer);
+				continue;
+			}
 			if (!variants.RowIsValid(row_idx)) {
 				row_writer.WriteNull();
 				continue;
@@ -110,6 +116,14 @@ private:
 				path_idx++;
 			}
 		}
+	}
+
+	//! The value, or nullopt if it is missing
+	static optional<VariantNode> PresentValue(const VariantNode &value) {
+		if (value.IsMissing()) {
+			return {};
+		}
+		return value;
 	}
 
 	//! Where a key is among the typed fields of a shredded object. The typed fields are the same for every row of a
