@@ -1390,6 +1390,24 @@ TEST_CASE("A scan of a compressed CSV file decodes the buffers before the one it
 		// the buffers before it are there for their scans
 		REQUIRE(buffer_manager->GetBuffer(1));
 
+		// The scans return the four buffers, and the file is scanned again. The first buffer that is asked for is
+		// the fourth one again. It is known as decoded and released, and so are the three before it: all of them
+		// are decoded again, by a decoder that starts over, rather than the fourth one alone, which would wait for
+		// the first
+		const auto generation = buffer_manager->ScanGeneration();
+		for (idx_t buffer_idx = 0; buffer_idx < 4; buffer_idx++) {
+			buffer_manager->ResetBuffer(buffer_idx, generation);
+		}
+		buffer_manager->StartScan(false);
+		REQUIRE(buffer_manager->TryLoadBuffer(3, interrupt_state));
+		for (idx_t buffer_idx = 0; buffer_idx < 4; buffer_idx++) {
+			REQUIRE(buffer_manager->TryGetBufferInfo(buffer_idx, actual_size, is_last));
+			REQUIRE(actual_size == 512 * 1024);
+		}
+		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(4, actual_size, is_last));
+		auto first = buffer_manager->GetBuffer(0);
+		REQUIRE(first);
+		REQUIRE(string(first->Ptr(), 4) == "i,s\n");
 	}
 	con.Rollback();
 }
