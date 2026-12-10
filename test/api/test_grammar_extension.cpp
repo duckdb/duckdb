@@ -2448,7 +2448,6 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    // a clause that fits in two places and means something else in each is not moved
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
-	    {"SET x = on", "ON is a keyword and not a value: a setting is switched on with true and off with false"},
 	    {"SET threads TO all", "Expected an expression"},
 	};
 	for (auto &test_case : described) {

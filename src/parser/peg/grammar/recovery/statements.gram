@@ -42,11 +42,6 @@ SetOnOff <- ^ 'SET' Identifier @ ('ON' / 'OFF') RecoveryEnd => "a setting is giv
 # valid: SET threads = 200 -- instead: no setting has a name with dots
 SetDottedName <- ^ 'SET' Identifier @ '.' => "the names of settings have no dots; duckdb_settings() lists the settings"
 
-# fires: PRAGMA foreign_keys = ON
-# fires: SET enable_progress_bar = ON
-# valid: SET enable_progress_bar = true
-SettingValueOn <- ('PRAGMA' / 'SET') Identifier ('=' / 'TO') @ 'ON' => "ON is a keyword and not a value: a setting is switched on with true and off with false"
-
 # fires: USE SCHEMA s
 # valid: USE s
 UseObjectKind <- ^ 'USE' @ ('DATABASE' / 'SCHEMA' / 'CATALOG') name:Identifier => "USE takes the name directly" ->* "USE {name}"
