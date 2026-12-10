@@ -290,6 +290,9 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	BindPreparedStatementParameters(*this, statement_data, parameters);
 	// The plan must outlive the executor, also when Initialize throws
 	active_query->prepared = std::move(statement_data_p);
+	if (transaction.HasActiveTransaction()) {
+		active_query->transaction_writes = MetaTransaction::Get(*this).WriteCount();
+	}
 
 	// Create the query executor.
 	active_query->executor = make_uniq<Executor>(*this);

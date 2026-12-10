@@ -476,24 +476,11 @@ bool ClientContext::ErrorInvalidatesQueryTransaction(ExceptionType type) {
 	if (active_query && active_query->ExpandsIntoSeveral() && active_query->Wrote()) {
 		return true;
 	}
-	// The same holds for a statement that writes rows and fails while it is executing: the rows it has already
-	// written (e.g. by the threads of a parallel insert) stay in the transaction
-	if (active_query && active_query->executor && active_query->prepared &&
-	    !active_query->prepared->properties.IsReadOnly()) {
-		if (active_query->prepared->properties.return_type == StatementReturnType::CHANGED_ROWS) {
-			// this includes CREATE TABLE AS
-			return true;
-		}
-		switch (active_query->prepared->statement_type) {
-		case StatementType::INSERT_STATEMENT:
-		case StatementType::UPDATE_STATEMENT:
-		case StatementType::DELETE_STATEMENT:
-		case StatementType::MERGE_INTO_STATEMENT:
-		case StatementType::COPY_STATEMENT:
-			return true;
-		default:
-			break;
-		}
+	// The same holds for a statement that wrote before it failed (e.g. the rows of a parallel insert, or the rows an
+	// INSERT in a CTE of the failing SELECT added): what it wrote stays in the transaction
+	if (active_query && active_query->executor && transaction.HasActiveTransaction() &&
+	    MetaTransaction::Get(*this).WriteCount() != active_query->transaction_writes) {
+		return true;
 	}
 	return ErrorInvalidatesTransaction(type);
 }

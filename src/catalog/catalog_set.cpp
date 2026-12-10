@@ -205,6 +205,10 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
                              const LogicalDependencyList &dependencies) {
 	CheckCatalogEntryInvariants(*value, name);
 
+	if (GetEntry(transaction, name)) {
+		// the name is taken: nothing of the entry is written, not even its dependencies
+		return false;
+	}
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;

@@ -55,6 +55,8 @@ public:
 	bool outside_local_transaction = false;
 	//! Whether the registered states saw the begin of the running statement and not yet its end
 	bool statement_began = false;
+	//! The writes of the transaction when the statement that is running started executing
+	idx_t transaction_writes = 0;
 
 public:
 	void SetOpenResult(BaseQueryResult &result) {

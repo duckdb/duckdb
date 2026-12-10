@@ -107,3 +107,56 @@ query I
 SELECT count(*) FROM tbl;
 ----
 1
+
+# CREATE TABLE AS onto an existing table writes nothing before it fails: the transaction stays usable
+statement ok
+CREATE TABLE existing(i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO existing VALUES (1);
+
+statement error
+CREATE TABLE existing AS SELECT 1 AS i;
+----
+already exists
+
+query I
+SELECT count(*) FROM existing;
+----
+1
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM existing;
+----
+1
+
+# a SELECT that fails after an INSERT in one of its CTEs wrote: the row is not committed
+statement ok
+CREATE TABLE written(payload VARCHAR);
+
+statement ok
+BEGIN;
+
+statement error
+WITH inserted AS (INSERT INTO written VALUES ('{}') RETURNING payload) SELECT json_deserialize_sql(payload::JSON) FROM inserted;
+----
+Parser Error: Error parsing json: no statements array
+
+statement error
+SELECT count(*) FROM written;
+----
+Current transaction is aborted (please ROLLBACK)
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM written;
+----
+0

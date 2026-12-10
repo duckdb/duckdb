@@ -60,6 +60,15 @@ optional_ptr<Transaction> MetaTransaction::TryGetTransaction(AttachedDatabase &d
 	}
 }
 
+idx_t MetaTransaction::WriteCount() {
+	lock_guard<mutex> guard(lock);
+	idx_t count = 0;
+	for (auto &entry : transactions) {
+		count += entry.second.transaction.WriteCount();
+	}
+	return count;
+}
+
 Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDatabase &db) {
 	if (ValidChecker::IsInvalidated(db)) {
 		throw IOException("%s", ValidChecker::InvalidatedMessage(db));

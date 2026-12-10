@@ -584,6 +584,7 @@ void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete
 void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk) {
 	auto storage = state.storage;
 	storage->table_entry = &table_entry;
+	state.append_state.transaction.transaction->CountWrite();
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
@@ -616,6 +617,7 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
+	transaction.CountWrite();
 	storage.RemoveDroppedIndexes();
 	if (!storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
@@ -634,6 +636,8 @@ PhysicalIndex LocalStorage::CreateOptimisticCollection(Context &context, DataTab
                                                        unique_ptr<OptimisticWriteCollection> collection) {
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
 	auto &storage = *storage_ptr;
+	// the collection receives rows of a statement that is writing the table
+	transaction.CountWrite();
 	return storage.CreateOptimisticCollection(std::move(collection));
 }
 
@@ -674,6 +678,7 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 	D_ASSERT(storage);
 
 	auto flush_key = storage->LockShared();
+	transaction.CountWrite();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	if (storage->GetAppendIndexes().Empty()) {
 		idx_t delete_count = storage->GetCollection().Delete(TransactionData::Unversioned(), table_entry, ids, count);
@@ -714,6 +719,7 @@ void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector 
 	D_ASSERT(storage);
 
 	auto flush_key = storage->LockShared();
+	transaction.CountWrite();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
 }

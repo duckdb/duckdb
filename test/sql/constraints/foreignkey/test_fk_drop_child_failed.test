@@ -48,10 +48,27 @@ SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDAT
 statement ok
 BEGIN;
 
+# one referenced table: the failure comes before anything is altered, the transaction stays usable
 statement error
 DROP TABLE child;
 ----
 Binder Error
+
+statement error
+CREATE OR REPLACE TABLE child(i INTEGER);
+----
+Binder Error
+
+statement ok
+INSERT INTO plain_parent VALUES (4);
+
+statement ok
+COMMIT;
+
+# two referenced tables: the first was altered before the second failed and is restored, but the statement wrote,
+# so the transaction is aborted
+statement ok
+BEGIN;
 
 statement error
 DROP TABLE child_first;
@@ -59,21 +76,28 @@ DROP TABLE child_first;
 Binder Error
 
 statement error
+INSERT INTO plain_parent VALUES (5);
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement error
 DROP TABLE child_last;
 ----
 Binder Error
+
+statement ok
+ROLLBACK;
 
 statement error
 CREATE OR REPLACE TABLE child_first(i INTEGER);
 ----
 Binder Error
-
-# the errors did not invalidate the transaction
-statement ok
-INSERT INTO plain_parent VALUES (4);
-
-statement ok
-COMMIT;
 
 statement ok
 SET default_transaction_invalidation_policy = 'ALL_ERRORS_INVALIDATE_TRANSACTION';
