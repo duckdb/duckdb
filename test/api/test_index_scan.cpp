@@ -161,6 +161,8 @@ public:
 	}
 	void VerifyAllocations(IndexLock &) override {
 	}
+	void VerifyBuffers(IndexLock &) override {
+	}
 	string ToString(IndexLock &, bool) override {
 		return string();
 	}

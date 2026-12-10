@@ -256,6 +256,20 @@ void DestroyIndexRecord(void *data) {
 	static_cast<IndexRecord *>(data)->user_data_destroys++;
 }
 
+//! Renders text without Catch assertions, which must stay off the threads that run callbacks.
+template <class FUN>
+std::string RenderInCallback(FUN call) {
+	idx_t length = 0;
+	if (call(nullptr, 0, &length) != DUCKDB_V2_ERROR_NONE) {
+		return std::string();
+	}
+	std::vector<char> buffer(length + 1);
+	if (call(buffer.data(), buffer.size(), &length) != DUCKDB_V2_ERROR_NONE) {
+		return std::string();
+	}
+	return std::string(buffer.data(), length);
+}
+
 void RecordCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *err) {
 	auto &record = RecordOf(info);
 	if (record.fail_create) {
@@ -275,7 +289,9 @@ void RecordCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle 
 	for (idx_t i = 0; i < key_count; i++) {
 		duckdb_v2_logical_type_handle type = nullptr;
 		duckdb_v2_index_info_get_key_type(info, i, &type, nullptr);
-		record.key_types.push_back(Render(type));
+		record.key_types.push_back(RenderInCallback([&](char *buffer, idx_t capacity, idx_t *length) {
+			return duckdb_v2_logical_type_to_text(type, buffer, capacity, length, nullptr);
+		}));
 		duckdb_v2_logical_type_destroy(&type);
 	}
 
@@ -286,7 +302,10 @@ void RecordCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle 
 		duckdb_v2_index_info_get_option_name(info, i, &name, &name_length, nullptr);
 		duckdb_v2_value_handle value = nullptr;
 		duckdb_v2_index_info_get_option_value(info, i, &value, nullptr);
-		record.options.push_back(std::string(name, name_length) + "=" + Render(value));
+		auto text = RenderInCallback([&](char *buffer, idx_t capacity, idx_t *length) {
+			return duckdb_v2_value_to_string(value, buffer, capacity, length, nullptr);
+		});
+		record.options.push_back(std::string(name, name_length) + "=" + text);
 		duckdb_v2_value_destroy(&value);
 	}
 
