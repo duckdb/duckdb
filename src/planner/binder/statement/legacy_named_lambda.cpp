@@ -211,4 +211,62 @@ void LegacyNamedLambda::Check(ClientContext &context, CatalogEntry &entry, const
 	}
 }
 
+void LegacyNamedLambda::RewriteViewForExport(ClientContext &context, Catalog &catalog, CreateViewInfo &info) {
+	if (!info.query) {
+		return;
+	}
+	shared_ptr<Binder> binder;
+	bool rewritten = false;
+	auto rewrite_call = [&](FunctionExpression &function) {
+		if (!function.UsesPositionalLambdaArguments() || !function.IsLambdaFunction() ||
+		    ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			return;
+		}
+		if (!binder) {
+			binder = Binder::CreateBinder(context);
+			binder->SetSearchPath(catalog, info.GetQualifiedName().SchemaPath());
+		}
+		ColumnQualifier qualifier(*binder);
+		auto resolved = qualifier.ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
+		if (!resolved.entry || resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return;
+		}
+		// Include a dot receiver when checking the lambda slot without changing the exported call syntax.
+		unique_ptr<ParsedExpression> qualified;
+		if (resolved.receiver) {
+			qualified = function.Copy();
+			resolved.Apply(qualified->Cast<FunctionExpression>());
+		}
+		auto &call = qualified ? qualified->Cast<FunctionExpression>() : function;
+		auto &functions = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
+		auto index = ExpressionBinder::GetLambdaArgumentIndex(functions, call);
+		if (!index.IsValid() ||
+		    call.GetArguments()[index.GetIndex()].GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+			return;
+		}
+		for (auto &arg : function.GetArgumentsMutable()) {
+			arg = FunctionArgument(std::move(arg.GetExpressionMutable()));
+		}
+		rewritten = true;
+	};
+	std::function<void(ParsedExpression &)> visit;
+	auto visit_query = [&](QueryNode &query) {
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    query, [&](unique_ptr<ParsedExpression> &child) { visit(*child); }, /*include_table_function_calls=*/false);
+	};
+	visit = [&](ParsedExpression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			visit_query(*expr.Cast<SubqueryExpression>().Subquery()->node);
+		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			rewrite_call(expr.Cast<FunctionExpression>());
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, visit);
+	};
+	visit_query(*info.query->node);
+	if (rewritten && !info.names.empty()) {
+		// Rendering a call positionally can change the derived name of an output column.
+		info.aliases = info.names;
+	}
+}
+
 } // namespace duckdb

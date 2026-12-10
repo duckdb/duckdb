@@ -169,6 +169,9 @@ SELECT r FROM v21.reordered;
 # With DuckDB v2.0.1 at STORAGE_VERSION 'v2.0.0':
 # CREATE VIEW reordered AS SELECT list_reduce(initial_value := [10, 20],
 #     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+# CREATE VIEW ordinary_named AS SELECT struct_pack(a := ('{"a":42}'::JSON -> 'a')).a::INTEGER AS n;
+# CREATE VIEW derived_name AS SELECT list_reduce(initial_value := [10, 20],
+#     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
 unzip data/storage/named_lambda_v2_0_1.db.gz {TEST_DIR}/named_lambda_v2_0_1.db
 
 statement ok
@@ -195,3 +198,35 @@ query T
 SELECT r FROM upgraded.reordered;
 ----
 [1, 2, 10, 20]
+
+statement ok
+USE release_v20;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/named_lambda_export';
+
+statement ok
+ATTACH ':memory:' AS imported;
+
+statement ok
+USE imported;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/named_lambda_export';
+
+query T
+SELECT r FROM reordered;
+----
+[1, 2, 10, 20]
+
+query I
+SELECT n FROM ordinary_named;
+----
+42
+
+query I
+SELECT count(*) FROM duckdb_columns() old_column JOIN duckdb_columns() new_column USING (column_name)
+WHERE old_column.database_name = 'release_v20' AND old_column.table_name = 'derived_name'
+  AND new_column.database_name = 'imported' AND new_column.table_name = 'derived_name';
+----
+1
