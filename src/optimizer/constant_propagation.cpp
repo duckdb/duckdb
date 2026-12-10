@@ -1,14 +1,18 @@
 #include "duckdb/optimizer/constant_propagation.hpp"
 
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/rule/constant_folding.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
 
 namespace duckdb {
 
@@ -54,6 +58,7 @@ static bool CanPropagateConstants(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_TOP_N:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_DISTINCT:
+	case LogicalOperatorType::LOGICAL_WINDOW:
 		return true;
 	default:
 		return false;
@@ -117,8 +122,8 @@ ConstantPropagation::ExtractConstants(TableIndex table_index, const vector<uniqu
 	return result;
 }
 
-ConstantPropagation::ConstantMap ConstantPropagation::GetOutputConstants(LogicalOperator &op,
-                                                                         const ConstantMap &constants) {
+ConstantPropagation::ConstantMap
+ConstantPropagation::GetOutputConstants(LogicalOperator &op, const ConstantMap &constants, bool child_has_effects) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		auto &projection = op.Cast<LogicalProjection>();
@@ -142,25 +147,58 @@ ConstantPropagation::ConstantMap ConstantPropagation::GetOutputConstants(Logical
 			result.emplace(binding, entry->second);
 		}
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_WINDOW && !child_has_effects) {
+		auto &window = op.Cast<LogicalWindow>();
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, &context);
+		for (auto index : ProjectionIndex::GetIndexes(window.expressions.size())) {
+			auto &expr = window.expressions[index]->Cast<BoundWindowExpression>();
+			switch (expr.GetExpressionType()) {
+			case ExpressionType::WINDOW_ROW_NUMBER:
+			case ExpressionType::WINDOW_RANK:
+			case ExpressionType::WINDOW_RANK_DENSE:
+				break;
+			default:
+				continue;
+			}
+			if (ExpressionBarrier::Required(expr) || !properties.IsDistinctOn(*window.children[0], expr.Partitions())) {
+				continue;
+			}
+			// A partition containing at most one row always assigns that row rank one.
+			result.emplace(ColumnBinding(window.window_index, index), Value::BIGINT(1));
+		}
+	}
 	return result;
 }
 
-ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator &op) {
+ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator &op, bool &has_effects) {
 	ConstantMap constants;
+	has_effects = false;
 	for (auto &child : op.children) {
-		auto child_constants = Propagate(*child);
+		bool child_has_effects;
+		auto child_constants = Propagate(*child, child_has_effects);
 		constants.insert(child_constants.begin(), child_constants.end());
+		has_effects |= child_has_effects;
 	}
+	// Column references do not carry effects from their producers.
+	const bool child_has_effects = has_effects;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *expr) { has_effects |= ExpressionBarrier::Required(**expr); });
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		has_effects |= op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE;
+	}
+	// A CTE reference can hide effects in its producer.
+	has_effects |= op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 	if (!CanPropagateConstants(op)) {
 		return {};
 	}
 
 	RewriteExpressions(op, constants);
-	return GetOutputConstants(op, constants);
+	return GetOutputConstants(op, constants, child_has_effects);
 }
 
 void ConstantPropagation::Optimize(LogicalOperator &op) {
-	Propagate(op);
+	bool has_effects;
+	Propagate(op, has_effects);
 }
 
 } // namespace duckdb
