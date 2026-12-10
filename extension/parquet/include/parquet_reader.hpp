@@ -426,7 +426,6 @@ public:
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	double GetProgressInFile(ClientContext &context) override;
-	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 
 public:
@@ -569,14 +568,10 @@ private:
 	                                                    uint16_t column_ordinal, uint16_t page_ordinal) const;
 	//! Immutable merged statistics for a column in this reader's physical schema.
 	optional_ptr<const BaseStatistics> GetColumnStatistics(const ParquetColumnSchema &schema) const;
-	//! Open a file handle for scanning, resolving the open flags from the prefetch mode
-	unique_ptr<CachingFileHandle> OpenScanHandle(ClientContext &context) const;
-	//! Initialize the shared scan handle, including when pre-opening it for read-ahead
-	void InitializeScanHandle(ClientContext &context) const;
 
 private:
-	unique_ptr<CachingFileHandle> file_handle;
-	mutable OnceFlag scan_handle_initialized;
+	//! The footer and all row groups use positional reads on this handle.
+	shared_ptr<CachingFileHandle> file_handle;
 	//! The byte range of the file that holds the page indexes of every row group (0 if there is none), computed once
 	mutable OnceFlag page_index_span_computed;
 	mutable idx_t page_index_span_begin = 0;
@@ -588,8 +583,6 @@ private:
 	mutex bloom_filter_read_heads_lock;
 	//! Per column, unclaimed row groups hold their shared read heads. Plans use the first gap estimate.
 	unordered_map<idx_t, unordered_map<idx_t, shared_ptr<ReadHead>>> bloom_filter_read_heads;
-	//! Scan handle shared by all scan states of this reader
-	mutable shared_ptr<CachingFileHandle> shared_scan_handle;
 	mutable annotated_mutex column_stats_lock;
 	//! A null entry records that the column has no usable statistics.
 	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> column_stats_cache;
