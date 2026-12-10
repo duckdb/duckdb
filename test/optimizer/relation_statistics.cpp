@@ -57,6 +57,7 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
@@ -4450,6 +4451,44 @@ TEST_CASE("Standalone join preparation declines unavailable predicate bindings",
 		REQUIRE(projected_stats);
 		REQUIRE(projected_stats->cardinality == 1);
 		REQUIRE(projected_stats->MatchesBindings(projection->GetColumnBindings()));
+	}
+}
+
+TEST_CASE("Projected join columns use the first child that holds their binding", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto list_type = LogicalType::LIST(LogicalType::INTEGER);
+	auto list_stats = make_shared_ptr<BaseStatistics>(ListStats::CreateEmpty(list_type));
+	// Two right-hand rows each contain a list of length two.
+	ListStats::MergeInLengths(*list_stats, 2, 2, 4);
+
+	for (auto join_type : {JoinType::INNER, JoinType::LEFT}) {
+		LogicalComparisonJoin join(join_type);
+		// Both children expose binding (10, 0). Only the right child exposes the list at (10, 1).
+		join.children.push_back(make_uniq<LogicalDummyScan>(TableIndex(10)));
+		join.children.push_back(make_uniq<LogicalExpressionGet>(TableIndex(10),
+		                                                        vector<LogicalType> {LogicalType::INTEGER, list_type},
+		                                                        vector<vector<unique_ptr<Expression>>> {}));
+		auto left = CreateStats(join.children[0]->GetColumnBindings(), {7}, 10);
+		auto right = CreateStats(join.children[1]->GetColumnBindings(), {1, 2}, 2);
+		right.columns[1].base_stats = list_stats;
+		right.columns[1].list_stats = list_stats;
+		auto result = RelationStatisticsHelper::ExtractOperatorStats(join, *connection.context, {left, right});
+		REQUIRE(result);
+		REQUIRE(result->cardinality == 10);
+		REQUIRE(result->columns.size() == 3);
+		REQUIRE(result->columns[1].total_domain.distinct_count == 7);
+		auto &lists = result->columns[2];
+		REQUIRE(lists.list_stats);
+		auto total_length = ListStats::TotalListLength(*lists.list_stats);
+		REQUIRE(total_length.IsValid());
+		if (join_type == JoinType::INNER) {
+			REQUIRE(total_length.GetIndex() == 20);
+			REQUIRE(lists.base_stats == list_stats);
+		} else {
+			REQUIRE(total_length.GetIndex() == 4);
+			REQUIRE_FALSE(lists.base_stats);
+		}
 	}
 }
 
