@@ -181,7 +181,10 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	if (presence) {
 		D_ASSERT(window.GetArguments().size() == 1);
 		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
-		bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		if (presence->Cast<BoundColumnRefExpression>().Binding().table_index != node.aggregate_index) {
+			// a column of the FROM clause, which a grouped node has to group by
+			bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		}
 		bound_args.push_back(std::move(presence));
 	} else {
 		for (auto &child : window.GetArgumentsMutable()) {

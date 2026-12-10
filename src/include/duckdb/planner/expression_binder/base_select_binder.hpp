@@ -55,6 +55,10 @@ protected:
 	//! Rewrites a qualified COUNT or supplies its already-bound row-presence argument
 	unique_ptr<ParsedExpression> TryRewriteQualifiedCountStar(const ParsedExpression &expr,
 	                                                          unique_ptr<Expression> &presence);
+	//! The row-presence column of a NULL-extended join input, created on its first use
+	ColumnBinding BindRowPresenceColumn(LogicalOperator &input);
+	//! The row-presence marker of the input aggregated over the groups of the node
+	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
 	ProjectionIndex TryBindGroup(ParsedExpression &expr);
 	ProjectionIndex FindGroup(ParsedExpression &expr);

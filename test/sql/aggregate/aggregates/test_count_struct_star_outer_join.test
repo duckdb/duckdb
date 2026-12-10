@@ -440,3 +440,27 @@ SELECT count(s.*) OVER () FROM (VALUES (1)) AS a(i) LEFT JOIN sm USING (i) GROUP
 
 statement ok
 DROP MACRO max;
+
+# a derived table has no row id, the group of its NULL struct still holds a row of the relation
+query I
+SELECT count(s.*) OVER () FROM (VALUES (1)) AS a(i) LEFT JOIN (SELECT NULL::STRUCT(x INTEGER) AS s) AS b ON true GROUP BY s
+----
+1
+
+# the group of the padded row holds no row of the relation
+query II
+SELECT a.i, count(s.*) OVER () FROM (VALUES (1), (2)) AS a(i) LEFT JOIN (SELECT 1 AS k, NULL::STRUCT(x INTEGER) AS s) AS b ON a.i = b.k GROUP BY a.i, s ORDER BY a.i
+----
+1	1
+2	1
+
+query I
+SELECT count(s.*) OVER () FROM (VALUES (1), (2)) AS a(i) LEFT JOIN (SELECT 1 AS k, NULL::STRUCT(x INTEGER) AS s) AS b ON a.i = b.k GROUP BY s
+----
+1
+
+query II
+SELECT a.i, count(s.*) OVER (PARTITION BY a.i) FROM (VALUES (1), (2)) AS a(i) LEFT JOIN (SELECT 1 AS k, NULL::STRUCT(x INTEGER) AS s) AS b ON a.i = b.k GROUP BY a.i, s ORDER BY a.i
+----
+1	1
+2	0
