@@ -271,6 +271,14 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	RequireStatementRoundTrip(connection, "SELECT k, {'a': CAST(NULL AS ci_list), 'b': 1} FROM named ORDER BY k",
 	                          "{'a': NULL, 'b': 1}");
 
+	// The DEFAULT of a column without one is the typed NULL of its type. The binder expands it through the same
+	// text, and the constructor cast to the name left a value of the list without its name in the named column.
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named_defaults(k INTEGER, v ci_list)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named_defaults VALUES (3, DEFAULT)"));
+	auto defaults = connection.Query("SELECT k, v IS NULL FROM named_defaults");
+	REQUIRE(CHECK_COLUMN(defaults, 0, {3}));
+	REQUIRE(CHECK_COLUMN(defaults, 1, {Value::BOOLEAN(true)}));
+
 	// A value of the named list that is not NULL has its constructor alone, cast to the name, and the binder elides
 	// that cast. Such a constant is refused: beside a typed NULL of the name its text would bind to two types.
 	const string constant = "A constant of a named list type requires a SQL representation";
