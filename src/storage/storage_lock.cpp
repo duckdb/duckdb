@@ -56,12 +56,15 @@ bool StorageLock::try_lock() {
 }
 
 void StorageLock::unlock() {
-	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	D_ASSERT(writer_active);
-	writer_active = false;
-	writers_done++;
-	if (waiters > 0) {
-		// notify under state_lock so StorageLock cannot be destroyed before notify_all() completes
+	bool notify = false;
+	{
+		annotated_lock_guard<annotated_mutex> guard(state_lock);
+		D_ASSERT(writer_active);
+		writer_active = false;
+		writers_done++;
+		notify = waiters > 0;
+	}
+	if (notify) {
 		state_cv.notify_all();
 	}
 }
@@ -90,10 +93,14 @@ bool StorageLock::try_lock_shared() {
 }
 
 void StorageLock::unlock_shared() {
-	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	D_ASSERT(read_count > 0);
-	read_count--;
-	if (read_count == 0 && !writer_active && writer_tickets != writers_done && waiters > 0) {
+	bool notify = false;
+	{
+		annotated_lock_guard<annotated_mutex> guard(state_lock);
+		D_ASSERT(read_count > 0);
+		read_count--;
+		notify = read_count == 0 && !writer_active && writer_tickets != writers_done && waiters > 0;
+	}
+	if (notify) {
 		// last reader left - wake a waiting writer
 		state_cv.notify_all();
 	}
