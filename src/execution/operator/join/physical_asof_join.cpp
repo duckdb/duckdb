@@ -7,6 +7,7 @@
 #include "duckdb/common/sorting/sorted_run.hpp"
 #include "duckdb/common/types/row/block_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/join/outer_join_marker.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -48,6 +49,9 @@ PhysicalAsOfJoin::PhysicalAsOfJoin(PhysicalPlan &physical_plan, LogicalCompariso
 			break;
 		case ExpressionType::COMPARE_EQUAL:
 			null_sensitive.emplace_back(join_key_idx);
+			if (cond.GetLHS().GetReturnType().id() == LogicalTypeId::UNION) {
+				union_keys.emplace_back(join_key_idx);
+			}
 			DUCKDB_EXPLICIT_FALLTHROUGH;
 		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 			lhs_partitions.emplace_back(std::move(left_cond));
@@ -989,6 +993,7 @@ public:
 	ExpressionExecutor lhs_executor;
 	DataChunk lhs_keys;
 	ValidityMask lhs_valid_mask;
+	SelectionVector lhs_unequal_sel;
 	idx_t left_bin = 0;
 	SelectionVector lhs_match_sel;
 
@@ -1023,6 +1028,9 @@ AsOfProbeBuffer::AsOfProbeBuffer(ClientContext &client, const PhysicalAsOfJoin &
 	rhs_input.Initialize(client, op.children[1].get().GetTypes());
 
 	lhs_match_sel.Initialize();
+	if (!op.union_keys.empty()) {
+		lhs_unequal_sel.Initialize();
+	}
 	rhs_match_sel.Initialize();
 	left_outer.Initialize(STANDARD_VECTOR_SIZE);
 
@@ -1119,9 +1127,20 @@ void AsOfProbeBuffer::ScanLeft() {
 	lhs_keys.Reset();
 	lhs_executor.Execute(lhs_payload, lhs_keys);
 
-	// Combine the NULLs
 	const auto count = lhs_payload.size();
 	lhs_valid_mask.Reset();
+
+	// A UNION key whose member is NULL does not equal itself, so it matches nothing
+	for (auto col_idx : op.union_keys) {
+		const auto &col = lhs_keys.data[col_idx];
+		const auto unequal_count =
+		    count - VectorOperations::Equals(col, col, nullptr, count, nullptr, &lhs_unequal_sel);
+		for (idx_t i = 0; i < unequal_count; ++i) {
+			lhs_valid_mask.SetInvalid(lhs_unequal_sel.get_index(i));
+		}
+	}
+
+	// Combine the NULLs
 	for (auto col_idx : op.null_sensitive) {
 		const auto &col = lhs_keys.data[col_idx];
 		lhs_valid_mask.Combine(col, count);

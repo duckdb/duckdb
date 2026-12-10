@@ -24,6 +24,8 @@ public:
 
 	vector<LogicalType> join_key_types;
 	vector<column_t> null_sensitive;
+	//! UNION equality keys, since a UNION with a NULL member does not equal itself
+	vector<column_t> union_keys;
 	ExpressionType comparison_type;
 
 	// Equalities
