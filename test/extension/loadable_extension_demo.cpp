@@ -1628,7 +1628,6 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	loader.RegisterStorageExtension("demo_storage", make_shared_ptr<DemoStorageExtension>());
 	// Register a copy function, so duckdb_functions() can attribute it to this extension
 	CopyFunction demo_copy_function("demo_copy");
-	demo_copy_function.extension = "demo";
 	loader.RegisterFunction(std::move(demo_copy_function));
 	// Register a named replacement scan, so system table functions can attribute it to this extension and a
 	// query against the name it claims shows the listed scan is the one the binder uses

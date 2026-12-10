@@ -2510,12 +2510,13 @@ MetadataResult ShellState::DisplayManual(const vector<string> &args) {
 
 	// each part is used directly as a case-insensitive LIKE pattern: a plain word matches exactly,
 	// while wildcards ("%abs") are honored. A pattern may resolve to several distinct functions - each
-	// is rendered as its own manual entry
+	// is rendered as its own manual entry. Copy functions (COPY ... (FORMAT x)) have no SQL signature to
+	// document and are left out
 	auto prepared = con.Prepare(R"(
 SELECT function_name, function_type, return_type, parameters, parameter_types, varargs, description, examples,
        database_name, schema_name
 FROM duckdb_functions()
-WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ?
+WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ? AND function_type <> 'copy'
 ORDER BY function_name, function_type, database_name, schema_name, length(parameter_types), parameter_types)");
 	if (prepared->HasError()) {
 		PrintDatabaseError(prepared->GetError());
@@ -2551,7 +2552,7 @@ ORDER BY function_name, function_type, database_name, schema_name, length(parame
 SELECT name FROM (
   SELECT min(function_name) AS name, max(jaro_winkler_similarity(lower(function_name), lower(?))) AS score
   FROM duckdb_functions()
-  WHERE database_name ILIKE ? AND schema_name ILIKE ?
+  WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_type <> 'copy'
   GROUP BY lower(function_name)
 )
 WHERE score >= 0.7

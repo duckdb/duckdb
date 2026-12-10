@@ -35,6 +35,14 @@ SELECT function_name, function_type FROM duckdb_functions() WHERE function_name 
 ----
 csv	copy
 
+# a copy function is not callable, so pg_catalog.pg_proc leaves the copy rows out
+query I
+SELECT count(*)
+FROM pg_catalog.pg_proc p JOIN duckdb_functions() f ON p.oid = f.function_oid
+WHERE f.function_type = 'copy'
+----
+0
+
 # the LOAD below is by path, which a forced database reload does not replay
 require skip_reload
 
@@ -66,12 +74,19 @@ COPY TO is not supported for FORMAT "demo_copy"
 # the formats of statically linked extensions are attributed to them as well
 require parquet
 
+# scanning duckdb_functions() does not trigger autoloading: load explicitly
+statement ok
+LOAD parquet;
+
 query III
 SELECT function_name, internal, extension_name FROM duckdb_functions() WHERE function_type = 'copy' AND function_name = 'parquet'
 ----
 parquet	true	parquet
 
 require json
+
+statement ok
+LOAD json;
 
 query III
 SELECT function_name, internal, extension_name FROM duckdb_functions() WHERE function_type = 'copy' AND function_name = 'json'
