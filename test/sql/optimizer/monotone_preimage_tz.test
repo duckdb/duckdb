@@ -65,7 +65,7 @@ SELECT (SELECT count(*) FROM below_tz WHERE epoch_us(t) <= -9223372036854775806)
 
 # TIMESTAMPTZ_NS shares the same sentinel layout at nanosecond resolution
 statement ok
-CREATE TABLE edge_tz_ns(t TIMESTAMPTZ_NS);
+CREATE TEMP TABLE edge_tz_ns(t TIMESTAMPTZ_NS);
 
 statement ok
 INSERT INTO edge_tz_ns VALUES
