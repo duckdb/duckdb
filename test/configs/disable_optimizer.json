@@ -145,14 +145,9 @@
       ]
     },
     {
-      "reason": "The profiler reports the table row and row-group totals instead of the rows an ART scan reads when the optimizer is disabled.",
-      "paths": [
-        "test/sql/index/art/scan/test_art_multi_filter_intersection.test"
-      ]
-    },
-    {
       "reason": "Fetching only the selected rows requires filter pushdown from optimizer.",
       "paths": [
+        "test/sql/index/art/scan/test_art_multi_filter_intersection.test",
         "test/sql/storage/overflow_strings/blob_row_fetch.test"
       ]
     },
