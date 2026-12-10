@@ -7,6 +7,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -986,7 +987,8 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	if (!column.value_preserving_input) {
 		for (auto &cast : casts) {
 			auto &cast_expr = cast.get();
-			if (!BoundCastExpression::IsTryCast(cast_expr) &&
+			if (CMUtils::GetExpressionType(cast_expr) != CMExpressionType::CAST &&
+			    !BoundCastExpression::IsTryCast(cast_expr) &&
 			    RuntimeFilterCastUtil::RuntimeFilterCastCanFail(BoundCastExpression::Child(cast_expr).GetReturnType(),
 			                                                    cast_expr.GetReturnType())) {
 				return;
