@@ -321,8 +321,8 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 			for (idx_t list_idx = 0; list_idx < list.length; list_idx++) {
 				auto idx = list.offset + list_idx;
 				if (!key_validity.IsValid(idx)) {
-					HandleVectorCastError::Operation<string_t>("Map keys can not be NULL.", result_mask, row_idx,
-					                                           vector_cast_data);
+					HandleVectorCastError::OperationLazy<string_t>([] { return "Map keys can not be NULL."; },
+					                                               result_mask, row_idx, vector_cast_data);
 					break;
 				}
 			}
@@ -340,8 +340,8 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 		}
 		row_sel.set_index(0, row_idx);
 		if (MapVector::CheckMapValidity(result, 1, row_sel) != MapInvalidReason::VALID) {
-			HandleVectorCastError::Operation<string_t>("Map keys must be unique.", result_mask, row_idx,
-			                                           vector_cast_data);
+			HandleVectorCastError::OperationLazy<string_t>([] { return "Map keys must be unique."; }, result_mask,
+			                                               row_idx, vector_cast_data);
 		}
 	}
 	return vector_cast_data.all_converted;
