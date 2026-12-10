@@ -420,7 +420,7 @@ The statements that parsed are attached to the error for tools and agents:
 
 A query text can hold several statements. A hint is computed from the failing statement only: the statements behind
 it change neither the hint nor what it costs, and the limit on the size of a statement that gets a hint counts its
-tokens only. The one exception is a grammar extension that is not active, which reads on behind the statement. A suggested statement is that one statement, without the text in front of it, its semicolon and what
+tokens only. A suggested statement is that one statement, without the text in front of it, its semicolon and what
 follows; replacing the bytes `[failing_statement_offset, failing_statement_offset + failing_statement_length)` of
 the query text by a suggested statement gives the query text with the statement repaired.
 
@@ -599,14 +599,15 @@ The grammar extension "shell" accepts this statement as it is written, but it is
 - The statement is only matched. What an extension that is not active transforms a statement with does not run,
   so an extension is also named for a statement that it matches and then rejects: with the extension active, the
   error is the one of the extension.
-- The extension tokenizes the text itself, since it has keywords and operators of its own, and it reads the query
-  text behind the statement as well, since a statement of an extension can contain semicolons. If more than 1 MiB
-  of query text follows the statement, it reads the statement alone.
+- The extension tokenizes the statement itself, since it has keywords and operators of its own. Like everything
+  else about a hint it is given the failing statement and nothing of what follows it in the query text, so a
+  statement of an extension that contains semicolons is not recognized.
 - The grammars come from the parser cache of the database: each is compiled once, and it is the grammar the
   connection uses once the extension is activated. An extension that does not compose with the grammar of the
   connection is passed over.
-- One parse of the statement per extension that is not active, for at most eight of them, and none for a statement
-  that is too large to get a hint.
+- One parse of the statement per extension that is not active, and none for a statement that is too large to get a
+  hint. The parser cache keeps a fixed number of grammars: a database with more grammar extensions that are not
+  active than that compiles some of them again for every syntax error.
 - A statement that needs two extensions that are not active is not recognized, and neither is anything under a
   dialect, which grammar extensions do not apply to.
 

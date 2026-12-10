@@ -3010,16 +3010,10 @@ string ToJSONArray(const vector<string> &values) {
 //! The grammar extensions that are registered, are not part of the grammar the statement failed with, and accept the
 //! statement as it is written: it matches the grammar of the connection with that one extension added, which is the
 //! grammar CALL add_grammar_extension gives. The statement is only matched: what an extension that is not active
-//! transforms a statement with does not run.
+//! transforms a statement with does not run. Each extension costs one parse of the statement and, the first time, a
+//! grammar to compile, which the parser cache of the database keeps.
 vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const CompiledGrammar &grammar,
                                           const ParserOptions &options) {
-	// Each grammar extension that is not active costs one parse of the statement and, the first time, a grammar to
-	// compile, which the parser cache of the database keeps. With more of them than this the first ones by name are
-	// tried, and a statement of the others gets the hint it would get without them.
-	static constexpr idx_t MAX_INACTIVE_EXTENSIONS = 8;
-	// A statement of an extension can go on behind a semicolon, so an extension reads the query text that follows
-	// the statement as well. With more text than this behind the statement it reads the statement alone.
-	static constexpr idx_t MAX_FOLLOWING_TEXT = 1048576;
 	vector<string> accepting;
 	auto source = tokens.Source();
 	auto client = Context::TryGetClientContext(options.context);
@@ -3043,15 +3037,9 @@ vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const Com
 		return accepting;
 	}
 	std::sort(inactive.begin(), inactive.end());
-	if (inactive.size() > MAX_INACTIVE_EXTENSIONS) {
-		inactive.resize(MAX_INACTIVE_EXTENSIONS);
-	}
-	// an extension has keywords and operators of its own: its grammar tokenizes the text itself
+	// an extension has keywords and operators of its own: its grammar tokenizes the statement itself
 	idx_t begin, end;
 	StatementTextRange(tokens, begin, end);
-	if (source->size() - end <= MAX_FOLLOWING_TEXT) {
-		end = source->size();
-	}
 	auto text = source->substr(begin, end - begin);
 	for (auto &name : inactive) {
 		auto names = active;

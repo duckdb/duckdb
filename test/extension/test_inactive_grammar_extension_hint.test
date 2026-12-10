@@ -24,11 +24,10 @@ WRAPPED LIMIT 3;
 ----
 The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
 
-# a statement of an extension can contain semicolons
 statement error
-BEGIN_DEMO_BLOCK SELECT 1; SELECT 2; END_DEMO_BLOCK;
+BEGIN_DEMO_BLOCK END_DEMO_BLOCK;
 ----
-<REGEX>:Parser Error: syntax error at or near "BEGIN_DEMO_BLOCK"\nThe grammar extension "block_statement_syntax" accepts this statement as it is written.*
+The grammar extension "block_statement_syntax" accepts this statement as it is written, but it is not active
 
 # the hint is about the failing statement, wherever it is in the query text
 statement error
@@ -54,8 +53,9 @@ FROM produce |> WHER item != 'bananas';
 ----
 <!REGEX>:.*grammar extension.*
 
+# an extension is given the failing statement only: a statement of it that contains semicolons is not recognized
 statement error
-BEGIN_DEMO_BLOCK SELECT 1; SELECT 2;
+BEGIN_DEMO_BLOCK SELECT 1; SELECT 2; END_DEMO_BLOCK;
 ----
 <!REGEX>:.*grammar extension.*
 

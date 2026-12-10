@@ -3571,7 +3571,7 @@ TEST_CASE("A grammar extension that is not active is named behind the hint of th
 	REQUIRE(named_count == 4);
 }
 
-TEST_CASE("Naming a grammar extension that is not active costs a bounded number of parsed tokens",
+TEST_CASE("A grammar extension that is not active is given the failing statement and nothing behind it",
           "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	std::atomic<idx_t> compilations(0);
@@ -3584,26 +3584,48 @@ TEST_CASE("Naming a grammar extension that is not active costs a bounded number 
 	Connection con(db);
 	vector<string> extensions;
 
-	// a statement of an extension can contain semicolons: the extension reads on behind the statement that failed
-	InactiveGrammarExtensionError(con, "TESTBLOCKSTART SELECT 1; SELECT 2; TESTBLOCKEND; SELECT 3", extensions);
-	REQUIRE(extensions == vector<string> {"test_block"});
-	// behind a statement that a long query text follows it does not: the extension is given the statement alone
-	const string long_statement = "; SELECT '" + string(2 * 1024 * 1024, 'x') + "'";
-	InactiveGrammarExtensionError(con, "TESTBLOCKSTART SELECT 1; SELECT 2; TESTBLOCKEND" + long_statement, extensions);
-	REQUIRE(extensions.empty());
-	InactiveGrammarExtensionError(con, "TESTVALUES 1, 2" + long_statement, extensions);
+	// what follows the statement in the query text changes nothing
+	InactiveGrammarExtensionError(con, "TESTVALUES 1, 2", extensions);
 	REQUIRE(extensions == vector<string> {"test_values"});
+	InactiveGrammarExtensionError(con, "TESTVALUES 1, 2; SELECT 3; TESTBLOCKEND", extensions);
+	REQUIRE(extensions == vector<string> {"test_values"});
+	InactiveGrammarExtensionError(con, "TESTBLOCKSTART TESTBLOCKEND; SELECT 3", extensions);
+	REQUIRE(extensions == vector<string> {"test_block"});
+	// a statement of an extension that contains semicolons is therefore not recognized
+	InactiveGrammarExtensionError(con, "TESTBLOCKSTART SELECT 1; SELECT 2; TESTBLOCKEND; SELECT 3", extensions);
+	REQUIRE(extensions.empty());
 
 	// a huge statement gets the error without a hint
 	string values = "TESTVALUES 1";
-	InactiveGrammarExtensionError(con, values + ", 2", extensions);
-	REQUIRE(extensions == vector<string> {"test_values"});
 	for (idx_t i = 0; i < 3000; i++) {
 		values += ", 1";
 	}
 	auto message = InactiveGrammarExtensionError(con, values, extensions);
 	REQUIRE(extensions.empty());
 	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+}
+
+TEST_CASE("Every grammar extension that is not active is tried", "[api][grammar_extension]") {
+	// more of them than the parser cache keeps grammars for
+	const idx_t extension_count = ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 4;
+	DuckDB db(nullptr);
+	std::atomic<idx_t> compilations(0);
+	for (idx_t i = 0; i < extension_count; i++) {
+		auto number = to_string(i);
+		GrammarExtension::Register(
+		    *db.instance, make_shared_ptr<KeywordStatementExtension>("test_keyword_" + number, "TestKeyword" + number,
+		                                                             "'TESTKEYWORD" + number + "'", compilations));
+	}
+	Connection con(db);
+	vector<string> extensions;
+	// the first and the last one by name
+	InactiveGrammarExtensionError(con, "TESTKEYWORD0", extensions);
+	REQUIRE(extensions == vector<string> {"test_keyword_0"});
+	REQUIRE(compilations == extension_count);
+	InactiveGrammarExtensionError(con, "TESTKEYWORD9", extensions);
+	REQUIRE(extensions == vector<string> {"test_keyword_9"});
+	// a grammar that was evicted from the parser cache is compiled again
+	REQUIRE(compilations > extension_count);
 }
 
 struct MatchProcessLifetimeState {
