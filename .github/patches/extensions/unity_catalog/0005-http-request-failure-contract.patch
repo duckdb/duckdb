@@ -74,7 +74,7 @@ index a8ac074..9a57bc7 100644
 +        assert "registration blew up" in result.stderr, result.stderr
          assert "not found" not in result.stderr.lower(), result.stderr
 diff --git a/test/irc/test_irc_api_retry.py b/test/irc/test_irc_api_retry.py
-index ead3502..d6cc1da 100644
+index ead3502..51bf8ea 100644
 --- a/test/irc/test_irc_api_retry.py
 +++ b/test/irc/test_irc_api_retry.py
 @@ -190,6 +190,40 @@ def test_timeout_cancel_issues_plan_delete():
@@ -97,7 +97,7 @@ index ead3502..d6cc1da 100644
 +        headers = {"Content-Length": "1000"} if incomplete else {}
 +        return cleanup_status, headers, None if cleanup_status == 204 else "{}"
 +
-+    settings = "SET http_retries=0; SET enable_logging=true;"
++    settings = "SET GLOBAL http_retries=0; SET enable_logging=true;"
 +    settings += f"SET warnings_as_errors={str(warnings_as_errors).lower()};"
 +    if interrupted:
 +        settings += "SET max_execution_time=1000;"
