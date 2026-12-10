@@ -46,8 +46,10 @@ public:
 	                      int64_t compression_level);
 	~ParquetPageCompressor();
 
-	//! Compress a page, the result is valid until the next call
+	//! Compress a page, the result is valid until the next call or Release
 	string_t Compress(const_data_ptr_t data, idx_t size);
+	//! Free the memory of the last result
+	void Release();
 
 private:
 	unique_ptr<BlockCompressionExecutor> executor;

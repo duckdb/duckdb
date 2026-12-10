@@ -289,4 +289,8 @@ string_t ParquetPageCompressor::Compress(const_data_ptr_t data, idx_t size) {
 	return executor->Compress(data, size);
 }
 
+void ParquetPageCompressor::Release() {
+	executor->Release();
+}
+
 } // namespace duckdb

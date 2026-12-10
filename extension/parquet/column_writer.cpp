@@ -204,6 +204,7 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 	compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(MaxValue<idx_t>(compressed_size, 1));
 	memcpy(compressed_buf.get(), compressed.GetData(), compressed_size);
 	compressed_data = compressed_buf.get();
+	compressor->Release();
 }
 
 void ColumnWriter::HandleRepeatLevels(ColumnWriterState &state, ColumnWriterState *parent, idx_t count) const {

@@ -202,8 +202,10 @@ public:
 	BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function, optional<int32_t> level);
 	~BlockCompressionExecutor();
 
-	//! Compress [in, in + in_size), the result is valid until the next call
+	//! Compress [in, in + in_size), the result is valid until the next call or Release
 	string_t Compress(const_data_ptr_t in, idx_t in_size);
+	//! Free the memory of the last result
+	void Release();
 
 private:
 	unique_ptr<Expression> expression;
@@ -212,6 +214,9 @@ private:
 	DataChunk output;
 	int32_t level = 0;
 	bool has_level = false;
+	//! Set if the function is a C++ codec, which then compresses into compressed directly
+	file_compress_t compress = nullptr;
+	string compressed;
 };
 
 //! Finds the frames of a stream fed in order by running the frames function of a codec

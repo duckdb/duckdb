@@ -720,6 +720,14 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 		level = *level_p;
 	}
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
+	auto info = GetCodecInfo(function, CompressAll);
+	if (info && info->compress) {
+		compress = info->compress;
+		if (!has_level) {
+			level = info->default_level;
+		}
+		return;
+	}
 	executor = make_uniq<ExpressionExecutor>(context, *expression);
 	input.Initialize(context, arguments, 1);
 	output.Initialize(context, {LogicalType::BLOB}, 1);
@@ -728,7 +736,19 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 BlockCompressionExecutor::~BlockCompressionExecutor() {
 }
 
+void BlockCompressionExecutor::Release() {
+	string().swap(compressed);
+	if (executor) {
+		output.Reset();
+	}
+}
+
 string_t BlockCompressionExecutor::Compress(const_data_ptr_t in, idx_t in_size) {
+	if (compress) {
+		compressed.clear();
+		compress(in, in_size, level, compressed);
+		return string_t(compressed.data(), NumericCast<uint32_t>(compressed.size()));
+	}
 	input.Reset();
 	FlatVector::Writer<string_t>(input.data[0], 1)
 	    .WriteStringRef(string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(in_size)));
