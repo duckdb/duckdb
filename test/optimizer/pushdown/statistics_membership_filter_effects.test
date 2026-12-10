@@ -2,6 +2,9 @@
 # description: Keep effectful filters above membership joins during the statistics pushdown retry
 # group: [pushdown]
 
+# The random seed belongs to the connection.
+require skip_reload
+
 statement ok
 SET threads = 1;
 
