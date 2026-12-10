@@ -134,9 +134,11 @@ void RegisterOffsetSumWithoutCombine(Connection &con) {
 }
 
 // Aggregates whose state type holds the constant of their second argument. const_sum(v, c) returns sum(v) plus 1000
-// times a code for the type the bind callback received c under (1 DECIMAL, 2 DOUBLE, 3 VARCHAR, 9 other), so a result
-// shows which constant the callback was handed.
+// times a code for the type the bind callback received c under (1 DECIMAL, 2 DOUBLE, 3 VARCHAR, 4 STRUCT, 9 other), so
+// a result shows which constant the callback was handed.
 enum class ConstSumKind {
+	//! Holds c as received
+	PLAIN,
 	//! Holds c as received, raises an internal error for a c that is neither a number nor a VARCHAR
 	STRICT,
 	//! Holds c as received, sets the type of its argument to DOUBLE
@@ -190,6 +192,9 @@ unique_ptr<FunctionData> ConstSumBind(BindAggregateFunctionInput &input) {
 		break;
 	case LogicalTypeId::VARCHAR:
 		offset = 3000;
+		break;
+	case LogicalTypeId::STRUCT:
+		offset = 4000;
 		break;
 	default:
 		break;
@@ -473,6 +478,32 @@ TEST_CASE("The SQL text of a state type does not hand a bind callback a constant
 	RequireCastError(con, ConstSumFromText("listed_const_sum", "list_value(NULL::VARIANT, [0.5]::VARIANT)"));
 	// the constant the call was written with binds
 	RequireBigint(con, ConstSumFromText("listed_const_sum", "list_value(NULL::VARIANT, 0.5::VARIANT)"), 1006);
+}
+
+// No aggregate in the tree holds a constant for a TUPLE parameter.
+TEST_CASE("to_aggregate_state casts a constant whose decoded STRUCT has duplicate member names",
+          "[api][aggregate_function]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterConstSum<ConstSumKind::PLAIN>(con, "tuple_const_sum",
+	                                      {LogicalType::TUPLE({LogicalType::BIGINT, LogicalType::BIGINT})});
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT * FROM (VALUES (1), (2), (3)) t(v)"));
+	auto from_text = [](const string &constant) {
+		return "SELECT finalize(to_aggregate_state(tuple_const_sum(v, row(1::BIGINT, 2::BIGINT)) EXPORT_STATE, "
+		       "'tuple_const_sum', ['BIGINT', 'TUPLE(BIGINT, BIGINT)'], list_value(NULL::VARIANT, " +
+		       constant + "))) FROM numbers";
+	};
+
+	// a TUPLE parameter takes the members of a STRUCT by position, and a call hands the callback the STRUCT as it is
+	RequireBigint(con, "SELECT tuple_const_sum(v, row(1::BIGINT, 2::BIGINT)) FROM numbers", 9006);
+	RequireBigint(con, "SELECT tuple_const_sum(v, {'x': 1, 'y': 2}) FROM numbers", 4006);
+	// a VARIANT keeps that type
+	RequireBigint(con, from_text("{'x': 1, 'y': 2}::VARIANT"), 4006);
+	// An object with the keys a and A decodes to a STRUCT with duplicate member names, which the parameter would take
+	// by position as well. No call has an argument of that type, so it is cast and the callback is handed no STRUCT
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE colliding = (SELECT variant_group_object(k, x::VARIANT) "
+	                          "FROM (VALUES ('a', 1), ('A', 2)) t(k, x))"));
+	RequireBigint(con, from_text("getvariable('colliding')"), 9006);
 }
 
 // No aggregate in the tree that has a state type has both a templated parameter and a bind callback.
