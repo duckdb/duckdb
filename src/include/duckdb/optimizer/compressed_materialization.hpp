@@ -21,7 +21,6 @@ class LogicalOperator;
 class Expression;
 class BoundColumnRefExpression;
 class BoundFunctionExpression;
-class NodeStatistics;
 struct JoinCondition;
 
 enum class CompressedMaterializationType : uint8_t {
@@ -42,6 +41,8 @@ public:
 	vector<LogicalType> &types;
 	//! Whether the input binding is eligible for compression
 	vector<bool> can_compress;
+	//! Whether to skip value-preserving integral casts for this input binding
+	vector<bool> skip_integral_cast;
 
 	//! Bindings after compressing (projection on top)
 	vector<ColumnBinding> bindings_after;
@@ -104,7 +105,7 @@ private:
 	static constexpr idx_t JOIN_BUILD_COLUMN_COUNT_THRESHOLD = 20;
 	//! If not, we perform compressed materialization if join result cardinality > build cardinality * this threshold
 	static constexpr double JOIN_CARDINALITY_RATIO_THRESHOLD = 8;
-	//! We only consider compressed materialization for aggregates and orders when max cardinality exceeds this
+	//! We skip value-preserving integral casts on aggregate group keys when input max cardinality is at most this
 	static constexpr idx_t MATERIALIZATION_CARDINALITY_THRESHOLD = 2048;
 
 public:
@@ -113,11 +114,11 @@ public:
 	                          statistics_map_t &statistics_map);
 
 	//! Compress an operator after statistics propagation has resolved its input and output types.
-	void Compress(unique_ptr<LogicalOperator> &op, optional_ptr<const NodeStatistics> node_stats = nullptr);
+	void Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality = optional_idx());
 
 private:
 	//! Compress materializing operators
-	void CompressAggregate(unique_ptr<LogicalOperator> &op);
+	void CompressAggregate(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality);
 	void CompressComparisonJoin(unique_ptr<LogicalOperator> &op);
 	void CompressOrder(unique_ptr<LogicalOperator> &op);
 
@@ -128,7 +129,6 @@ private:
 
 	//! Adds bindings referenced in expression to referenced_bindings
 	static void GetReferencedBindings(const Expression &expression, column_binding_set_t &referenced_bindings);
-	static bool HasVariantType(const LogicalOperator &op);
 	static bool IsVariantWrapperFunction(const BoundFunctionExpression &expr);
 	static optional_ptr<const BoundColumnRefExpression> TryGetVariantWrapperColumnRef(const Expression &expr);
 	//! Updates CMBindingInfo in the binding_map in info
@@ -151,9 +151,11 @@ private:
 
 	//! Create expressions that apply a scalar compression function
 	unique_ptr<CompressExpression> GetCompressExpression(const ColumnBinding &binding, const LogicalType &type,
-	                                                     const bool &can_compress);
-	unique_ptr<CompressExpression> GetCompressExpression(unique_ptr<Expression> input, const BaseStatistics &stats);
-	unique_ptr<CompressExpression> GetIntegralCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
+	                                                     const bool &can_compress, bool skip_integral_cast = false);
+	unique_ptr<CompressExpression> GetCompressExpression(unique_ptr<Expression> input, const BaseStatistics &stats,
+	                                                     bool skip_integral_cast = false);
+	unique_ptr<CompressExpression> GetIntegralCompress(unique_ptr<Expression> input, const BaseStatistics &stats,
+	                                                   bool skip_integral_cast = false);
 	unique_ptr<CompressExpression> GetStringCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
 	unique_ptr<CompressExpression> GetGeometryCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
 	unique_ptr<CompressExpression> GetVariantCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
@@ -185,8 +187,6 @@ private:
 	const vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
-	//! For small inputs that contain VARIANT columns, only compress VARIANT columns
-	bool only_compress_variant = false;
 };
 
 } // namespace duckdb

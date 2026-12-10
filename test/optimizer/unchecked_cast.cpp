@@ -302,8 +302,8 @@ TEST_CASE("Statistics specialize casts only after a successful proof", "[optimiz
 TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE safe_values AS SELECT (i % 128)::BIGINT i FROM range(2560) t(i)"));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE huge_values AS SELECT (i % 128)::HUGEINT i FROM range(2560) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE safe_values AS SELECT i::BIGINT i FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE huge_values AS SELECT i::HUGEINT i FROM range(128) t(i)"));
 
 	connection.BeginTransaction();
 	auto order_counts = CountPlanCasts(*OptimizeQuery(connection, "SELECT i FROM safe_values ORDER BY i"));
@@ -322,37 +322,84 @@ TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast
 
 	auto result = connection.Query("SELECT sum(i) FROM (SELECT i FROM safe_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(result, 0, {162560}));
+	REQUIRE(CHECK_COLUMN(result, 0, {8128}));
 }
 
 #ifndef DEBUG
-TEST_CASE("Compressed materialization skips small inputs", "[optimizer][compressed_materialization]") {
+static string ExplainPhysicalPlan(Connection &connection, const string &sql) {
+	auto result = connection.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*result);
+	for (idx_t row = 0; row < result->RowCount(); row++) {
+		if (result->GetValue(0, row).ToString() == "physical_plan") {
+			return result->GetValue(1, row).ToString();
+		}
+	}
+	FAIL("Missing physical_plan row in EXPLAIN output");
+	return "";
+}
+
+TEST_CASE("Compressed materialization skips small integer aggregate casts", "[optimizer][compressed_materialization]") {
 	DuckDB db;
 	Connection connection(db);
-	REQUIRE_NO_FAIL(
-	    connection.Query("CREATE TABLE small_tbl AS SELECT (i % 10)::BIGINT a, (i % 5)::BIGINT b, (i % 3)::BIGINT c "
-	                     "FROM range(1000) t(i)"));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tiny_tbl AS SELECT (i % 10)::BIGINT a, (i % 5)::BIGINT b, "
-	                                 "(i % 3)::BIGINT c FROM range(500) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE t_2048 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
+	    "(hash(i) % 26)::HUGEINT AS h, (i % 5)::BIGINT AS b, (i % 3)::BIGINT AS c FROM range(2048) r(i)"));
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE t_2049 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
+	    "(i % 5)::BIGINT AS b, (i % 3)::BIGINT AS c FROM range(2049) r(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE t_1000 AS SELECT (i % 10)::BIGINT AS a, (i % 5)::BIGINT AS b, "
+	                                 "(i % 3)::BIGINT AS c FROM range(1000) r(i)"));
+
+	// Perfect hashing is preserved for small VARCHAR, HUGEINT, BIGINT, and mixed group keys at the 2048 cutoff
+	REQUIRE(ExplainPhysicalPlan(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k").find("PERFECT_HASH_GROUP_BY") !=
+	        string::npos);
+	REQUIRE(ExplainPhysicalPlan(connection, "SELECT s, count(*) FROM t_2048 GROUP BY s").find("PERFECT_HASH_GROUP_BY") !=
+	        string::npos);
+	REQUIRE(ExplainPhysicalPlan(connection, "SELECT h, count(*) FROM t_2048 GROUP BY h").find("PERFECT_HASH_GROUP_BY") !=
+	        string::npos);
+	REQUIRE(ExplainPhysicalPlan(connection, "SELECT k, s, count(*) FROM t_2048 GROUP BY k, s")
+	            .find("PERFECT_HASH_GROUP_BY") != string::npos);
 
 	connection.BeginTransaction();
-	auto small_order = CountPlanCasts(*OptimizeQuery(connection, "SELECT a FROM small_tbl ORDER BY a"));
-	REQUIRE(small_order.specialized + small_order.checked == 0);
+	// ORDER BY still compresses small inputs
+	auto small_order = CountPlanCasts(*OptimizeQuery(connection, "SELECT k FROM t_2048 ORDER BY k"));
+	REQUIRE(small_order.specialized + small_order.checked > 0);
 
-	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT a, count(*) FROM small_tbl GROUP BY a"));
+	// 8-64-bit integer GROUP BY / DISTINCT skips CAST at 2048 rows, compresses at 2049 rows
+	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k"));
 	REQUIRE(small_group.specialized + small_group.checked == 0);
+
+	auto small_distinct = CountPlanCasts(*OptimizeQuery(connection, "SELECT DISTINCT k FROM t_2048"));
+	REQUIRE(small_distinct.specialized + small_distinct.checked == 0);
+
+	auto large_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2049 GROUP BY k"));
+	REQUIRE(large_group.specialized + large_group.checked > 0);
+
+	// HUGEINT (128-bit) still compresses at 2048 rows so it remains eligible for perfect hashing
+	auto huge_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT h, count(*) FROM t_2048 GROUP BY h"));
+	REQUIRE(huge_group.specialized + huge_group.checked > 0);
+
+	// Mixed key: BIGINT skips CAST while VARCHAR is still compressed via function
+	auto mixed_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, s, count(*) FROM t_2048 GROUP BY k, s"));
+	REQUIRE(mixed_group.specialized + mixed_group.checked == 0);
+
+	// Unknown input max cardinality keeps compression
+	auto unknown_max = CountPlanCasts(*OptimizeQuery(
+	    connection, "SELECT a, count(*) FROM (SELECT a FROM t_1000, unnest([1, 2]) u(x)) GROUP BY a"));
+	REQUIRE(unknown_max.specialized + unknown_max.checked > 0);
 
 	// keep ROLLUP as a single aggregate with multiple grouping sets instead of a cascade of single-set aggregates
 	REQUIRE_NO_FAIL(connection.Query("SET disabled_optimizers='grouping_sets'"));
 
-	// 500 rows with 4 ROLLUP grouping sets has max cardinality 1501 <= 2048 -> skipped
-	auto tiny_rollup =
-	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM tiny_tbl GROUP BY ROLLUP(a, b, c)"));
-	REQUIRE(tiny_rollup.specialized + tiny_rollup.checked == 0);
+	// 1000 input rows with 4 ROLLUP grouping sets has output max cardinality 3001, but input max cardinality 1000 <= 2048
+	auto small_rollup =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM t_1000 GROUP BY ROLLUP(a, b, c)"));
+	REQUIRE(small_rollup.specialized + small_rollup.checked == 0);
 
-	// 1000 rows with 4 ROLLUP grouping sets has max cardinality 3001 > 2048 -> compressed
+	// 2049 input rows exceeds the 2048 threshold -> compressed
 	auto large_rollup =
-	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM small_tbl GROUP BY ROLLUP(a, b, c)"));
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k, b, c, count(*) FROM t_2049 GROUP BY ROLLUP(k, b, c)"));
 	REQUIRE(large_rollup.specialized + large_rollup.checked > 0);
 	connection.Rollback();
 }
@@ -432,21 +479,21 @@ TEST_CASE("Compressed materialization uses value-preserving default casts", "[op
 	custom_cast.SetStatisticsCallback(BigintToTinyintOffsetStatistics);
 	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT, std::move(custom_cast));
 
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE custom_values AS SELECT (i % 101)::BIGINT i FROM range(2525) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE custom_values AS SELECT i::BIGINT i FROM range(101) t(i)"));
 	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_serializer=true"));
 	auto explicit_cast = connection.Query("SELECT sum(i::TINYINT) FROM custom_values");
 	REQUIRE_NO_FAIL(*explicit_cast);
-	REQUIRE(CHECK_COLUMN(explicit_cast, 0, {128775}));
+	REQUIRE(CHECK_COLUMN(explicit_cast, 0, {5151}));
 
 	auto materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*materialized);
-	REQUIRE(CHECK_COLUMN(materialized, 0, {126250}));
+	REQUIRE(CHECK_COLUMN(materialized, 0, {5050}));
 
 	REQUIRE_NO_FAIL(connection.Query("SET storage_compatibility_version='v1.5.2'"));
 	auto legacy_explicit_cast = connection.Query("SELECT sum(i::TINYINT) FROM custom_values");
 	REQUIRE_NO_FAIL(*legacy_explicit_cast);
-	REQUIRE(CHECK_COLUMN(legacy_explicit_cast, 0, {128775}));
+	REQUIRE(CHECK_COLUMN(legacy_explicit_cast, 0, {5151}));
 	auto legacy_materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*legacy_materialized);
-	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {126250}));
+	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {5050}));
 }

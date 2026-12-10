@@ -19,7 +19,6 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
-#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
 
 namespace duckdb {
@@ -28,7 +27,8 @@ namespace duckdb {
 // Utility
 //===--------------------------------------------------------------------===//
 CMChildInfo::CMChildInfo(LogicalOperator &op, const column_binding_set_t &referenced_bindings)
-    : bindings_before(op.GetColumnBindings()), types(op.types), can_compress(bindings_before.size(), true) {
+    : bindings_before(op.GetColumnBindings()), types(op.types), can_compress(bindings_before.size(), true),
+      skip_integral_cast(bindings_before.size(), false) {
 	for (const auto &binding : referenced_bindings) {
 		for (idx_t binding_idx = 0; binding_idx < bindings_before.size(); binding_idx++) {
 			if (binding == bindings_before[binding_idx]) {
@@ -389,15 +389,6 @@ void CompressedMaterialization::GetReferencedBindings(const Expression &root_exp
 	    root_expr, [&](const BoundColumnRefExpression &col_ref) { referenced_bindings.insert(col_ref.Binding()); });
 }
 
-bool CompressedMaterialization::HasVariantType(const LogicalOperator &op) {
-	for (const auto &type : op.types) {
-		if (type.id() == LogicalTypeId::VARIANT) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool CompressedMaterialization::IsVariantWrapperFunction(const BoundFunctionExpression &expr) {
 	const auto &function_name = expr.Function().GetName();
 	return function_name == "variant_comparator" || function_name == "variant_normalize";
@@ -450,37 +441,20 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 	}
 }
 
-void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op,
-                                         optional_ptr<const NodeStatistics> node_stats) {
+void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality) {
 	if (TopN::CanOptimize(*op)) { // Let's not mess with the TopN optimizer
 		return;
 	}
 
-	only_compress_variant = false;
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-#ifndef DEBUG
-		// In debug mode, we always apply compressed materialization so that it is well-tested.
-		// For small inputs, skip compressing non-VARIANT columns: the extra projections outweigh any savings.
-		if (node_stats && node_stats->has_max_cardinality &&
-		    node_stats->max_cardinality <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
-			if (!HasVariantType(*op->children[0])) {
-				return;
-			}
-			only_compress_variant = true;
-		}
-#else
-		(void)node_stats;
-#endif
-		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			CompressAggregate(op);
-		} else {
-			CompressOrder(op);
-		}
+		CompressAggregate(op, input_max_cardinality);
 		break;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		CompressComparisonJoin(op);
+		break;
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		CompressOrder(op);
 		break;
 	default:
 		break;
@@ -516,7 +490,8 @@ bool CompressedMaterialization::TryCompressChild(CompressedMaterializationInfo &
 		const auto child_binding = child_info.bindings_before[child_i];
 		const auto &child_type = child_info.types[child_i];
 		const auto &can_compress = child_info.can_compress[child_i];
-		auto compress_expr = GetCompressExpression(child_binding, child_type, can_compress);
+		const auto &skip_integral_cast = child_info.skip_integral_cast[child_i];
+		auto compress_expr = GetCompressExpression(child_binding, child_type, can_compress, skip_integral_cast);
 		if (!compress_expr) {
 			auto it = statistics_map.find(child_binding);
 			auto colref_stats = it != statistics_map.end() ? it->second->ToUnique() : nullptr;
@@ -682,18 +657,20 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(const ColumnBinding &binding,
                                                                                 const LogicalType &type,
-                                                                                const bool &can_compress) {
+                                                                                const bool &can_compress,
+                                                                                bool skip_integral_cast) {
 	auto it = statistics_map.find(binding);
 	if (can_compress && it != statistics_map.end() && it->second) {
 		auto input = make_uniq<BoundColumnRefExpression>(type, binding);
 		const auto &stats = *it->second;
-		return GetCompressExpression(std::move(input), stats);
+		return GetCompressExpression(std::move(input), stats, skip_integral_cast);
 	}
 	return nullptr;
 }
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(unique_ptr<Expression> input,
-                                                                                const BaseStatistics &stats) {
+                                                                                const BaseStatistics &stats,
+                                                                                bool skip_integral_cast) {
 	const auto &type = input->GetReturnType();
 	if (type.IsAggregateState()) {
 		return nullptr;
@@ -705,14 +682,11 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(
 			return GetVariantCompress(std::move(function_expr.GetChildrenMutable()[0]), stats);
 		}
 	}
-	if (only_compress_variant && type.id() != LogicalTypeId::VARIANT) {
-		return nullptr;
-	}
 	if (type != stats.GetType()) { // LCOV_EXCL_START
 		return nullptr;
 	} // LCOV_EXCL_STOP
 	if (type.IsIntegral()) {
-		return GetIntegralCompress(std::move(input), stats);
+		return GetIntegralCompress(std::move(input), stats, skip_integral_cast);
 	}
 	switch (type.id()) {
 	case LogicalTypeId::VARCHAR:
@@ -727,7 +701,8 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(
 }
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(unique_ptr<Expression> input,
-                                                                              const BaseStatistics &stats) {
+                                                                              const BaseStatistics &stats,
+                                                                              bool skip_integral_cast) {
 	const auto &type = input->GetReturnType();
 	if (GetTypeIdSize(type.InternalType()) == 1) {
 		return nullptr;
@@ -749,6 +724,10 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(un
 
 	const auto value_preserving_cast_type = CMHelper::GetIntegralCastType(context, type, cast_type, stats);
 	if (value_preserving_cast_type.IsValid()) {
+		if (skip_integral_cast && GetTypeIdSize(type.InternalType()) <= 8 && stats.CanHaveNoNull() &&
+		    NumericStats::HasMinMax(stats)) {
+			return nullptr;
+		}
 		auto result = CMHelper::CreateIntegralCastCompress(context, input, value_preserving_cast_type, stats);
 		if (result) {
 			return result;
