@@ -172,6 +172,12 @@ SELECT r FROM v21.reordered;
 # CREATE VIEW ordinary_named AS SELECT struct_pack(a := ('{"a":42}'::JSON -> 'a')).a::INTEGER AS n;
 # CREATE VIEW derived_name AS SELECT list_reduce(initial_value := [10, 20],
 #     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
+# CREATE MACRO legacy_reduce() AS struct_pack(
+#     r := (SELECT COLUMNS('^list_reduce[(]initial_value :=') FROM (
+#         SELECT list_reduce(initial_value := [10, 20],
+#             "lambda" := lambda a, b: list_append(a, b), list := [1, 2]))),
+#     n := ('{"a":42}'::JSON -> 'a')::INTEGER);
+# CREATE VIEW through_macro AS SELECT result.r, result.n FROM (SELECT legacy_reduce() AS result);
 unzip data/storage/named_lambda_v2_0_1.db.gz {TEST_DIR}/named_lambda_v2_0_1.db
 
 statement ok
@@ -181,6 +187,11 @@ query T
 SELECT r FROM release_v20.reordered;
 ----
 [1, 2, 10, 20]
+
+query TI
+SELECT r, n FROM release_v20.through_macro;
+----
+[1, 2, 10, 20]	42
 
 statement ok
 ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded (STORAGE_VERSION 'v2.1.0');
@@ -223,6 +234,11 @@ query I
 SELECT n FROM ordinary_named;
 ----
 42
+
+query TI
+SELECT r, n FROM through_macro;
+----
+[1, 2, 10, 20]	42
 
 query I
 SELECT count(*) FROM duckdb_columns() old_column JOIN duckdb_columns() new_column USING (column_name)

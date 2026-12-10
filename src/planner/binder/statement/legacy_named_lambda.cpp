@@ -211,12 +211,13 @@ void LegacyNamedLambda::Check(ClientContext &context, CatalogEntry &entry, const
 	}
 }
 
-void LegacyNamedLambda::RewriteViewForExport(ClientContext &context, Catalog &catalog, CreateViewInfo &info) {
-	if (!info.query) {
+void LegacyNamedLambda::RewriteForExport(ClientContext &context, CatalogEntry &entry, CreateInfo &info) {
+	const bool is_scalar_macro = info.type == CatalogType::MACRO_ENTRY;
+	if (info.type != CatalogType::VIEW_ENTRY && !is_scalar_macro) {
 		return;
 	}
 	shared_ptr<Binder> binder;
-	bool rewritten = false;
+	idx_t rewritten_calls = 0;
 	auto rewrite_call = [&](FunctionExpression &function) {
 		if (!function.UsesPositionalLambdaArguments() || !function.IsLambdaFunction() ||
 		    ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
@@ -224,7 +225,7 @@ void LegacyNamedLambda::RewriteViewForExport(ClientContext &context, Catalog &ca
 		}
 		if (!binder) {
 			binder = Binder::CreateBinder(context);
-			binder->SetSearchPath(catalog, info.GetQualifiedName().SchemaPath());
+			binder->SetSearchPath(entry.ParentCatalog(), info.GetQualifiedName().SchemaPath());
 		}
 		ColumnQualifier qualifier(*binder);
 		auto resolved = qualifier.ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
@@ -247,12 +248,25 @@ void LegacyNamedLambda::RewriteViewForExport(ClientContext &context, Catalog &ca
 		for (auto &arg : function.GetArgumentsMutable()) {
 			arg = FunctionArgument(std::move(arg.GetExpressionMutable()));
 		}
-		rewritten = true;
+		rewritten_calls++;
 	};
 	std::function<void(ParsedExpression &)> visit;
+	auto visit_select_item = [&](unique_ptr<ParsedExpression> &child) {
+		if (!is_scalar_macro || !child->GetAlias().empty() || child->GetExpressionClass() == ExpressionClass::STAR) {
+			visit(*child);
+			return;
+		}
+		auto name = child->GetName();
+		auto previous_rewrites = rewritten_calls;
+		visit(*child);
+		if (previous_rewrites != rewritten_calls && name != child->GetName()) {
+			child->SetAlias(std::move(name));
+		}
+	};
 	auto visit_query = [&](QueryNode &query) {
 		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-		    query, [&](unique_ptr<ParsedExpression> &child) { visit(*child); }, /*include_table_function_calls=*/false);
+		    query, [&](unique_ptr<ParsedExpression> &child) { visit(*child); }, /*include_table_function_calls=*/false,
+		    visit_select_item);
 	};
 	visit = [&](ParsedExpression &expr) {
 		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
@@ -262,10 +276,20 @@ void LegacyNamedLambda::RewriteViewForExport(ClientContext &context, Catalog &ca
 		}
 		ParsedExpressionIterator::EnumerateChildren(expr, visit);
 	};
-	visit_query(*info.query->node);
-	if (rewritten && !info.names.empty()) {
+	if (is_scalar_macro) {
+		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			visit(*macro->Cast<ScalarMacroFunction>().expression);
+		}
+		return;
+	}
+	auto &view = info.Cast<CreateViewInfo>();
+	if (!view.query) {
+		return;
+	}
+	visit_query(*view.query->node);
+	if (rewritten_calls && !view.names.empty()) {
 		// Rendering a call positionally can change the derived name of an output column.
-		info.aliases = info.names;
+		view.aliases = view.names;
 	}
 }
 

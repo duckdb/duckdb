@@ -8,7 +8,6 @@
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
@@ -37,10 +36,7 @@ static void WriteCatalogEntries(ClientContext &context, stringstream &ss, catalo
 		}
 		auto create_info = entry.get().GetInfo();
 		try {
-			if (create_info->type == CatalogType::VIEW_ENTRY) {
-				LegacyNamedLambda::RewriteViewForExport(context, entry.get().ParentCatalog(),
-				                                        create_info->Cast<CreateViewInfo>());
-			}
+			LegacyNamedLambda::RewriteForExport(context, entry.get(), *create_info);
 			// the catalog is implied by the database the export is imported into - keep only the schema path
 			create_info->StripCatalogQualification();
 			auto to_string = create_info->ToString();
