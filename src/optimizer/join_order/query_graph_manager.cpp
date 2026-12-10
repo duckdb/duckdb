@@ -199,6 +199,7 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 		return false;
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, nullptr);
 	if (!can_reorder) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
@@ -241,6 +242,7 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 		}
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, extractor);
 	return true;
 }
 

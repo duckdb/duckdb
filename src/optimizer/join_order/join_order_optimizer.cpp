@@ -54,8 +54,7 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 	auto &relation_manager = query_graph_manager.relation_manager;
 	if (reorderable || (relation_manager.NumRelations() > 1 && relation_manager.HasCompleteStats())) {
 		// A retained join order still has an estimable region when all inputs were captured.
-		auto cardinality_estimator =
-		    CardinalityEstimator(query_graph_manager.set_manager, query_graph_manager.GetPredicateModel());
+		CardinalityEstimator cardinality_estimator(query_graph_manager);
 		if (reorderable) {
 			auto cost_model = CostModel(cardinality_estimator);
 			bool inner_region = true;
