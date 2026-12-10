@@ -370,7 +370,7 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			func.SetFunctionCallback(GetScalarIntegerFunction<BASEOP>(return_type));
 		}
 		func.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		func.SetAutoVectorized(IsAutoVectorizedWidth(return_type));
+		// the statistics cover only the selected rows, so the kernel must not run densely over filtered-out rows
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
