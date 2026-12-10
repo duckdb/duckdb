@@ -31,7 +31,9 @@ public:
 	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
 
 	//! Add exact arithmetic join candidates before the first filter pushdown pass.
-	static void AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op);
+	static bool AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op);
+	//! Prefer the original key when statistics have proven it safe at the same join.
+	static void RemoveRedundantArithmeticJoinKeys(ClientContext &context, LogicalOperator &op);
 
 	//! Add nonthrowing keys for eligible fallible WHERE equalities before join ordering.
 	static void AddCastJoinKeys(ClientContext &context, LogicalOperator &op);

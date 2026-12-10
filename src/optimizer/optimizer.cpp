@@ -259,8 +259,9 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// perform filter pushdown
+	bool added_arithmetic_join_keys = false;
 	RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
-		FilterPushdown::AddArithmeticJoinKeys(context, *plan);
+		added_arithmetic_join_keys = FilterPushdown::AddArithmeticJoinKeys(context, *plan);
 		FilterPushdown filter_pushdown(*this);
 		plan = filter_pushdown.Rewrite(std::move(plan));
 	});
@@ -407,6 +408,9 @@ void Optimizer::RunBuiltInOptimizers() {
 	// then we perform the join ordering optimization
 	// this also rewrites cross products + filters into joins and performs filter pushdowns
 	RunOptimizer(OptimizerType::JOIN_ORDER, [&]() {
+		if (added_arithmetic_join_keys) {
+			FilterPushdown::RemoveRedundantArithmeticJoinKeys(context, *plan);
+		}
 		if (!OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 			FilterPushdown::AddCastJoinKeys(context, *plan);
 		}

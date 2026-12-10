@@ -72,14 +72,12 @@ static unique_ptr<Expression> WidenArithmeticKeyOperand(ClientContext &context, 
 	return binder.BindScalarFunction(function, std::move(arguments), true);
 }
 
-static unique_ptr<Expression> TryArithmeticJoinKey(ClientContext &context, const Expression &predicate) {
-	if (predicate.GetExpressionType() != ExpressionType::COMPARE_EQUAL ||
-	    !BoundComparisonExpression::IsComparison(predicate) || !predicate.CanThrow()) {
+static unique_ptr<Expression> TryArithmeticJoinKey(ClientContext &context, const Expression &left,
+                                                   const Expression &right) {
+	if (left.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION &&
+	    right.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;
 	}
-	const auto &comparison = predicate.Cast<BoundFunctionExpression>();
-	const auto &left = BoundComparisonExpression::Left(comparison);
-	const auto &right = BoundComparisonExpression::Right(comparison);
 	const auto &type = left.GetReturnType();
 	if (right.GetReturnType() != type || !type.IsIntegral() || !type.IsSigned() ||
 	    type.InternalType() == PhysicalType::INT128) {
@@ -153,7 +151,13 @@ static void CollectArithmeticJoinCandidates(ClientContext &context, LogicalOpera
 	}
 	if (!streaming_limit && op.type == LogicalOperatorType::LOGICAL_FILTER && FiltersOverCrossProduct(op)) {
 		for (const auto &expression : op.expressions) {
-			auto candidate = TryArithmeticJoinKey(context, *expression);
+			if (expression->GetExpressionType() != ExpressionType::COMPARE_EQUAL ||
+			    !BoundComparisonExpression::IsComparison(*expression) || !expression->CanThrow()) {
+				continue;
+			}
+			const auto &comparison = expression->Cast<BoundFunctionExpression>();
+			auto candidate = TryArithmeticJoinKey(context, BoundComparisonExpression::Left(comparison),
+			                                      BoundComparisonExpression::Right(comparison));
 			if (candidate) {
 				candidates.push_back({op, std::move(candidate)});
 			}
@@ -164,15 +168,59 @@ static void CollectArithmeticJoinCandidates(ClientContext &context, LogicalOpera
 	}
 }
 
-void FilterPushdown::AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op) {
+bool FilterPushdown::AddArithmeticJoinKeys(ClientContext &context, LogicalOperator &op) {
 	vector<ArithmeticJoinCandidate> candidates;
 	CollectArithmeticJoinCandidates(context, op, false, candidates);
 	if (candidates.empty() || HasObservableArithmeticJoinInput(op)) {
-		return;
+		return false;
 	}
 	for (auto &candidate : candidates) {
 		// A true checked comparison also satisfies the widened comparison.
 		candidate.filter.get().expressions.push_back(std::move(candidate.expression));
+	}
+	return true;
+}
+
+static void RemoveRedundantArithmeticKeys(ClientContext &context, LogicalComparisonJoin &join) {
+	if (join.join_type != JoinType::INNER || join.conditions.size() < 2) {
+		return;
+	}
+	vector<unique_ptr<Expression>> redundant;
+	for (const auto &condition : join.conditions) {
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    ExpressionBarrier::Required(condition.GetLHS()) || ExpressionBarrier::Required(condition.GetRHS())) {
+			continue;
+		}
+		auto candidate = TryArithmeticJoinKey(context, condition.GetLHS(), condition.GetRHS());
+		if (candidate) {
+			redundant.push_back(std::move(candidate));
+		}
+	}
+	if (redundant.empty()) {
+		return;
+	}
+	for (idx_t i = join.conditions.size(); i > 0; i--) {
+		const auto &condition = join.conditions[i - 1];
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			continue;
+		}
+		for (const auto &candidate : redundant) {
+			const auto &comparison = candidate->Cast<BoundFunctionExpression>();
+			if (condition.GetLHS().Equals(BoundComparisonExpression::Left(comparison)) &&
+			    condition.GetRHS().Equals(BoundComparisonExpression::Right(comparison))) {
+				join.conditions.erase_at(i - 1);
+				break;
+			}
+		}
+	}
+}
+
+void FilterPushdown::RemoveRedundantArithmeticJoinKeys(ClientContext &context, LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		RemoveRedundantArithmeticKeys(context, op.Cast<LogicalComparisonJoin>());
+	}
+	for (auto &child : op.children) {
+		RemoveRedundantArithmeticJoinKeys(context, *child);
 	}
 }
 
