@@ -2,7 +2,6 @@
 # description: Test duckdb_format_sql pretty-printer
 # group: [autocomplete]
 
-
 # Parameter names retain their spelling, including keyword names and numeric positions.
 query I
 SELECT duckdb_format_sql('select $customer, $MiXeD, $select, $year, $1') = $$SELECT $customer, $MiXeD, $select, $year, $1$$

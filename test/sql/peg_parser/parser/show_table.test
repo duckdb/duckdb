@@ -2,6 +2,5 @@
 # description: Test create macro syntax in peg parser
 # group: [parser]
 
-
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$SHOW TABLES FROM db.main$TEST_PEG_PARSER$);

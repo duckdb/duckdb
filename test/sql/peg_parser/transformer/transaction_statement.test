@@ -2,7 +2,6 @@
 # description: Test analyze and vacuum statements in peg parser
 # group: [transformer]
 
-
 require skip_reload
 
 require no_extension_autoloading "FIXME: to be reviewed whether this can be lifted"

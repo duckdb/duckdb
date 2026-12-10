@@ -2,7 +2,6 @@
 # description: Test UPDATE EXTENSIONS statement parsing in peg parser
 # group: [transformer]
 
-
 # Bare UPDATE EXTENSIONS (update all)
 statement ok
 CALL check_peg_parser($TEST_PEG_PARSER$UPDATE EXTENSIONS;$TEST_PEG_PARSER$);
