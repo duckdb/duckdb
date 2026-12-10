@@ -63,7 +63,7 @@ public:
 		// Only scalar calls use the legacy lambda argument mapping.
 		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 		    query, [&](unique_ptr<ParsedExpression> &child) { CheckExpression(*child); },
-		    ParsedExpressionIterator::TableFunctionTraversal::CHILDREN);
+		    /*include_table_function_calls=*/false);
 	}
 
 private:

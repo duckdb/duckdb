@@ -80,8 +80,7 @@ struct QueryExpressionIterator {
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
-	ParsedExpressionIterator::TableFunctionTraversal table_functions =
-	    ParsedExpressionIterator::TableFunctionTraversal::CALL;
+	bool include_table_function_calls = true;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -141,10 +140,10 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
 		auto &tf_ref = ref.Cast<TableFunctionRef>();
-		if (table_functions == ParsedExpressionIterator::TableFunctionTraversal::CHILDREN) {
-			ParsedExpressionIterator::EnumerateChildren(*tf_ref.function, expr_callback);
-		} else {
+		if (include_table_function_calls) {
 			expr_callback(tf_ref.function);
+		} else {
+			ParsedExpressionIterator::EnumerateChildren(*tf_ref.function, expr_callback);
 		}
 		if (all_expressions && tf_ref.subquery) {
 			Visit(*tf_ref.subquery->node);
@@ -393,8 +392,8 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
-    TableFunctionTraversal table_functions) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, table_functions}.Visit(node);
+    bool include_table_function_calls) {
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, include_table_function_calls}.Visit(node);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(
