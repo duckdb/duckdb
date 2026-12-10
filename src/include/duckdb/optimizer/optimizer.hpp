@@ -62,7 +62,7 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> plan;
-	//! Settings read once per query instead of once per optimizer pass
+	//! enable_optimizer and debug_verify_column_bindings as set when this optimizer was created
 	bool enable_optimizer;
 	bool verify_column_bindings;
 
