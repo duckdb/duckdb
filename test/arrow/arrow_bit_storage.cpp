@@ -159,6 +159,98 @@ struct BitListColumn {
 	ArrowArray array {};
 };
 
+// A list view over an arbitrary child column: unlike a list, its rows can point at overlapping ranges.
+struct BitListViewColumn {
+	BitListViewColumn(ArrowSchema &child_schema, ArrowArray &child_array, const uint8_t *validity,
+	                  const int32_t *offsets, const int32_t *sizes, int64_t length, int64_t null_count) {
+		schema_children[0] = &child_schema;
+		schema.format = "+vl";
+		schema.name = "b";
+		schema.flags = 2; // ARROW_FLAG_NULLABLE
+		schema.n_children = 1;
+		schema.children = schema_children;
+		schema.release = NoopReleaseSchema;
+		buffers[0] = validity;
+		buffers[1] = offsets;
+		buffers[2] = sizes;
+		array_children[0] = &child_array;
+		array.length = length;
+		array.null_count = null_count;
+		array.n_buffers = 3;
+		array.buffers = buffers;
+		array.n_children = 1;
+		array.children = array_children;
+		array.release = NoopReleaseArray;
+	}
+	BitListViewColumn(const BitListViewColumn &) = delete;
+
+	const void *buffers[3] = {nullptr, nullptr, nullptr};
+	ArrowSchema *schema_children[1];
+	ArrowArray *array_children[1];
+	ArrowSchema schema {};
+	ArrowArray array {};
+};
+
+// A fixed-size list of one element over an arbitrary child column, with the validity of its rows.
+struct BitArrayColumn {
+	BitArrayColumn(ArrowSchema &child_schema, ArrowArray &child_array, const uint8_t *validity, int64_t length,
+	               int64_t null_count) {
+		schema_children[0] = &child_schema;
+		schema.format = "+w:1";
+		schema.name = "c";
+		schema.flags = 2; // ARROW_FLAG_NULLABLE
+		schema.n_children = 1;
+		schema.children = schema_children;
+		schema.release = NoopReleaseSchema;
+		buffers[0] = validity;
+		array_children[0] = &child_array;
+		array.length = length;
+		array.null_count = null_count;
+		array.n_buffers = 1;
+		array.buffers = buffers;
+		array.n_children = 1;
+		array.children = array_children;
+		array.release = NoopReleaseArray;
+	}
+	BitArrayColumn(const BitArrayColumn &) = delete;
+
+	const void *buffers[1] = {nullptr};
+	ArrowSchema *schema_children[1];
+	ArrowArray *array_children[1];
+	ArrowSchema schema {};
+	ArrowArray array {};
+};
+
+// A struct of one field over an arbitrary child column, with the validity of its rows.
+struct BitStructColumn {
+	BitStructColumn(ArrowSchema &child_schema, ArrowArray &child_array, const uint8_t *validity, int64_t length,
+	                int64_t null_count) {
+		schema_children[0] = &child_schema;
+		schema.format = "+s";
+		schema.name = "c";
+		schema.flags = 2; // ARROW_FLAG_NULLABLE
+		schema.n_children = 1;
+		schema.children = schema_children;
+		schema.release = NoopReleaseSchema;
+		buffers[0] = validity;
+		array_children[0] = &child_array;
+		array.length = length;
+		array.null_count = null_count;
+		array.n_buffers = 1;
+		array.buffers = buffers;
+		array.n_children = 1;
+		array.children = array_children;
+		array.release = NoopReleaseArray;
+	}
+	BitStructColumn(const BitStructColumn &) = delete;
+
+	const void *buffers[1] = {nullptr};
+	ArrowSchema *schema_children[1];
+	ArrowArray *array_children[1];
+	ArrowSchema schema {};
+	ArrowArray array {};
+};
+
 // A sparse UNION(i int32, <member>): both members hold a slot per row, and the type ids pick one.
 struct BitUnionColumn {
 	BitUnionColumn(ArrowSchema &member_schema, ArrowArray &member_array, const int8_t *type_ids, const int32_t *ints,
@@ -204,10 +296,13 @@ struct BitUnionColumn {
 } // namespace arrow_bit_storage_test
 
 // the Noop helpers are not imported: a sibling test file declares the same names
+using arrow_bit_storage_test::BitArrayColumn;
 using arrow_bit_storage_test::BitColumn;
 using arrow_bit_storage_test::BitColumnStream;
 using arrow_bit_storage_test::BitDictionaryColumn;
 using arrow_bit_storage_test::BitListColumn;
+using arrow_bit_storage_test::BitListViewColumn;
+using arrow_bit_storage_test::BitStructColumn;
 using arrow_bit_storage_test::BitUnionColumn;
 using arrow_bit_storage_test::RequireScanRejects;
 using arrow_bit_storage_test::RequireScanYields;
@@ -322,4 +417,51 @@ TEST_CASE("Arrow scan of a list of unions of DuckDB.bit with an unreferenced chi
 	const int32_t offsets[] = {0, 1, 2};
 	BitListColumn col(child.schema, child.array, validity, offsets, 2, 1);
 	RequireScanYields(col.schema, col.array, "b::VARCHAR AS v", "SELECT * FROM (VALUES (NULL), ('[7]')) t(v)");
+}
+
+// A union member is converted from its own validity alone, so the NULL rows of an enclosing struct or
+// array have to be carried into the union: without them the row is valid again and its slot is read.
+TEST_CASE("Arrow scan of a struct of unions of DuckDB.bit under a NULL struct", "[arrow]") {
+	const char bits[] = {0x00, 0x03, '\xF5'};
+	const int32_t bit_offsets[] = {0, 1, 3};
+	BitColumn bits_col(bits, bit_offsets, 2);
+	const int8_t type_ids[] = {1, 1};
+	const int32_t ints[] = {0, 0};
+	BitUnionColumn child(bits_col.schema, bits_col.array, type_ids, ints, 2);
+	// the first row is NULL, so the one-byte value of its union slot is not reachable
+	const uint8_t validity[] = {0x02};
+	BitStructColumn col(child.schema, child.array, validity, 2, 1);
+	RequireScanYields(col.schema, col.array, "c::VARCHAR AS v",
+	                  "SELECT * FROM (VALUES (NULL), ('{''u'': 10101}')) t(v)");
+}
+
+TEST_CASE("Arrow scan of an array of unions of DuckDB.bit under a NULL array", "[arrow]") {
+	const char bits[] = {0x09, '\xFF', 0x03, '\xF5'};
+	const int32_t bit_offsets[] = {0, 2, 4};
+	BitColumn bits_col(bits, bit_offsets, 2, "item_b");
+	const int8_t type_ids[] = {1, 1};
+	const int32_t ints[] = {0, 0};
+	BitUnionColumn child(bits_col.schema, bits_col.array, type_ids, ints, 2, "item");
+	// the first row is NULL, so the out-of-range padding header of its union slot is not reachable
+	const uint8_t validity[] = {0x02};
+	BitArrayColumn col(child.schema, child.array, validity, 2, 1);
+	RequireScanYields(col.schema, col.array, "c::VARCHAR AS v", "SELECT * FROM (VALUES (NULL), ('[10101]')) t(v)");
+}
+
+// The rows of a list view can point at overlapping child ranges, which are merged before they are
+// walked: the merged range still covers every child a row reaches, and only those.
+TEST_CASE("Arrow scan of a list view of DuckDB.bit with overlapping child ranges", "[arrow]") {
+	const char child_bits[] = {0x03, '\xF5', 0x07, '\xFE', 0x09, '\xFF'};
+	const int32_t child_offsets[] = {0, 2, 4, 6};
+	BitColumn child(child_bits, child_offsets, 3, "item");
+	// the rows overlap on the second entry, and the third one is only reached by the second row
+	const int32_t offsets[] = {0, 1};
+	const int32_t sizes[] = {2, 2};
+	BitListViewColumn col(child.schema, child.array, nullptr, offsets, sizes, 2, 0);
+	RequireScanRejects(col.schema, col.array);
+
+	const uint8_t validity[] = {0x01};
+	BitListViewColumn second_row_null(child.schema, child.array, validity, offsets, sizes, 2, 1);
+	RequireScanYields(second_row_null.schema, second_row_null.array, "b::VARCHAR AS v",
+	                  "SELECT * FROM (VALUES ('[10101, 0]'), (NULL)) t(v)");
 }
