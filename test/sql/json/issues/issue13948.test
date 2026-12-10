@@ -18,11 +18,10 @@ FROM path
 ----
 "test"
 
-# TODO at some point we should escape supplied JSON paths automatically so that this works
 query I
 SELECT '{"\"Status / SubStatus\"": "test"}' -> '"Status / SubStatus"';
 ----
-NULL
+"test"
 
 query I
 WITH path AS (

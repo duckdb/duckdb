@@ -1,0 +1,9 @@
+diff --git a/src/quack_server.cpp b/src/quack_server.cpp
+index 22e3a24..27bc1ab 100644
+--- a/src/quack_server.cpp
++++ b/src/quack_server.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/execution/physical_operator.hpp"
+ #include "duckdb/logging/logger.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/connection.hpp"

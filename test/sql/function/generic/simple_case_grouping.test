@@ -1,0 +1,298 @@
+# name: test/sql/function/generic/simple_case_grouping.test
+# description: Deterministic simple CASE matches whole group keys and grouped comparisons
+# group: [generic]
+
+statement ok
+CREATE TABLE case_input AS SELECT i, 1 AS a, 2 AS b, 2 AS x, 4 AS y FROM range(3) t(i)
+
+# Either spelling can refer to the whole group key.
+query I rowsort
+SELECT CASE i WHEN a THEN x WHEN b THEN y END FROM case_input
+GROUP BY CASE WHEN i=a THEN x WHEN i=b THEN y END
+----
+2
+4
+NULL
+
+query I rowsort
+SELECT CASE WHEN i=a THEN x WHEN i=b THEN y END FROM case_input
+GROUP BY CASE i WHEN a THEN x WHEN b THEN y END
+----
+2
+4
+NULL
+
+query I rowsort
+SELECT CASE i WHEN a THEN 2 WHEN b THEN 4 END FROM case_input GROUP BY i=a, i=b
+----
+2
+4
+NULL
+
+# The whole OR or its individual comparisons can be group keys.
+query II rowsort
+SELECT CASE i WHEN < a, b THEN 10 ELSE 20 END, count(*) FROM case_input GROUP BY i<a OR i=b
+----
+10	2
+20	1
+
+query II rowsort
+SELECT CASE i WHEN < a, b THEN 10 ELSE 20 END, count(*) FROM case_input GROUP BY i<a, i=b
+----
+10	1
+10	1
+20	1
+
+query I
+SELECT count(*) FROM case_input GROUP BY i=a, i=b
+HAVING CASE i WHEN a THEN true WHEN b THEN false ELSE false END
+----
+1
+
+statement ok
+CREATE MACRO one_key() AS 1
+
+statement ok
+CREATE MACRO two_key() AS 2
+
+# An absent comparison is NULL even in a set that contains its operand.
+# Conversely, a present comparison can match in a set where the operand is NULL.
+query IIIII
+SELECT grouping(i), grouping(i=one_key()), i, i=one_key(), CASE i WHEN one_key() THEN 2 WHEN 2 THEN 4 END
+FROM case_input GROUP BY GROUPING SETS ((i), (i=one_key())) ORDER BY grouping(i), i, i=one_key()
+----
+0	1	0	NULL	NULL
+0	1	1	NULL	NULL
+0	1	2	NULL	4
+1	0	NULL	false	NULL
+1	0	NULL	true	2
+
+# An OR can also combine a group key with a comparison evaluated against the operand.
+query IIIII
+SELECT grouping(i), grouping(i=one_key()), i, i=one_key(), CASE i WHEN one_key(), 2 THEN 10 WHEN 3 THEN 30 END
+FROM case_input GROUP BY GROUPING SETS ((i), (i=one_key())) ORDER BY grouping(i), i, i=one_key()
+----
+0	1	0	NULL	NULL
+0	1	1	NULL	NULL
+0	1	2	NULL	10
+1	0	NULL	false	NULL
+1	0	NULL	true	10
+
+# A computed operand can use grouped input columns for comparisons absent from GROUP BY.
+query IIIII
+SELECT grouping(i), grouping((i+one_key())=two_key()), i, (i+one_key())=two_key(),
+       CASE i+one_key() WHEN two_key() THEN 2 WHEN 3 THEN 4 WHEN 4 THEN 6 END
+FROM case_input GROUP BY GROUPING SETS ((i), ((i+one_key())=two_key()))
+ORDER BY grouping(i), i, (i+one_key())=two_key()
+----
+0	1	0	NULL	NULL
+0	1	1	NULL	NULL
+0	1	2	NULL	4
+1	0	NULL	false	NULL
+1	0	NULL	true	2
+
+# GROUPING() uses the same whole-expression match as the SELECT list.
+query II rowsort
+SELECT grouping(CASE WHEN i=a THEN x WHEN i=b THEN y END), count(*)
+FROM case_input GROUP BY GROUPING SETS ((CASE i WHEN a THEN x WHEN b THEN y END), ())
+----
+0	1
+0	1
+0	1
+1	3
+
+# If both spellings are explicit group keys, each GROUPING argument uses its exact key.
+query III rowsort
+SELECT grouping(CASE i WHEN a THEN x WHEN b THEN y END),
+       grouping(CASE WHEN i=a THEN x WHEN i=b THEN y END), count(*)
+FROM case_input GROUP BY GROUPING SETS ((CASE i WHEN a THEN x WHEN b THEN y END),
+                                       (CASE WHEN i=a THEN x WHEN i=b THEN y END))
+----
+0	1	1
+0	1	1
+0	1	1
+1	0	1
+1	0	1
+1	0	1
+
+# Nested CASE spellings also match inside a function or another CASE.
+query I rowsort
+SELECT coalesce(CASE i WHEN a THEN x WHEN b THEN y END, i) AS k
+FROM case_input GROUP BY coalesce(CASE WHEN i=a THEN x WHEN i=b THEN y END, i)
+----
+0
+2
+4
+
+query I rowsort
+SELECT CASE WHEN i=a THEN CASE WHEN i=a THEN x WHEN i=b THEN y END ELSE i END
+FROM case_input GROUP BY CASE WHEN i=a THEN CASE i WHEN a THEN x WHEN b THEN y END ELSE i END
+----
+0
+2
+
+# HAVING can use an alias or the other spelling of a GROUP BY ALL key.
+query I rowsort
+SELECT coalesce(CASE i WHEN a THEN x WHEN b THEN y END, i) AS k
+FROM case_input GROUP BY ALL
+HAVING k > 0 AND coalesce(CASE WHEN i=a THEN x WHEN i=b THEN y END, i) > 0
+----
+2
+4
+
+query I rowsort
+SELECT CASE WHEN i=a THEN x WHEN i=b THEN y END AS k FROM case_input
+GROUP BY ALL HAVING CASE i WHEN a THEN x WHEN b THEN y END IS NOT NULL
+----
+2
+4
+
+# Exact collated keys use their own slots, including the original spelling of the string.
+query IITT rowsort
+SELECT grouping((CASE i WHEN a THEN l WHEN b THEN r ELSE z END) COLLATE nocase),
+       grouping((CASE WHEN i=a THEN l WHEN i=b THEN r ELSE z END) COLLATE nocase),
+       (CASE i WHEN a THEN l WHEN b THEN r ELSE z END) COLLATE nocase,
+       (CASE WHEN i=a THEN l WHEN i=b THEN r ELSE z END) COLLATE nocase
+FROM case_input, (VALUES ('One','Two','Other')) labels(l,r,z)
+GROUP BY GROUPING SETS (((CASE i WHEN a THEN l WHEN b THEN r ELSE z END) COLLATE nocase),
+                       ((CASE WHEN i=a THEN l WHEN i=b THEN r ELSE z END) COLLATE nocase))
+----
+0	1	One	NULL
+0	1	Other	NULL
+0	1	Two	NULL
+1	0	NULL	One
+1	0	NULL	Other
+1	0	NULL	Two
+
+# With one spelling present, its collated group can supply the other spelling.
+query TI rowsort
+SELECT (CASE WHEN i=a THEN l WHEN i=b THEN r ELSE z END) COLLATE nocase, count(*)
+FROM case_input, (VALUES ('One','Two','Other')) labels(l,r,z)
+GROUP BY GROUPING SETS (((CASE i WHEN a THEN l WHEN b THEN r ELSE z END) COLLATE nocase), ())
+----
+NULL	3
+One	1
+Other	1
+Two	1
+
+statement ok
+CREATE SEQUENCE nested_then
+
+statement ok
+CREATE SEQUENCE nested_else
+
+# Only the outer comparisons use group keys. Each reached nested CASE still owns its operand.
+query I rowsort
+SELECT CASE i
+    WHEN a THEN CASE nextval('nested_then') WHEN -1 THEN 1 WHEN -2 THEN 2 ELSE 3 END
+    WHEN b THEN 4
+    ELSE CASE nextval('nested_else') WHEN -1 THEN 1 WHEN -2 THEN 2 ELSE 5 END
+END FROM case_input GROUP BY i=a, i=b
+----
+3
+4
+5
+
+query II
+SELECT currval('nested_then'), currval('nested_else')
+----
+1	1
+
+statement ok
+CREATE MACRO miss_one() AS -1
+
+statement ok
+CREATE MACRO miss_two() AS -2
+
+statement ok
+CREATE SEQUENCE case_calls
+
+statement ok
+CREATE MACRO tick() AS nextval('case_calls')
+
+# A searched group evaluates twice per input, and the simple projection once for its one output group.
+query I
+SELECT CASE tick() WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+FROM case_input GROUP BY CASE WHEN tick()=miss_one() THEN one_key() WHEN tick()=miss_two() THEN two_key() END
+----
+NULL
+
+query I
+SELECT currval('case_calls')
+----
+7
+
+# Three calls in the simple group and two more in the searched projection.
+query I
+SELECT CASE WHEN tick()=miss_one() THEN one_key() WHEN tick()=miss_two() THEN two_key() END
+FROM case_input GROUP BY CASE tick() WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+----
+NULL
+
+query I
+SELECT currval('case_calls')
+----
+12
+
+# An exact volatile group supplies the projection, adding only three calls.
+query I
+SELECT CASE tick() WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+FROM case_input GROUP BY CASE tick() WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+----
+NULL
+
+query I
+SELECT currval('case_calls')
+----
+15
+
+# Two separately grouped volatile comparisons and an independent simple operand add seven calls.
+query I
+SELECT CASE tick() WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+FROM case_input GROUP BY tick()=miss_one(), tick()=miss_two()
+----
+NULL
+
+query I
+SELECT currval('case_calls')
+----
+22
+
+statement ok
+CREATE SEQUENCE generated_calls
+
+statement ok
+CREATE TABLE generated_key(i INTEGER, v BIGINT GENERATED ALWAYS AS (nextval('generated_calls')))
+
+statement ok
+INSERT INTO generated_key(i) VALUES (0),(0),(0)
+
+statement ok
+CREATE TEMP TABLE before_query AS SELECT currval('generated_calls') AS initial
+
+query I
+SELECT CASE v WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
+FROM generated_key GROUP BY CASE WHEN v=miss_one() THEN one_key() WHEN v=miss_two() THEN two_key() END
+----
+NULL
+
+query I
+SELECT currval('generated_calls') - initial FROM before_query
+----
+7
+
+statement ok
+CREATE MACRO scalar_key() AS (SELECT 0)
+
+# GROUPING accepts the exact subquery-containing group, but the alternate spelling is ineligible.
+query I
+SELECT grouping(CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END)
+FROM case_input GROUP BY CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END
+----
+0
+
+statement error
+SELECT grouping(CASE WHEN scalar_key()=one_key() THEN x WHEN scalar_key()=two_key() THEN y END)
+FROM case_input GROUP BY CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END
+----
+must be a grouping column

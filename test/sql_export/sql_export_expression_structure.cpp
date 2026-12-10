@@ -2,6 +2,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "catch.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -318,6 +319,23 @@ TEST_CASE("Bound expression SQL export drops plan-local table filter hints",
 	REQUIRE(exported.IsSuccess());
 	REQUIRE(exported.GetValue()->GetExpressionClass() == ExpressionClass::CONSTANT);
 	REQUIRE(exported.GetValue()->Equals(*ConstantExpression::Boolean(true)));
+	auto mapped = ExpressionFilter::CreateOptionalFilter(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+	auto mapped_export = BoundExpressionSQLExporter::Export(*mapped->expr, plan_context);
+	REQUIRE(mapped_export.IsSuccess());
+	REQUIRE(mapped_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
+	auto adaptive = CreateSelectivityOptionalFilterExpression(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
+	    LogicalType::INTEGER, 0.9f, 6);
+	REQUIRE(BoundExpressionSQLExporter::Export(*adaptive, standalone).HasError());
+	auto adaptive_export = BoundExpressionSQLExporter::Export(*adaptive, plan_context);
+	REQUIRE(adaptive_export.IsSuccess());
+	REQUIRE(adaptive_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
 }
 
 TEST_CASE("Bound expression SQL export rejects repeated volatile exclusive BETWEEN input",
@@ -332,8 +350,9 @@ TEST_CASE("Bound expression SQL export rejects repeated volatile exclusive BETWE
 		       expression.Cast<BoundFunctionExpression>().Function().GetName() == "random";
 	});
 	REQUIRE(random_expression);
-	auto volatile_between = BoundBetweenExpression::Create(random_expression->Copy(), Constant(Value::DOUBLE(0)),
-	                                                       Constant(Value::DOUBLE(1)), false, false);
+	auto volatile_between =
+	    BoundBetweenExpression::Create(*connection.context, random_expression->Copy(), Constant(Value::DOUBLE(0)),
+	                                   Constant(Value::DOUBLE(1)), false, false);
 	BoundExpressionSQLExportContext empty_context;
 	auto volatile_result = BoundExpressionSQLExporter::Export(*volatile_between, empty_context);
 	REQUIRE(volatile_result.HasError());
@@ -399,7 +418,8 @@ TEST_CASE("Bound expression SQL export owns outputs and propagates resolver exce
 	throwing_context.resolve_binding = [](const ColumnBinding &) -> optional<ResolvedSQLColumnReference> {
 		throw InvalidInputException("synthetic resolver failure");
 	};
-	REQUIRE_THROWS_AS(BoundExpressionSQLExporter::Export(expression, throwing_context), InvalidInputException);
+	REQUIRE_THROWS_WITH(BoundExpressionSQLExporter::Export(expression, throwing_context),
+	                    Catch::Contains("synthetic resolver failure"));
 }
 
 } // namespace bound_expression_sql_export_test

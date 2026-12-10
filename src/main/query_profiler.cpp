@@ -1151,8 +1151,9 @@ void QueryProfiler::Initialize(const PhysicalOperator &root_op) {
 	}
 	query_requires_profiling = false;
 	root = CreateTree(root_op, 0);
-	if (!query_requires_profiling) {
-		// query does not require profiling: disable profiling for this query
+	if (!query_requires_profiling && !is_explain_analyze) {
+		// no operator of the query is one that profiling_coverage lists, and the profile was not asked for by
+		// EXPLAIN ANALYZE: disable profiling for this query
 		running = false;
 		tree_map.clear();
 		root = nullptr;

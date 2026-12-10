@@ -72,7 +72,7 @@ string KeywordHelper::WriteOptionallyQuoted(const string &text, char quote, bool
 	return WriteQuotedAndEscaped(text, quote);
 }
 
-SQLIdentifier::SQLIdentifier(const Identifier &id) : raw_string(id.GetIdentifierName()) {
+SQLIdentifier::SQLIdentifier(const Identifier &id) : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
 }
 
 string SQLIdentifier::ToString(const string &identifier) {
@@ -83,6 +83,9 @@ string SQLIdentifier::ToString(const string &identifier) {
 }
 
 string SQLIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 
@@ -90,7 +93,8 @@ string SQLIdentifier::ToString(const char *identifier) {
 	return ToString(string(identifier));
 }
 
-SQLQuotedIdentifier::SQLQuotedIdentifier(const Identifier &id) : raw_string(id.GetIdentifierName()) {
+SQLQuotedIdentifier::SQLQuotedIdentifier(const Identifier &id)
+    : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
 }
 
 string SQLQuotedIdentifier::ToString(const string &identifier) {
@@ -98,6 +102,9 @@ string SQLQuotedIdentifier::ToString(const string &identifier) {
 }
 
 string SQLQuotedIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 

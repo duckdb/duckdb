@@ -4,6 +4,9 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -163,6 +166,30 @@ TEST_CASE("Common subplan skips table functions without serialization callbacks"
 	REQUIRE(!StringUtil::Contains(explain, "__common_subplan_"));
 }
 
+TEST_CASE("Catalog-backed scans honor their declared stability", "[optimizer]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (k INTEGER)"));
+	auto plan = TestExtractPlan(con, "SELECT k FROM t");
+	REQUIRE(plan->children.size() == 1);
+	auto &scan = plan->children[0]->Cast<LogicalGet>();
+	REQUIRE(scan.GetTable());
+	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
+	scan.table_filters.PushFilter(ProjectionIndex(0),
+	                              ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(42)));
+	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
+	SECTION("Volatile scan") {
+		scan.function.stability = FunctionStability::VOLATILE;
+	}
+	SECTION("Volatile pushed filter") {
+		auto predicate = TestExtractPlan(con, "SELECT random() < 0.5");
+		REQUIRE(predicate->expressions.size() == 1);
+		scan.table_filters.PushFilter(ProjectionIndex(0),
+		                              make_uniq<ExpressionFilter>(std::move(predicate->expressions[0])));
+	}
+	REQUIRE_FALSE(LogicalSubtreeIsRepeatable(*plan));
+}
+
 // SQL cannot register the stability declaration or make an opaque scan return a different value
 // deterministically on each initialization. Keep that API contract here, with builtin scan coverage in SQL.
 TEST_CASE("Common subplans follow the declared table function stability", "[optimizer][common_subplan]") {
@@ -170,6 +197,8 @@ TEST_CASE("Common subplans follow the declared table function stability", "[opti
 	Connection con(db);
 	RegisterRepeatabilityTableFunctions(db);
 	REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
+	// the ALL set operations below are the vehicle for a shared window subplan: keep them a join of two windows
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='set_operation_aggregate'"));
 
 	// an explicitly volatile scan is never shared
 	const string volatile_query = "SELECT count(*) FROM (SELECT i FROM repeatability_false(7) "
@@ -209,6 +238,8 @@ TEST_CASE("Common subplans require positional parameters to identify repeatable 
 	Connection con(db);
 	RegisterZeroArgumentTableFunction(db);
 	REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
+	// the ALL set operations below are the vehicle for a shared window subplan: keep them a join of two windows
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='set_operation_aggregate'"));
 
 	// Without serialization callbacks or positional parameters, equal serialized bytes cannot prove that
 	// two binds captured the same rows, so the identity guard must keep sharing disabled.

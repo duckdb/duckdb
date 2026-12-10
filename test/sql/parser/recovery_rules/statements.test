@@ -1,0 +1,388 @@
+# name: test/sql/parser/recovery_rules/statements.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/statements.gram
+# group: [recovery_rules]
+
+# SelectTopWithTies
+
+statement error
+SELECT TOP 10 WITH TIES a FROM t ORDER BY a
+----
+TOP ... WITH TIES is not supported: LIMIT at the end of the query returns exactly that many rows; to keep ties, filter on rank() instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n
+
+statement error
+SELECT * FROM (SELECT DISTINCT TOP 3 WITH TIES a FROM t ORDER BY a) AS q
+----
+TOP ... WITH TIES is not supported: LIMIT at the end of the query returns exactly that many rows; to keep ties, filter on rank() instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n
+
+statement error
+SELECT a FROM t QUALIFY rank() OVER (ORDER BY a) <= 10
+----
+Table with name t does not exist
+
+# SelectTopPercent
+
+statement error
+SELECT TOP 10 PERCENT a FROM t
+----
+TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT TOP 5 PERCENT a FROM u ORDER BY a)
+----
+TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+
+statement error
+SELECT a FROM t LIMIT 10 PERCENT
+----
+Table with name t does not exist
+
+# SelectTop
+
+statement error
+SELECT TOP 10 * FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+statement error
+SELECT a FROM (SELECT DISTINCT TOP 5 a FROM t) AS q
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+# a column named top
+
+statement error
+SELECT top FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT top, 10 FROM t
+----
+Table with name t does not exist
+
+# SelectTopParentheses
+
+statement error
+SELECT TOP (10) * FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+statement error
+SELECT a FROM (SELECT DISTINCT TOP (5) t.a FROM t) AS q
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+statement error
+SELECT TOP (3) *, a FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+# what follows the parentheses cannot follow a call of a function with an alias: an operator, a call, AS
+
+statement error
+SELECT TOP (3) a + 1 FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+statement error
+SELECT TOP (3) count(*) FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+statement error
+SELECT TOP (10) a AS x, b AS y FROM t
+----
+TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own
+
+# a function named top, with an alias behind it
+
+statement error
+SELECT top (3) a, b FROM t
+----
+Table with name t does not exist
+
+# LimitOffsetComma
+
+statement error
+SELECT * FROM t LIMIT 5, 10
+----
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 10 OFFSET 5
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM u ORDER BY a LIMIT 0, 3)
+----
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 3 OFFSET 0
+
+statement error
+SELECT * FROM t LIMIT 10 OFFSET 5
+----
+Table with name t does not exist
+
+# MinusSetOperation
+
+statement error
+SELECT a FROM t MINUS SELECT a FROM t2
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+statement error
+SELECT a FROM t MINUS (SELECT a FROM t2)
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+statement error
+SELECT * FROM (SELECT a FROM t MINUS ALL VALUES (1)) AS q
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+# minus is an alias here
+
+statement error
+SELECT a minus FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT a FROM t minus WHERE a > 1
+----
+Table with name t does not exist
+
+# DistinctOnWithoutParentheses
+
+statement error
+SELECT DISTINCT ON a, b FROM t
+----
+the expressions of DISTINCT ON go in parentheses and are followed by the select list: SELECT DISTINCT ON (expression, ...) select_list
+
+statement error
+SELECT * FROM (SELECT DISTINCT ON a a, b FROM t ORDER BY b) AS q
+----
+the expressions of DISTINCT ON go in parentheses and are followed by the select list: SELECT DISTINCT ON (expression, ...) select_list
+
+statement error
+SELECT DISTINCT ON (a) a, b FROM t
+----
+Table with name t does not exist
+
+# SetOnOff
+
+statement error
+SET NOCOUNT ON
+----
+a setting is given a value with = or TO: SET name = value; duckdb_settings() lists the settings
+
+statement error
+SET ansi_nulls OFF;
+----
+a setting is given a value with = or TO: SET name = value; duckdb_settings() lists the settings
+
+statement error
+SET nosuchsetting = true
+----
+unrecognized configuration parameter "nosuchsetting"
+
+# SetDottedName
+
+statement error
+SET spark.sql.shuffle.partitions = 200
+----
+the names of settings have no dots; duckdb_settings() lists the settings
+
+statement error
+SET hive.exec.parallel TO true
+----
+the names of settings have no dots; duckdb_settings() lists the settings
+
+statement error
+SET nosuchsetting TO 200
+----
+unrecognized configuration parameter "nosuchsetting"
+
+# SettingValueOn
+
+statement error
+PRAGMA foreign_keys = ON
+----
+ON is a keyword and not a value: a setting is switched on with true and off with false
+
+statement error
+SET nosuchsetting = ON
+----
+ON is a keyword and not a value: a setting is switched on with true and off with false
+
+statement error
+SET nosuchsetting TO ON
+----
+ON is a keyword and not a value: a setting is switched on with true and off with false
+
+# UseObjectKind
+
+statement error
+USE DATABASE d
+----
+USE takes the name directly, write USE d
+
+statement error
+USE SCHEMA s
+----
+USE takes the name directly, write USE s
+
+statement error
+USE CATALOG c
+----
+USE takes the name directly, write USE c
+
+statement error
+USE nodb
+----
+SET schema: No catalog + schema named "nodb" found.
+
+# ExecuteUsing
+
+statement error
+EXECUTE p USING 1
+----
+the arguments of a prepared statement go in parentheses: EXECUTE name(value, ...)
+
+statement error
+EXECUTE p USING @a
+----
+the arguments of a prepared statement go in parentheses: EXECUTE name(value, ...)
+
+statement error
+EXECUTE nosuchstatement(1)
+----
+Prepared statement "nosuchstatement" does not exist
+
+# PrepareFrom
+
+statement error
+PREPARE p FROM SELECT 1
+----
+PREPARE takes AS: PREPARE name AS statement
+
+statement error
+PREPARE p FROM 'SELECT 1'
+----
+PREPARE takes AS: PREPARE name AS statement
+
+# FROM starts the statement that is prepared
+
+statement error
+PREPARE p AS FROM nothere
+----
+Table with name nothere does not exist
+
+# CallWithoutParentheses
+
+statement error
+CALL f
+----
+CALL needs parentheses, write f()
+
+statement error
+CALL duckdb_tables;
+----
+CALL needs parentheses, write duckdb_tables()
+
+statement error
+CALL nosuchfunction()
+----
+Table Function with name nosuchfunction does not exist
+
+# TransactionAbbreviation
+
+statement error
+BEGIN TRAN
+----
+TRANSACTION is written in full: BEGIN TRANSACTION, or just BEGIN
+
+statement error
+COMMIT TRAN
+----
+TRANSACTION is written in full: COMMIT TRANSACTION, or just COMMIT
+
+statement error
+ROLLBACK TRAN;
+----
+TRANSACTION is written in full: ROLLBACK TRANSACTION, or just ROLLBACK
+
+statement error
+ROLLBACK TRANSACTION
+----
+cannot rollback - no transaction is active
+
+# ExplainPlanFor
+
+statement error
+EXPLAIN PLAN FOR SELECT 1
+----
+EXPLAIN is followed by the statement, without PLAN FOR
+
+statement error
+EXPLAIN PLAN FOR DELETE FROM t
+----
+EXPLAIN is followed by the statement, without PLAN FOR
+
+statement error
+EXPLAIN SELECT plan FROM nothere
+----
+Table with name nothere does not exist
+
+# ExplainQueryPlan
+
+statement error
+EXPLAIN QUERY PLAN SELECT 1
+----
+EXPLAIN is followed by the statement, without QUERY PLAN
+
+statement error
+EXPLAIN QUERY PLAN UPDATE t SET a = 1
+----
+EXPLAIN is followed by the statement, without QUERY PLAN
+
+statement error
+EXPLAIN SELECT query FROM nothere
+----
+Table with name nothere does not exist
+
+# ExplainFormatEquals
+
+statement error
+EXPLAIN FORMAT=JSON SELECT 1
+----
+the format of EXPLAIN goes in parentheses, without =: EXPLAIN (FORMAT json) ...
+
+statement error
+EXPLAIN FORMAT = text SELECT a FROM t
+----
+the format of EXPLAIN goes in parentheses, without =: EXPLAIN (FORMAT json) ...
+
+statement error
+EXPLAIN (FORMAT json) SELECT a FROM nothere
+----
+Table with name nothere does not exist
+
+# AnalyzeTable
+
+statement error
+ANALYZE TABLE t COMPUTE STATISTICS
+----
+ANALYZE is followed by the table name, without TABLE
+
+statement error
+ANALYZE TABLE s.t
+----
+ANALYZE is followed by the table name, without TABLE
+
+# EXPLAIN ANALYZE runs a statement, here the one that shows a table
+
+statement error
+EXPLAIN ANALYZE TABLE nothere
+----
+Table with name nothere does not exist
+
+statement error
+ANALYZE nothere
+----
+Table with name nothere does not exist

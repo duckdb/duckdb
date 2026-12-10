@@ -1,0 +1,13 @@
+# name: benchmark/micro/copy/to_parquet_partition_by_50000.benchmark
+# description: Copy to Parquet, partition_by with many (50000) small partitions
+# group: [copy]
+
+name Copy to Parquet, 50000 partitions
+group copy
+
+load
+CREATE TABLE tbl AS SELECT (i % 50000)::INT32 AS part_col, i::INT32 AS v FROM range(0, 1000000) tbl(i);
+SET partitioned_write_max_open_files=100000;
+
+run
+COPY tbl TO '${BENCHMARK_DIR}/partitioned_write_many' (FORMAT parquet, PARTITION_BY part_col, OVERWRITE_OR_IGNORE TRUE);

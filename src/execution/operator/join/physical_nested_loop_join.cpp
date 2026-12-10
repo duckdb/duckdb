@@ -2,18 +2,18 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/nested_loop_join.hpp"
-#include "duckdb/execution/mark_join_row_comparison.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/join/outer_join_marker.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 
 namespace duckdb {
 
-PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, LogicalComparisonJoin &op,
-                                               PhysicalOperator &left, PhysicalOperator &right,
-                                               vector<JoinCondition> conds, JoinType join_type,
+PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, ClientContext &context,
+                                               LogicalComparisonJoin &op, PhysicalOperator &left,
+                                               PhysicalOperator &right, vector<JoinCondition> conds, JoinType join_type,
                                                idx_t estimated_cardinality,
                                                unique_ptr<JoinFilterPushdownInfo> pushdown_info_p)
     : PhysicalComparisonJoin(physical_plan, op, PhysicalOperatorType::NESTED_LOOP_JOIN, std::move(conds), join_type,
@@ -28,13 +28,19 @@ PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, Logi
 	if (join_type == JoinType::MARK) {
 		mark_projection_map = FillProjectionMap(left, op.left_projection_map);
 	}
+	if (predicate && conditions.size() == 1) {
+		auto &condition = conditions[0];
+		condition_comparison = BoundComparisonExpression::CreateOnColumns(context, condition.GetComparisonType(),
+		                                                                  condition.GetLHS().GetReturnType(), 0,
+		                                                                  condition.GetRHS().GetReturnType(), 1);
+	}
 }
 
-PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, LogicalComparisonJoin &op,
-                                               PhysicalOperator &left, PhysicalOperator &right,
-                                               vector<JoinCondition> cond, JoinType join_type,
+PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, ClientContext &context,
+                                               LogicalComparisonJoin &op, PhysicalOperator &left,
+                                               PhysicalOperator &right, vector<JoinCondition> cond, JoinType join_type,
                                                idx_t estimated_cardinality)
-    : PhysicalNestedLoopJoin(physical_plan, op, left, right, std::move(cond), join_type, estimated_cardinality,
+    : PhysicalNestedLoopJoin(physical_plan, context, op, left, right, std::move(cond), join_type, estimated_cardinality,
                              nullptr) {
 }
 
@@ -44,7 +50,8 @@ bool PhysicalJoin::HasNullValues(DataChunk &chunk) {
 		if (!entries.CanHaveNull()) {
 			continue;
 		}
-		for (idx_t i = 0; i < chunk.size(); i++) {
+		const auto row_count = chunk.size();
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!entries.IsValid(i)) {
 				return true;
 			}
@@ -94,35 +101,37 @@ void PhysicalJoin::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &left
 	mark_vector.SetVectorType(VectorType::FLAT_VECTOR);
 	// first we set the NULL values from the join keys
 	// if there is any NULL in the keys, the result is NULL
+	const auto row_count = left.size();
 	auto bool_result = FlatVector::GetDataMutable<bool>(mark_vector);
 	auto &mask = FlatVector::ValidityMutable(mark_vector);
-	mask.SetAllValid(left.size());
+	mask.SetAllValid(row_count);
 	for (idx_t col_idx = 0; !found_unknown && col_idx < join_keys.ColumnCount(); col_idx++) {
 		auto entries = join_keys.data[col_idx].Validity();
 		if (!entries.CanHaveNull()) {
 			continue;
 		}
-		for (idx_t i = 0; i < join_keys.size(); i++) {
+		const auto key_count = join_keys.size();
+		for (idx_t i = 0; i < key_count; i++) {
 			mask.Set(i, entries.IsValid(i));
 		}
 	}
 	// now set the remaining entries to either true or false based on whether a match was found
 	if (found_match) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			bool_result[i] = found_match[i];
 		}
 	} else {
-		memset(bool_result, 0, sizeof(bool) * left.size());
+		memset(bool_result, 0, sizeof(bool) * row_count);
 	}
 	// if the right side contains NULL values, the result of any FALSE becomes NULL
 	if (found_unknown) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i] && found_unknown.get()[i]) {
 				mask.SetInvalid(i);
 			}
 		}
 	} else if (has_null) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i]) {
 				mask.SetInvalid(i);
 			}
@@ -134,6 +143,11 @@ void PhysicalJoin::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &left
 bool PhysicalNestedLoopJoin::IsSupported(const vector<JoinCondition> &conditions, JoinType join_type) {
 	if (join_type == JoinType::MARK) {
 		return true;
+	}
+	if (join_type == JoinType::RIGHT_SEMI) {
+		// one comparison that marks the build rows a probe chunk matches, no further predicate: the mark kernel
+		// compares nested keys as well
+		return conditions.size() == 1 && conditions[0].IsComparison();
 	}
 	idx_t comparison_count = 0;
 	for (auto &cond : conditions) {
@@ -337,7 +351,8 @@ class PhysicalNestedLoopJoinState : public CachingOperatorState {
 public:
 	PhysicalNestedLoopJoinState(ClientContext &context, const PhysicalNestedLoopJoin &op,
 	                            const vector<JoinCondition> &conditions)
-	    : lhs_executor(context), left_outer(IsLeftOuterJoin(op.join_type)), pred_executor(context) {
+	    : lhs_executor(context), left_outer(IsLeftOuterJoin(op.join_type)), pred_executor(context),
+	      comparison_executor(context) {
 		vector<LogicalType> condition_types;
 		for (auto &cond : conditions) {
 			lhs_executor.AddExpression(cond.GetLHS());
@@ -363,6 +378,11 @@ public:
 			}
 			pred_input.Initialize(allocator, predicate_types);
 		}
+		if (op.condition_comparison) {
+			comparison_executor.AddExpression(*op.condition_comparison);
+			comparison_input.InitializeEmpty(
+			    {conditions[0].GetLHS().GetReturnType(), conditions[0].GetRHS().GetReturnType()});
+		}
 		ResetState();
 	}
 
@@ -379,6 +399,8 @@ public:
 
 	idx_t left_tuple;
 	idx_t right_tuple;
+	SelectionVector left_matches;
+	SelectionVector right_matches;
 
 	OuterJoinMarker left_outer;
 
@@ -387,6 +409,9 @@ public:
 	SelectionVector pred_matches;
 	DataChunk pred_input;
 	DataChunk mark_payload;
+	//! The condition of SEMI/ANTI joins with a predicate, over [left constant, right condition]
+	ExpressionExecutor comparison_executor;
+	DataChunk comparison_input;
 
 private:
 	void ResetState() {
@@ -450,6 +475,10 @@ OperatorResultType PhysicalNestedLoopJoin::ExecuteInternal(ExecutionContext &con
 		// simple joins can have max STANDARD_VECTOR_SIZE matches per chunk
 		ResolveSimpleJoin(context, input, chunk, state_p);
 		return OperatorResultType::NEED_MORE_INPUT;
+	case JoinType::RIGHT_SEMI:
+		// the source phase emits the matching build rows
+		ResolveRightSemiJoin(context, input, state_p);
+		return OperatorResultType::NEED_MORE_INPUT;
 	case JoinType::LEFT:
 	case JoinType::INNER:
 	case JoinType::OUTER:
@@ -466,8 +495,7 @@ static void ResolveSimpleJoinPredicate(const vector<JoinCondition> &conditions, 
 	D_ASSERT(conditions.size() == 1);
 	gstate.right_condition_data.InitializeScan(state.condition_scan_state);
 	gstate.right_payload_data.InitializeScan(state.payload_scan_state);
-	Vector comparison(LogicalType::BOOLEAN);
-	Vector left_reference(state.left_condition.data[0].GetType());
+	auto &comparison_input = state.comparison_input;
 	VectorCache predicate_cache(state.pred_executor.GetAllocator(), LogicalType::BOOLEAN);
 	Vector predicate_result(predicate_cache);
 	while (gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
@@ -479,18 +507,12 @@ static void ResolveSimpleJoinPredicate(const vector<JoinCondition> &conditions, 
 			if (found_match[left_row]) {
 				continue;
 			}
-			ConstantVector::Reference(left_reference, count_t(state.right_condition.size()),
+			ConstantVector::Reference(comparison_input.data[0], count_t(state.right_condition.size()),
 			                          state.left_condition.data[0], left_row, state.left_condition.size());
-			MarkJoinRowComparison::Compare(left_reference, state.right_condition.data[0],
-			                               conditions[0].GetComparisonType(), comparison);
-			auto comparisons = comparison.Values<bool>();
-			idx_t candidate_count = 0;
-			for (idx_t right_row = 0; right_row < state.right_condition.size(); right_row++) {
-				auto entry = comparisons[right_row];
-				if (entry.IsValid() && entry.GetValue()) {
-					state.pred_matches.set_index(candidate_count++, right_row);
-				}
-			}
+			comparison_input.data[1].Reference(state.right_condition.data[0]);
+			comparison_input.CheckCardinality(state.right_condition.size());
+			const auto candidate_count =
+			    state.comparison_executor.SelectExpression(comparison_input, state.pred_matches);
 			if (candidate_count == 0) {
 				continue;
 			}
@@ -554,20 +576,62 @@ void PhysicalNestedLoopJoin::ResolveSimpleJoin(ExecutionContext &context, DataCh
 	}
 }
 
+void PhysicalNestedLoopJoin::ResolveRightSemiJoin(ExecutionContext &context, DataChunk &input,
+                                                  OperatorState &state_p) const {
+	auto &state = state_p.Cast<PhysicalNestedLoopJoinState>();
+	auto &gstate = sink_state->Cast<NestedLoopJoinGlobalState>();
+	D_ASSERT(conditions.size() == 1 && !predicate);
+
+	// resolve the left join condition for the current chunk
+	state.left_condition.Reset();
+	state.lhs_executor.Execute(input, state.left_condition);
+
+	// mark the build rows a probe row matches: each build chunk is the left side of the flipped comparison
+	const auto comparison = FlipComparisonExpression(conditions[0].GetComparisonType());
+	bool found_match[STANDARD_VECTOR_SIZE];
+	SelectionVector match_sel(STANDARD_VECTOR_SIZE);
+	gstate.right_condition_data.InitializeScan(state.condition_scan_state);
+	while (gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
+		const auto count = state.right_condition.size();
+		const auto base = state.condition_scan_state.current_row_index;
+		memset(found_match, 0, sizeof(bool) * count);
+		NestedLoopJoinMark::Perform(state.right_condition.data[0], state.left_condition.data[0], count, input.size(),
+		                            found_match, comparison);
+		idx_t match_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			if (found_match[i]) {
+				match_sel.set_index(match_count++, i);
+			}
+		}
+		if (match_count == 0) {
+			continue;
+		}
+		// the marker is shared by all probe threads
+		lock_guard<mutex> guard(gstate.nj_lock);
+		gstate.right_outer.SetMatches(match_sel, match_count, base);
+	}
+}
+
 OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &context, DataChunk &input,
                                                               DataChunk &chunk, OperatorState &state_p) const {
+	enum class RHSScanMode : uint8_t { SCAN, REUSE };
 	auto &state = state_p.Cast<PhysicalNestedLoopJoinState>();
 	auto &gstate = sink_state->Cast<NestedLoopJoinGlobalState>();
 
 	idx_t match_count;
 	do {
+		// Keep a complete single-chunk RHS pinned instead of rescanning it for every input chunk.
+		const auto rhs_scan_mode = state.right_condition.size() == gstate.right_condition_data.Count()
+		                               ? RHSScanMode::REUSE
+		                               : RHSScanMode::SCAN;
 		if (state.fetch_next_right) {
 			// we exhausted the chunk on the right: move to the next chunk on the right
 			state.left_tuple = 0;
 			state.right_tuple = 0;
 			state.fetch_next_right = false;
 			// check if we exhausted all chunks on the RHS
-			if (gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
+			if (rhs_scan_mode == RHSScanMode::SCAN &&
+			    gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
 				if (!gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload)) {
 					throw InternalException("Nested loop join: payload and conditions are unaligned!?");
 				}
@@ -593,11 +657,13 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 
 			state.left_tuple = 0;
 			state.right_tuple = 0;
-			gstate.right_condition_data.InitializeScan(state.condition_scan_state);
-			gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition);
+			if (rhs_scan_mode == RHSScanMode::SCAN) {
+				gstate.right_condition_data.InitializeScan(state.condition_scan_state);
+				gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition);
 
-			gstate.right_payload_data.InitializeScan(state.payload_scan_state);
-			gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload);
+				gstate.right_payload_data.InitializeScan(state.payload_scan_state);
+				gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload);
+			}
 			state.fetch_next_left = false;
 		}
 		// now we have a left and a right chunk that we can join together
@@ -612,11 +678,17 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 		right_payload.Verify(context.client.db);
 
 		// now perform the join
-		SelectionVector lvector(STANDARD_VECTOR_SIZE), rvector(STANDARD_VECTOR_SIZE);
-		match_count = NestedLoopJoinInner::Perform(state.left_tuple, state.right_tuple, state.left_condition,
-		                                           right_condition, lvector, rvector, conditions);
+		if (!state.left_matches.IsSet()) {
+			state.left_matches.Initialize(STANDARD_VECTOR_SIZE);
+			state.right_matches.Initialize(STANDARD_VECTOR_SIZE);
+		}
+		match_count =
+		    NestedLoopJoinInner::Perform(state.left_tuple, state.right_tuple, state.left_condition, right_condition,
+		                                 state.left_matches, state.right_matches, conditions);
 		// we have finished resolving the join conditions
 		if (match_count > 0) {
+			auto &lvector = state.left_matches;
+			auto &rvector = state.right_matches;
 			// we have matching tuples!
 			// construct the result
 			chunk.Slice(input, lvector, match_count);
@@ -722,8 +794,8 @@ SourceResultType PhysicalNestedLoopJoin::GetDataInternal(ExecutionContext &conte
 	auto &gstate = input.global_state.Cast<NestedLoopJoinGlobalScanState>();
 	auto &lstate = input.local_state.Cast<NestedLoopJoinLocalScanState>();
 
-	// if the LHS is exhausted in a FULL/RIGHT OUTER JOIN, we scan chunks we still need to output
-	sink.right_outer.Scan(gstate.scan_state, lstate.scan_state, chunk);
+	// the build rows without a match for a FULL/RIGHT OUTER JOIN, the ones with a match for a RIGHT SEMI join
+	sink.right_outer.Scan(gstate.scan_state, lstate.scan_state, chunk, join_type == JoinType::RIGHT_SEMI);
 
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
 }

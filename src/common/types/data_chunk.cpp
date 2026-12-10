@@ -1,6 +1,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/printer.hpp"
@@ -33,6 +34,7 @@ DataChunk::~DataChunk() {
 
 void DataChunk::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
 	for (idx_t i = 0; i < types.size(); i++) {
 		data.emplace_back(types[i], nullptr);
 	}
@@ -56,6 +58,8 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
                            idx_t capacity) {
 	D_ASSERT(types.size() == initialize.size());
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
+	vector_caches.reserve(types.size());
 
 	for (idx_t i = 0; i < types.size(); i++) {
 		// We copy the type here so we don't create another reference to the same LogicalTypeInfo
@@ -208,7 +212,7 @@ void DataChunk::Copy(DataChunk &other, idx_t offset) const {
 		VectorOperations::Copy(data[i], other.data[i], size(), offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t source_count, const idx_t offset) const {
@@ -222,7 +226,7 @@ void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t s
 		VectorOperations::Copy(data[i], other.data[i], sel, source_count, offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Split(DataChunk &other, idx_t split_idx) {
@@ -337,10 +341,8 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 	serializer.WriteList(102, "columns", column_count, [&](Serializer::List &list, idx_t i) {
 		list.WriteObject([&](Serializer &object) {
 			// Reference the vector to avoid potentially mutating it during serialization
-			Vector serialized_vector(data[i].GetType());
-			if (data[i].GetBufferRef()) {
-				serialized_vector.Reference(data[i]);
-			}
+			auto serialized_vector =
+			    data[i].GetBufferRef() ? Vector::Ref(data[i]) : Vector(data[i].GetType(), idx_t(0));
 			serialized_vector.Serialize(object, compressed_serialization);
 		});
 	});
@@ -356,6 +358,14 @@ void DataChunk::Deserialize(Deserializer &deserializer) {
 		auto type = list.ReadElement<LogicalType>();
 		types.push_back(type);
 	});
+
+	for (auto &type : types) {
+		if (!type.HasPhysicalType()) {
+			// the type is named by its id: it can lack the type info that ToString reads
+			throw SerializationException("Failed to deserialize data chunk: a vector cannot hold the type %s",
+			                             EnumUtil::ToString(type.id()));
+		}
+	}
 
 	// initialize the data chunk
 	D_ASSERT(!types.empty());
@@ -419,25 +429,6 @@ unsafe_unique_array<UnifiedVectorFormat> DataChunk::ToUnifiedFormat() {
 		data[col_idx].ToUnifiedFormat(unified_data[col_idx]);
 	}
 	return unified_data;
-}
-
-void DataChunk::Hash(Vector &result) {
-	D_ASSERT(result.GetType().id() == LogicalType::HASH);
-	auto hash_count = size();
-	VectorOperations::Hash(data[0], result, hash_count);
-	for (idx_t i = 1; i < ColumnCount(); i++) {
-		VectorOperations::CombineHash(result, data[i], hash_count);
-	}
-}
-
-void DataChunk::Hash(vector<idx_t> &column_ids, Vector &result) {
-	D_ASSERT(result.GetType().id() == LogicalType::HASH);
-	D_ASSERT(!column_ids.empty());
-	auto hash_count = size();
-	VectorOperations::Hash(data[column_ids[0]], result, hash_count);
-	for (idx_t i = 1; i < column_ids.size(); i++) {
-		VectorOperations::CombineHash(result, data[column_ids[i]], hash_count);
-	}
 }
 
 void DataChunk::Verify(ClientContext &context) {
