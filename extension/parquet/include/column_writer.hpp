@@ -234,6 +234,9 @@ public:
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
+	//! The size of a page as stored in its header, throws if it does not fit
+	static int32_t PageHeaderSize(idx_t size, const char *size_name);
+
 protected:
 	void HandleDefineLevels(ColumnWriterState &state, ColumnWriterState *parent, const ValidityMask &validity,
 	                        const idx_t count, const uint16_t define_value, const uint16_t null_value) const;
