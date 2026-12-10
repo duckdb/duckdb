@@ -1,5 +1,5 @@
 # name: test/sql/settings/operator_memory_limit.test
-# description: Test operator_memory_limit setting
+# description: Test operator_memory_limit settings and small memory-constrained queries
 # group: [settings]
 
 # verify default is NULL (unset)
@@ -45,9 +45,12 @@ SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'operator_mem
 operator_memory_limit	NULL	VARCHAR
 
 # A low operator budget triggers external processing; the zero temp quota prevents offload.
-# Keep a separate hard memory cap for the remaining allocations.
+# A small global cap keeps the out-of-memory cases quick.
 statement ok
-SET memory_limit='100MB'
+SET threads=1
+
+statement ok
+SET memory_limit='5MB'
 
 statement ok
 SET temp_directory='{TEST_DIR}/operator_memory_limit.tmp'
@@ -58,89 +61,76 @@ SET max_temp_directory_size='0B'
 statement ok
 SET operator_memory_limit='1MB'
 
+# Wide keys reach the memory limit with few rows.
 # ORDER BY - requires sort buffers that check memory budget
 statement error
-SELECT * FROM range(10000000) ORDER BY random();
+SELECT repeat('x', 1024) || i::VARCHAR AS s FROM range(8192) t(i) ORDER BY s;
 ----
 Out of Memory
 
 # GROUP BY with many groups - builds hash table
 statement error
-SELECT i % 1000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
+SELECT repeat('x', 1024) || i::VARCHAR AS g, COUNT(*) FROM range(8192) t(i) GROUP BY g;
 ----
 Out of Memory
 
 # DISTINCT with many values - builds hash table
 statement error
-SELECT DISTINCT i FROM range(10000000) t(i);
+SELECT DISTINCT repeat('x', 1024) || i::VARCHAR FROM range(8192) t(i);
 ----
 Out of Memory
 
 # window function with PARTITION BY - builds hash table for partitions
 statement error
-SELECT i, SUM(i) OVER (PARTITION BY i % 100000 ORDER BY i) FROM range(5000000) t(i);
+SELECT i, SUM(i) OVER (PARTITION BY repeat('x', 1024) || (i % 100)::VARCHAR ORDER BY i) FROM range(8192) t(i);
 ----
 Out of Memory
 
-# Use one worker for the low-memory success cases.
 statement ok
-SET threads=1
+SET memory_limit='100MB'
 
-# streaming operations succeed - they dont check GetOperatorMemoryLimit()
-# this same query fails with memory_limit='1MB' but succeeds here
+# Streaming operations do not check the operator memory limit.
 statement ok
-CREATE TABLE t1 AS SELECT * FROM range(1000000)
+CREATE TABLE t1 AS SELECT * FROM range(1000)
 
 query I
 SELECT COUNT(*) FROM t1
 ----
-1000000
+1000
 
 # simple aggregation without GROUP BY - just accumulator variables
 query I
-SELECT SUM(i) FROM range(1000000) t(i)
+SELECT SUM(i) FROM range(1000) t(i)
 ----
-499999500000
+499500
 
 # small GROUP BY - hash table fits in budget
-# Exercise both sink strategies and the initial partition counts.
-foreach operator_limit 1MB 6MB
-
-statement ok
-SET operator_memory_limit='{operator_limit}'
-
-foreach threads 1 2 3 4 8
+# Exercise both sink strategies; the slow test covers more budgets and worker counts.
+foreach threads 1 4
 
 statement ok
 SET threads={threads}
 
 query II
-SELECT i % 10 as g, COUNT(*) FROM range(1000000) t(i) GROUP BY 1 ORDER BY 1
+SELECT i % 10 as g, COUNT(*) FROM range(1000) t(i) GROUP BY 1 ORDER BY 1
 ----
-0	100000
-1	100000
-2	100000
-3	100000
-4	100000
-5	100000
-6	100000
-7	100000
-8	100000
-9	100000
-
-endloop
+0	100
+1	100
+2	100
+3	100
+4	100
+5	100
+6	100
+7	100
+8	100
+9	100
 
 endloop
 
 statement ok
 RESET max_temp_directory_size
 
-foreach operator_limit 1MB 6MB
-
-statement ok
-SET operator_memory_limit='{operator_limit}'
-
-foreach threads 1 2 3 4 8
+foreach threads 1 4
 
 statement ok
 SET threads={threads}
@@ -149,19 +139,14 @@ SET threads={threads}
 # Keep tuple metadata below the memory limit with small vectors.
 query III
 SELECT COUNT(*), MIN(n), MAX(n)
-FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(100000) t(i) GROUP BY g)
+FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(40000) t(i) GROUP BY g)
 ----
-20000	5	5
-
-endloop
+20000	2	2
 
 endloop
 
 statement ok
-SET operator_memory_limit='1MB'
-
-statement ok
-RESET threads
+SET threads=1
 
 # small ORDER BY - fits in budget
 query I
@@ -171,18 +156,18 @@ SELECT COUNT(*) FROM (SELECT * FROM range(1000) ORDER BY random())
 
 # string_agg bypasses operator_memory_limit - accumulates without budget check
 query I
-SELECT LENGTH(string_agg(i::VARCHAR, ',')) > 0 FROM range(100000) t(i)
+SELECT LENGTH(string_agg(repeat('x', 2048), ',')) FROM range(1000)
 ----
-true
+2048999
 
 # list() bypasses operator_memory_limit
 query I
-SELECT LENGTH(list(i)::VARCHAR) > 0 FROM range(50000) t(i)
+SELECT LENGTH(list(repeat('x', 2048))) FROM range(1000)
 ----
-true
+1000
 
 # cross join bypasses operator_memory_limit - uses ColumnDataCollection
 query I
-SELECT COUNT(*) FROM range(100) a, range(100) b
+SELECT COUNT(*) FROM range(10) a, range(10) b
 ----
-10000
+100
