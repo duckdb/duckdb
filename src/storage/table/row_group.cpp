@@ -4,6 +4,7 @@
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -364,6 +365,23 @@ void ColumnScanState::Initialize(Context &context_p, const LogicalType &type, op
 	Initialize(context_p, type, column_id, options);
 }
 
+static bool HasScanCast(const ColumnScanState &column) {
+	if (column.expression_state) {
+		return true;
+	}
+	for (const auto &child : column.child_states) {
+		if (HasScanCast(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool CollectionScanState::CanFilterBeforeFetch(UpdateScanType update_type) const {
+	// A committed scan must report an outstanding update even if the predicate rejects every row.
+	return filter_before_fetch && update_type != UpdateScanType::DISALLOW_UPDATES;
+}
+
 void CollectionScanState::Initialize(Context &context_p, const vector<LogicalType> &types) {
 	context = &context_p;
 	auto &column_ids = GetColumnIds();
@@ -372,13 +390,23 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		column_scans.emplace_back(*this, context_p);
 	}
+	filter_before_fetch = GetFilterInfo().HasMultiColumnRowFilters();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
-		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn()) {
+		const auto &column = column_ids[i];
+		if (column.IsRowNumberColumn()) {
+			// Dense row numbers are assigned before the multi-column predicate runs.
+			filter_before_fetch = false;
 			continue;
 		}
-		auto index = column_ids[i].GetPrimaryIndex();
-		auto &type = types[index];
-		column_scans[i].Initialize(*context, type, column_ids[i], &GetOptions());
+		if (column.IsRowIdColumn()) {
+			continue;
+		}
+		auto &type = types[column.GetPrimaryIndex()];
+		column_scans[i].Initialize(*context, type, column, &GetOptions());
+		// Keep reader casts and ENUM validation ahead of the row predicate.
+		if (filter_before_fetch && (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM))) {
+			filter_before_fetch = false;
+		}
 	}
 }
 
@@ -666,6 +694,10 @@ static idx_t SystemRowsSelection(const ScanSamplingInfo &sampling_info, idx_t st
 	if (rate >= 1) {
 		return count;
 	}
+	// A previous output chunk can still reference the sampled dictionary.
+	if (sel.sel_data().use_count() > 1) {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+	}
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto row_idx = start_row + i;
@@ -949,7 +981,7 @@ bool RowGroup::PrepareScan(ScanOptions options, CollectionScanState &state) {
 			continue;
 		}
 		// second, scan the version chunk manager to figure out which tuples to load for this transaction
-		idx_t count = GetSelVector(options, state.vector_index, state.valid_sel, max_count);
+		idx_t count = GetSelVector(options, state, max_count);
 		if (count == 0) {
 			// nothing to scan for this vector, skip the entire vector
 			NextVector(state);
@@ -1066,6 +1098,151 @@ void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 	}
 }
 
+// Row positions for one vector. Column filters operate on physical rows. A multi-column predicate can
+// also operate on compact inputs when a decoder gathers only the rows that passed the column filters.
+struct RowGroup::FilteredScan {
+	FilteredScan(RowGroup &group, CollectionScanState &state, DataChunk &result, ScanOptions &options)
+	    : group(group), state(state), result(result), options(options), filters(state.GetFilterInfo()),
+	      max_count(state.prepared_vector.max_count), count(state.prepared_vector.visible_count) {
+		auto &prepared = state.prepared_vector;
+		if (prepared.has_sample_selection && count != max_count) {
+			physical_rows.Initialize(STANDARD_VECTOR_SIZE);
+			count =
+			    IntersectSelections(state.valid_sel, count, prepared.sample_sel, prepared.sample_count, physical_rows);
+		} else if (prepared.has_sample_selection) {
+			count = prepared.sample_count;
+			physical_rows.Initialize(prepared.sample_sel);
+		} else if (count != max_count) {
+			physical_rows.Initialize(state.valid_sel);
+		}
+	}
+
+	bool HasVisibleRows() const {
+		return count != 0;
+	}
+
+	idx_t Scan(bool filter_before_fetch) {
+		auto filter_state = filters.BeginFilter();
+		if (filters.HasActiveSingleColumnFilters()) {
+			ApplyColumnFilters();
+		}
+		if (count && filter_before_fetch) {
+			ApplyRowFilter();
+		}
+		FetchRemainingColumns();
+		filters.EndFilter(filter_state);
+		return count;
+	}
+
+private:
+	void ApplyColumnFilters() {
+		auto &filter_list = filters.GetFilterList();
+		const auto &permutation = filters.GetAdaptiveFilter()->GetPermutation();
+		for (idx_t i = 0; i < filter_list.size(); i++) {
+			auto filter_idx = permutation[i];
+			auto &filter = filter_list[filter_idx];
+			if (filter.IsAlwaysTrue()) {
+				continue;
+			}
+			auto &table_filter_state = *filter.filter_state;
+
+			const auto scan_idx = filter.scan_column_index;
+			const auto &column_idx = filter.table_column_index;
+
+			auto &result_vector = result.data[scan_idx];
+			if (count == 0) {
+				auto &col_data = group.GetColumn(column_idx);
+				col_data.Skip(state.column_scans[scan_idx]);
+				continue;
+			}
+			auto &col_data = group.GetColumn(column_idx);
+			col_data.Filter(options.transaction, state.vector_index, state.column_scans[scan_idx], result_vector,
+			                physical_rows, count, filter.filter, table_filter_state);
+		}
+	}
+
+	void ApplyRowFilter() {
+		const auto &inputs = filters.prepared_filters->row_inputs;
+		read_inputs = &inputs;
+		// Already-read columns can be filtered in place. Gather when a decoder still needs to read sparse rows.
+		if (count < max_count) {
+			for (auto i : inputs) {
+				if (!filters.ColumnHasFilters(i)) {
+					gathered_count = count;
+					break;
+				}
+			}
+		}
+		for (auto i : inputs) {
+			if (filters.ColumnHasFilters(i)) {
+				if (gathered_count.IsValid()) {
+					result.data[i].Slice(physical_rows, count);
+				}
+			} else {
+				ReadColumn(i);
+			}
+		}
+		if (!gathered_count.IsValid()) {
+			count = filters.SelectFromColumns(result, max_count, physical_rows, count);
+			return;
+		}
+		// The decoder returned a compact vector. The predicate selects positions within that vector.
+		count = filters.SelectFromColumns(result, gathered_count.GetIndex(), compact_selection, count);
+		if (count && count < gathered_count.GetIndex()) {
+			physical_rows.Initialize(physical_rows.Slice(compact_selection, count));
+		}
+	}
+
+	void FetchRemainingColumns() {
+		const auto &column_ids = state.GetColumnIds();
+		idx_t next_input = 0;
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			const bool read_for_predicate =
+			    read_inputs && next_input < read_inputs->size() && (*read_inputs)[next_input] == ProjectionIndex(i);
+			if (read_for_predicate) {
+				next_input++;
+			}
+			if (read_for_predicate || filters.ColumnHasFilters(i)) {
+				if (count) {
+					const bool gathered = read_for_predicate && gathered_count.IsValid();
+					const auto input_count = gathered ? gathered_count.GetIndex() : max_count;
+					if (count < input_count || result.data[i].size() > count) {
+						result.data[i].Slice(gathered ? compact_selection : physical_rows, count);
+					}
+				}
+			} else if (count == 0) {
+				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
+			} else {
+				ReadColumn(i);
+			}
+		}
+	}
+
+	void ReadColumn(idx_t i) {
+		auto &column = group.GetColumn(state.GetColumnIds()[i]);
+		auto &scan = state.column_scans[i];
+		scan.update_scan_type = options.update_type;
+		if (read_inputs && count == max_count) {
+			column.Scan(options.transaction, state.vector_index, scan, result.data[i], max_count);
+		} else {
+			column.Select(options.transaction, state.vector_index, scan, result.data[i], physical_rows, count);
+		}
+	}
+
+	RowGroup &group;
+	CollectionScanState &state;
+	DataChunk &result;
+	ScanOptions &options;
+	ScanFilterInfo &filters;
+	const idx_t max_count;
+	optional_ptr<const vector<ProjectionIndex>> read_inputs;
+	optional_idx gathered_count;
+	SelectionVector compact_selection;
+
+	idx_t count;
+	SelectionVector physical_rows;
+};
+
 void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result) {
 	const auto &column_ids = state.GetColumnIds();
 	auto &filter_info = state.GetFilterInfo();
@@ -1078,9 +1255,10 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	idx_t sample_count = prepared.sample_count;
 	auto &sample_sel = prepared.sample_sel;
 
-	bool has_filters = filter_info.HasFilters();
-	if (count == max_count && !has_filters) {
-		// scan all vectors completely: full scan without deletions or table filters
+	const bool filter_before_fetch = state.CanFilterBeforeFetch(options.update_type);
+	D_ASSERT(!filter_before_fetch || filter_info.HasMultiColumnRowFilters());
+	if (count == max_count && !filter_info.HasActiveSingleColumnFilters() && !filter_before_fetch) {
+		// Every row is visible and the projected columns can be scanned in full.
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
@@ -1095,98 +1273,29 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			count = sample_count;
 		}
 	} else {
-		// partial scan: we have deletions or table filters
-		idx_t approved_tuple_count = count;
-		SelectionVector sel;
-		if (has_sample_selection && count != max_count) {
-			SelectionVector intersect_sel(STANDARD_VECTOR_SIZE);
-			approved_tuple_count = IntersectSelections(state.valid_sel, count, sample_sel, sample_count, intersect_sel);
-			if (approved_tuple_count == 0) {
-				NextVector(state);
-				return;
-			}
-			sel.Initialize(intersect_sel);
-		} else if (has_sample_selection) {
-			approved_tuple_count = sample_count;
-			sel.Initialize(sample_sel);
-		} else if (count != max_count) {
-			sel.Initialize(state.valid_sel);
-		} else {
-			sel.Initialize(nullptr);
+		FilteredScan scan(*this, state, result, options);
+		if (!scan.HasVisibleRows()) {
+			NextVector(state);
+			return;
 		}
-		//! first, we scan the columns with filters, fetch their data and generate a selection vector.
-		auto adaptive_filter = filter_info.GetAdaptiveFilter();
-		auto filter_state = filter_info.BeginFilter();
-		if (has_filters) {
-			auto &filter_list = filter_info.GetFilterList();
-			const auto &permutation = adaptive_filter->GetPermutation();
-			for (idx_t i = 0; i < filter_list.size(); i++) {
-				auto filter_idx = permutation[i];
-				auto &filter = filter_list[filter_idx];
-				if (filter.IsAlwaysTrue()) {
-					continue;
-				}
-				auto &table_filter_state = *filter.filter_state;
-
-				const auto scan_idx = filter.scan_column_index;
-				const auto &column_idx = filter.table_column_index;
-
-				auto &result_vector = result.data[scan_idx];
-				if (approved_tuple_count == 0) {
-					auto &col_data = GetColumn(column_idx);
-					col_data.Skip(state.column_scans[scan_idx]);
-					continue;
-				}
-				auto &col_data = GetColumn(column_idx);
-				col_data.Filter(transaction, state.vector_index, state.column_scans[scan_idx], result_vector, sel,
-				                approved_tuple_count, filter.filter, table_filter_state);
-			}
-		}
-		if (approved_tuple_count == 0) {
-			// all rows were filtered out by the table filters
-			D_ASSERT(has_filters);
+		count = scan.Scan(filter_before_fetch);
+		if (count == 0) {
 			result.Reset();
-			// skip this vector in all the scans that were not scanned yet
-			for (idx_t i = 0; i < column_ids.size(); i++) {
-				auto &col_idx = column_ids[i];
-				if (has_filters && filter_info.ColumnHasFilters(i)) {
-					continue;
-				}
-				auto &col_data = GetColumn(col_idx);
-				col_data.Skip(state.column_scans[i]);
-			}
-			filter_info.EndFilter(filter_state);
 			FinishVector(state);
 			return;
 		}
-		if (has_filters) {
-			// Slice only columns that will be returned. Empty chunks are reset above without allocating dictionaries.
-			for (auto &table_filter : filter_info.GetFilterList()) {
-				if (table_filter.IsAlwaysTrue()) {
-					continue;
-				}
-				result.data[table_filter.scan_column_index].Slice(sel, approved_tuple_count);
-			}
-		}
-		//! Now we use the selection vector to fetch data for the other columns.
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			if (has_filters && filter_info.ColumnHasFilters(i)) {
-				// column has already been scanned as part of the filtering process
-				continue;
-			}
-			auto &column = column_ids[i];
-			auto &col_data = GetColumn(column);
-			state.column_scans[i].update_scan_type = options.update_type;
-			col_data.Select(transaction, state.vector_index, state.column_scans[i], result.data[i], sel,
-			                approved_tuple_count);
-		}
-		filter_info.EndFilter(filter_state);
-
-		D_ASSERT(approved_tuple_count > 0);
-		count = approved_tuple_count;
 	}
 	result.SetChildCardinality(count);
 	VerifyScannedValues(result);
+	if (!filter_before_fetch && filter_info.HasMultiColumnRowFilters()) {
+		SelectionVector selected;
+		auto selected_count = filter_info.SelectRows(result, selected, count);
+		if (selected_count == 0) {
+			result.Reset();
+		} else if (selected_count < count) {
+			result.Slice(selected, selected_count);
+		}
+	}
 	FinishVector(state);
 }
 
@@ -1294,7 +1403,7 @@ optional_ptr<RowVersionManager> RowGroup::GetVersionInfoIfLoaded() const {
 	return version_info->GetIfLoaded();
 }
 
-idx_t RowGroup::GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count) {
+idx_t RowGroup::GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count) {
 	if (options.insert_type == InsertedScanType::ALL_ROWS &&
 	    options.delete_type == DeletedScanType::INCLUDE_ALL_DELETED) {
 		return max_count;
@@ -1303,7 +1412,14 @@ idx_t RowGroup::GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVec
 	if (!vinfo) {
 		return max_count;
 	}
-	return vinfo->GetSelVector(options, vector_idx, sel_vector, max_count);
+	// A previous scan output may still reference the current visibility offsets.
+	if (state.valid_sel.sel_data().use_count() > 1) {
+		if (state.spare_valid_sel.sel_data().use_count() != 1) {
+			state.spare_valid_sel.Initialize(STANDARD_VECTOR_SIZE);
+		}
+		std::swap(state.valid_sel, state.spare_valid_sel);
+	}
+	return vinfo->GetSelVector(options, state.vector_index, state.valid_sel, max_count);
 }
 
 idx_t RowGroup::Fetch(TransactionData transaction, const idx_t *offsets, idx_t fetch_count,

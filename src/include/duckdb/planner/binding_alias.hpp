@@ -24,6 +24,8 @@ struct BindingAlias {
 	explicit BindingAlias(const StandardEntry &entry);
 
 	bool IsSet() const;
+	//! Whether the alias is the empty name, which no relation has (it can still name an empty-named column)
+	bool IsEmptyName() const;
 	const Identifier &GetAlias() const;
 
 	//! The catalog, or an empty identifier if none was specified

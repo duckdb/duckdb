@@ -5,41 +5,41 @@ module: scalar
 handles:
   scalar_function:
     description: |
-      An owned opaque handle to a custom scalar function being built. Created with
-      `[[scalar_function_create]]`, configured with the
-      setter functions (e.g. `[[scalar_function_set_name]]`, `[[scalar_function_set_exec_callback]]`, etc.) and the
-      signature obtained via `[[scalar_function_get_signature]]`, made available with `[[connection_register_scalar_function]]` or `[[extension_register_scalar_function]]`, and
+      An owned opaque handle to a custom scalar function being built. Created with `[[scalar_function_create]]`,
+      configured with the setter functions (e.g. `[[scalar_function_set_name]]`,
+      `[[scalar_function_set_exec_callback]]`, etc.) and the signature obtained via `[[scalar_function_get_signature]]`,
+      made available with `[[connection_register_scalar_function]]` or `[[extension_register_scalar_function]]`, and
       destroyed with `[[scalar_function_destroy]]`.
 
   scalar_function_resolve_types_info:
     description: |
-      A borrowed opaque handle to the result of a scalar function's "resolve types" phase. The "resolve types"
-      callback receives this handle next to a `[[function_bind_info]]`, which gives access to the arguments and the
-      user data, and can use it to set the return type of the call site being bound.
+      A borrowed opaque handle to the result of a scalar function's "resolve types" phase. The "resolve types" callback
+      receives this handle next to a `[[function_bind_info]]`, which gives access to the arguments and the user data,
+      and can use it to set the return type of the call site being bound.
 
   scalar_function_bind_info:
     description: |
       A borrowed opaque handle to the result of a scalar function's "bind" phase. The "bind" callback receives this
-      handle next to a `[[function_bind_info]]`, which gives access to the arguments and the user data, and can use
-      it to set the bind data of the call site being bound.
+      handle next to a `[[function_bind_info]]`, which gives access to the arguments and the user data, and can use it
+      to set the bind data of the call site being bound.
 
   scalar_function_init_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a scalar function during the local state initialization 
-      "init" phase. The "init" callback receives this handle and can use it to e.g. set up local state reusable across 
+      A borrowed opaque handle to the arguments supplied to a scalar function during the local state initialization
+      "init" phase. The "init" callback receives this handle and can use it to e.g. set up local state reusable across
       invocations of the "exec" execution callback.
 
   scalar_function_exec_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a scalar function during the execution "exec" phase. 
-      The "exec" callback receives this handle and can use it to e.g. access the input argument vectors, 
-      retrieve the number of rows to process, and write results to the output vector.
+      A borrowed opaque handle to the arguments supplied to a scalar function during the execution "exec" phase. The
+      "exec" callback receives this handle and can use it to e.g. access the input argument vectors, retrieve the number
+      of rows to process, and write results to the output vector.
 
   scalar_function_stats_info:
     description: |
       A borrowed opaque handle to the arguments supplied to a scalar function during the "stats" phase of query
-      optimization. The "stats" callback receives this handle and can use it to read the statistics of the arguments
-      of the call site and narrow the statistics of its result.
+      optimization. The "stats" callback receives this handle and can use it to read the statistics of the arguments of
+      the call site and narrow the statistics of its result.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -89,8 +89,8 @@ callbacks:
       context:
         type: context
         description: |
-          Borrowed handle to the context of the query currently executing the callback. Null when the function
-          runs without a client context, for example to maintain the keys of an index.
+          Borrowed handle to the context of the query currently executing the callback. Null when the function runs
+          without a client context, for example to maintain the keys of an index.
       err:
         type: error_info
         indirection: 1
@@ -105,8 +105,8 @@ callbacks:
       context:
         type: context
         description: |
-          Borrowed handle to the context of the query currently executing the callback. Null when the function
-          runs without a client context, for example to maintain the keys of an index.
+          Borrowed handle to the context of the query currently executing the callback. Null when the function runs
+          without a client context, for example to maintain the keys of an index.
       err:
         type: error_info
         indirection: 1
@@ -135,7 +135,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Creates a new scalar function through a factory.
 
@@ -160,7 +160,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -168,12 +169,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets the name of the scalar function.
 
-      The name is borrowed and copied. Calling this again replaces the previous name.
-      A name must be set before registration.
+      The name is borrowed and copied. Calling this again replaces the previous name. A name must be set before
+      registration.
     parameters:
       function:
         type: scalar_function
@@ -186,23 +187,25 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   scalar_function_set_schema:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-13" ]
+      - ["unstable", "v2.1.0", "2026-11-13"]
     description: |
       Sets the schema of the system catalog that the scalar function is registered in.
 
-      The schema is borrowed and copied. Calling this again replaces the previous schema. Without a schema the
-      function is registered in the default schema. The schema must exist when the function is registered, e.g.
-      `collations`, whose functions are the string collations of the database.
+      The schema is borrowed and copied. Calling this again replaces the previous schema. Without a schema the function
+      is registered in the default schema. The schema must exist when the function is registered, e.g. `collations`,
+      whose functions are the string collations of the database.
     parameters:
       function:
         type: scalar_function
@@ -215,23 +218,25 @@ functions:
         description: The name of the schema. Borrowed and copied.
       schema_length:
         type: idx
-        description: The length of `schema` in bytes. `schema` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `schema` in bytes. `schema` must be valid UTF-8, need not be null-terminated, and may
+          be NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   scalar_function_get_docs:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Returns the documentation of the function so it can be filled in.
 
       Set a description with `[[function_docs_set_description]]`, and add examples and categories with
-      `[[function_docs_add_example]]` and `[[function_docs_add_category]]`. The documentation is modified in place, describes this overload only, and is
-      registered with the function. Optional.
+      `[[function_docs_add_example]]` and `[[function_docs_add_category]]`. The documentation is modified in place,
+      describes this overload only, and is registered with the function. Optional.
     parameters:
       function:
         type: scalar_function
@@ -246,19 +251,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_get_signature:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Returns the function's signature so it can be configured.
 
       Add parameters with `[[function_signature_add_parameter]]` and set the return type with
-      `[[function_signature_set_return_type]]`.
-      The signature is modified in place; the function must be given a signature with a return type before
-      registration.
+      `[[function_signature_set_return_type]]`. The signature is modified in place; the function must be given a
+      signature with a return type before registration.
     parameters:
       function:
         type: scalar_function
@@ -273,19 +278,20 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets arbitrary user data on the scalar function.
 
       Associates an opaque pointer with the function, retrievable from the callbacks via
       `[[function_bind_get_user_data]]`, `[[scalar_function_init_get_user_data]]` and
-      `[[scalar_function_exec_get_user_data]]`. The opaque handle bundles the pointer with an optional
-      destructor, invoked when the data is no longer needed.
+      `[[scalar_function_exec_get_user_data]]`. The opaque handle bundles the pointer with an optional destructor,
+      invoked when the data is no longer needed.
     parameters:
       function:
         type: scalar_function
@@ -297,19 +303,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-31" ]
+      - ["unstable", "v2.0.0", "2026-08-31"]
     description: |
       Sets a property on the scalar function.
 
       Configures a function property that influences planning and execution, such as stability, NULL handling,
-      fallibility or collation handling. The value must be one of the `[[FUNCTION_PROPERTY_VALUE]]` entries
-      belonging to `key`; passing a value that does not belong to the key, or a key that is not valid for
-      scalar functions, results in an error.
+      fallibility or collation handling. The value must be one of the `[[FUNCTION_PROPERTY_VALUE]]` entries belonging to
+      `key`; passing a value that does not belong to the key, or a key that is not valid for scalar functions, results
+      in an error.
     parameters:
       function:
         type: scalar_function
@@ -323,19 +330,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_generic_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-12" ]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Sets a generic, named property on the scalar function.
 
-      Generic properties are free-form `name = value` pairs that the engine or extensions can read from a
-      function, e.g. `duckdb.collation.combinable = true` marks a collation function as combinable. Setting a
-      property that is already set replaces its value. Reading a property that is not set yields NULL, which
-      boolean properties treat as false.
+      Generic properties are free-form `name = value` pairs that the engine or extensions can read from a function, e.g.
+      `duckdb.collation.combinable = true` marks a collation function as combinable. Setting a property that is already
+      set replaces its value. Reading a property that is not set yields NULL, which boolean properties treat as false.
     parameters:
       function:
         type: scalar_function
@@ -348,19 +355,21 @@ functions:
         description: "The name of the property, e.g. `duckdb.collation.combinable`."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       value:
         type: value
         description: The value of the property. Borrowed (copied in).
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_get_generic_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-12" ]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Reads a generic, named property of the scalar function, as set by `[[scalar_function_set_generic_property]]`.
 
@@ -377,7 +386,8 @@ functions:
         description: "The name of the property, e.g. `duckdb.collation.combinable`."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       out_value:
         type: value
         indirection: 1
@@ -386,20 +396,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_argument_monotonicity:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Declares how the function's result changes with one of its arguments, see `[[FUNCTION_MONOTONICITY]]`.
 
       The optimizer relies on the declaration: a filter on the result of a non-decreasing function of a column, for
       example, can skip the row groups whose statistics rule the argument out. Declaring a monotonicity the function
-      does not have produces wrong query results. A call can withdraw or change the declaration for itself from the
-      bind callback with `[[scalar_function_bind_set_argument_monotonicity]]`. Defaults to
-      `FUNCTION_MONOTONICITY_UNKNOWN` for every argument.
+      does not have produces wrong query results. A call can withdraw or change the declaration for itself from the bind
+      callback with `[[scalar_function_bind_set_argument_monotonicity]]`. Defaults to `FUNCTION_MONOTONICITY_UNKNOWN`
+      for every argument.
     parameters:
       function:
         type: scalar_function
@@ -413,18 +424,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_resolve_types_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-05" ]
+      - ["unstable", "v2.0.0", "2026-10-05"]
     description: |
       Sets the optional resolve types callback of the scalar function.
 
       The resolve types callback is invoked during query planning for each call site of the function, before the
-      arguments are cast to the parameter types of the signature. Through its `[[function_bind_info]]` it can
-      inspect the argument types as they were passed and constant argument values. Through its
+      arguments are cast to the parameter types of the signature. Through its `[[function_bind_info]]` it can inspect
+      the argument types as they were passed and constant argument values. Through its
       `[[scalar_function_resolve_types_info]]` it can set a concrete return type. It cannot set "bind data", use the
       bind callback for that.
     parameters:
@@ -437,20 +449,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_bind_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets the optional bind callback of the scalar function.
 
-      The bind callback is invoked during query planning for each call site of the function, after the resolve
-      types callback and after the arguments have been cast to the parameter types of the signature. Through its
+      The bind callback is invoked during query planning for each call site of the function, after the resolve types
+      callback and after the arguments have been cast to the parameter types of the signature. Through its
       `[[function_bind_info]]` it can inspect the argument types and constant argument values. Through its
-      `[[scalar_function_bind_info]]` it can set "bind data" that is shared with the init and exec callbacks. It
-      cannot change the types of the call site, use the resolve types callback for that.
+      `[[scalar_function_bind_info]]` it can set "bind data" that is shared with the init and exec callbacks. It cannot
+      change the types of the call site, use the resolve types callback for that.
     parameters:
       function:
         type: scalar_function
@@ -461,18 +474,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_init_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets the optional init callback of the scalar function.
 
-      The init callback is invoked at the start of execution for each thread that will execute the function.
-      It can set worker-local "init data", retrievable from the exec callback, to keep mutable state across
-      invocations of the function.
+      The init callback is invoked at the start of execution for each thread that will execute the function. It can set
+      worker-local "init data", retrievable from the exec callback, to keep mutable state across invocations of the
+      function.
     parameters:
       function:
         type: scalar_function
@@ -483,17 +497,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_exec_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets the exec callback of the scalar function.
 
-      The exec callback implements the function's logic: it is invoked during query execution with a batch of
-      input rows and must fill the result vector. An exec callback must be set before registration.
+      The exec callback implements the function's logic: it is invoked during query execution with a batch of input rows
+      and must fill the result vector. An exec callback must be set before registration.
     parameters:
       function:
         type: scalar_function
@@ -504,12 +519,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_set_stats_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Sets the optional stats callback of the scalar function.
 
@@ -527,7 +543,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -535,13 +552,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_resolve_types_set_return_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-05" ]
+      - ["unstable", "v2.0.0", "2026-10-05"]
     description: |
       Sets the concrete return type of the call site being bound.
 
-      Overrides the return type declared in the signature. Register the function with an ANY return type and set
-      the concrete type here, derived from the argument types, to build a function whose result type depends on
-      its input. The type is borrowed and copied.
+      Overrides the return type declared in the signature. Register the function with an ANY return type and set the
+      concrete type here, derived from the argument types, to build a function whose result type depends on its input.
+      The type is borrowed and copied.
     parameters:
       info:
         type: scalar_function_resolve_types_info
@@ -552,7 +569,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -560,15 +578,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_bind_set_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-07" ]
+      - ["unstable", "v2.0.0", "2026-10-07"]
     description: |
       Sets the function's "bind data" from the bind callback.
 
       The bind data is stored with the bound call site and retrievable from the init and exec callbacks. The opaque
-      handle bundles the pointer with an optional destructor, invoked when the bind data is no longer needed,
-      and an optional equality callback used when comparing two bound call sites; without one, pointer equality
-      is used. Scalar functions set their bind data through this function, `[[function_bind_set_bind_data]]` is not
-      available to them.
+      handle bundles the pointer with an optional destructor, invoked when the bind data is no longer needed, and an
+      optional equality callback used when comparing two bound call sites; without one, pointer equality is used. Scalar
+      functions set their bind data through this function, `[[function_bind_set_bind_data]]` is not available to them.
     parameters:
       info:
         type: scalar_function_bind_info
@@ -580,20 +597,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_bind_set_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Sets a property of the call being bound, overriding the one the function was registered with
       (`[[scalar_function_set_property]]`) for this call only.
 
-      Only `FUNCTION_PROPERTY_STABILITY` can be set: a function whose result depends on a setting for some
-      arguments only, e.g. on the time zone for some formats, declares `FUNCTION_PROPERTY_STABILITY_CONSISTENT` at
-      registration and `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` for the calls that read the setting, or
-      the other way around. Any other key, or a value that does not belong to the key, results in an error.
+      Only `FUNCTION_PROPERTY_STABILITY` can be set: a function whose result depends on a setting for some arguments
+      only, e.g. on the time zone for some formats, declares `FUNCTION_PROPERTY_STABILITY_CONSISTENT` at registration
+      and `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` for the calls that read the setting, or the other way
+      around. Any other key, or a value that does not belong to the key, results in an error.
     parameters:
       info:
         type: scalar_function_bind_info
@@ -607,12 +625,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_bind_set_argument_monotonicity:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Changes the monotonicity of the call being bound in one of its arguments, overriding the declaration of
       `[[scalar_function_set_argument_monotonicity]]` for this call only.
@@ -632,23 +651,24 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_bind_replace_call:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Replaces the call being bound with a call of another scalar function, on some of its arguments.
 
       Once the bind callback returns, the engine binds the function named `name`, from the schema the function being
-      bound was registered in, to the arguments at `arg_indices`, in that order, and the query runs that call in
-      place of this one: its return type, bind data, properties and statistics are the replacement's. A function
-      with one constant argument that selects a cheaper or better described function uses it, e.g. `date_part` with
-      a constant part replacing itself with the function of that part. The bind data the callback set is discarded.
+      bound was registered in, to the arguments at `arg_indices`, in that order, and the query runs that call in place
+      of this one: its return type, bind data, properties and statistics are the replacement's. A function with one
+      constant argument that selects a cheaper or better described function uses it, e.g. `date_part` with a constant
+      part replacing itself with the function of that part. The bind data the callback set is discarded.
 
-      The replacement is bound like a call written in SQL, so its overload is chosen by the types of the arguments,
-      and it may itself replace its call. Binding it fails like such a call when no function of that name takes those
+      The replacement is bound like a call written in SQL, so its overload is chosen by the types of the arguments, and
+      it may itself replace its call. Binding it fails like such a call when no function of that name takes those
       arguments.
     parameters:
       info:
@@ -666,14 +686,16 @@ functions:
         type: idx
         indirection: 1
         const: true
-        description: The indices of the arguments of the call being bound to pass to the replacement, in order. May be null when `arg_count` is 0.
+        description: The indices of the arguments of the call being bound to pass to the replacement, in order. May be
+          null when `arg_count` is 0.
       arg_count:
         type: idx
         description: The number of entries in `arg_indices`.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -681,7 +703,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_init_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: Retrieves the user data set via `[[scalar_function_set_user_data]]`.
     parameters:
       info:
@@ -695,12 +717,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_init_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -714,18 +737,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_init_set_init_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Sets the function's worker-local "init data" from the init callback.
 
-      The init data is associated with the executing thread for the duration of the query and retrievable from
-      the exec callback via `[[scalar_function_exec_get_init_data]]`. The opaque handle bundles the pointer with an
-      optional destructor, invoked when the init data is no longer needed.
+      The init data is associated with the executing thread for the duration of the query and retrievable from the exec
+      callback via `[[scalar_function_exec_get_init_data]]`. The opaque handle bundles the pointer with an optional
+      destructor, invoked when the init data is no longer needed.
     parameters:
       info:
         type: scalar_function_init_info
@@ -737,7 +761,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -745,7 +770,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_exec_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: Retrieves the user data set via `[[scalar_function_set_user_data]]`.
     parameters:
       info:
@@ -759,12 +784,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -778,12 +804,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_init_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: Retrieves the worker-local init data set by the function's init callback.
     parameters:
       info:
@@ -797,17 +824,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_row_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
-      Returns how many rows this execution must produce. The exec callback
-      must write exactly this many rows to the result vector. Note that this
-      may be less than a full vector: with all-constant arguments the function
-      is invoked for a single row and the result is expanded by the engine.
+      Returns how many rows this execution must produce. The exec callback must write exactly this many rows to the
+      result vector. Note that this may be less than a full vector: with all-constant arguments the function is invoked
+      for a single row and the result is expanded by the engine.
     parameters:
       info:
         type: scalar_function_exec_info
@@ -820,18 +847,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_arg_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      vectors are at the same indices. Valid indices for `[[scalar_function_exec_get_arg]]` are [0, the sum of the four
-      counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      vectors are at the same indices. Valid indices for `[[scalar_function_exec_get_arg]]` are
+      `[0, the sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: scalar_function_exec_info
@@ -859,18 +887,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_arg:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Retrieves the argument vector at the given index.
 
       The index is the one the bind callback used for the argument, e.g. the index `[[function_bind_get_arg_index]]`
-      found for a name. The vector holds the argument's values for the current batch; use `[[scalar_function_exec_get_row_count]]` for the
-      number of rows. Fails if the index is out of bounds. Borrowed; valid only for the duration of the callback.
+      found for a name. The vector holds the argument's values for the current batch; use
+      `[[scalar_function_exec_get_row_count]]` for the number of rows. Fails if the index is out of bounds. Borrowed;
+      valid only for the duration of the callback.
     parameters:
       info:
         type: scalar_function_exec_info
@@ -886,12 +916,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_exec_get_result:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Retrieves the result vector the exec callback must write into.
 
@@ -909,7 +940,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -917,7 +949,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_stats_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the user data set via `[[scalar_function_set_user_data]]`.
     parameters:
       info:
@@ -931,12 +963,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_stats_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -950,19 +983,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   scalar_function_stats_get_arg_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Returns how many arguments the call site has, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      arguments are at the same indices. Valid indices for `[[scalar_function_stats_get_arg_stats]]` are [0, the sum of
-      the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      arguments are at the same indices. Valid indices for `[[scalar_function_stats_get_arg_stats]]` are
+      `[0, the sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: scalar_function_stats_info
@@ -990,17 +1024,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   scalar_function_stats_get_arg_stats:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Retrieves the statistics of the argument at the given index.
 
-      The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index
-      is out of bounds. Borrowed; valid only for the duration of the callback.
+      The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is
+      out of bounds. Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: scalar_function_stats_info
@@ -1016,18 +1051,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   scalar_function_stats_get_result_stats:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Retrieves the statistics of the call site's result, for the callback to narrow.
 
-      The statistics start out unknown, with every kind of value possible. Borrowed; valid only for the
-      duration of the callback.
+      The statistics start out unknown, with every kind of value possible. Borrowed; valid only for the duration of the
+      callback.
     parameters:
       info:
         type: scalar_function_stats_info
@@ -1040,21 +1076,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   scalar_function_stats_propagate_monotone_bounds:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Narrows the statistics of the result as the engine does for a function without a stats callback: from the bounds
       of the arguments, through the monotonicity declared with `[[scalar_function_set_argument_monotonicity]]`.
 
       The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that
       is wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the
-      arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed:
-      not when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
+      arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not
+      when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
     parameters:
       info:
         type: scalar_function_stats_info
@@ -1067,7 +1104,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1075,7 +1113,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   connection_register_scalar_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Registers the scalar function, making it available for use in SQL queries.
 
@@ -1103,7 +1141,7 @@ functions:
 
   extension_register_scalar_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Registers the scalar function, making it available for use in SQL queries.
 
@@ -1133,13 +1171,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   scalar_function_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-11" ]
+      - ["unstable", "v2.0.0", "2026-08-11"]
     description: |
       Destroys the scalar function, releasing its resources.
 
-      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to
-      prevent double-destruction. Destroying the handle after registration does not affect the registered
-      function.
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered function.
     parameters:
       function:
         type: scalar_function

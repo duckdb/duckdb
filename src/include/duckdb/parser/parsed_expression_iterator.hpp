@@ -40,6 +40,13 @@ public:
 	                              bool include_table_function_calls = true,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback = {});
 
+	//! The same, also calling back for every table reference and query node
+	static void
+	EnumerateAllQueryNodeChildren(QueryNode &node,
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                              const std::function<void(TableRef &ref)> &ref_callback,
+	                              const std::function<void(QueryNode &node)> &node_callback);
+
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,
 	                            const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
@@ -59,7 +66,8 @@ public:
 	}
 
 private:
-	static void DefaultRefCallback(TableRef &ref) {}; // NOP
+	static void DefaultRefCallback(TableRef &ref) {};    // NOP
+	static void DefaultNodeCallback(QueryNode &node) {}; // NOP
 };
 
 } // namespace duckdb

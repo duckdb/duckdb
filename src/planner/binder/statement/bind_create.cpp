@@ -350,7 +350,7 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
 	auto view_binder = Binder::CreateBinder(context);
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
@@ -372,6 +372,9 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	auto query_node = view_binder->Bind(*copy);
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
+	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*view_binder);
 	}
 	result_types = query_node.types;
 	result_names = query_node.names;
@@ -420,11 +423,15 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
+	// The query of the view is stored, and the reading engine binds it again.
+	optional_ptr<const StorageManager> stored_in;
 	auto &attached = catalog.GetAttached();
+	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
+		stored_in = attached.GetStorageManager();
+	}
 	vector<reference<FunctionArgument>> lambda_candidates;
-	if (!base.temporary && attached.HasStorageManager() && !attached.GetStorageManager().InMemory() &&
-	    attached.GetStorageManager().GetStorageVersion() < StorageVersion::V2_0_0) {
-		const bool stores_keyword_lambda = attached.GetStorageManager().GetStorageVersion() >= StorageVersion::V1_3_0;
+	if (stored_in && !stored_in->InMemory() && stored_in->GetStorageVersion() < StorageVersion::V2_0_0) {
+		const bool stores_keyword_lambda = stored_in->GetStorageVersion() >= StorageVersion::V1_3_0;
 		auto visit_function = [&](FunctionExpression &function) {
 			auto &args = function.GetArgumentsMutable();
 			if (function.IsLegacyFunctionCall() ||
@@ -448,7 +455,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	}
 
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names);
+	         dependencies, base.aliases, base.types, base.names, stored_in);
 
 	for (auto &candidate : lambda_candidates) {
 		auto &arg = candidate.get();
@@ -457,7 +464,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 			continue;
 		}
 		auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();
-		if (attached.GetStorageManager().GetStorageVersion() < StorageVersion::V1_3_0) {
+		if (stored_in->GetStorageVersion() < StorageVersion::V1_3_0) {
 			throw BinderException(lambda, "This named lambda call requires storage version v1.3.0 or higher");
 		}
 		// Keep a legacy reader from mistaking a different arrow for this lambda.
@@ -649,18 +656,19 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
 			for (const auto &type : function->types) {
-				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
 			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types", true);
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
+			// macro bodies are not bound, so their literal extract keys are checked
 			if (info.type == CatalogType::MACRO_ENTRY) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
-				    *function->Cast<ScalarMacroFunction>().expression);
+				    *function->Cast<ScalarMacroFunction>().expression, true);
 			} else {
-				storage_manager.CheckQueryEmptyMemberNamesAreSupported(
-				    *function->Cast<TableMacroFunction>().query_node);
+				storage_manager.CheckQueryEmptyMemberNamesAreSupported(*function->Cast<TableMacroFunction>().query_node,
+				                                                       true);
 			}
 		}
 
@@ -678,8 +686,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			    base.GetFunctionName().GetIdentifierName());
 		}
 
-		auto this_macro_binding =
-		    make_uniq<DummyBinding>(dummy_types, dummy_names, base.GetFunctionName().GetIdentifierName());
+		auto this_macro_binding = make_uniq<DummyBinding>(std::move(dummy_types), std::move(dummy_names),
+		                                                  base.GetFunctionName().GetIdentifierName());
 		macro_binding = this_macro_binding.get();
 
 		auto &dependencies = base.dependencies;
@@ -823,6 +831,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	// Block trigger creation on databases with an older storage version
 	auto &catalog = Catalog::GetCatalog(context, create_trigger_info.GetQualifiedName().Catalog());
 	auto &attached = catalog.GetAttached();
+	// the trigger action is stored
+	optional_ptr<const StorageManager> stored_in;
 	if (attached.HasStorageManager()) {
 		auto &storage_manager = attached.GetStorageManager();
 		const auto since = StorageVersion::V2_0_0;
@@ -833,8 +843,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			throw BinderException(msg);
 		}
 		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
-			// the trigger action is stored
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+			stored_in = storage_manager;
 		}
 	}
 
@@ -967,6 +977,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	} else {
 		validation_binder->Bind(*body_copy);
 	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*validation_binder);
+	}
 
 	return schema;
 }
@@ -1027,6 +1040,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				}
 			}
 		}
+		// a deferred view is not bound, so its literal extract keys are checked
+		const auto deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
@@ -1040,7 +1055,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
-				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);

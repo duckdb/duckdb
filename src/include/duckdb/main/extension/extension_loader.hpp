@@ -27,6 +27,7 @@ class IndexType;
 class LogSink;
 class LogType;
 class StorageExtension;
+struct ReplacementScan;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -143,6 +144,9 @@ public:
 	DUCKDB_API void RegisterFileSystem(unique_ptr<BaseFileSystem> fs);
 	//! Registers a storage extension (ATTACH ... (TYPE name)), attributed to this extension
 	DUCKDB_API void RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension);
+
+	//! Registers a replacement scan (FROM 'anything.ext'), attributed to this extension
+	DUCKDB_API void RegisterReplacementScan(ReplacementScan scan);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
