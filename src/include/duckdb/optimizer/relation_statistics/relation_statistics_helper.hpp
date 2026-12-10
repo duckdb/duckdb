@@ -54,6 +54,8 @@ struct TupleDomainRestrictionEstimate {
 struct ExpressionDomain {
 	RelationColumnStats stats;
 	optional_ptr<const RelationColumnStats> input_column;
+	//! Whether an input column, constant or derived bound gives the domain, even when it does not reduce it
+	bool has_known_domain;
 };
 
 class RelationStatisticsHelper {
@@ -167,6 +169,12 @@ public:
 	                                               idx_t maximum_domain);
 	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
 	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
+	//! Upper bound on the distinct values of a computed group key, from its derived range or its type's finite domain
+	static optional_idx DeriveExpressionDistinctBound(const Expression &expression,
+	                                                  const RelationColumnStatsLookup &child_columns,
+	                                                  ClientContext &context);
+	//! Finite type domain for narrow types (no statistics required), the conservative +1 covers a NULL group
+	static optional_idx FiniteTypeDomainSize(const LogicalType &type);
 
 private:
 	template <class GET_BINDINGS>

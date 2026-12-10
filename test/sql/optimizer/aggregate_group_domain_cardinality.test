@@ -70,7 +70,7 @@ SELECT count(*) FROM (SELECT l.k * 100 + r.k AS g, count(*) FROM domain_input l 
 query II
 EXPLAIN (FORMAT compact) SELECT l.k * 100 + r.k AS g, count(*) FROM domain_input l CROSS JOIN domain_input r GROUP BY g;
 ----
-physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]{1,3}\).*
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
 
 # a VARCHAR key has no finite domain bound here (CHAR(n) is normalized to width-less VARCHAR), so the estimate
 # is left untouched and stays input-proportional: it must NOT be tightened to the tiny real group count
@@ -79,11 +79,11 @@ EXPLAIN (FORMAT compact) SELECT (id % 2 = 0)::VARCHAR AS g, count(*) FROM t GROU
 ----
 physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]\).*
 
-# the same key computed in a subquery, where one input's domain does not bound a key over several columns
+# the same key computed in a subquery, a derived range that does not reduce the count still gives the domain
 query II
 EXPLAIN (FORMAT compact) SELECT g, count(*) FROM (SELECT l.k * 100 + r.k AS g FROM domain_input l CROSS JOIN domain_input r) GROUP BY g;
 ----
-physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]{1,3}\).*
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
 
 statement ok
 CREATE TABLE emails AS SELECT range AS id, 'user' || (range % 500) || '@example.com' AS email FROM range(100000);
@@ -98,3 +98,65 @@ query II
 EXPLAIN (FORMAT compact) SELECT email, hash(id), count(*) FROM emails GROUP BY ALL;
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=[0-9]{6}\).*
+
+# the estimates below feed join ordering directly, before the physical-planner cap
+statement ok
+SET disabled_optimizers='statistics_propagation';
+
+statement ok
+CREATE TABLE bool_facts AS SELECT range AS id FROM range(20000);
+
+statement ok
+CREATE TABLE bool_dims AS SELECT range % 2 = 0 AS flag, range AS v FROM range(15000);
+
+statement ok
+CREATE TABLE people AS SELECT range AS id, DATE '2020-01-01' + (range % 1500)::INTEGER AS d, 'last' || (range % 300) AS last_name FROM range(10000);
+
+statement ok
+CREATE TABLE customer AS SELECT range AS c_custkey, 'Customer#' || range AS c_name FROM range(1500);
+
+statement ok
+CREATE TABLE orders AS SELECT range AS o_orderkey, (range * 7) % 1500 AS o_custkey, range % 1000 AS o_totalprice FROM range(15000);
+
+statement ok
+CREATE TABLE f1 AS SELECT range AS k, range % 97 AS z FROM range(1000);
+
+statement ok
+CREATE TABLE f2 AS SELECT range AS k, range % 89 AS z FROM range(1000);
+
+statement ok
+CREATE TABLE big AS SELECT range % 1000 AS k FROM range(1000000);
+
+statement ok
+ANALYZE;
+
+# a BOOLEAN key without statistics is bounded by its type domain, keeping the build on the aggregate
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*), sum(g.c)
+FROM bool_dims
+JOIN (SELECT CAST(id AS BOOLEAN) AS flag, count(*) AS c FROM bool_facts GROUP BY 1) g USING (flag);
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3\).*
+
+# no key is a plain column and the concatenation has no known domain, so the half-input fallback is the floor
+query II
+EXPLAIN (FORMAT compact) SELECT year(d) AS y, id::VARCHAR || last_name AS name, count(*) FROM people GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=5000\).*
+
+# mixed plain and expression keys are capped by the distinct source columns' group estimate
+query II
+EXPLAIN (FORMAT compact)
+SELECT c_custkey, upper(c_name) AS n, sum(o_totalprice) AS s
+FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1500\).*
+
+# a redundant key over the same source column must not shrink the estimate below the plain form
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*) FROM big JOIN (SELECT f1.k, hash(f1.k) AS h, count(*) AS c FROM f1 JOIN f2 ON f1.k = f2.k
+                               WHERE f1.z = 3 AND f2.z = 4 GROUP BY ALL) g USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=105\).*

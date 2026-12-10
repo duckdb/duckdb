@@ -326,6 +326,35 @@ static optional_idx DeriveExpressionDomain(const Expression &expression, const R
 	return RelationStatisticsHelper::NumericStatsDistinctCount(*derived);
 }
 
+optional_idx RelationStatisticsHelper::FiniteTypeDomainSize(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		return optional_idx(2 + 1);
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::UTINYINT:
+		return optional_idx(256 + 1);
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::USMALLINT:
+		return optional_idx(65536 + 1);
+	case LogicalTypeId::ENUM:
+		return optional_idx(EnumType::GetSize(type) + 1);
+	default:
+		return optional_idx();
+	}
+}
+
+optional_idx RelationStatisticsHelper::DeriveExpressionDistinctBound(const Expression &expression,
+                                                                     const RelationColumnStatsLookup &child_columns,
+                                                                     ClientContext &context) {
+	auto range = DeriveExpressionDomain(expression, child_columns, context);
+	// narrow types bound the key even without usable statistics
+	auto type_domain = FiniteTypeDomainSize(expression.GetReturnType());
+	if (type_domain.IsValid() && (!range.IsValid() || type_domain.GetIndex() < range.GetIndex())) {
+		return type_domain;
+	}
+	return range;
+}
+
 static bool TypeIsResolved(const LogicalType &type) {
 	return !TypeVisitor::Contains(type, [](const LogicalType &entry) {
 		return entry.id() == LogicalTypeId::UNKNOWN || entry.id() == LogicalTypeId::ANY;
@@ -397,19 +426,23 @@ RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, Column
 	}
 	auto current_domain = distinct_count;
 	auto input_column = child_column;
+	bool has_known_domain = expression_binding.expression_is_constant;
 	if (child_column) {
+		has_known_domain = true;
 		current_domain = child_column->current_domain;
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 		} else {
 			if (IsMultiColumnExpression(expression)) {
 				input_column = nullptr;
+				has_known_domain = false;
 				distinct_count = DistinctCount(cardinality, DistinctCountSource::CARDINALITY);
 				current_domain = distinct_count;
 			}
-			// cap a derived key (cast or function) by the range of the expression
-			auto bound = DeriveExpressionDomain(expression, child_columns, context);
+			// cap a derived key (cast or function) by its range or its type's finite domain
+			auto bound = DeriveExpressionDistinctBound(expression, child_columns, context);
 			if (bound.IsValid()) {
+				has_known_domain = true;
 				if (bound.GetIndex() < distinct_count.distinct_count) {
 					// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
 					auto source = distinct_count.source == DistinctCountSource::CARDINALITY
@@ -424,7 +457,7 @@ RelationStatisticsHelper::ExtractExpressionDomain(Expression &expression, Column
 	}
 	// a name would render the expression as SQL, which can cost more than running the query
 	RelationColumnStats stats(binding, distinct_count, current_domain, Identifier(), semi_anti_join_domain_evidence);
-	return ExpressionDomain {std::move(stats), input_column};
+	return ExpressionDomain {std::move(stats), input_column, has_known_domain};
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(LogicalProjection &projection,
