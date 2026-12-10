@@ -134,3 +134,66 @@ statement error
 SELECT nextval('seq');
 ----
 <REGEX>:.*Catalog Error.*Sequence with name seq does not exist.*
+
+# the owned sequence is dropped and created again before the commit: the link must not attach to the replacement
+
+statement ok
+CREATE TABLE owning_table(i INTEGER);
+
+statement ok
+CREATE SEQUENCE owned_seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE owned_seq OWNED BY owning_table;
+
+statement ok con2
+DROP SEQUENCE owned_seq;
+
+statement ok con2
+CREATE SEQUENCE owned_seq START 100;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "owned_seq" was dropped and re-created by another transaction.*
+
+statement ok
+DROP TABLE owning_table;
+
+query I
+SELECT count(*) FROM duckdb_sequences() WHERE sequence_name = 'owned_seq';
+----
+1
+
+# the same for the owner
+
+statement ok
+CREATE TABLE owning_table(i INTEGER);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE owned_seq OWNED BY owning_table;
+
+statement ok con2
+DROP TABLE owning_table;
+
+statement ok con2
+CREATE TABLE owning_table(j INTEGER);
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "owning_table" was dropped and re-created by another transaction.*
+
+statement ok
+DROP TABLE owning_table;
+
+query I
+SELECT count(*) FROM duckdb_sequences() WHERE sequence_name = 'owned_seq';
+----
+1

@@ -38,6 +38,8 @@ struct DependencyDependent {
 	CatalogEntryInfo entry;
 	//! The type of dependency this is (e.g, blocking, non-blocking, ownership)
 	DependencyDependentFlags flags;
+	//! The oid of the dependent entry when the dependency was created
+	optional_idx oid;
 };
 
 //! Every dependency consists of a subject (the entry being depended on) and a dependent (the entry that has the

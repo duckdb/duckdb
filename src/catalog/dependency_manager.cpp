@@ -261,6 +261,8 @@ static string CatalogEntryInfoToString(const CatalogEntryInfo &entry) {
 void DependencyManager::CreateDependency(CatalogTransaction transaction, DependencyInfo &info) {
 	auto subject_entry = LookupEntry(transaction, info.subject.entry);
 	info.subject.oid = subject_entry ? subject_entry->oid : optional_idx();
+	auto dependent_entry = LookupEntry(transaction, info.dependent.entry);
+	info.dependent.oid = dependent_entry ? dependent_entry->oid : optional_idx();
 	if (!subject_entry) {
 		// a connection that shares the transaction dropped or renamed the entry in the meantime
 		throw TransactionException("Catalog write-write conflict: could not locate entry '%s'",
@@ -587,6 +589,18 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 		auto owned_entry = LookupEntry(transaction, object.EntryInfo());
 		if (owner && !owned_entry) {
 			throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
+			                          object.EntryInfo().name);
+		}
+		// An entry found by name may replace the one the link was created against
+		auto &owner_oid = object.Dependent().oid;
+		if (owner && owner_oid.IsValid() && owner->oid != owner_oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
+			                          object.SourceInfo().name);
+		}
+		if (owned_entry && subject.oid.IsValid() && owned_entry->oid != subject.oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
 			                          object.EntryInfo().name);
 		}
 		if (owner && owned_entry) {
