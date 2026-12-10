@@ -8,6 +8,7 @@
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -234,6 +236,17 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 	}
 }
 
+// looks up the aggregate function with the given name in the catalog
+const AggregateFunctionCatalogEntry &GetExportedAggregate(ClientContext &context, const string &function_name) {
+	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
+	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
+	                           Identifier(function_name)));
+	if (func.type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		throw BinderException("Could not find aggregate %s", function_name);
+	}
+	return func.Cast<AggregateFunctionCatalogEntry>();
+}
+
 // looks up the aggregate function with the given name in the catalog and binds it with the given argument types,
 // within the decimal width of the function binder (the expression that rebinds the aggregate binds within it)
 // constant_parameters holds the values of arguments that must be re-bound with a specific constant
@@ -242,13 +255,7 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
                                                           const vector<LogicalType> &argument_types,
                                                           const map<idx_t, Value> &constant_parameters) {
 	auto &context = function_binder.context;
-	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
-	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
-	                           Identifier(function_name)));
-	if (func.type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
-		throw BinderException("Could not find aggregate %s", function_name);
-	}
-	auto &aggr_entry = func.Cast<AggregateFunctionCatalogEntry>();
+	auto &aggr_entry = GetExportedAggregate(context, function_name);
 
 	auto best_function = FunctionBinder::SelectFunction(context, aggr_entry.functions, argument_types, false,
 	                                                    function_binder.FixedDecimalWidthLimit());
@@ -720,6 +727,77 @@ void ParseConstantParameters(const Value &constants, idx_t argument_count, map<i
 	}
 }
 
+// whether a constant decoded from a VARIANT can keep the decoded type. It cannot where that type
+// - still holds a VARIANT, as the decode of a list whose elements differ in type does
+// - holds a STRUCT whose member names are not unique, as the decode of an object whose keys differ only in case does:
+//   no expression has such a type (LogicalType::Verify), so no call hands it to a bind callback
+bool KeepsDecodedType(const LogicalType &type) {
+	return !TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::VARIANT) {
+			return true;
+		}
+		if (child.id() != LogicalTypeId::STRUCT) {
+			return false;
+		}
+		identifier_set_t member_names;
+		for (auto &member : StructType::GetChildTypes(child)) {
+			if (!member_names.insert(member.first).second) {
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
+// whether a call of the aggregate with the given argument types binds the way its signature does: to the same
+// overload, with the same parameter types, and with the argument types of the signature. A bind callback can then be
+// handed the arguments of that call, and the aggregate binds as the state of the signature
+bool BindsAsSignature(ClientContext &context, const string &function_name, const vector<LogicalType> &argument_types,
+                      const vector<LogicalType> &call_types) {
+	auto &functions = GetExportedAggregate(context, function_name).functions;
+	// Both are matched within the decimal width limit of the session, as a call is. The limit of the function binder is
+	// another one when the expression is deserialized (DecimalWidthLimit::FromReturnType), and the rebind has to take
+	// the constants the way the bind did
+	const auto decimal_width_limit = DecimalWidthLimit::FromSetting(context);
+	try {
+		auto signature =
+		    FunctionBinder::SelectFunction(context, functions, argument_types, false, &decimal_width_limit);
+		auto call = FunctionBinder::SelectFunction(context, functions, call_types, false, &decimal_width_limit);
+		if (!signature.IsSuccess() || !call.IsSuccess()) {
+			return false;
+		}
+		auto &binding = signature.GetBinding();
+		if (binding.GetOverloadIndex() != call.GetBinding().GetOverloadIndex() ||
+		    binding.parameter_types != call.GetBinding().parameter_types) {
+			return false;
+		}
+		for (idx_t arg_idx = 0; arg_idx < argument_types.size(); arg_idx++) {
+			if (call_types[arg_idx] == argument_types[arg_idx]) {
+				continue;
+			}
+			// An argument of another type is cast to the type of its parameter. Where that is not the type of the
+			// signature (e.g. ANY, where the argument takes the type of its constant unless the bind callback sets
+			// it), the aggregate binds with other argument types than the signature: not this state
+			if (binding.parameter_types[binding.argument_to_parameters[arg_idx]] != argument_types[arg_idx]) {
+				return false;
+			}
+		}
+		return true;
+	} catch (const std::exception &ex) {
+		// Matching raises where the types of the arguments have no common type, e.g. two DECIMAL constants of one
+		// template within the width limit: the call does not bind. Any other failure is not about the call
+		switch (ErrorData(ex).Type()) {
+		case ExceptionType::INTERNAL:
+		case ExceptionType::FATAL:
+		case ExceptionType::OUT_OF_MEMORY:
+		case ExceptionType::INTERRUPT:
+			throw;
+		default:
+			return false;
+		}
+	}
+}
+
 // parses the optional fifth argument of to_aggregate_state: the ORDER BY specification of an ordered aggregate, as a
 // list of {column, order} structs, e.g. [{'column': 1, 'order': 'DESC NULLS LAST'}]. 'column' is the buffered struct
 // column the key sorts on, 'order' is the modifier string (parsed with the same rules as create_sort_key).
@@ -804,9 +882,41 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		auto constants_val = input.GetConstant(3);
 		ParseConstantParameters(constants_val, argument_types.size(), constant_parameters);
 	}
+	// A VARIANT holds a constant under the type the aggregate was bound with, as a state type does (e.g. the DECIMAL
+	// fraction of a quantile whose signature says DOUBLE). It keeps it where a call hands it to the bind callback and
+	// binds as the signature does
+	auto call_types = argument_types;
+	map<idx_t, Value> recorded_parameters;
 	for (auto &entry : constant_parameters) {
-		// cast each constant to the argument type declared in the signature
-		entry.second = entry.second.CastAs(context, argument_types[entry.first]);
+		if (entry.second.type().id() != LogicalTypeId::VARIANT) {
+			continue;
+		}
+		auto &argument_type = argument_types[entry.first];
+		auto recorded = VariantValue::GetValue(entry.second);
+		// nothing to keep: a NULL, a value of the type of the signature, or a signature that names no type for it
+		if (recorded.IsNull() || recorded.type() == argument_type || argument_type.id() == LogicalTypeId::ANY) {
+			continue;
+		}
+		// a call casts its argument to the argument type, so the constant of a call casts to it
+		if (!KeepsDecodedType(recorded.type()) || !recorded.TryCastAs(context, argument_type)) {
+			continue;
+		}
+		call_types[entry.first] = ExpressionBinder::GetExpressionReturnType(BoundConstantExpression(recorded));
+		recorded_parameters.emplace(entry.first, std::move(recorded));
+	}
+
+	// these constants keep their types together or not at all: one call is matched with all of them
+	if (!recorded_parameters.empty() && !BindsAsSignature(context, function_name, argument_types, call_types)) {
+		recorded_parameters.clear();
+	}
+	for (auto &entry : constant_parameters) {
+		auto recorded = recorded_parameters.find(entry.first);
+		if (recorded != recorded_parameters.end()) {
+			entry.second = std::move(recorded->second);
+		} else {
+			// cast every other constant to the argument type declared in the signature
+			entry.second = entry.second.CastAs(context, argument_types[entry.first]);
+		}
 	}
 
 	auto function_binder = input.NestedFunctionBinder();
