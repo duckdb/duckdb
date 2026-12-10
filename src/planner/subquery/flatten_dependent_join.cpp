@@ -18,6 +18,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/list.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/operator/list.hpp"
@@ -1697,6 +1698,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 		ColumnBindingRewrite::ApplyToChild(plan, branch_idx, std::move(old_bindings), branch_state.replacement_graph);
 		result.replacement_graph.Merge(branch_state.replacement_graph);
 		RestrictBranchFrontierScans(plan->children[branch_idx], *trampoline_domain_scope);
+		HoldBranchPredicatesAboveRestrictions(*plan->children[branch_idx]);
 	}
 	trampoline_domain_scope = std::move(saved_domain_scope);
 	RewriteCorrelatedBindings(*plan, cte_state);
@@ -1710,6 +1712,56 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownTrampoline(
 	cte.column_count += correlated_columns.size();
 	result.bindings = std::move(cte_state);
 	return result;
+}
+
+static bool ReferencesColumns(const Expression &expr) {
+	bool found = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+	    expr, [&](const BoundColumnRefExpression &) { found = true; });
+	return found;
+}
+
+static void HoldPredicate(unique_ptr<Expression> &expr) {
+	if (expr && ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
+		expr = ExpressionBarrier::Wrap(std::move(expr));
+	}
+}
+
+//! The wave restrictions of a correlated branch are joins, and filter pushdown may move a predicate
+//! below them, where it would also run for outer rows whose wave is empty. A barrier keeps an
+//! observable predicate (one that can throw, is volatile, or holds a subquery) above every join.
+//! Comparison join conditions are evaluated at their join and only move when one side is constant.
+void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_FILTER:
+		for (auto &expr : op.expressions) {
+			HoldPredicate(expr);
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		HoldPredicate(op.Cast<LogicalAnyJoin>().condition);
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		for (auto &cond : op.Cast<LogicalComparisonJoin>().conditions) {
+			if (!cond.IsComparison()) {
+				HoldPredicate(cond.JoinExpressionReference());
+				continue;
+			}
+			if (!ReferencesColumns(cond.GetRHS())) {
+				HoldPredicate(cond.LeftReference());
+			}
+			if (!ReferencesColumns(cond.GetLHS())) {
+				HoldPredicate(cond.RightReference());
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		HoldBranchPredicatesAboveRestrictions(*child);
+	}
 }
 
 //! Creates the domain feed of one decorrelated consumer. Ordinary decorrelation scans

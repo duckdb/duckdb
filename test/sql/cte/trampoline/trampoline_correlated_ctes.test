@@ -123,6 +123,99 @@ SELECT o.k, q.n FROM o, LATERAL (
 3	3
 3	3
 
+# predicates are not evaluated for an inactive domain either: filter pushdown keeps an
+# observable predicate above the wave restriction
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c WHERE CASE WHEN v = 2 THEN error('inactive domain') ELSE true END)
+	) SELECT n FROM t
+) q;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT o.k, o.k)
+		BRANCH 1: (SELECT 0, n FROM t WHERE EXISTS (
+			SELECT 1 FROM frontier.t f WHERE CASE WHEN f.n = 2 THEN error('inactive domain') ELSE true END))
+		BRANCH 2: (SELECT 0, n FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+2	2
+
+# a one-sided join ON condition
+statement ok
+CREATE TABLE x AS SELECT range AS i FROM range(5);
+
+query II
+SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v + i FROM c JOIN x ON CASE WHEN v = 2 THEN error('inactive domain') ELSE true END AND i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	2
+3	4
+3	4
+
+# a volatile predicate advances the sequence once per active domain (1 and 3), as the
+# per-row queries do
+statement ok
+CREATE SEQUENCE branch_predicate_seq;
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v FROM c WHERE nextval('branch_predicate_seq') > 0)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+3	3
+
+query I
+SELECT currval('branch_predicate_seq');
+----
+2
+
+# only observable predicates are held: a plain comparison is still pushed below the restriction
+query II
+EXPLAIN SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v FROM c WHERE v > 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
+query II
+EXPLAIN SELECT o.k, q.n FROM o, LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k), t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k <> 2)
+		BRANCH 1: (SELECT 0, v FROM c WHERE CASE WHEN v = 2 THEN error('inactive domain') ELSE true END)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*__internal_barrier.*
+
+# an uncorrelated trampoline has no wave restriction, so its predicates are left alone
+query II
+EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 1)
+	BRANCH 1: (SELECT 0, n FROM t WHERE CASE WHEN n = 2 THEN error('unreachable') ELSE true END)
+) SELECT n FROM t;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
 statement ok
 CREATE SEQUENCE branch_seq;
 
