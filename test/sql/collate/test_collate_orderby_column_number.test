@@ -142,3 +142,19 @@ statement error
 SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a')) t(s) ORDER BY 2 COLLATE NOCASE
 ----
 <REGEX>:Binder Error:.*COLLATE can only be applied to varchar columns.*
+
+# a collated expression over the result of a set operation
+query T
+SELECT s FROM (VALUES ('B'), ('a')) t(s) UNION ALL SELECT 'C' ORDER BY (s || '') COLLATE NOCASE
+----
+a
+B
+C
+
+# also when a child selects the same expression over its own column of that name
+query TT
+SELECT reverse(t.s) AS s, (t.s || '') COLLATE NOCASE AS y FROM (VALUES ('Ba'), ('ab')) t(s) UNION ALL SELECT 'C', 'c' ORDER BY (s || '') COLLATE NOCASE
+----
+aB	Ba
+ba	ab
+C	c

@@ -411,6 +411,14 @@ SELECT -t.i AS i, t.i > 1 AS y FROM (VALUES (1), (2), (3)) t(i) UNION ALL SELECT
 -3	true
 -1	false
 
+# and when the target has a collation
+query TT
+SELECT left(t.s, 1) AS s, upper(t.s) COLLATE nocase AS y FROM (VALUES ('ab'), ('ac'), ('b')) t(s) UNION ALL SELECT 'c', 'C' ORDER BY s, y LIMIT 1 BY upper(s) COLLATE nocase
+----
+a	AB
+b	B
+c	C
+
 # a child that unnests a struct has more columns than select list entries
 query III
 SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (3)) t(i) ORDER BY x LIMIT 1 BY i + 1

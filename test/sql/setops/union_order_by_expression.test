@@ -103,6 +103,21 @@ SELECT a.i AS i FROM (VALUES (1), (2)) a(i), (VALUES (5)) b(i) UNION ALL SELECT 
 1
 0
 
+# and when the expression has a collation
+query TT
+SELECT reverse(t.s) AS s, upper(t.s) COLLATE nocase AS y FROM (VALUES ('az'), ('za')) t(s) UNION ALL SELECT 'mm', 'MM' ORDER BY upper(s) COLLATE nocase
+----
+az	ZA
+mm	MM
+za	AZ
+
+query T
+SELECT a.i::VARCHAR AS i FROM (VALUES (1), (2)) a(i), (VALUES (5)) b(i) UNION ALL SELECT '0' ORDER BY (i || 'x') COLLATE nocase
+----
+0
+1
+2
+
 # an expression that a child selects verbatim is that column
 query II
 SELECT -i AS i, i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 0 AS y ORDER BY i + 1

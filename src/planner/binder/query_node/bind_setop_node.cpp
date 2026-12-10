@@ -343,7 +343,7 @@ static void ReplaceByPosition(OrderBinder &order_binder, const vector<Identifier
 		// the collation applies to the position of its child
 		auto &child = expr->Cast<CollateExpression>().ChildMutable();
 		ReplaceByPosition(order_binder, names, child);
-		if (child->GetExpressionClass() == ExpressionClass::POSITIONAL_REFERENCE) {
+		if (child->GetExpressionClass() == ExpressionClass::POSITIONAL_REFERENCE || OnlyResultColumns(*child, names)) {
 			return;
 		}
 		break;
