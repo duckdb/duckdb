@@ -676,10 +676,9 @@ CardinalityEstimation::EqualityEstimates::GetDomainCap(const vector<EqualitySele
 	return cap;
 }
 
-CardinalityValue
-CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_pair,
-                                                         const vector<EqualitySelectivityTerm> &terms,
-                                                         optional<CardinalityValue> group_domain) {
+CardinalityValue CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_pair,
+                                                                          const vector<EqualitySelectivityTerm> &terms,
+                                                                          optional<CardinalityValue> group_domain) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
 	for (auto &term : terms) {
