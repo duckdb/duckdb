@@ -82,6 +82,8 @@ private:
 	optional_ptr<CTEFilterState> cte_state;
 	//! Whether the parameters hold the values of the one execution this plan serves, child workers inherit it
 	bool use_parameter_values = false;
+	//! Whether the operators this pushdown visits are inside a secure view; child workers inherit it
+	bool inside_secure_view = false;
 
 	vector<unique_ptr<Filter>> filters;
 	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
@@ -121,6 +123,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
 	//! Push down into the statement of a LogicalPrepare
 	unique_ptr<LogicalOperator> PushdownPrepare(unique_ptr<LogicalOperator> op);
+	//! Inside a secure view, wrap a filter handed to one side of a join in a barrier if it can throw or is volatile
+	unique_ptr<Expression> BarInsideSecureView(unique_ptr<Expression> expr);
 	//! Remove the filters carrying a barrier from the current filter set and return them
 	vector<unique_ptr<Expression>> ExtractBarrierFilters();
 	// Pushdown an inner join
