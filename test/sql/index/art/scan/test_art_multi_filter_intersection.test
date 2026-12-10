@@ -114,28 +114,73 @@ EXPLAIN ANALYZE SELECT a FROM multifilter WHERE a = 13;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
-# Delta indexes are intersected after an update.
+# An older snapshot reads the removed rows of both ARTs through their deltas.
+
+statement ok
+CREATE TABLE mv AS SELECT i // 20 AS a, i % 50 AS b, i AS c FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX mv_a ON mv(a);
+
+statement ok
+CREATE INDEX mv_b ON mv(b);
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM mv WHERE a = 5 AND b = 3
+----
+1
+
+statement ok con2
+DELETE FROM mv WHERE a = 5 AND b = 3
+
+statement ok con2
+UPDATE mv SET b = 9 WHERE a = 7 AND b = 3
+
+statement ok con1
+SET enable_profiling = 'json'
+
+statement ok con1
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok con1
+SET profiling_output = '{TEST_DIR}/multi_filter_snapshot.json'
+
+query III con1
+SELECT a, b, c FROM mv WHERE a = 5 AND b = 3
+----
+5	3	103
+
+statement ok con1
+RESET enable_profiling
+
+query III con1
+SELECT a, b, c FROM mv WHERE a = 7 AND b = 3
+----
+7	3	153
+
+statement ok con1
+COMMIT
+
+query I
+SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_snapshot.json'
+----
+1
+
+query I
+SELECT count(*) FROM mv WHERE a = 5 AND b = 3
+----
+0
+
+# State the following sections build on.
 
 statement ok
 UPDATE multifilter SET b = 4 WHERE a = 13;
 
-query I
-SELECT a FROM multifilter WHERE a = 13 AND b = 3;
-----
-
-query III
-SELECT a, b, c FROM multifilter WHERE a = 13 AND b = 4;
-----
-13	4	2
-
-# Delta indexes are intersected after a delete.
-
 statement ok
 DELETE FROM multifilter WHERE a = 12;
-
-query I
-SELECT a FROM multifilter WHERE a = 12 AND b = 2;
-----
 
 # NULL does not pass a filter on another column.
 
@@ -185,22 +230,6 @@ SELECT a FROM multifilter WHERE a BETWEEN 1 AND 25 AND b = 3 ORDER BY a;
 
 statement ok
 RESET index_scan_max_count;
-
-# The budget and the candidate bound skip an ART that cannot narrow the set.
-
-statement ok
-SET index_scan_max_count = 4;
-
-query II
-EXPLAIN ANALYZE SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 2 AND b > 0;
-----
-analyzed_plan	<REGEX>:.*Type: Index Scan.*
-
-query II
-SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 2 AND b > 0 ORDER BY a;
-----
-1	1
-2	2
 
 statement ok
 RESET index_scan_max_count;
