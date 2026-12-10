@@ -167,6 +167,12 @@ class TestPlanCostComparison(unittest.TestCase):
         for old_values, new_values in (
             (spread, [value + 150 for value in spread]),
             ([200000] * 7 + [100000] * 3, [220000] * 3 + [110000] * 7),
+            # only the upper end moves
+            ([80813] * 5 + [89262] * 5, [80813] * 4 + [89262] * 4 + [95000] * 2),
+            # only the lower end moves
+            ([80813] * 4 + [89262] * 6, [75000] * 2 + [80813] * 4 + [89262] * 4),
+            # a middle mode moves while both ends stay
+            ([80000] + [82000] * 5 + [90000] * 4, [80000] + [87000] * 5 + [90000] * 4),
         ):
             with self.subTest(old_values=old_values, new_values=new_values):
                 old, new = costs(old_values), costs(new_values)
@@ -687,6 +693,9 @@ for run in range(1, runs + 1):
             order_log = temp_path / "order.log"
             summary_path = temp_path / "summary.md"
             env = os.environ.copy()
+            # The job's own CI flag and step summary must not reach the runner under test.
+            env.pop("CI", None)
+            env.pop("GITHUB_STEP_SUMMARY", None)
             env["BENCHMARK_ORDER_LOG"] = str(order_log)
             env["BENCHMARK_COUNTER_DIR"] = str(temp_path)
             env["BENCHMARK_NEW_TIMING"] = new_timing

@@ -30,6 +30,8 @@ PROFILE_RUNS = 10
 MEDIAN_TOLERANCE = 0.05
 # Samples with matching ranges count as one distribution while neither binary dominates the other this often.
 SHIFT_LIMIT = 2 / 3
+# Each median must lie in a mode holding at least this share of the other binary's samples.
+MODE_SHARE = 0.3
 
 
 def run_command(command, **kwargs):
@@ -266,17 +268,25 @@ def within_run_variation(old_costs, new_costs):
         # Multimodal costs can put the two medians in different modes of the same distribution.
         if not same_range(old_values, new_values):
             return False
+        if not (median_supported(old_median, new_values) and median_supported(new_median, old_values)):
+            return False
         if not (1 - SHIFT_LIMIT <= sample_superiority(old_values, new_values) <= SHIFT_LIMIT):
             return False
     return True
 
 
 def same_range(old_values, new_values):
-    # A shift of every sample moves the range ends; mode flips within one distribution do not.
+    # A shift of every sample moves the range ends, while mode flips within one distribution do not.
     for old, new in ((min(old_values), min(new_values)), (max(old_values), max(new_values))):
         if abs(old - new) > MEDIAN_TOLERANCE * max(old, new):
             return False
     return True
+
+
+def median_supported(median, values):
+    # A moved middle mode leaves the other binary with few samples near this median.
+    close = sum(abs(value - median) <= MEDIAN_TOLERANCE * max(value, median) for value in values)
+    return close >= MODE_SHARE * len(values)
 
 
 def sample_superiority(old_values, new_values):
