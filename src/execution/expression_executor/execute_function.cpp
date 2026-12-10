@@ -202,8 +202,7 @@ static void VerifyNullHandling(const BoundFunctionExpression &expr, DataChunk &a
 
 static idx_t SelectBooleanResult(Vector &result, const SelectionVector *sel, idx_t count, SelectionVector *true_sel,
                                  SelectionVector *false_sel) {
-	return UnaryExecutor::Select<bool>(
-	    result, sel, count, [](bool value) { return value; }, true_sel, false_sel);
+	return UnaryExecutor::Select<bool>(result, sel, count, [](bool value) { return value; }, true_sel, false_sel);
 }
 
 static void SetConstantArgumentCardinality(DataChunk &arguments, vector<buffer_ptr<VectorBuffer>> &buffers) {

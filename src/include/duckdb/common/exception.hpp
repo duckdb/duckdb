@@ -411,7 +411,7 @@ public:
 	template <typename... ARGS>
 	explicit InvalidInputException(const Expression &expr, const string &msg, ARGS &&...params)
 	    : InvalidInputException(Exception::InitializeExtraInfo(expr),
-	                            ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		                        ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 };
 
@@ -439,7 +439,7 @@ public:
 	template <typename... ARGS>
 	explicit InvalidConfigurationException(const Expression &expr, const string &msg, ARGS &&...params)
 	    : InvalidConfigurationException(ConstructMessage(msg, std::forward<ARGS>(params)...),
-	                                    Exception::InitializeExtraInfo(expr)) {
+		                                Exception::InitializeExtraInfo(expr)) {
 	}
 };
 

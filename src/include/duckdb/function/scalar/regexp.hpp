@@ -174,7 +174,7 @@ public:
 struct RegexLocalState : public FunctionLocalState {
 	explicit RegexLocalState(const RegexpBaseBindData &info, bool extract_all = false)
 	    : constant_pattern(duckdb_re2::StringPiece(info.constant_string.c_str(), info.constant_string.size()),
-	                       info.options) {
+		                   info.options) {
 		if (!constant_pattern.ok()) {
 			throw InvalidInputException(constant_pattern.error());
 		}

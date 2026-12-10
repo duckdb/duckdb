@@ -492,7 +492,7 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 					auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
 					auto between =
 					    BoundBetweenExpression::Create(context, entries[i].get().Copy(), std::move(lower_constant),
-					                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
+						                               std::move(upper_constant), lower_inclusive, upper_inclusive);
 					callback(std::move(between));
 				}
 			} else if (lower_index.IsValid()) {
@@ -500,14 +500,14 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 				auto constant = make_uniq<BoundConstantExpression>(constant_list[lower_index.GetIndex()].constant);
 				auto comparison =
 				    BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
+					                                  entries[i].get().Copy(), std::move(constant));
 				callback(std::move(comparison));
 			} else if (upper_index.IsValid()) {
 				// only upper index found, create simple comparison expression
 				auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
 				auto comparison =
 				    BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
+					                                  entries[i].get().Copy(), std::move(constant));
 				callback(std::move(comparison));
 			}
 		}

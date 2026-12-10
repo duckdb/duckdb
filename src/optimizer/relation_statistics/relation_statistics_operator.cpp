@@ -199,7 +199,7 @@ void RelationStatisticsHelper::ApplySemiAntiJoinStats(LogicalComparisonJoin &joi
 			auto &column = result.columns[column_index.GetIndex()];
 			column.current_domain =
 			    DistinctCount(MinValue(column.current_domain.distinct_count, domain.rhs_current_domain),
-			                  DistinctCountSource::CARDINALITY);
+				              DistinctCountSource::CARDINALITY);
 		}
 	}
 }
@@ -411,7 +411,7 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 			if (maximum.IsValid()) {
 				result.max_cardinality = optional_idx(
 				    result.max_cardinality.IsValid() ? MinValue(result.max_cardinality.GetIndex(), maximum.GetIndex())
-				                                     : maximum.GetIndex());
+					                                 : maximum.GetIndex());
 			}
 		}
 		break;

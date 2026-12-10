@@ -257,7 +257,7 @@ static bool BindingsBelongToChild(const Expression &expression, LogicalOperator 
 	    expression, [&](const BoundColumnRefExpression &colref) {
 		    found = true;
 		    if (colref.Depth() != 0 ||
-		        std::find(child_bindings.begin(), child_bindings.end(), colref.Binding()) == child_bindings.end()) {
+			    std::find(child_bindings.begin(), child_bindings.end(), colref.Binding()) == child_bindings.end()) {
 			    valid = false;
 		    }
 	    });
@@ -269,13 +269,13 @@ static bool RewriteThroughProjection(unique_ptr<Expression> &expression, Logical
 	expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
 	    std::move(expression), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
 		    if (!valid || colref.Depth() != 0 || colref.Binding().table_index != projection.table_index ||
-		        colref.Binding().column_index.GetIndex() >= projection.expressions.size()) {
+			    colref.Binding().column_index.GetIndex() >= projection.expressions.size()) {
 			    valid = false;
 			    return nullptr;
 		    }
 		    auto &source = *projection.expressions[colref.Binding().column_index.GetIndex()];
 		    if (source.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		        source.GetReturnType() != colref.GetReturnType()) {
+			    source.GetReturnType() != colref.GetReturnType()) {
 			    valid = false;
 			    return nullptr;
 		    }

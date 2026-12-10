@@ -276,7 +276,7 @@ static void WideDecimalDivExecute(DataChunk &args, ExpressionState &state, Vecto
 		    scratch.Reset();
 		    bignum_t quotient;
 		    if (!DecimalHelper<bignum_t>::TryDivide(scratch, a, b, scale_exp, DecimalRounding::HALF_TO_EVEN,
-		                                            quotient)) {
+			                                        quotient)) {
 			    throw InvalidInputException("decimal_division: division by zero");
 		    }
 		    // rounding can carry into a digit the result type does not have
@@ -391,7 +391,7 @@ static void DecimalDivisionResolveTypes(ResolveScalarFunctionTypesInput &input) 
 
 	bound_function.SetReturnType(
 	    LogicalType::DECIMAL(decimal_width_limit.CheckedWidth(result_width, max_decimal_width, "Division"),
-	                         NumericCast<uint32_t>(result_scale)));
+		                     NumericCast<uint32_t>(result_scale)));
 	// keep the argument types: a narrower argument is widened at execution, so binding again yields the same types
 	bound_function.GetArguments()[0] = lhs_decimal_type;
 	bound_function.GetArguments()[1] = rhs_decimal_type;

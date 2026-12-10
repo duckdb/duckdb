@@ -37,7 +37,7 @@ PhysicalMergeActionSource::PhysicalMergeActionSource(PhysicalPlan &physical_plan
                                                      idx_t estimated_cardinality, MergeActionCondition condition,
                                                      MergeActionType action_type, bool parallel)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::MERGE_ACTION_SOURCE, std::move(types),
-                       estimated_cardinality),
+	                   estimated_cardinality),
       condition(condition), action_type(action_type), parallel(parallel) {
 }
 
@@ -278,7 +278,7 @@ public:
 			exchange_states.push_back(
 			    source && source->exchange
 			        ? source->exchange->GetLocalState(context.client, context.pipeline->GetBaseBatchIndex())
-			        : nullptr);
+					: nullptr);
 		}
 		for (idx_t i = 0; i < 3; i++) {
 			match_results.emplace_back(context.client, op.children[0].get().types);

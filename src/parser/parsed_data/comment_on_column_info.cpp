@@ -6,8 +6,8 @@ namespace duckdb {
 
 SetColumnCommentInfo::SetColumnCommentInfo()
     : AlterInfo(AlterType::SET_COLUMN_COMMENT,
-                QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), ""),
-                OnEntryNotFound::THROW_EXCEPTION),
+	            QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), ""),
+	            OnEntryNotFound::THROW_EXCEPTION),
       catalog_entry_type(CatalogType::INVALID), column_name(""), comment_value(Value()) {
 }
 
@@ -21,7 +21,7 @@ SetColumnCommentInfo::SetColumnCommentInfo(QualifiedName qualified_name, Identif
 SetColumnCommentInfo::SetColumnCommentInfo(Identifier catalog, Identifier schema, Identifier name,
                                            Identifier column_name, Value comment_value, OnEntryNotFound if_not_found)
     : SetColumnCommentInfo(QualifiedName(std::move(catalog), std::move(schema), std::move(name)),
-                           std::move(column_name), std::move(comment_value), if_not_found) {
+	                       std::move(column_name), std::move(comment_value), if_not_found) {
 }
 
 unique_ptr<AlterInfo> SetColumnCommentInfo::Copy() const {

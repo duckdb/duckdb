@@ -222,18 +222,18 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 			        **expr, [&](const BoundColumnRefExpression &column) {
 				        ColumnBinding normalized;
 				        if (column.Depth() != 0 ||
-				            !relation_manager.TryNormalizeBinding(column.Binding(), normalized)) {
+						    !relation_manager.TryNormalizeBinding(column.Binding(), normalized)) {
 					        valid_bindings = false;
 				        }
 			        });
 			    for (auto expr_class : {ExpressionClass::BOUND_REF, ExpressionClass::BOUND_SUBQUERY}) {
 				    if (expr_class == ExpressionClass::BOUND_REF &&
-				        filter.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+					    filter.get().type == LogicalOperatorType::LOGICAL_FILTER) {
 					    // Positional root filters stay with the generic operator statistics owner.
 					    continue;
 				    }
 				    ExpressionIterator::VisitExpressionClass(**expr, expr_class,
-				                                             [&](const Expression &) { valid_bindings = false; });
+					                                         [&](const Expression &) { valid_bindings = false; });
 			    }
 		    });
 		if (!valid_bindings) {
@@ -258,7 +258,7 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 		auto constrained_product =
 		    join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT &&
 		    (!join_operator->left_total_set.get().Empty() || !join_operator->right_total_set.get().Empty() ||
-		     !join_operator->conflict_rules.empty());
+			 !join_operator->conflict_rules.empty());
 		if (constrained_product || JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
 		}

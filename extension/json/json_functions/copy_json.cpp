@@ -387,7 +387,7 @@ static void SetJSONCopyFromFunction(CopyFunction &function, Identifier name) {
 	function.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	function.copy_from_function = JSONFunctions::GetJSONTableFunction(
 	    std::move(name), make_shared_ptr<JSONScanInfo>(JSONScanType::READ_JSON, JSONFormat::AUTO_DETECT,
-	                                                   JSONRecordType::RECORDS, false));
+		                                               JSONRecordType::RECORDS, false));
 }
 
 CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {

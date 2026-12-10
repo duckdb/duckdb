@@ -32,7 +32,7 @@ static void StripNulls(yyjson_mut_val *val) {
 				}
 			}
 		} else if (yyjson_mut_is_arr(curr_val)) { // TODO: this is exceptionally stupid bc you never check if array
-			                                      // items are  null ?????????
+		                                          // items are  null ?????????
 			// TODO: plus this logic could probably be combined with obj logic, its just the iterator ...
 			idx_t idx, max;
 			yyjson_mut_val *elem;

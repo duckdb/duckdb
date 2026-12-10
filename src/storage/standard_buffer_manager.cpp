@@ -405,7 +405,7 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 	unique_ptr<FileBuffer> reusable_buffer;
 	auto reservation =
 	    EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
-	                       "failed to pin block of size %s%s", StringUtil::BytesToHumanReadableString(required_memory));
+		                   "failed to pin block of size %s%s", StringUtil::BytesToHumanReadableString(required_memory));
 
 	// lock the handle again and repeat the check (in case anybody loaded in the meantime)
 	auto lock = block_memory.GetLock();
@@ -808,7 +808,7 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 	}
 	auto reservation =
 	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr,
-	                       "failed to reserve memory data of size %s%s", StringUtil::BytesToHumanReadableString(size));
+		                   "failed to reserve memory data of size %s%s", StringUtil::BytesToHumanReadableString(size));
 	reservation.size = 0;
 }
 
@@ -866,13 +866,13 @@ data_ptr_t BufferAllocatorData::Reallocate(data_ptr_t pointer, idx_t old_size, i
 
 BufferAllocator::BufferAllocator(StandardBufferManager &manager)
     : Allocator([](PrivateAllocatorData *data, idx_t size) { return data->Cast<BufferAllocatorData>().Allocate(size); },
-                [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+	            [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
 	                data->Cast<BufferAllocatorData>().Free(pointer, size);
                 },
-                [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+	            [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
 	                return data->Cast<BufferAllocatorData>().Reallocate(pointer, old_size, size);
                 },
-                make_uniq<BufferAllocatorData>(manager)) {
+	            make_uniq<BufferAllocatorData>(manager)) {
 }
 
 HugeAllocation BufferAllocator::AllocateHuge(idx_t size) {

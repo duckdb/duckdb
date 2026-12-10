@@ -448,7 +448,7 @@ static void UnalignedScanInternal(unsafe_array_ptr<const validity_t> input, idx_
 		idx_t source_idx = input_start + i;
 		bool input_valid =
 		    ValidityMask::RowIsValid(LoadValidityEntry<ATOMIC>(input[source_idx / ValidityMask::BITS_PER_VALUE]),
-		                             source_idx % ValidityMask::BITS_PER_VALUE);
+			                         source_idx % ValidityMask::BITS_PER_VALUE);
 		bool result_valid = result_mask.RowIsValid(result_offset + i);
 		D_ASSERT(result_valid == (original_valid && input_valid));
 	}

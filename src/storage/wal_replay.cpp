@@ -1030,7 +1030,7 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto &storage = table.GetStorage();
 	auto index_instance =
 	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
-	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
+		                              unique_info.GetIndexConstraintType(), std::move(index_storage_info));
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	auto index_oid = DatabaseManager::Get(context).NextOid();

@@ -1618,7 +1618,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 			            {"mode", "MATERIALIZED"},
 			            {"reason", candidate.input_mode == PipelineExternalInputCandidate::InputMode::MATERIALIZED_CYCLE
 			                           ? "CYCLE"
-			                           : "COST"}});
+									   : "COST"}});
 		}
 	}
 

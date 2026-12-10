@@ -4235,7 +4235,7 @@ auto AggregateFunction::PrepareRegistration() -> void {
 	// it; the user's own data (SetUserData, moved out here) rides inside it.
 	auto info = std::unique_ptr<AggregateFunctionInfo>(
 	    new AggregateFunctionInfo(bind_callback, size_callback, init_callback, update_callback, combine_callback,
-	                              finalize_callback, destroy_callback, stats_callback, std::move(user_data)));
+		                          finalize_callback, destroy_callback, stats_callback, std::move(user_data)));
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<AggregateFunctionInfo>,
 	                         detail::TypedEquals<AggregateFunctionInfo>};
 	CheckedAPICall(duckdb_v2_aggregate_function_set_user_data, handle(), &opaque);

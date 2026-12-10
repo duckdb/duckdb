@@ -50,19 +50,19 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 			}
 			entry = binder.entry_retriever.GetEntry(
 			    EntryLookupInfo(type_lookup, QualifiedName(type_catalog, Identifier::InvalidSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
+				                                           type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);
 		}
 		if (!IsValidTypeLookup(entry)) {
 			entry = binder.entry_retriever.GetEntry(
 			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
+				                                           type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);
 		}
 		if (!IsValidTypeLookup(entry)) {
 			entry = binder.entry_retriever.GetEntry(
 			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
+				                                           type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}

@@ -528,7 +528,7 @@ static void GetRowPointersInternal(DataChunk &keys, TupleDataChunkState &key_sta
 		keys_no_match_count = 0;
 		const idx_t keys_match_count =
 		    ht.row_matcher_build.Match(keys, key_state.vector_data, state.keys_to_compare_sel, keys_to_compare_count,
-		                               pointers_result_v, &state.keys_no_match_sel, keys_no_match_count);
+			                           pointers_result_v, &state.keys_no_match_sel, keys_no_match_count);
 
 		D_ASSERT(keys_match_count + keys_no_match_count == keys_to_compare_count);
 
@@ -1139,7 +1139,7 @@ static inline void PerformKeyComparison(JoinHashTable::InsertState &state, JoinH
 	// Perform row comparisons
 	key_match_count =
 	    ht.row_matcher_build.Match(state.lhs_data, state.chunk_state.vector_data, state.key_match_sel, count,
-	                               state.rhs_row_locations, &state.keys_no_match_sel, key_no_match_count);
+		                           state.rhs_row_locations, &state.keys_no_match_sel, key_no_match_count);
 
 	D_ASSERT(key_match_count + key_no_match_count == count);
 }
@@ -3286,7 +3286,7 @@ idx_t JoinHashTable::FinishedPartitionCount() const {
 void JoinHashTable::Repartition(JoinHashTable &global_ht) {
 	auto new_sink_collection =
 	    make_uniq<RadixPartitionedTupleData>(buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, global_ht.radix_bits,
-	                                         layout_ptr->ColumnCount() - 1, context);
+		                                     layout_ptr->ColumnCount() - 1, context);
 	sink_collection->Repartition(context, *new_sink_collection);
 	sink_collection = std::move(new_sink_collection);
 	global_ht.Merge(*this);
@@ -3454,7 +3454,7 @@ void JoinHashTable::ProbeAndSpill(ScanStructure &scan_structure, DataChunk &prob
 	}
 	const auto true_count =
 	    RadixPartitioning::Select(hashes, FlatVector::IncrementalSelectionVector(), probe_keys.size(), radix_bits,
-	                              current_partitions, &true_sel, &false_sel);
+		                          current_partitions, &true_sel, &false_sel);
 	const auto false_count = probe_keys.size() - true_count;
 
 	// can't probe these values right now, append to spill

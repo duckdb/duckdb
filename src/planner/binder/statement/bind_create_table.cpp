@@ -68,7 +68,7 @@ static void VerifyCompressionType(ClientContext &context, optional_ptr<StorageMa
 			const auto type_entry = Catalog::GetEntry<TypeCatalogEntry>(
 			    context,
 			    QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
-			                  Identifier(logical_type.GetAlias())),
+				              Identifier(logical_type.GetAlias())),
 			    OnEntryNotFound::RETURN_NULL);
 			if (type_entry) {
 				logical_type = type_entry->user_type;

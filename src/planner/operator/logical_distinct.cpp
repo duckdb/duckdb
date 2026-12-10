@@ -16,7 +16,7 @@ InsertionOrderPreservingMap<string> LogicalDistinct::ParamsToString() const {
 	if (!distinct_targets.empty()) {
 		result["Distinct Targets"] =
 		    StringUtil::Join(distinct_targets, distinct_targets.size(), "\n",
-		                     [](const unique_ptr<Expression> &child) { return child->GetName(); });
+			                 [](const unique_ptr<Expression> &child) { return child->GetName(); });
 	}
 	SetParamsEstimatedCardinality(result);
 	return result;

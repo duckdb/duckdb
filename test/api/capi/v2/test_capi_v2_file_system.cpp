@@ -373,7 +373,7 @@ TEST_CASE("V2 file system: truncate and abort", "[capi_v2][file_system]") {
 	std::remove(aborted_path.c_str());
 	auto aborted =
 	    FsOpen(fs, aborted_path,
-	           {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE});
+		       {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE});
 	FsWrite(aborted, "partial");
 	REQUIRE(duckdb_v2_file_abort(aborted, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_file_abort(nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);

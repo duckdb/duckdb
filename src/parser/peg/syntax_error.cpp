@@ -1456,7 +1456,7 @@ vector<Repair> MisplacedClauseMoves(const vector<MatcherToken> &statement, idx_t
 			// at the end of the group the clause may have become one of a whole set operation
 			move.concrete =
 			    all_tried && !MayBelongToSetOperation(repaired, group_start, group_end - (span_ends[i] - error_index),
-			                                          grammar, options, budget);
+				                                      grammar, options, budget);
 			moves.push_back(std::move(move));
 		}
 	}
@@ -2002,7 +2002,7 @@ private:
 		    : tokens(statement), iterator(tokens), process_allocator(Allocator::DefaultAllocator()),
 		      packrat_allocator(Allocator::DefaultAllocator()), packrat_cache(packrat_allocator),
 		      context(suggestions, parse_result_allocator, process_allocator, furthest, MatchMode::BUILD_PARSE_RESULT,
-		              identifier_case_mode, &packrat_cache) {
+			          identifier_case_mode, &packrat_cache) {
 		}
 
 		vector<MatcherToken> tokens;

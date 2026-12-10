@@ -49,7 +49,7 @@ unique_ptr<ParsedExpression> AliasUnbind(FunctionUnbindInput &input) {
 	auto result = make_uniq<CaseExpression>();
 	result->CaseChecksMutable().push_back(
 	    {make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, std::move(call)),
-	     ConstantExpression::FromValue(value)});
+		 ConstantExpression::FromValue(value)});
 	result->ElseMutable() = ConstantExpression::FromValue(value);
 	return std::move(result);
 }

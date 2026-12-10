@@ -215,7 +215,7 @@ uint64_t HTTPRetryBudget::BackoffMs(uint64_t retry_wait_ms, float retry_backoff,
 	// Cap in the double domain so the exponential cannot overflow the cast.
 	const auto base_ms =
 	    MinValue<double>(static_cast<double>(retry_wait_ms) * pow(static_cast<double>(retry_backoff), exponent),
-	                     static_cast<double>(MAX_BACKOFF_MS));
+		                 static_cast<double>(MAX_BACKOFF_MS));
 	const auto base = static_cast<uint64_t>(base_ms);
 	// Throttled retries never collapse onto the moment the server asked us to slow down.
 	const auto lower = throttled ? base / 2 : 0;

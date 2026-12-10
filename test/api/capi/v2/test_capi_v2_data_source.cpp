@@ -385,7 +385,7 @@ TEST_CASE("V2 data source: refusals", "[capi_v2][data_source]") {
 		REQUIRE(duckdb_v2_table_function_set_partitioning_callback(
 		            function,
 		            [](duckdb_v2_table_function_partitioning_info_handle, duckdb_v2_context_handle,
-		               duckdb_v2_error_info_handle *) {},
+					   duckdb_v2_error_info_handle *) {},
 		            nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(duckdb_v2_table_function_set_data_source(function, source, nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(duckdb_v2_connection_register_table_function(fx.conn, function, nullptr) ==

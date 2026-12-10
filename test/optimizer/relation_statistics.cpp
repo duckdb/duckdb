@@ -302,7 +302,7 @@ TEST_CASE("An internal single-input filter survives join reconstruction",
 	}
 	auto filter = make_uniq<LogicalFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(predicate_input),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(1))));
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(1))));
 	filter->children.push_back(
 	    make_uniq<LogicalCrossProduct>(std::move(cte_reference), CreateProjectedDummy(TableIndex(30), TableIndex(31))));
 	unique_ptr<LogicalOperator> plan =
@@ -423,9 +423,9 @@ TEST_CASE("Retained stages follow internal predicate occurrences",
 		for (idx_t side = 0; side < 2; side++) {
 			join->conditions.emplace_back(
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(10 + side), ProjectionIndex(0))),
+				                                    ColumnBinding(TableIndex(10 + side), ProjectionIndex(0))),
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(11 + side), ProjectionIndex(0))),
+				                                    ColumnBinding(TableIndex(11 + side), ProjectionIndex(0))),
 			    ExpressionType::COMPARE_EQUAL);
 		}
 		join->children.push_back(std::move(ab));
@@ -548,11 +548,11 @@ TEST_CASE("Join region filters have one statistics owner", "[optimizer][relation
 					auto seed = CreateStats({ColumnBinding(cte_index, ProjectionIndex(0))}, {1}, 1);
 					auto reference =
 					    make_uniq<LogicalCTERef>(reference_index, cte_index, vector<LogicalType> {LogicalType::INTEGER},
-					                             vector<Identifier> {"i"});
+						                         vector<Identifier> {"i"});
 					auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
 					    ExpressionType::COMPARE_LESSTHAN,
 					    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-					                                        ColumnBinding(reference_index, ProjectionIndex(0))),
+						                                    ColumnBinding(reference_index, ProjectionIndex(0))),
 					    make_uniq<BoundConstantExpression>(Value::INTEGER(10))));
 					filter->children.push_back(std::move(reference));
 					unique_ptr<LogicalOperator> plan = make_uniq<LogicalCrossProduct>(
@@ -578,12 +578,12 @@ TEST_CASE("Join region filters have one statistics owner", "[optimizer][relation
 							unique_ptr<Expression> rhs =
 							    cross ? unique_ptr<Expression>(make_uniq<BoundColumnRefExpression>(
 							                LogicalType::INTEGER, ColumnBinding(TableIndex(31), ProjectionIndex(0))))
-							          : unique_ptr<Expression>(
+								      : unique_ptr<Expression>(
 							                make_uniq<BoundConstantExpression>(Value::INTEGER(wrapper == 6 ? 0 : 50)));
 							root_filter->expressions.push_back(BoundComparisonExpression::Create(
 							    wrapper == 6 ? ExpressionType::COMPARE_GREATERTHAN : ExpressionType::COMPARE_LESSTHAN,
 							    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-							                                        ColumnBinding(reference_index, ProjectionIndex(0))),
+								                                    ColumnBinding(reference_index, ProjectionIndex(0))),
 							    std::move(rhs)));
 							expected = cross ? 0.1 : 0.04;
 							if (wrapper == 3 || wrapper == 5) {
@@ -1022,7 +1022,7 @@ TEST_CASE("Equivalent inner regions project the same statistics after either spl
 			auto &right = sets.GetJoinRelation(RelationIndex(i));
 			auto filter =
 			    make_uniq<FilterInfo>(CreateJoinComparison(bindings[i - 1], binding, ExpressionType::COMPARE_EQUAL),
-			                          sets.Union(left, right), i - 1);
+				                      sets.Union(left, right), i - 1);
 			filter->SetLeftSet(left);
 			filter->SetRightSet(right);
 			filter->left_binding = bindings[i - 1];
@@ -1118,7 +1118,7 @@ TEST_CASE("Synthetic relation rows do not replace a base join domain", "[optimiz
 				sources.emplace(
 				    bindings.back(),
 				    JoinColumnSources({ColumnBinding(TableIndex(10 + i), ProjectionIndex(0)), populations[i],
-				                       populations[i], stats.back().columns[0].total_domain}));
+					                   populations[i], stats.back().columns[0].total_domain}));
 			}
 			if (i == 0) {
 				continue;
@@ -1232,7 +1232,7 @@ TEST_CASE("Predicate-local fallback domains order competing equality edges", "[o
 					auto &rhs = sets.GetJoinRelation(RelationIndex(target));
 					auto filter =
 					    make_uniq<FilterInfo>(CreateJoinComparison(left, right, ExpressionType::COMPARE_EQUAL),
-					                          sets.Union(lhs, rhs), filters.size());
+						                      sets.Union(lhs, rhs), filters.size());
 					filter->SetLeftSet(lhs);
 					filter->SetRightSet(rhs);
 					filter->left_binding = left;
@@ -1933,8 +1933,8 @@ TEST_CASE("LEFT ON residuals precede preservation and post-filters follow it", "
 			equality.source_operator_index = optional_idx(0);
 			FilterInfo residual(
 			    make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR,
-			                                          CreateJoinComparison(a, b, ExpressionType::COMPARE_EQUAL),
-			                                          CreateJoinComparison(a, b, ExpressionType::COMPARE_GREATERTHAN)),
+				                                      CreateJoinComparison(a, b, ExpressionType::COMPARE_EQUAL),
+				                                      CreateJoinComparison(a, b, ExpressionType::COMPARE_GREATERTHAN)),
 			    root, 1);
 			residual.must_remain_filter = true;
 			JoinPredicateModel model;
@@ -2861,11 +2861,11 @@ TEST_CASE("Mapped row filters estimate the rows retained by unary scan filters",
 	    make_uniq<BoundConjunctionExpression>(
 	        ExpressionType::CONJUNCTION_OR,
 	        BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-	                                          make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
-	                                          make_uniq<BoundConstantExpression>(Value::INTEGER(2))),
+			                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+			                                  make_uniq<BoundConstantExpression>(Value::INTEGER(2))),
 	        BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-	                                          make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1),
-	                                          make_uniq<BoundConstantExpression>(Value::INTEGER(3)))),
+			                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1),
+			                                  make_uniq<BoundConstantExpression>(Value::INTEGER(3)))),
 	    vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 	auto bindings = scan->GetColumnBindings();
 	vector<unique_ptr<Expression>> residual;
@@ -2898,7 +2898,7 @@ TEST_CASE("Equality filter compatibility preserves fractional and scaled arithme
 		vector<unique_ptr<Expression>> expressions;
 		expressions.push_back(
 		    BoundComparisonExpression::Create(type, make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding),
-		                                      make_uniq<BoundConstantExpression>(Value::INTEGER(42))));
+			                                  make_uniq<BoundConstantExpression>(Value::INTEGER(42))));
 		auto result = RelationStatisticsHelper::ConditionFilterStats(child, expressions, {binding});
 		REQUIRE(result.cardinality <= rows);
 		return result.cardinality;
@@ -3112,7 +3112,7 @@ TEST_CASE("Underflowing positive statistics survive grouping materialization and
 	semi->children.push_back(std::move(rhs_group));
 	unique_ptr<LogicalOperator> plan =
 	    make_uniq<LogicalMaterializedCTE>(Identifier("tiny"), TableIndex(2000), 1, std::move(group), std::move(semi),
-	                                      CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		                                  CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	plan->ResolveOperatorTypes();
 	RelationStatsExtractor extractor(*connection.context);
 	auto producer = extractor.Extract(*plan->children[0]);
@@ -4390,11 +4390,11 @@ TEST_CASE("Standalone join estimates preserve empty inputs", "[optimizer][relati
 	    {"SELECT a.x,b.y FROM stats_a a LEFT JOIN (SELECT * FROM stats_b LIMIT 0) b USING(k)", 1000},
 	    {"SELECT b.y FROM (SELECT * FROM stats_a LIMIT 0) a CROSS JOIN stats_b b GROUP BY b.y", 0},
 	    {"SELECT a.x FROM stats_a a SEMI JOIN "
-	     "(SELECT b.k FROM (SELECT * FROM stats_c LIMIT 0) c CROSS JOIN stats_b b GROUP BY b.k) q USING(k)",
-	     0},
+		 "(SELECT b.k FROM (SELECT * FROM stats_c LIMIT 0) c CROSS JOIN stats_b b GROUP BY b.k) q USING(k)",
+		 0},
 	    {"SELECT a.x FROM stats_a a ANTI JOIN "
-	     "(SELECT b.k FROM (SELECT * FROM stats_c LIMIT 0) c CROSS JOIN stats_b b GROUP BY b.k) q USING(k)",
-	     1000}};
+		 "(SELECT b.k FROM (SELECT * FROM stats_c LIMIT 0) c CROSS JOIN stats_b b GROUP BY b.k) q USING(k)",
+		 1000}};
 	for (bool empty_first : {false, true}) {
 		string query = "SELECT 1 FROM ";
 		const string empty = "(SELECT * FROM range(1) LIMIT 0) e";
@@ -4670,7 +4670,7 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	connection.BeginTransaction();
 	auto plan =
 	    PlanStatisticsQuery(connection, "SELECT a,b,c,count(*) FROM "
-	                                    "(SELECT x a,y b,y c FROM (SELECT k x,k y FROM alias_domains)) GROUP BY a,b,c");
+		                                "(SELECT x a,y b,y c FROM (SELECT k x,k y FROM alias_domains)) GROUP BY a,b,c");
 	auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
 	auto bindings = aggregate.children[0]->GetColumnBindings();
 	REQUIRE(bindings.size() == 3);
@@ -4737,7 +4737,7 @@ TEST_CASE("Grouping aliases respect local and captured CTE definitions", "[optim
 	};
 	auto inner =
 	    make_uniq<LogicalMaterializedCTE>(Identifier("inner"), TableIndex(50), 2, definition(TableIndex(20), true),
-	                                      reader(), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		                                  reader(), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	LogicalMaterializedCTE outer(Identifier("outer"), TableIndex(50), 2, definition(TableIndex(30), false),
 	                             std::move(inner), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
@@ -5019,7 +5019,7 @@ TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer]
 		CAPTURE(keys);
 		auto plan = PlanStatisticsQuery(
 		    connection, string("SELECT p.x,p.y,sum(p.v) FROM (SELECT k x,k y,v FROM alias_input) p SEMI JOIN "
-		                       "(SELECT k x,k y FROM ") +
+			                   "(SELECT k x,k y FROM ") +
 		                    keys + ") q ON p.x=q.x AND p.y=q.y GROUP BY p.x,p.y");
 		auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
 		DomainAnalysis analysis(*connection.context);
@@ -5302,9 +5302,9 @@ TEST_CASE("Domain scan discovery shares source estimates for converging keys", "
 		for (idx_t index = 0; index < width; index++) {
 			join->conditions.emplace_back(
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(1000), ProjectionIndex(index))),
+				                                    ColumnBinding(TableIndex(1000), ProjectionIndex(index))),
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(10), ProjectionIndex(0))),
+				                                    ColumnBinding(TableIndex(10), ProjectionIndex(0))),
 			    ExpressionType::COMPARE_EQUAL);
 		}
 		join->children.push_back(std::move(left));
@@ -5376,7 +5376,7 @@ TEST_CASE("Composite conditioning preserves repeated binding rank", "[optimizer]
 		auto &right = sets.GetJoinRelation(RelationIndex(equality.second.table_index.index));
 		auto filter =
 		    make_uniq<FilterInfo>(CreateJoinComparison(equality.first, equality.second, ExpressionType::COMPARE_EQUAL),
-		                          sets.Union(left, right), filters.size());
+			                      sets.Union(left, right), filters.size());
 		filter->SetLeftSet(left);
 		filter->SetRightSet(right);
 		filter->left_binding = equality.first;
@@ -5442,7 +5442,7 @@ TEST_CASE("Inferred composite connections retain the conditional joint domain", 
 		auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
 		auto filter =
 		    make_uniq<FilterInfo>(CreateJoinComparison(edge.first, edge.second, ExpressionType::COMPARE_EQUAL),
-		                          sets.Union(left, right), filters.size());
+			                      sets.Union(left, right), filters.size());
 		filter->SetLeftSet(left);
 		filter->SetRightSet(right);
 		filter->left_binding = edge.first;
@@ -5575,7 +5575,7 @@ TEST_CASE("Disconnected fallback supports retain separate confidence bounds", "[
 		auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
 		auto filter =
 		    make_uniq<FilterInfo>(CreateJoinComparison(edge.first, edge.second, ExpressionType::COMPARE_EQUAL),
-		                          sets.Union(left, right), filters.size());
+			                      sets.Union(left, right), filters.size());
 		filter->SetLeftSet(left);
 		filter->SetRightSet(right);
 		filter->left_binding = edge.first;

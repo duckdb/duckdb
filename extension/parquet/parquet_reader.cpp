@@ -970,7 +970,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 					    BoundCastExpression::AddCastToType(context, std::move(input), child.GetType());
 					auto expr_schema = make_uniq<ParquetColumnSchema>(
 					    ParquetColumnSchema::FromParentSchema(column_reader->Schema(), cast_expression->GetReturnType(),
-					                                          ParquetColumnSchemaType::EXPRESSION));
+						                                      ParquetColumnSchemaType::EXPRESSION));
 
 					vector<unique_ptr<ColumnReader>> expression_children;
 					expression_children.push_back(std::move(column_reader));

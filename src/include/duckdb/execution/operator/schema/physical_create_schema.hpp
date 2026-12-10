@@ -22,7 +22,7 @@ public:
 	explicit PhysicalCreateSchema(PhysicalPlan &physical_plan, unique_ptr<CreateSchemaInfo> info,
 	                              idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_SCHEMA, {LogicalType::BIGINT},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      info(std::move(info)) {
 	}
 

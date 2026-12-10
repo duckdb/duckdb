@@ -96,7 +96,7 @@ LogicalType ListReduceBindLambdaOverride(ClientContext &context, const vector<Lo
 
 using bind_lambda_expression_t =
     std::function<BindResult(LambdaExpression &, idx_t, const vector<LogicalType> &,
-                             optional_ptr<bind_lambda_function_t>, optional_ptr<BindLambdaContext>)>;
+	                         optional_ptr<bind_lambda_function_t>, optional_ptr<BindLambdaContext>)>;
 
 struct ListReduceRebindResult {
 	bool did_rebind = false;

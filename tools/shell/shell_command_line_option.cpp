@@ -145,8 +145,8 @@ bool ShellState::ExpandCommandParameters(const string &command, string &result) 
 			// no value provided and no default value specified
 			PrintDatabaseError(
 			    StringUtil::Format("Invalid Command Error: no value provided for parameter '%s' in command \"%s\"\n"
-			                       "Provide a value using '-%s VALUE', or specify a default value using '{%s|default}'",
-			                       parameter, command, parameter, parameter));
+				                   "Provide a value using '-%s VALUE', or specify a default value using '{%s|default}'",
+				                   parameter, command, parameter, parameter));
 			return false;
 		}
 		result += placeholder.substr(separator + 1);
@@ -349,10 +349,10 @@ MetadataResult FormatFile(ShellState &state, const vector<string> &args) {
 
 static const CommandLineOption command_line_options[] = {
     {"agent", 0, "", SetAgentMode<OptionType::ON>, nullptr,
-     "render output for an AI coding agent (compact markdown tables with a loud row/byte cap and a result hash, "
-     "JSON errors, compact plans, cost estimates and progress on stderr). Default: on when an agent's environment "
-     "variable is set, stdout is not a terminal and no output mode is given; DUCKDB_AGENT_MODE=1 / 0 forces it on / "
-     "off"},
+	 "render output for an AI coding agent (compact markdown tables with a loud row/byte cap and a result hash, "
+	 "JSON errors, compact plans, cost estimates and progress on stderr). Default: on when an agent's environment "
+	 "variable is set, stdout is not a terminal and no output mode is given; DUCKDB_AGENT_MODE=1 / 0 forces it on / "
+	 "off"},
     {"ascii", 0, "", MarkOutputModeFlag, ToggleASCIIMode, "set output mode to 'ascii'"},
     {"bail", 0, "", nullptr, EnableBail, "stop after hitting an error"},
     {"batch", 0, "", EnableBatch, EnableBatch, "force batch I/O'"},
@@ -360,13 +360,13 @@ static const CommandLineOption command_line_options[] = {
     {"column", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::COLUMN>, "set output mode to 'column'"},
     {"cmd", 1, "COMMAND", nullptr, RunCommand<false>, "run \"COMMAND\" before reading stdin"},
     {"connect", 0, "[TYPE[:SECRET]]", MarkClientMode, ConnectToServer,
-     "connect to a database of the given type, optionally using a named secret. Default: 'quack' "
-     "(configurable with .connect_command)",
-     true},
+	 "connect to a database of the given type, optionally using a named secret. Default: 'quack' "
+	 "(configurable with .connect_command)",
+	 true},
     {"csv", 0, "", MarkOutputModeFlag, ToggleCSVMode, "set output mode to 'csv'"},
     {"c", 1, "COMMAND", EnableBatch, RunCommand<true>, "run \"COMMAND\" and exit"},
     {"dark-mode", 0, "", SetColorScheme<HighlightMode::DARK_MODE>, SetColorScheme<HighlightMode::DARK_MODE>,
-     "use dark mode colors"},
+	 "use dark mode colors"},
     {"echo", 0, "", nullptr, EnableEcho, "print commands before execution"},
     {"f", 1, "FILENAME", EnableBatch, ProcessFile, "read/process named file and exit"},
     {"format", 0, "", EnableBatch, FormatStdin, "format SQL from stdin, writing result to stdout"},
@@ -380,7 +380,7 @@ static const CommandLineOption command_line_options[] = {
     {"json", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::JSON>, "set output mode to 'json'"},
     {"jsonlines", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::JSONLINES>, "set output mode to 'jsonlines'"},
     {"light-mode", 0, "", SetColorScheme<HighlightMode::LIGHT_MODE>, SetColorScheme<HighlightMode::LIGHT_MODE>,
-     "use light mode colors"},
+	 "use light mode colors"},
     {"line", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::LINE>, "set output mode to 'line'"},
     {"list", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::LIST>, "set output mode to 'list'"},
     {"manual", 1, "FUNCTION", nullptr, RunManual, "show the manual page for a SQL function and exit"},
@@ -388,7 +388,7 @@ static const CommandLineOption command_line_options[] = {
     {"newline", 1, "SEP", nullptr, SetNewlineSeparator, "set output row separator. Default: '\\n'"},
     {"no-agent", 0, "", SetAgentMode<OptionType::OFF>, nullptr, "never render output for an AI coding agent"},
     {"no-builtin-extensions", 0, "", DisableBuiltinExtensions, nullptr,
-     "skip loading built-in extensions and registering autoload placeholders"},
+	 "skip loading built-in extensions and registering autoload placeholders"},
     {"no-init", 0, "", SkipInit, nullptr, "skip processing the init file"},
     {"no-stdin", 0, "", nullptr, DisableStdin, "exit after processing options instead of reading stdin"},
     {"noheader", 0, "", nullptr, ToggleHeader<false>, "turn headers off"},
@@ -399,12 +399,12 @@ static const CommandLineOption command_line_options[] = {
     {"safe", 0, "", ShellState::EnableSafeMode, nullptr, "enable safe-mode"},
     {"separator", 1, "SEP", nullptr, ShellState::SetSeparator, "set output column separator. Default: '|'"},
     {"serve", 0, "[quack[:SECRET]]", SetServeTarget, LaunchServer,
-     "serve this database, optionally using a named secret (configurable with .serve_command)", true},
+	 "serve this database, optionally using a named secret (configurable with .serve_command)", true},
     {"storage-version", 1, "VER", SetStorageVersion, nullptr,
-     "database storage compatibility version to use. Default: 'v0.10.0'"},
+	 "database storage compatibility version to use. Default: 'v0.10.0'"},
     {"table", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::TABLE>, "set output mode to 'table'"},
     {"thread-stack-size", 1, "BYTES", SetThreadStackSize, nullptr,
-     "set the default worker thread stack size (Linux/glibc only)"},
+	 "set the default worker thread stack size (Linux/glibc only)"},
     {"ui", 0, "", nullptr, LaunchUI, "launches a web interface using the ui extension (configurable with .ui_command)"},
     {"unredacted", 0, "", AllowUnredacted, nullptr, "allow printing unredacted secrets"},
     {"unsigned", 0, "", AllowUnsigned, nullptr, "allow loading of unsigned extensions"},

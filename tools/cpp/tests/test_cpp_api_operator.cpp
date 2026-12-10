@@ -312,8 +312,8 @@ TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][opera
 	// 10000 rows span several input chunks.
 	auto row = FirstRow(
 	    conn.Execute("SELECT (sum(value) FILTER (NOT is_total))::BIGINT, (sum(value) FILTER (is_total))::BIGINT, "
-	                 "(count(*) FILTER (is_total) > 0)::BIGINT FROM cpp_double((SELECT i AS x FROM range(10000) "
-	                 "t(i)))"));
+		             "(count(*) FILTER (is_total) > 0)::BIGINT FROM cpp_double((SELECT i AS x FROM range(10000) "
+		             "t(i)))"));
 	REQUIRE(row.size() == 3);
 	REQUIRE(row[0] == 2 * 49995000);
 	REQUIRE(row[1] == 10000);

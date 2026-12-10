@@ -69,7 +69,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterStatement(PEGTrans
 		multi_statement = TransformAndMaterializeAlter(
 		    alter_entry_data,
 		    make_uniq<AddColumnInfo>(add_column.GetAlterEntryData(), std::move(null_column),
-		                             add_column.if_column_not_exists, AddColumnConstraints()),
+			                         add_column.if_column_not_exists, AddColumnConstraints()),
 		    column_name.GetIdentifierName(), column_entry.DefaultValue().Copy());
 	} else {
 		multi_statement = make_uniq<MultiStatement>();
@@ -199,7 +199,7 @@ PEGTransformerFactory::TransformSetSequenceOption(PEGTransformer &transformer,
 			                                                        : owned_by->qualified_name.Schema();
 			owned_info =
 			    make_uniq<ChangeOwnershipInfo>(CatalogType::SEQUENCE_ENTRY, "", "", "", schema,
-			                                   owned_by->qualified_name.Name(), OnEntryNotFound::THROW_EXCEPTION);
+				                               owned_by->qualified_name.Name(), OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}
 	if (owned_info) {
@@ -361,7 +361,7 @@ unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformDropColumn(
 	if (nested_column_name->ColumnNames().size() == 1) {
 		auto result =
 		    make_uniq<RemoveColumnInfo>(AlterEntryData(), nested_column_name->ColumnNames()[0].GetIdentifierName(),
-		                                if_exists_value, drop_behavior_value);
+			                            if_exists_value, drop_behavior_value);
 		return std::move(result);
 	}
 	auto result = make_uniq<RemoveFieldInfo>(AlterEntryData(), nested_column_name->ColumnNames(), if_exists_value,

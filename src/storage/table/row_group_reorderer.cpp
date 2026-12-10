@@ -452,7 +452,7 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 	} else {
 		auto pruned_by_limit =
 		    SetRowGroupVector(row_group_map, options.row_limit, options.row_group_offset, options.order_type,
-		                      options.column_type, ordered_row_groups, transaction);
+			                  options.column_type, ordered_row_groups, transaction);
 		AppendRowGroups(ambiguous_groups, 0, ordered_row_groups);
 		// Once an ascending NULLS LAST limit is already satisfied by earlier non-null row groups, null-only
 		// groups cannot contribute to the ordered prefix anymore.

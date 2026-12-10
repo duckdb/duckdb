@@ -319,7 +319,7 @@ TEST_CASE("Global settings invalidate the cache when representations change", "[
 	    {Value::FLOAT(0.0F), Value::FLOAT(-0.0F)},
 	    {Value::DOUBLE(0.0), Value::DOUBLE(-0.0)},
 	    {Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1)}),
-	     Value::LIST(LogicalType::INTEGER, {Value::INTEGER(2)})},
+		 Value::LIST(LogicalType::INTEGER, {Value::INTEGER(2)})},
 	    {Value::STRUCT({{"i", Value::INTERVAL(1, 0, 0)}}), Value::STRUCT({{"i", Value::INTERVAL(0, 30, 0)}})}};
 	for (const auto &change : changes) {
 		settings.SetUserSetting(0, change.first);

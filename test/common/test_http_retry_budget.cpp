@@ -745,7 +745,7 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 			auto response = HTTPUtil::RunRequestWithRetry(
 			    [&]() {
 				    return MakeResponse(corrected < corrections ? HTTPStatusCode::Forbidden_403
-				                                                : HTTPStatusCode::ServiceUnavailable_503);
+					                                            : HTTPStatusCode::ServiceUnavailable_503);
 			    },
 			    request, {});
 			if (response->status == HTTPStatusCode::Forbidden_403) {

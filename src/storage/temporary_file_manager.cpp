@@ -713,7 +713,7 @@ unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &contex
 	auto block_header_size = index.block_header_size.GetIndex();
 	auto buffer =
 	    buffer_manager.ConstructManagedBuffer(buffer_manager.GetBlockAllocSize() - block_header_size, block_header_size,
-	                                          std::move(reusable_buffer), index.buffer_type);
+		                                      std::move(reusable_buffer), index.buffer_type);
 	buffer = handle->ReadTemporaryBuffer(context, index, std::move(buffer));
 	{
 		// remove the block (and potentially erase the temp file)
@@ -828,7 +828,7 @@ static bool ClaimDirectorySweep(const string &temp_directory) {
 string TemporaryFileManager::CreateTemporaryFileName(const TemporaryFileIdentifier &identifier) const {
 	return FileSystem::GetFileSystem(db).JoinPath(
 	    temp_directory, StringUtil::Format("%sstorage_%s-%llu.tmp", file_prefix, EnumUtil::ToString(identifier.size),
-	                                       identifier.file_index.GetIndex()));
+		                                   identifier.file_index.GetIndex()));
 }
 
 optional_ptr<TemporaryFileHandle> TemporaryFileManager::GetFileHandle(TemporaryFileManagerLock &,
@@ -930,7 +930,7 @@ void TemporaryDirectoryHandle::SweepAbandonedInstances() {
 			fs.RemoveFiles(entry.second);
 		}
 	} catch (...) { // NOLINT
-		            // reclaiming disk is not worth failing an open over - a later process tries again
+	                // reclaiming disk is not worth failing an open over - a later process tries again
 	}
 }
 
@@ -944,8 +944,8 @@ TemporaryDirectoryHandle::~TemporaryDirectoryHandle() {
 	try {
 		CleanupTemporaryDirectory();
 	} catch (...) { // NOLINT
-		            // ~DatabaseInstance resets the log manager before the buffer manager that owns us, so there is
-		            // nowhere to report this; a later instance reaps whatever was left behind
+	                // ~DatabaseInstance resets the log manager before the buffer manager that owns us, so there is
+	                // nowhere to report this; a later instance reaps whatever was left behind
 	}
 }
 

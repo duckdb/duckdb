@@ -51,7 +51,7 @@ ScalarFunctionSet EncodingFunction::Create(const string &encoding_name, decode_t
 			                          idx_t consumed = 0;
 			                          idx_t written = 0;
 			                          decode(input.GetData(), input.GetSize(), true, output.GetDataWriteable(),
-			                                 consumed, written);
+									         consumed, written);
 			                          output.SetSizeAndFinalize(UnsafeNumericCast<uint32_t>(written), capacity);
 		                          }
 	                          });

@@ -872,7 +872,7 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	auto entry = catalog.GetEntry(
 	    entry_retriever,
 	    EntryLookupInfo(CatalogType::COPY_FUNCTION_ENTRY,
-	                    QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier(stmt.info->format))),
+		                QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier(stmt.info->format))),
 	    on_entry_do);
 
 	if (!entry) {
@@ -881,7 +881,7 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 		entry = catalog.GetEntry(
 		    entry_retriever,
 		    EntryLookupInfo(CatalogType::COPY_FUNCTION_ENTRY,
-		                    QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier("csv"))),
+			                QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier("csv"))),
 		    OnEntryNotFound::THROW_EXCEPTION);
 	}
 	auto &copy_function = entry->Cast<CopyFunctionCatalogEntry>();

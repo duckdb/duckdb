@@ -957,7 +957,7 @@ void RestartCommand::ExecuteInternal(ExecuteContext &context) const {
 	if (!low_query_writer_path.empty()) {
 		runner.con->context->client_data->log_query_writer =
 		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*runner.con->context),
-		                                  runner.con->context->GetContext(), low_query_writer_path, 1 << 1 | 1 << 5);
+			                              runner.con->context->GetContext(), low_query_writer_path, 1 << 1 | 1 << 5);
 	}
 }
 

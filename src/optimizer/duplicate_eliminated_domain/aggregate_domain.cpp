@@ -434,7 +434,7 @@ static BindingReplacementGraph MaterializeRuntimeDomain(Optimizer &optimizer, co
 	ColumnBindingRewrite::ApplyToOperatorBindings(*op, replacements);
 	op =
 	    make_uniq<LogicalMaterializedCTE>("domain_source", domain.cte_index, domain.chunk_types.size(),
-	                                      std::move(definition), std::move(op), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		                                  std::move(definition), std::move(op), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 	op->ResolveOperatorTypesFromChildren();
 	return replacements;
 }

@@ -27,9 +27,9 @@ SimpleTimeZone::SimpleTimeZone(string id_p, int32_t raw_offset_p, const TZRule &
     : TimeZone(std::move(id_p)), raw_offset(raw_offset_p), use_daylight(true),
       dst_savings(rule.dst_savings * int32_t(MILLIS_PER_SECOND)),
       start(DecodeRule(rule.start_month, rule.start_day, rule.start_day_of_week,
-                       rule.start_time * int32_t(MILLIS_PER_SECOND), rule.start_time_mode)),
+	                   rule.start_time * int32_t(MILLIS_PER_SECOND), rule.start_time_mode)),
       end(DecodeRule(rule.end_month, rule.end_day, rule.end_day_of_week, rule.end_time * int32_t(MILLIS_PER_SECOND),
-                     rule.end_time_mode)) {
+	                 rule.end_time_mode)) {
 	if (dst_savings == 0) {
 		dst_savings = int32_t(MILLIS_PER_HOUR);
 	}

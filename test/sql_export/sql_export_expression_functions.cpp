@@ -517,7 +517,7 @@ TEST_CASE("Bound expression SQL export preserves qualified operator function ide
 	loader.UseDedicatedSchemaForExtension(Identifier("synthetic_operator_schema"));
 	loader.RegisterFunction(
 	    ScalarFunction(Identifier("+"), {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::INTEGER,
-	                   ScalarFunction::BinaryFunction<int32_t, int32_t, int32_t, SubtractOperation>));
+		               ScalarFunction::BinaryFunction<int32_t, int32_t, int32_t, SubtractOperation>));
 	loader.RefreshSearchPath(*connection.context);
 	connection.BeginTransaction();
 

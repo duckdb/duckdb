@@ -332,7 +332,7 @@ public:
 		auto last_entry_bits = count % BITS_PER_VALUE;
 		validity_mask[last_entry_index] |= (last_entry_bits == 0)
 		                                       ? ValidityBuffer::MAX_ENTRY
-		                                       : ~static_cast<V>(ValidityBuffer::MAX_ENTRY << (last_entry_bits));
+											   : ~static_cast<V>(ValidityBuffer::MAX_ENTRY << (last_entry_bits));
 	}
 
 	inline bool IsMaskSet() const {

@@ -833,7 +833,7 @@ TEST_CASE("Compact representations with in-memory and hybrid allocators", "[colu
 	                                                 vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR});
 	auto hybrid =
 	    make_uniq<ColumnDataCollection>(*con.context, vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR},
-	                                    ColumnDataAllocatorType::HYBRID);
+		                                ColumnDataAllocatorType::HYBRID);
 	for (auto collection_ptr : {in_memory.get(), hybrid.get()}) {
 		auto &collection = *collection_ptr;
 		ColumnDataAppendState append_state;
@@ -1116,7 +1116,7 @@ TEST_CASE("Large list children are scanned without copying", "[column_data_compa
 	for (auto in_memory : {false, true}) {
 		auto collection =
 		    in_memory ? make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), vector<LogicalType> {type})
-		              : make_uniq<ColumnDataCollection>(buffer_manager, vector<LogicalType> {type});
+			          : make_uniq<ColumnDataCollection>(buffer_manager, vector<LogicalType> {type});
 		ColumnDataAppendState append_state;
 		collection->InitializeAppend(append_state);
 		AppendLargeList(*collection, append_state, length, 0);

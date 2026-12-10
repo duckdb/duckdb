@@ -132,7 +132,7 @@ struct HasBignumOperation : std::false_type {};
 template <class OP>
 struct HasBignumOperation<
     OP, std::void_t<decltype(OP::Operation(std::declval<bignum_t>(), std::declval<bignum_t>(),
-                                           std::declval<StringHeap &>(), std::declval<BignumArithmeticState &>()))>>
+	                                       std::declval<StringHeap &>(), std::declval<BignumArithmeticState &>()))>>
     : std::true_type {};
 
 //! The physical types of a DECIMAL: the integer tiers and, above 38 digits, bignum_t
@@ -1375,16 +1375,16 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 	}
 	multiply.AddFunction(
 	    ScalarFunction({LogicalType::INTERVAL, LogicalType::DOUBLE}, LogicalType::INTERVAL,
-	                   ScalarFunction::BinaryFunction<interval_t, double, interval_t, MultiplyOperator>));
+		               ScalarFunction::BinaryFunction<interval_t, double, interval_t, MultiplyOperator>));
 	multiply.AddFunction(
 	    ScalarFunction({LogicalType::DOUBLE, LogicalType::INTERVAL}, LogicalType::INTERVAL,
-	                   ScalarFunction::BinaryFunction<double, interval_t, interval_t, MultiplyOperator>));
+		               ScalarFunction::BinaryFunction<double, interval_t, interval_t, MultiplyOperator>));
 	multiply.AddFunction(
 	    ScalarFunction({LogicalType::BIGINT, LogicalType::INTERVAL}, LogicalType::INTERVAL,
-	                   ScalarFunction::BinaryFunction<int64_t, interval_t, interval_t, MultiplyOperator>));
+		               ScalarFunction::BinaryFunction<int64_t, interval_t, interval_t, MultiplyOperator>));
 	multiply.AddFunction(
 	    ScalarFunction({LogicalType::INTERVAL, LogicalType::BIGINT}, LogicalType::INTERVAL,
-	                   ScalarFunction::BinaryFunction<interval_t, int64_t, interval_t, MultiplyOperator>));
+		               ScalarFunction::BinaryFunction<interval_t, int64_t, interval_t, MultiplyOperator>));
 	// we can multiply bignums together
 	multiply.AddFunction(
 	    ScalarFunction({LogicalType::BIGNUM, LogicalType::BIGNUM}, LogicalType::BIGNUM, BignumMultiply));

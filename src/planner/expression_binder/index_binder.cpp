@@ -693,7 +693,7 @@ void IndexBinder::BindLegacyCast(unique_ptr<Expression> &expr) {
 	if (keys->legacy_cast.empty()) {
 		keys->legacy_cast =
 		    StringUtil::Format("%s casts %s to %s, a cast those engines do not have (a TRY_CAST gives NULL there)",
-		                       cast.ToString(), source.ToString(), target.ToString());
+			                   cast.ToString(), source.ToString(), target.ToString());
 	}
 }
 

@@ -58,7 +58,7 @@ class ExternalFileCache::ExternalFileCacheObjectCacheEntry : public ObjectCacheE
 public:
 	ExternalFileCacheObjectCacheEntry(ExternalFileCache &cache_p, string path_p, idx_t generation_p)
 	    : cache(cache_p), cached_file(make_shared_ptr<CachedFile>(std::move(path_p), generation_p,
-	                                                              cache_p.GetBufferManager().GetBufferPool())) {
+		                                                          cache_p.GetBufferManager().GetBufferPool())) {
 		cache.InsertCachedFileKey(cached_file->path);
 	}
 

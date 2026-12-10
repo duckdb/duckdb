@@ -758,7 +758,7 @@ TEST_CASE("Pipeline and expression outputs initialize and reset lazily", "[lazy_
 	TableFunction source(
 	    "lazy_source", {}, LazySource,
 	    [](ClientContext &, TableFunctionBindInput &, duckdb::vector<LogicalType> &types,
-	       duckdb::vector<Identifier> &names) -> duckdb::unique_ptr<FunctionData> {
+		   duckdb::vector<Identifier> &names) -> duckdb::unique_ptr<FunctionData> {
 		    types.push_back(LogicalType::BIGINT);
 		    names.push_back("i");
 		    return nullptr;

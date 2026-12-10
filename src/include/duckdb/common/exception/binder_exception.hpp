@@ -44,13 +44,13 @@ public:
 	template <typename... ARGS>
 	explicit BinderException(QueryErrorContext error_context, const string &msg, ARGS &&...params)
 	    : BinderException(Exception::InitializeExtraInfo(error_context),
-	                      ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		                  ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 
 	template <typename... ARGS>
 	explicit BinderException(QueryLocation error_location, const string &msg, ARGS &&...params)
 	    : BinderException(Exception::InitializeExtraInfo(error_location),
-	                      ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		                  ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 
 	static BinderException ColumnNotFound(const Identifier &name, const vector<Identifier> &similar_bindings,

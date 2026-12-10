@@ -25,7 +25,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define MAX_FDS    65536
+#define MAX_FDS 65536
 #define MAX_PREFIX 16
 
 static char g_prefix[MAX_PREFIX][4096];
@@ -36,73 +36,73 @@ static unsigned char g_counted[MAX_FDS]; /* 1 if fd refers to a target file */
 static long long g_read = 0, g_write = 0;
 
 static int parse_prefixes(const char *env, char dst[][4096]) {
-	if (!env) {
-		return 0;
-	}
-	char buf[65536];
-	strncpy(buf, env, sizeof(buf) - 1);
-	buf[sizeof(buf) - 1] = '\0';
-	int n = 0;
-	char *save = NULL;
-	for (char *tok = strtok_r(buf, ",", &save); tok && n < MAX_PREFIX; tok = strtok_r(NULL, ",", &save)) {
-		strncpy(dst[n], tok, 4095);
-		dst[n][4095] = '\0';
-		n++;
-	}
-	return n;
+    if (!env) {
+        return 0;
+    }
+    char buf[65536];
+    strncpy(buf, env, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    int n = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, ",", &save); tok && n < MAX_PREFIX; tok = strtok_r(NULL, ",", &save)) {
+        strncpy(dst[n], tok, 4095);
+        dst[n][4095] = '\0';
+        n++;
+    }
+    return n;
 }
 
 __attribute__((constructor)) static void ioshim_init(void) {
-	g_nprefix = parse_prefixes(getenv("IOSHIM_INCLUDE"), g_prefix);
-	g_nexclude = parse_prefixes(getenv("IOSHIM_EXCLUDE"), g_exclude);
+    g_nprefix = parse_prefixes(getenv("IOSHIM_INCLUDE"), g_prefix);
+    g_nexclude = parse_prefixes(getenv("IOSHIM_EXCLUDE"), g_exclude);
 }
 
 static int matches_any(const char *path, char prefixes[][4096], int n) {
-	for (int i = 0; i < n; i++) {
-		size_t len = strlen(prefixes[i]);
-		if (strncmp(path, prefixes[i], len) == 0) {
-			return 1;
-		}
-	}
-	return 0;
+    for (int i = 0; i < n; i++) {
+        size_t len = strlen(prefixes[i]);
+        if (strncmp(path, prefixes[i], len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int path_is_target(const char *path) {
-	if (!path) {
-		return 0;
-	}
-	/* Counted only if it matches an include prefix and no exclude prefix. */
-	return matches_any(path, g_prefix, g_nprefix) && !matches_any(path, g_exclude, g_nexclude);
+    if (!path) {
+        return 0;
+    }
+    /* Counted only if it matches an include prefix and no exclude prefix. */
+    return matches_any(path, g_prefix, g_nprefix) && !matches_any(path, g_exclude, g_nexclude);
 }
 
 static void mark_fd(int fd, const char *path) {
-	if (fd < 0 || fd >= MAX_FDS) {
-		return;
-	}
-	g_counted[fd] = path_is_target(path) ? 1 : 0;
+    if (fd < 0 || fd >= MAX_FDS) {
+        return;
+    }
+    g_counted[fd] = path_is_target(path) ? 1 : 0;
 }
 
 static inline void add_read(int fd, ssize_t r) {
-	if (r > 0 && fd >= 0 && fd < MAX_FDS && g_counted[fd]) {
-		g_read += r;
-	}
+    if (r > 0 && fd >= 0 && fd < MAX_FDS && g_counted[fd]) {
+        g_read += r;
+    }
 }
 static inline void add_write(int fd, ssize_t r) {
-	if (r > 0 && fd >= 0 && fd < MAX_FDS && g_counted[fd]) {
-		g_write += r;
-	}
+    if (r > 0 && fd >= 0 && fd < MAX_FDS && g_counted[fd]) {
+        g_write += r;
+    }
 }
 
 __attribute__((destructor)) static void ioshim_dump(void) {
-	const char *out = getenv("IOSHIM_OUT");
-	FILE *f = out ? fopen(out, "w") : stderr;
-	if (!f) {
-		return;
-	}
-	fprintf(f, "{\"os_bytes_read\": %lld, \"os_bytes_written\": %lld}\n", g_read, g_write);
-	if (out) {
-		fclose(f);
-	}
+    const char *out = getenv("IOSHIM_OUT");
+    FILE *f = out ? fopen(out, "w") : stderr;
+    if (!f) {
+        return;
+    }
+    fprintf(f, "{\"os_bytes_read\": %lld, \"os_bytes_written\": %lld}\n", g_read, g_write);
+    if (out) {
+        fclose(f);
+    }
 }
 
 /* ----------------------------------------------------------------------- */
@@ -111,69 +111,69 @@ __attribute__((destructor)) static void ioshim_dump(void) {
  * symbols directly (the loader resolves them to libsystem, not back to us). */
 
 static int my_open(const char *path, int flags, ...) {
-	extern int open(const char *, int, ...);
-	mode_t mode = 0;
-	if (flags & O_CREAT) {
-		va_list ap;
-		va_start(ap, flags);
-		mode = (mode_t)va_arg(ap, int);
-		va_end(ap);
-	}
-	int fd = open(path, flags, mode);
-	mark_fd(fd, path);
-	return fd;
+    extern int open(const char *, int, ...);
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = open(path, flags, mode);
+    mark_fd(fd, path);
+    return fd;
 }
 static int my_openat(int dirfd, const char *path, int flags, ...) {
-	extern int openat(int, const char *, int, ...);
-	mode_t mode = 0;
-	if (flags & O_CREAT) {
-		va_list ap;
-		va_start(ap, flags);
-		mode = (mode_t)va_arg(ap, int);
-		va_end(ap);
-	}
-	int fd = openat(dirfd, path, flags, mode);
-	mark_fd(fd, path);
-	return fd;
+    extern int openat(int, const char *, int, ...);
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = openat(dirfd, path, flags, mode);
+    mark_fd(fd, path);
+    return fd;
 }
 static int my_close(int fd) {
-	extern int close(int);
-	if (fd >= 0 && fd < MAX_FDS) {
-		g_counted[fd] = 0;
-	}
-	return close(fd);
+    extern int close(int);
+    if (fd >= 0 && fd < MAX_FDS) {
+        g_counted[fd] = 0;
+    }
+    return close(fd);
 }
 static ssize_t my_read(int fd, void *b, size_t n) {
-	extern ssize_t read(int, void *, size_t);
-	ssize_t r = read(fd, b, n);
-	add_read(fd, r);
-	return r;
+    extern ssize_t read(int, void *, size_t);
+    ssize_t r = read(fd, b, n);
+    add_read(fd, r);
+    return r;
 }
 static ssize_t my_write(int fd, const void *b, size_t n) {
-	extern ssize_t write(int, const void *, size_t);
-	ssize_t r = write(fd, b, n);
-	add_write(fd, r);
-	return r;
+    extern ssize_t write(int, const void *, size_t);
+    ssize_t r = write(fd, b, n);
+    add_write(fd, r);
+    return r;
 }
 static ssize_t my_pread(int fd, void *b, size_t n, off_t o) {
-	extern ssize_t pread(int, void *, size_t, off_t);
-	ssize_t r = pread(fd, b, n, o);
-	add_read(fd, r);
-	return r;
+    extern ssize_t pread(int, void *, size_t, off_t);
+    ssize_t r = pread(fd, b, n, o);
+    add_read(fd, r);
+    return r;
 }
 static ssize_t my_pwrite(int fd, const void *b, size_t n, off_t o) {
-	extern ssize_t pwrite(int, const void *, size_t, off_t);
-	ssize_t r = pwrite(fd, b, n, o);
-	add_write(fd, r);
-	return r;
+    extern ssize_t pwrite(int, const void *, size_t, off_t);
+    ssize_t r = pwrite(fd, b, n, o);
+    add_write(fd, r);
+    return r;
 }
 
 #define INTERPOSE(newf, oldf)                                                                                          \
-	__attribute__((used)) static struct {                                                                              \
-		const void *n;                                                                                                 \
-		const void *o;                                                                                                 \
-	} _ip_##oldf __attribute__((section("__DATA,__interpose"))) = {(const void *)(uintptr_t)&newf,                     \
-	                                                               (const void *)(uintptr_t)&oldf};
+    __attribute__((used)) static struct {                                                                              \
+        const void *n;                                                                                                 \
+        const void *o;                                                                                                 \
+    } _ip_##oldf __attribute__((section("__DATA,__interpose"))) = {(const void *)(uintptr_t)&newf,                     \
+                                                                   (const void *)(uintptr_t)&oldf};
 INTERPOSE(my_open, open)
 INTERPOSE(my_openat, openat)
 INTERPOSE(my_close, close)
@@ -202,92 +202,92 @@ static ssize_t (*REAL(pread64))(int, void *, size_t, off_t) = NULL;
 static ssize_t (*REAL(pwrite64))(int, const void *, size_t, off_t) = NULL;
 
 #define RESOLVE(name)                                                                                                  \
-	do {                                                                                                               \
-		if (!REAL(name)) {                                                                                             \
-			REAL(name) = dlsym(RTLD_NEXT, #name);                                                                      \
-		}                                                                                                              \
-	} while (0)
+    do {                                                                                                               \
+        if (!REAL(name)) {                                                                                             \
+            REAL(name) = dlsym(RTLD_NEXT, #name);                                                                      \
+        }                                                                                                              \
+    } while (0)
 
 int open(const char *path, int flags, ...) {
-	RESOLVE(open);
-	mode_t mode = 0;
-	if (flags & O_CREAT) {
-		va_list ap;
-		va_start(ap, flags);
-		mode = (mode_t)va_arg(ap, int);
-		va_end(ap);
-	}
-	int fd = REAL(open)(path, flags, mode);
-	mark_fd(fd, path);
-	return fd;
+    RESOLVE(open);
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = REAL(open)(path, flags, mode);
+    mark_fd(fd, path);
+    return fd;
 }
 int open64(const char *path, int flags, ...) {
-	RESOLVE(open64);
-	mode_t mode = 0;
-	if (flags & O_CREAT) {
-		va_list ap;
-		va_start(ap, flags);
-		mode = (mode_t)va_arg(ap, int);
-		va_end(ap);
-	}
-	int fd = REAL(open64)(path, flags, mode);
-	mark_fd(fd, path);
-	return fd;
+    RESOLVE(open64);
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = REAL(open64)(path, flags, mode);
+    mark_fd(fd, path);
+    return fd;
 }
 int openat(int dirfd, const char *path, int flags, ...) {
-	RESOLVE(openat);
-	mode_t mode = 0;
-	if (flags & O_CREAT) {
-		va_list ap;
-		va_start(ap, flags);
-		mode = (mode_t)va_arg(ap, int);
-		va_end(ap);
-	}
-	int fd = REAL(openat)(dirfd, path, flags, mode);
-	mark_fd(fd, path);
-	return fd;
+    RESOLVE(openat);
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = REAL(openat)(dirfd, path, flags, mode);
+    mark_fd(fd, path);
+    return fd;
 }
 int close(int fd) {
-	RESOLVE(close);
-	if (fd >= 0 && fd < MAX_FDS) {
-		g_counted[fd] = 0;
-	}
-	return REAL(close)(fd);
+    RESOLVE(close);
+    if (fd >= 0 && fd < MAX_FDS) {
+        g_counted[fd] = 0;
+    }
+    return REAL(close)(fd);
 }
 ssize_t read(int fd, void *b, size_t n) {
-	RESOLVE(read);
-	ssize_t r = REAL(read)(fd, b, n);
-	add_read(fd, r);
-	return r;
+    RESOLVE(read);
+    ssize_t r = REAL(read)(fd, b, n);
+    add_read(fd, r);
+    return r;
 }
 ssize_t write(int fd, const void *b, size_t n) {
-	RESOLVE(write);
-	ssize_t r = REAL(write)(fd, b, n);
-	add_write(fd, r);
-	return r;
+    RESOLVE(write);
+    ssize_t r = REAL(write)(fd, b, n);
+    add_write(fd, r);
+    return r;
 }
 ssize_t pread(int fd, void *b, size_t n, off_t o) {
-	RESOLVE(pread);
-	ssize_t r = REAL(pread)(fd, b, n, o);
-	add_read(fd, r);
-	return r;
+    RESOLVE(pread);
+    ssize_t r = REAL(pread)(fd, b, n, o);
+    add_read(fd, r);
+    return r;
 }
 ssize_t pwrite(int fd, const void *b, size_t n, off_t o) {
-	RESOLVE(pwrite);
-	ssize_t r = REAL(pwrite)(fd, b, n, o);
-	add_write(fd, r);
-	return r;
+    RESOLVE(pwrite);
+    ssize_t r = REAL(pwrite)(fd, b, n, o);
+    add_write(fd, r);
+    return r;
 }
 ssize_t pread64(int fd, void *b, size_t n, off_t o) {
-	RESOLVE(pread64);
-	ssize_t r = REAL(pread64)(fd, b, n, o);
-	add_read(fd, r);
-	return r;
+    RESOLVE(pread64);
+    ssize_t r = REAL(pread64)(fd, b, n, o);
+    add_read(fd, r);
+    return r;
 }
 ssize_t pwrite64(int fd, const void *b, size_t n, off_t o) {
-	RESOLVE(pwrite64);
-	ssize_t r = REAL(pwrite64)(fd, b, n, o);
-	add_write(fd, r);
-	return r;
+    RESOLVE(pwrite64);
+    ssize_t r = REAL(pwrite64)(fd, b, n, o);
+    add_write(fd, r);
+    return r;
 }
 #endif

@@ -101,7 +101,7 @@ SharedChildBuffer::SharedChildBuffer(const SharedChildPrefix &prefix, idx_t offs
 SharedChildBuffer::SharedChildBuffer(shared_ptr<SharedChildStorage> storage_p, BufferHandle pin_p, idx_t offset,
                                      idx_t count, bool owns_storage_p)
     : StandardVectorBuffer(pin_p.GetDataMutable() + offset * storage_p->type_size, count_t(count),
-                           storage_p->type_size),
+	                       storage_p->type_size),
       storage(std::move(storage_p)), pin(std::move(pin_p)), view_offset(offset), owns_storage(owns_storage_p) {
 	buffer_type = VectorBufferType::SHARED_DATA_BUFFER;
 }

@@ -63,7 +63,7 @@ public:
 		const auto target_ptr = (unsigned char *)result.str.GetPrefixWriteable(); // NOLINT
 		const auto decompressed_string_size =
 		    duckdb_fsst_decompress(fsst_decoder, compressed_string_len, compressed_string_ptr,
-		                           string_t::INLINE_LENGTH + sizeof(StringWithExtraSpace::extra_space), target_ptr);
+			                       string_t::INLINE_LENGTH + sizeof(StringWithExtraSpace::extra_space), target_ptr);
 		if (decompressed_string_size == DUCKDB_FSST_DECOMPRESS_INVALID_INPUT) {
 			ThrowInvalidCompressedString();
 		}

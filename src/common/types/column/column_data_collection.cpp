@@ -771,7 +771,7 @@ static ColumnDataStringAppendInfo AnalyzeColumnDataStringAppend(const UnifiedVec
 	}
 	return all_valid
 	           ? AnalyzeColumnDataStringAppendInternal<false, true>(source_data, offset, vector_remaining, block_size)
-	           : AnalyzeColumnDataStringAppendInternal<false, false>(source_data, offset, vector_remaining, block_size);
+			   : AnalyzeColumnDataStringAppendInternal<false, false>(source_data, offset, vector_remaining, block_size);
 }
 
 template <>
@@ -1066,7 +1066,7 @@ static bool TryShareLargeListChild(ColumnDataMetaData &meta_data, Vector &source
 		} else {
 			prefix =
 			    SharedChildVector::Materialize(buffer_manager, child_vector, *FlatVector::IncrementalSelectionVector(),
-			                                   info.child_list_info.offset, length);
+				                               info.child_list_info.offset, length);
 		}
 		if (!prefix) {
 			return false;

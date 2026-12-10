@@ -341,7 +341,7 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 	auto check_replaced_secret_kept = [&]() {
 		auto result =
 		    con.Query("SELECT name, persistent, secret_string LIKE '%bearer_token=abc%' FROM duckdb_secrets(redact "
-		              ":= false)");
+			          ":= false)");
 		REQUIRE(result->RowCount() == 1);
 		REQUIRE(CHECK_COLUMN(result, 0, {"s1"}));
 		REQUIRE(CHECK_COLUMN(result, 1, {true}));

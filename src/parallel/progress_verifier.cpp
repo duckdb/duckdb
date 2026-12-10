@@ -292,9 +292,9 @@ void ProgressVerifier::VerifyRun(PipelineTrace &trace) {
 			AddViolation(
 			    trace, ProgressInvariant::INACCURATE, trace.source_name,
 			    StringUtil::Format("source reported %s after %s of the rows (%llu of %llu)",
-			                       FormatPercentage(sample.source_fraction),
-			                       FormatPercentage(static_cast<double>(sample.rows) / static_cast<double>(run.rows)),
-			                       sample.rows, run.rows));
+				                   FormatPercentage(sample.source_fraction),
+				                   FormatPercentage(static_cast<double>(sample.rows) / static_cast<double>(run.rows)),
+				                   sample.rows, run.rows));
 		}
 	}
 }

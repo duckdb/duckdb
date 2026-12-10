@@ -43,7 +43,7 @@ TupleDataAllocator::TupleDataAllocator(BufferManager &buffer_manager, shared_ptr
 
 TupleDataAllocator::TupleDataAllocator(TupleDataAllocator &allocator)
     : TupleDataAllocator(allocator.buffer_manager, allocator.layout_ptr, allocator.tag, allocator.stl_allocator,
-                         allocator.context) {
+	                     allocator.context) {
 }
 
 void TupleDataAllocator::SetDestroyBufferUponUnpin() {

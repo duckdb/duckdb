@@ -30,11 +30,11 @@ ChunkRetainedCollection::ChunkRetainedCollection(ClientContext &context, const v
 		if (batch_ordered) {
 			batched =
 			    make_uniq<BatchedDataCollection>(context, types, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR,
-			                                     ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES);
+				                                 ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES);
 		} else {
 			collection =
 			    make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), types,
-			                                    ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES);
+				                                ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES);
 		}
 		break;
 	default:

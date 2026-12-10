@@ -61,8 +61,8 @@ struct ReaderRewriteInfo : TableFunctionInfo {
 unique_ptr<ExpressionFilter> MakeBindingHint() {
 	return ExpressionFilter::CreateOptionalFilter(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 }
 
@@ -108,7 +108,7 @@ TEST_CASE("Optional predicates validate their private argument domain",
 	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
 	auto expression =
 	    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.5f, 6)
-	             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+		         : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
 	if (nested) {
 		expression = CreateOptionalFilterExpression(std::move(expression), LogicalType::INTEGER);
 	}
@@ -130,7 +130,7 @@ TEST_CASE("Optional predicates validate their private argument domain",
 	                       : outer;
 	auto &private_predicate =
 	    adaptive ? wrapper.BindInfoMutable().write().Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr
-	             : wrapper.BindInfoMutable().write().Cast<OptionalFilterFunctionData>().child_filter_expr;
+		         : wrapper.BindInfoMutable().write().Cast<OptionalFilterFunctionData>().child_filter_expr;
 	// Keep every visible reference well typed and in range; only the private predicate is malformed.
 	REQUIRE(wrapper.GetChildren().size() == 1);
 	REQUIRE(wrapper.GetChildren()[0]->GetReturnType() == LogicalType::INTEGER);
@@ -282,7 +282,7 @@ TEST_CASE("Computed optional admission preserves accepted metadata and private b
 	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
 	auto expression =
 	    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.5f, 6)
-	             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+		         : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
 	ScalarFunction identity("optional_input", {LogicalType::INTEGER}, LogicalType::INTEGER,
 	                        [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
 	vector<unique_ptr<Expression>> arguments;
@@ -437,8 +437,8 @@ TEST_CASE("Scan filter retention and replacement preserve untouched ownership", 
 	REQUIRE(&hint == filters.GetMultiColumnFilters()[0].get());
 	auto replacement_hint = ExpressionFilter::CreateOptionalFilter(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
 	replacements.emplace(hint.Cast<ExpressionFilter>(), replacement_hint->Copy());
 	filters.ReplaceFilters(replacements);
@@ -974,8 +974,8 @@ TEST_CASE("Unary execution copies preserve verification by expression occurrence
 	    ExpressionType::CONJUNCTION_AND,
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(first), std::move(second)),
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(200))));
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(200))));
 	ExpressionFilter filter(std::move(expression));
 	auto check = [](const Expression &copied) {
 		REQUIRE_FALSE(copied.GetVerificationStats());

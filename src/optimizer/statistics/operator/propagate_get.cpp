@@ -402,7 +402,7 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		    auto scalar = expression.Copy();
 		    PropagateExpression(scalar);
 		    if (scalar->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-		        scalar->GetReturnType().EqualsIncludingCollation(expression.GetReturnType())) {
+			    scalar->GetReturnType().EqualsIncludingCollation(expression.GetReturnType())) {
 			    changed = true;
 			    return scalar;
 		    }

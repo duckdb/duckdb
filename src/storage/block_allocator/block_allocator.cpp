@@ -268,7 +268,7 @@ struct BlockQueue {
 	BlockQueue(idx_t blocks, idx_t shards)
 	    : blocks_per_shard(MaxValue<idx_t>(1, blocks / shards + (blocks % shards != 0))),
 	      queues(MaxValue<idx_t>(1, blocks / blocks_per_shard + (blocks % blocks_per_shard != 0)),
-	             blocks > blocks_per_shard) {
+		         blocks > blocks_per_shard) {
 	}
 
 	void ReserveOverflow(idx_t blocks) {
@@ -1015,13 +1015,13 @@ BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p,
                                const idx_t shard_count)
     : uuid(UUID::GenerateRandomUUID()), allocator(allocator_p),
       pool(make_uniq<BlockAllocatorPool>(block_size_p, pool_size_p, shard_count,
-                                         BlockAllocatorPool::BackingPolicy::FULL_SLOT)),
+	                                     BlockAllocatorPool::BackingPolicy::FULL_SLOT)),
       block_size(block_size_p),
       allocation_cache(make_uniq<AllocationCache>(allocator, block_size,
-                                                  pool->pool_state.load(std::memory_order_relaxed) ==
-                                                          BlockAllocatorPool::PoolState::UNAVAILABLE
+	                                              pool->pool_state.load(std::memory_order_relaxed) ==
+	                                                      BlockAllocatorPool::PoolState::UNAVAILABLE
                                                       ? 0
-                                                      : pool->pool_size)),
+													  : pool->pool_size)),
       lifetime_state(make_shared_ptr<BlockAllocatorLifetimeState>()) {
 }
 
@@ -1032,7 +1032,7 @@ BlockAllocatorPool::BlockAllocatorPool(const idx_t block_size_p, const idx_t poo
       pool_size(sizeof(void *) == 8 ? pool_size_p - pool_size_p % block_size : 0),
       pool_state(pool_size != 0 && DivBlockSize(pool_size) <= NumericLimits<uint32_t>::Maximum()
                      ? PoolState::UNINITIALIZED
-                     : PoolState::UNAVAILABLE),
+					 : PoolState::UNAVAILABLE),
       touched(make_unsafe_uniq<BlockQueue>(DivBlockSize(pool_size), shard_count)) {
 	D_ASSERT(IsPowerOfTwo(block_size));
 	retention.Reset(RetentionTimeMillis());
@@ -1506,7 +1506,7 @@ public:
 				scheduler.ScheduleTask(
 				    *allocator.flush_producer,
 				    make_shared_ptr<BlockAllocatorFlushTask>(scheduler, allocator,
-				                                             remaining > 0 ? optional_idx(remaining) : optional_idx()),
+					                                         remaining > 0 ? optional_idx(remaining) : optional_idx()),
 				    TaskSchedulerType::ASYNC);
 				allocator.flush_state =
 				    remaining > 0 && reschedule ? FlushState::RESCHEDULE_REQUESTED : FlushState::SCHEDULED;
@@ -1776,8 +1776,7 @@ void BlockAllocator::FlushFallbackAllocator(const idx_t deallocated) const noexc
 idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const optional_idx task_limit,
                                        const ReclaimMode mode, const optional_idx cache_limit,
                                        idx_t *freed_blocks) const {
-	return FreeBatches(
-	    block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
+	return FreeBatches(block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
 }
 
 template <class GET_CACHE_LIMIT>

@@ -32,7 +32,7 @@ PhysicalUngroupedAggregate::PhysicalUngroupedAggregate(PhysicalPlan &physical_pl
                                                        idx_t estimated_cardinality,
                                                        TupleDataValidityType distinct_validity)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::UNGROUPED_AGGREGATE, std::move(types),
-                       estimated_cardinality),
+	                   estimated_cardinality),
       aggregates(std::move(expressions)) {
 	distinct_collection_info = DistinctAggregateCollectionInfo::Create(aggregates);
 	if (!distinct_collection_info) {

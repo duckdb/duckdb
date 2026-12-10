@@ -1094,7 +1094,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		probe.table_filters.SetFilterByColumnIndex(
 		    probe_column,
 		    ExpressionFilter::CreateSelectivityOptionalFilter(probe_expression.expr->Copy(), probe_key.GetReturnType(),
-		                                                      SelectivityOptionalFilterType::MIN_MAX));
+			                                                  SelectivityOptionalFilterType::MIN_MAX));
 	}
 }
 

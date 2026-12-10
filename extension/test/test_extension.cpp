@@ -1138,17 +1138,17 @@ static void InitializeStateDatabase(ClientContext &context, TestRunState &state,
 	try {
 		auto create_result =
 		    connection.Query("CREATE TABLE test_results("
-		                     "test_id VARCHAR NOT NULL, "
-		                     "attempt UINTEGER NOT NULL, "
-		                     "status VARCHAR NOT NULL, "
-		                     "duration_ms DOUBLE, "
-		                     "assertion_count UBIGINT, "
-		                     "failures STRUCT(file VARCHAR, line UBIGINT, expression VARCHAR, message VARCHAR)[], "
-		                     "diagnostics VARCHAR, "
-		                     "message VARCHAR, "
-		                     "skip_mode UBIGINT, "
-		                     "partial_skip_reasons VARCHAR[], "
-		                     "PRIMARY KEY(test_id, attempt))");
+			                 "test_id VARCHAR NOT NULL, "
+			                 "attempt UINTEGER NOT NULL, "
+			                 "status VARCHAR NOT NULL, "
+			                 "duration_ms DOUBLE, "
+			                 "assertion_count UBIGINT, "
+			                 "failures STRUCT(file VARCHAR, line UBIGINT, expression VARCHAR, message VARCHAR)[], "
+			                 "diagnostics VARCHAR, "
+			                 "message VARCHAR, "
+			                 "skip_mode UBIGINT, "
+			                 "partial_skip_reasons VARCHAR[], "
+			                 "PRIMARY KEY(test_id, attempt))");
 		ThrowQueryError(std::move(create_result), "create test state table");
 		for (auto &test : data.tests) {
 			auto insert_result = connection.Query(

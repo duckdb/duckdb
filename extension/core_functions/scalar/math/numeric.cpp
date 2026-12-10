@@ -367,12 +367,12 @@ ScalarFunctionSet BitCountFun::GetFunctions() {
 	    LogicalType::BIGINT));
 	functions.AddFunction(
 	    NameXArgument(ScalarFunction({}, LogicalType::SMALLINT,
-	                                 ScalarFunction::UnaryFunction<hugeint_t, int16_t, HugeIntBitCntOperator>),
-	                  LogicalType::HUGEINT));
+		                             ScalarFunction::UnaryFunction<hugeint_t, int16_t, HugeIntBitCntOperator>),
+		              LogicalType::HUGEINT));
 	functions.AddFunction(
 	    NameXArgument(ScalarFunction({}, LogicalType::BIGINT,
-	                                 ScalarFunction::UnaryFunction<string_t, int64_t, BitStringBitCntOperator>),
-	                  LogicalType::BIT));
+		                             ScalarFunction::UnaryFunction<string_t, int64_t, BitStringBitCntOperator>),
+		              LogicalType::BIT));
 	return functions;
 }
 
@@ -506,8 +506,8 @@ ScalarFunctionSet SignFun::GetFunctions() {
 		}
 		auto function =
 		    NameXArgument(ScalarFunction({}, LogicalType::TINYINT,
-		                                 ScalarFunction::GetScalarUnaryFunctionFixedReturn<int8_t, SignOperator>(type)),
-		                  type);
+			                             ScalarFunction::GetScalarUnaryFunctionFixedReturn<int8_t, SignOperator>(type)),
+			              type);
 		function.SetStatisticsCallback(PropagateSignStats);
 		sign.AddFunction(function);
 	}
@@ -944,10 +944,10 @@ ScalarFunctionSet TruncFun::GetFunctions() {
 			resolve_func = GenericRoundFunctionDecimalResolveTypes<DecimalRoundOperator<DecimalRounding::TRUNCATE>>;
 			bind_prec_func =
 			    BindDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<DecimalRounding::TRUNCATE>,
-			                              DecimalRoundPositivePrecisionOperator<DecimalRounding::TRUNCATE>>;
+				                          DecimalRoundPositivePrecisionOperator<DecimalRounding::TRUNCATE>>;
 			resolve_prec_func =
 			    DecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<DecimalRounding::TRUNCATE>,
-			                                      DecimalRoundPositivePrecisionOperator<DecimalRounding::TRUNCATE>>;
+				                                  DecimalRoundPositivePrecisionOperator<DecimalRounding::TRUNCATE>>;
 			break;
 		case LogicalTypeId::TINYINT:
 			trunc_func = ScalarFunction::NopFunction;
@@ -1149,8 +1149,8 @@ ScalarFunctionSet RoundFun::GetFunctions() {
 			    GenericRoundFunctionDecimalResolveTypes<DecimalRoundOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>>;
 			bind_prec_func =
 			    BindDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>,
-			                              DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>,
-			                              true>;
+				                          DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>,
+				                          true>;
 			resolve_prec_func = DecimalRoundPrecisionResolveTypes<
 			    DecimalRoundNegativePrecisionOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>,
 			    DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_AWAY_FROM_ZERO>, true>;
@@ -1229,11 +1229,11 @@ ScalarFunctionSet RoundEvenFun::GetFunctions() {
 		case LogicalTypeId::DECIMAL:
 			bind_prec_func =
 			    BindDecimalRoundPrecision<DecimalRoundNegativePrecisionOperator<DecimalRounding::HALF_TO_EVEN>,
-			                              DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_TO_EVEN>, true>;
+				                          DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_TO_EVEN>, true>;
 			resolve_prec_func =
 			    DecimalRoundPrecisionResolveTypes<DecimalRoundNegativePrecisionOperator<DecimalRounding::HALF_TO_EVEN>,
-			                                      DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_TO_EVEN>,
-			                                      true>;
+				                                  DecimalRoundPositivePrecisionOperator<DecimalRounding::HALF_TO_EVEN>,
+				                                  true>;
 			break;
 		case LogicalTypeId::TINYINT:
 			round_prec_func =
@@ -1830,8 +1830,8 @@ struct SinOperator {
 ScalarFunction SinFun::GetFunction() {
 	auto function =
 	    NameXArgument(ScalarFunction({}, LogicalType::DOUBLE, nullptr,
-	                                 BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<SinOperator>, SinOperator>),
-	                  LogicalType::DOUBLE);
+		                             BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<SinOperator>, SinOperator>),
+		              LogicalType::DOUBLE);
 	function.SetFallible();
 	return function;
 }
@@ -1851,8 +1851,8 @@ struct CosOperator {
 ScalarFunction CosFun::GetFunction() {
 	auto function =
 	    NameXArgument(ScalarFunction({}, LogicalType::DOUBLE, nullptr,
-	                                 BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<CosOperator>, CosOperator>),
-	                  LogicalType::DOUBLE);
+		                             BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<CosOperator>, CosOperator>),
+		              LogicalType::DOUBLE);
 	function.SetFallible();
 	return function;
 }
@@ -1872,8 +1872,8 @@ struct TanOperator {
 ScalarFunction TanFun::GetFunction() {
 	auto function =
 	    NameXArgument(ScalarFunction({}, LogicalType::DOUBLE, nullptr,
-	                                 BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<TanOperator>, TanOperator>),
-	                  LogicalType::DOUBLE);
+		                             BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<TanOperator>, TanOperator>),
+		              LogicalType::DOUBLE);
 	function.SetFallible();
 	return function;
 }
@@ -1903,8 +1903,8 @@ struct IEEEASinOperator {
 ScalarFunction AsinFun::GetFunction() {
 	auto function =
 	    NameXArgument(ScalarFunction({}, LogicalType::DOUBLE, nullptr,
-	                                 BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<ASinOperator>, IEEEASinOperator>),
-	                  LogicalType::DOUBLE);
+		                             BindIEEEFloatingUnary<NoInfiniteDoubleWrapper<ASinOperator>, IEEEASinOperator>),
+		              LogicalType::DOUBLE);
 	function.SetFallible();
 	return function;
 }
@@ -2140,8 +2140,8 @@ struct CotOperator {
 ScalarFunction CotFun::GetFunction() {
 	auto function =
 	    NameXArgument(ScalarFunction({}, LogicalType::DOUBLE, nullptr,
-	                                 BindIEEEFloatingUnary<NoInfiniteNoZeroDoubleWrapper<CotOperator>, CotOperator>),
-	                  LogicalType::DOUBLE);
+		                             BindIEEEFloatingUnary<NoInfiniteNoZeroDoubleWrapper<CotOperator>, CotOperator>),
+		              LogicalType::DOUBLE);
 	function.SetFallible();
 	return function;
 }

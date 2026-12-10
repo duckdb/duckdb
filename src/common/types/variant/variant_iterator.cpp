@@ -92,7 +92,7 @@ VariantLogicalType ResolveShreddedTypeId(const LogicalType &type, bool &resolved
 VariantIterator::VariantIterator(const Vector &variant)
     //! The unshredded ("core") source is the variant itself, or the unshredded component of a shredded vector
     : unshredded(variant.GetVectorType() == VectorType::SHREDDED_VECTOR ? ShreddedVector::GetUnshreddedVector(variant)
-                                                                        : variant) {
+	                                                                    : variant) {
 	if (variant.GetVectorType() != VectorType::SHREDDED_VECTOR) {
 		return;
 	}
@@ -327,7 +327,7 @@ static VariantLogicalType ShreddedTypeId(const ShreddedVariantIterator &content,
 		if (content.logical_type.id() == LogicalTypeId::BOOLEAN) {
 			return content.unified.GetData<bool>()[content.unified.sel->get_index(index)]
 			           ? VariantLogicalType::BOOL_TRUE
-			           : VariantLogicalType::BOOL_FALSE;
+					   : VariantLogicalType::BOOL_FALSE;
 		}
 		throw NotImplementedException("Shredded VARIANT type '%s' is not supported by VariantNode",
 		                              content.logical_type.ToString());

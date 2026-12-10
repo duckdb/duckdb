@@ -520,7 +520,7 @@ void TupleDataCollection::CollectionWithinCollectionComputeHeapSizes(Vector &hea
 
 	const auto child_list_child_count = MaxValue<idx_t>(
 	    sum_of_sizes, source_v.GetType().InternalType() == PhysicalType::LIST ? ListVector::GetListSize(source_v)
-	                                                                          : ArrayVector::GetTotalSize(source_v));
+		                                                                      : ArrayVector::GetTotalSize(source_v));
 
 	D_ASSERT(source_format.children.size() == 1);
 	auto &child_format = source_format.children[0];

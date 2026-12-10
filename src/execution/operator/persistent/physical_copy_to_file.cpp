@@ -1968,7 +1968,7 @@ PendingFileState CopyOutputFileRegistry::ReserveFile(Context &context, string ou
 		}
 		result.written_file_info->partition_keys =
 		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(partition_keys),
-		               std::move(partition_values_as_varchar));
+			           std::move(partition_values_as_varchar));
 	}
 	return result;
 }
@@ -3770,7 +3770,7 @@ unique_ptr<const PartitionedCopyInput> PartitionedCopy::ConstructInput() const {
 	OperatorPartitionInfo unpartitioned_info;
 	auto strategy =
 	    SortStrategy::Factory(context, partition_bys, op.order_columns, op.expected_types, op.partition_stats,
-	                          unpartitioned_info, op.children.empty() ? 0 : op.children[0].get().estimated_cardinality);
+		                      unpartitioned_info, op.children.empty() ? 0 : op.children[0].get().estimated_cardinality);
 	return make_uniq<SortStrategyInput>(context, *this, std::move(strategy));
 }
 
@@ -4797,7 +4797,7 @@ void CopyToFileGlobalState::FinalizeFileState(FileStateHandle file_state) {
 			lifecycle_executor.Schedule(finalize_job, CopyFileLifecycleWaitMode::DRAIN,
 			                            [finalize, &context_ref, &bind_data, state_holder]() mutable {
 				                            FinalizeLifecycleFileState(context_ref, finalize, bind_data,
-				                                                       std::move(*state_holder));
+											                           std::move(*state_holder));
 			                            });
 		} catch (...) {
 			if (!finalize_job->IsFinished() && state_holder && *state_holder) {

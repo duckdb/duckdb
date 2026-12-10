@@ -193,9 +193,9 @@ AggregateStateLayout VariantObjStateLayout(AggregateLayoutInput &input) {
 AggregateFunction VariantGroupObjectFun::GetFunction() {
 	auto function =
 	    AggregateFunction({LogicalType::VARCHAR, LogicalType::VARIANT()}, LogicalType::VARIANT(),
-	                      AggregateFunction::StateSize<VariantObjAggState>,
-	                      AggregateFunction::StateInitialize<VariantObjAggState, VariantObjFun>, VariantObjUpdate,
-	                      ListCombineFunction<VariantObjFun>, VariantObjFinalize, VariantObjClusterUpdate);
+		                  AggregateFunction::StateSize<VariantObjAggState>,
+		                  AggregateFunction::StateInitialize<VariantObjAggState, VariantObjFun>, VariantObjUpdate,
+		                  ListCombineFunction<VariantObjFun>, VariantObjFinalize, VariantObjClusterUpdate);
 	function.GetSignature().GetParameter(0).SetName("key");
 	function.GetSignature().GetParameter(1).SetName("value");
 	function.SetStructStateExport(VariantObjStateLayout);

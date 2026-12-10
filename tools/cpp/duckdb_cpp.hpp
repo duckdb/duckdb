@@ -1852,7 +1852,7 @@ struct dtime_tz_t {
 	/// @param offset_seconds The UTC offset in seconds, positive east, in [-MAX_OFFSET, MAX_OFFSET].
 	dtime_tz_t(int64_t micros, int32_t offset_seconds)
 	    : bits((static_cast<uint64_t>(micros) << OFFSET_BITS) |
-	           (static_cast<uint64_t>(MAX_OFFSET - offset_seconds) & OFFSET_MASK)) {
+		       (static_cast<uint64_t>(MAX_OFFSET - offset_seconds) & OFFSET_MASK)) {
 	}
 
 	/// Microseconds since midnight.

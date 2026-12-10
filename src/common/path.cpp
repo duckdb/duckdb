@@ -141,10 +141,10 @@ Path Path::Join(const Path &rhs) const {
 	    win_local ? StringUtil::CIEquals(lhs.authority, rhs.authority) : (lhs.authority == rhs.authority);
 	const auto seg_prefix =
 	    win_local ? (rhs.segments.size() >= lhs.segments.size() &&
-	                 std::equal(lhs.segments.begin(), lhs.segments.end(), rhs.segments.begin(),
-	                            [](const string &a, const string &b) { return StringUtil::CIEquals(a, b); }))
-	              : (rhs.segments.size() >= lhs.segments.size() &&
-	                 std::equal(lhs.segments.begin(), lhs.segments.end(), rhs.segments.begin()));
+		             std::equal(lhs.segments.begin(), lhs.segments.end(), rhs.segments.begin(),
+		                        [](const string &a, const string &b) { return StringUtil::CIEquals(a, b); }))
+		          : (rhs.segments.size() >= lhs.segments.size() &&
+		             std::equal(lhs.segments.begin(), lhs.segments.end(), rhs.segments.begin()));
 #else
 	const auto auth_is_eq = (lhs.authority == rhs.authority);
 	const auto seg_prefix = (rhs.segments.size() >= lhs.segments.size() &&

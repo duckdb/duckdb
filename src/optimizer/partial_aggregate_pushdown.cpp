@@ -480,7 +480,7 @@ static void BuildLowerGroupMap(LogicalAggregate &aggr, LogicalComparisonJoin &jo
 	}
 	info.join_key_count =
 	    CollectLowerSideGroups(info.lower_group_index, join_keys, join_key_types, aggr.groups, info.aggregate_side,
-	                           info.side_bindings, info.lower_groups, info.lower_group_map, info.lower_group_types);
+		                       info.side_bindings, info.lower_groups, info.lower_group_map, info.lower_group_types);
 }
 
 static bool PassesLowerGroupHeuristic(const LogicalAggregate &aggr, const PartialAggregatePushdownInfo &info) {
@@ -1065,11 +1065,11 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 
 	auto projection =
 	    BuildFinalProjection(optimizer, aggr, std::move(upper_aggr), replacement_map,
-	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
+		                     [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
 		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
 		                         if (finalized->GetReturnType() != aggregates[j].return_type) {
 			                         return BoundCastExpression::AddCastToType(optimizer.context, std::move(finalized),
-			                                                                   aggregates[j].return_type);
+									                                           aggregates[j].return_type);
 		                         }
 		                         return finalized;
 	                         });
@@ -1180,7 +1180,7 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 	    make_uniq<BoundColumnRefExpression>(count_type, ColumnBinding(lower_aggregate_index, ProjectionIndex(0)));
 	auto count_value =
 	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, count_type, std::move(count_ref),
-	                                       make_uniq<BoundConstantExpression>(Value::BIGINT(count_star ? 1 : 0)));
+		                                   make_uniq<BoundConstantExpression>(Value::BIGINT(count_star ? 1 : 0)));
 	vector<unique_ptr<Expression>> sum_children;
 	sum_children.push_back(std::move(count_value));
 	auto upper_sum = DEBindAggregate(optimizer.context, "sum", std::move(sum_children));
@@ -1340,7 +1340,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	auto upper_aggr = CreateUpperAggregate(*aggr, std::move(new_join), info, std::move(upper_aggregates));
 	auto final_projection =
 	    BuildFinalProjection(optimizer, *aggr, std::move(upper_aggr), replacement_map,
-	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
+		                     [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
 		                         auto &original = aggr->expressions[j]->Cast<BoundAggregateExpression>();
 		                         if (original.StateExportMode() != AggregateStateExportMode::NONE) {
 			                         // the consumers of an exported aggregate expect the state: pass the

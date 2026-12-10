@@ -1642,7 +1642,7 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 	// (equivalent to inode number) without requiring a separate handle per file.
 	HANDLE hDir =
 	    CreateFileW(unicode_path.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 	if (hDir == INVALID_HANDLE_VALUE) {
 		return false;
 	}
@@ -1736,7 +1736,7 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 	constexpr DWORD delete_access = 0x00010000L; // DELETE
 	auto raw_source_handle =
 	    CreateFileW(source_unicode.c_str(), delete_access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+		            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	if (raw_source_handle == INVALID_HANDLE_VALUE) {
 		auto error = GetLastErrorAsString();
 		throw IOException("Could not move file \"%s\" to \"%s\": failed to open source file: %s", source, target,

@@ -1349,7 +1349,7 @@ string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 			    throw InternalException("Table filter input name is out of range");
 		    }
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
-		                                               reference.GetReturnType(), reference.Index());
+			                                           reference.GetReturnType(), reference.Index());
 	    });
 	return named->ToString();
 }

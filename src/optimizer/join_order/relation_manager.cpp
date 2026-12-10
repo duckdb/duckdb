@@ -674,7 +674,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 						    bindings = op->children[0]->GetColumnBindings();
 					    }
 					    child = make_uniq<BoundColumnRefExpression>(ref.GetAlias(), ref.GetReturnType(),
-					                                                bindings.at(ref.Index()));
+						                                            bindings.at(ref.Index()));
 				    });
 			}
 			unary_filters.push_back(*op);
@@ -802,7 +802,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		for (auto &condition : join.conditions) {
 			has_throwing_predicate |= condition.IsComparison()
 			                              ? condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()
-			                              : condition.GetJoinExpression().CanThrow();
+										  : condition.GetJoinExpression().CanThrow();
 		}
 		// Non-inner RHS subtrees stay independent relations. Process the left subtree first,
 		// then optimize/register the RHS, just as for the recursive traversal.
@@ -1380,7 +1380,7 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 						    input_bindings = f_op.children[0]->GetColumnBindings();
 					    }
 					    child = make_uniq<BoundColumnRefExpression>(ref.GetAlias(), ref.GetReturnType(),
-					                                                input_bindings.at(ref.Index()));
+						                                            input_bindings.at(ref.Index()));
 				    });
 				unordered_set<RelationIndex> bindings;
 				if (!ExtractFilterBindings(*copy, bindings)) {

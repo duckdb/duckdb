@@ -13,7 +13,7 @@ WindowExecutor::WindowExecutor(BoundWindowExpression &wexpr, WindowSharedExpress
     : wexpr(wexpr),
       range_expr((WindowBoundariesState::HasPrecedingRange(wexpr) || WindowBoundariesState::HasFollowingRange(wexpr))
                      ? wexpr.OrderBy()[0].expression.get()
-                     : nullptr) {
+					 : nullptr) {
 	if (range_expr) {
 		range_idx = shared.RegisterCollection(wexpr.OrderBy()[0].expression, false);
 	}

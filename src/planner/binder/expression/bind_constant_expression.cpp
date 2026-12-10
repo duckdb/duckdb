@@ -16,7 +16,7 @@ BindResult ExpressionBinder::BindExpression(ConstantExpression &expr, idx_t dept
 		if (width > limit.width) {
 			return BindResult(
 			    BinderException(expr, "Decimal literal of %u digits exceeds the maximum DECIMAL width of %u (%s)",
-			                    width, limit.width, limit.hint));
+				                width, limit.width, limit.hint));
 		}
 	}
 	return BindResult(make_uniq<BoundConstantExpression>(std::move(value)));

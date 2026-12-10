@@ -580,7 +580,7 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	if (!storage->GetAppendIndexes().Empty()) {
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
-		                                       storage->index_append_mode, optional_idx());
+			                                   storage->index_append_mode, optional_idx());
 		if (error.HasError()) {
 			error.Throw();
 		}

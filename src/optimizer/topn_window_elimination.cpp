@@ -760,7 +760,7 @@ vector<unique_ptr<Expression>> TopNWindowElimination::GenerateAggregatePayload(c
 			// The child operator could have multiple or no table indexes. Therefore, we must find the right type first
 			const auto child_column_idx =
 			    static_cast<idx_t>(std::find(window_child_bindings.begin(), window_child_bindings.end(), binding) -
-			                       window_child_bindings.begin());
+				                   window_child_bindings.begin());
 			aggregate_args.push_back(make_uniq<BoundColumnRefExpression>(
 			    Identifier(column_id), window_child_types[child_column_idx], binding));
 		}

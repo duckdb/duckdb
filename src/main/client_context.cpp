@@ -648,7 +648,7 @@ StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> stateme
 				    auto it = planner.value_map.find(entry.first);
 				    if (it != planner.value_map.end()) {
 					    type = it->second->return_type.id() != LogicalTypeId::INVALID ? it->second->return_type
-					                                                                  : it->second->GetValue().type();
+						                                                              : it->second->GetValue().type();
 				    }
 				    signature.parameters.push_back({entry.first, entry.second, std::move(type)});
 			    }

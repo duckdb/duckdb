@@ -262,7 +262,7 @@ void DuckDBExtensionsFunction(ClientContext &context, TableFunctionInput &data_p
 		// unsigned or built-in extensions have no signing key: report NULL rather than an empty string
 		signature_key_fingerprint.Append(entry.signature_key_fingerprint.empty()
 		                                     ? Value(LogicalType::VARCHAR)
-		                                     : Value(entry.signature_key_fingerprint));
+											 : Value(entry.signature_key_fingerprint));
 
 		data.offset++;
 		count++;

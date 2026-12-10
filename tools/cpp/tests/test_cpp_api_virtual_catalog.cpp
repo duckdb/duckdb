@@ -992,8 +992,8 @@ TEST_CASE("Stable C++API: virtual catalog refuses DML on tables with constraints
 	    {"UPDATE v.main.t SET value = 2", "UPDATE is not supported in vconstrained databases"},
 	    {"TRUNCATE v.main.t", "DELETE is not supported in vconstrained databases"},
 	    {"MERGE INTO v.main.t USING (SELECT 1 AS id) s ON value = id WHEN MATCHED THEN DELETE "
-	     "WHEN NOT MATCHED THEN INSERT VALUES (id)",
-	     "MERGE INTO is not supported in vconstrained databases"},
+		 "WHEN NOT MATCHED THEN INSERT VALUES (id)",
+		 "MERGE INTO is not supported in vconstrained databases"},
 	    {"CREATE INDEX idx ON v.main.t (value)", "Creating indexes is not supported in vconstrained databases"}};
 	for (auto constraint : constraints) {
 		conn.Execute(std::string("ATTACH 'x' AS v (TYPE vconstrained, constraint '") + constraint + "')").Drain();
@@ -1060,18 +1060,18 @@ TEST_CASE("Stable C++API: virtual catalog foreign keys CREATE TABLE refuses refu
 	const Refused refused[] = {
 	    // s2.other is not satisfied by main.other
 	    {"FOREIGN KEY (value) REFERENCES s2.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
-	     "Creating foreign keys across different schemas or catalogs is not supported"},
+		 "Creating foreign keys across different schemas or catalogs is not supported"},
 	    // main.other of another catalog, attached or not, is not main.other of v
 	    {"FOREIGN KEY (value) REFERENCES elsewhere.main.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
-	     "Creating foreign keys across different schemas or catalogs is not supported"},
+		 "Creating foreign keys across different schemas or catalogs is not supported"},
 	    {"FOREIGN KEY (value) REFERENCES target.main.other (id)", "PRIMARY KEY (id)", "PRIMARY KEY (id)",
-	     "Creating foreign keys across different schemas or catalogs is not supported"},
+		 "Creating foreign keys across different schemas or catalogs is not supported"},
 	    {"FOREIGN KEY (value) REFERENCES other (id)", "", "PRIMARY KEY (id)",
-	     "there is no primary key or unique constraint for referenced table \"other\""},
+		 "there is no primary key or unique constraint for referenced table \"other\""},
 	    {"FOREIGN KEY (value) REFERENCES other", "UNIQUE (id)", "PRIMARY KEY (id)",
-	     "there is no primary key for referenced table \"other\""},
+		 "there is no primary key for referenced table \"other\""},
 	    {"FOREIGN KEY (value) REFERENCES other (missing)", "PRIMARY KEY (id)", "",
-	     "referenced table \"other\" does not have a column named \"missing\""}};
+		 "referenced table \"other\" does not have a column named \"missing\""}};
 	auto dir = duckdb::TestCreatePath("vcatalog_fk_refused_export");
 	for (auto &fk : refused) {
 		INFO(fk.constraint << " to other " << fk.other);

@@ -1268,7 +1268,7 @@ TEST_CASE("Test C-API Arrow round trip of timestamps below the first midnight of
 	REQUIRE(tester.OpenDatabase(nullptr));
 	REQUIRE_NO_FAIL(
 	    tester.Query("CREATE TABLE source AS SELECT * FROM (VALUES (make_timestamp(-9223372036854775807 - 1)), "
-	                 "(make_timestamp(-9223372022400000001)), (make_timestamp(9223372036854775806))) t(ts)"));
+		             "(make_timestamp(-9223372022400000001)), (make_timestamp(9223372036854775806))) t(ts)"));
 	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE target (ts TIMESTAMP)"));
 
 	duckdb_result result;

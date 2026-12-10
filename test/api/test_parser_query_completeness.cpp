@@ -89,7 +89,7 @@ public:
 		vector<GrammarChange> changes;
 		changes.push_back(
 		    GrammarChange::AddRule("CompletenessBlockStatement <- 'BEGIN_TEST_BLOCK' (Statement ';')* 'END_TEST_BLOCK'",
-		                           StartCompletenessBlockTransform));
+			                       StartCompletenessBlockTransform));
 		changes.push_back(GrammarChange::PrependChoice("Statement", "CompletenessBlockStatement"));
 		return changes;
 	}

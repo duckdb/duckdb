@@ -52,15 +52,15 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context, All
                                                      idx_t initial_capacity, idx_t radix_bits,
                                                      TupleDataValidityType group_validity)
     : GroupedAggregateHashTable(context, allocator, std::move(group_types), std::move(payload_types),
-                                AggregateObject::CreateAggregateObjects(bindings), initial_capacity, radix_bits,
-                                group_validity) {
+	                            AggregateObject::CreateAggregateObjects(bindings), initial_capacity, radix_bits,
+	                            group_validity) {
 }
 
 GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context, Allocator &allocator,
                                                      vector<LogicalType> group_types,
                                                      TupleDataValidityType group_validity)
     : GroupedAggregateHashTable(context, allocator, std::move(group_types), {}, vector<AggregateObject>(),
-                                InitialCapacity(), 0, group_validity) {
+	                            InitialCapacity(), 0, group_validity) {
 }
 
 GroupedAggregateHashTable::AggregateHTAppendState::AggregateHTAppendState(ArenaAllocator &allocator)
