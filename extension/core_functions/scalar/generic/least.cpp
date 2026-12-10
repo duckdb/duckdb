@@ -251,25 +251,30 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 	const idx_t count = args.size();
 	const idx_t column_count = args.ColumnCount();
 
-	// stack the arguments and their keys: row i of argument c is row c * count + i
+	// stack the arguments, and their keys when they differ from them: row i of argument c is row c * count + i
 	auto &allocator = Allocator::DefaultAllocator();
 	vector<LogicalType> value_types {result.GetType()};
 	vector<LogicalType> key_types {keys.get().data[0].GetType()};
 	DataChunk stacked_values;
 	stacked_values.Initialize(allocator, value_types, count * column_count);
 	DataChunk stacked_keys;
-	stacked_keys.Initialize(allocator, key_types, count * column_count);
 	DataChunk argument_value;
 	argument_value.InitializeEmpty(value_types);
 	DataChunk argument_key;
-	argument_key.InitializeEmpty(key_types);
+	if (lstate.collated) {
+		stacked_keys.Initialize(allocator, key_types, count * column_count);
+		argument_key.InitializeEmpty(key_types);
+	}
 	for (idx_t c = 0; c < column_count; c++) {
 		argument_value.ReferenceColumns(args, {c});
 		stacked_values.Append(argument_value);
-		argument_key.ReferenceColumns(keys.get(), {c});
-		stacked_keys.Append(argument_key);
+		if (lstate.collated) {
+			argument_key.ReferenceColumns(keys.get(), {c});
+			stacked_keys.Append(argument_key);
+		}
 	}
 	auto &values = stacked_values.data[0];
+	auto &stacked_key_values = lstate.collated ? stacked_keys.data[0] : values;
 
 	// the pick of every row: the first argument that is not NULL, until a later one compares better
 	SelectionVector pick(count);
@@ -306,7 +311,7 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 		// the rows to compare, flat and dense: the nested comparators expect no dictionary over the stacked rows
 		Vector candidate_keys(keys.get().data[c], candidates, candidate_count);
 		candidate_keys.Flatten();
-		Vector current_keys(stacked_keys.data[0], current, candidate_count);
+		Vector current_keys(stacked_key_values, current, candidate_count);
 		current_keys.Flatten();
 		// better holds positions in candidates
 		auto better_count = NestedComparison<OP>::Select(candidate_keys, current_keys, candidate_count, better);
