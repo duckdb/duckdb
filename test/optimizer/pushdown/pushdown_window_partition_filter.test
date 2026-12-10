@@ -339,3 +339,330 @@ select d, n from (select d, count(*) over (partition by date_part('year', d)) as
 where d >= DATE '2020-01-01';
 ----
 logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*year.*IS NULL.*
+
+# Equal partition values that are not identical can share a partition,
+# so a filter that tells them apart cannot be pushed down
+statement ok
+create table signed_zeros(id integer, v double);
+
+statement ok
+insert into signed_zeros values (1, '-0'), (2, '0');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_zeros
+) where not signbit(v) order by id;
+----
+2	2
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros
+) where not signbit(v) order by id;
+----
+2	2
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_zeros
+) where cast(v as varchar) = '0.0' order by id;
+----
+2	2
+
+query II
+explain select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros
+) where not signbit(v);
+----
+logical_opt	<REGEX>:.*FILTER.*WINDOW.*
+
+# Equality comparisons on the partition value keep the whole partition
+statement ok
+create table signed_zeros2(id integer, v double);
+
+statement ok
+insert into signed_zeros2 values (1, '-0'), (2, '0'), (3, '1.5');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros2
+) where v = 0 order by id;
+----
+1	1
+2	2
+
+# and still push down into the scan
+query II
+explain select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros2
+) where v = 0;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters: v = 0.0.*
+
+# NaNs also share a partition, despite having different signs
+statement ok
+create table signed_nans(id integer, v double);
+
+statement ok
+insert into signed_nans values (1, 'NaN'), (2, '-NaN');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_nans
+) where signbit(v) order by id;
+----
+2	2
+
+# the same applies to a grouped aggregate:
+# the filter stays above it and keeps the group whole
+query II
+explain select v, c from (
+	select v, count(*) as c from signed_zeros group by v
+) where not signbit(v);
+----
+logical_opt	<REGEX>:.*FILTER.*AGGREGATE.*
+
+# a comparison on the group value still pushes down into the scan
+query II
+select v, c from (
+	select v, count(*) as c from signed_zeros group by v
+) where v = 0;
+----
+-0.0	2
+
+# each window's partitioning has to be constrained on its own
+query II
+select id, n1 from (
+	select id, v, count(*) over (partition by v) as n1, count(*) over (partition by v, cast(v as varchar)) as n2
+	from signed_zeros
+) where cast(v as varchar) = '0.0' order by id;
+----
+2	2
+
+# every grouping set has to be constrained on its own
+query II
+select gs, c from (
+	select v, grouping(cast(v as varchar)) as gs, count(*) as c
+	from signed_zeros group by grouping sets ((v), (v, cast(v as varchar)))
+) where cast(v as varchar) = '0.0' order by gs;
+----
+0	1
+
+# a partition function holding a double constant cannot match the filter's
+query II
+select id, rn from (
+	select id, v, row_number() over (partition by atan2(v, '0'::double) order by id) as rn from signed_zeros
+) where atan2(v, '-0'::double) > 0 order by id;
+----
+2	2
+
+# an ordinary float constant inside a partition function is not conflated with another, so the ranking
+# shortcut still applies to a bucketed partition
+statement ok
+create table bucketed as select (i % 100)::integer as k from range(1000) t(i);
+
+query II
+explain select b, rn from (
+	select k / 10 as b, rank() over (partition by k / 10 order by k) as rn from bucketed
+) where b = 3;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*
+
+# a filter on a varchar partition column still reaches the scan
+statement ok
+create table customers as select 'customer' || (i % 50) as s, i::bigint as x from range(1000) t(i);
+
+query II
+explain select s, x, rn from (
+	select s, x, row_number() over (partition by s order by x desc) as rn from customers
+) where s like 'customer1%' and rn = 1;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*customer1.*
+
+# a partition function holding a double constant cannot derive an auxiliary filter either:
+# equality conflates atan2(v, '-0') with atan2(v, '0'), but the function tells them apart
+statement ok
+create table aux_probe(v double);
+
+statement ok
+insert into aux_probe values ('0'), ('1');
+
+query II
+select v, n from (
+	select v, count(*) over (partition by v, floor(atan2(v, '0'::double))) as n from aux_probe
+) where atan2(v, '-0'::double) > 1 order by v;
+----
+0.0	1
+1.0	1
+
+query II
+select v, n from (
+	select v, count(*) over (partition by floor(atan2(v, '0'::double))) as n from aux_probe
+) where atan2(v, '-0'::double) > 1 order by v;
+----
+0.0	1
+1.0	1
+
+# An aggregate whose grouping_sets is empty has one set of all its groups, which the filter has to
+# constrain: pushed below the aggregate it would drop the -0 row and report one distinct id, not two.
+# Which signed zero represents the group is not decided here, so only a group that lost a row fails.
+statement ok
+create table distinct_groups(id integer, v double);
+
+statement ok
+insert into distinct_groups values (1, '-0'), (2, '0');
+
+query I
+select count(*) from (
+	select grouped.c
+	from (select v, count(distinct id) as c from distinct_groups group by v) as grouped
+	cross join (
+		select count(distinct id) filter (where id = 1) as n, count(*) as total from distinct_groups
+	) as scalar_result
+	where not signbit(grouped.v)
+) where c <> 2;
+----
+0
+
+# a comparison on a computed double group still reaches the scan
+statement ok
+create table double_groups as select (i % 100)::double as v from range(1000) t(i);
+
+query II
+explain select b, c from (
+	select floor(v / 10.0) as b, count(*) as c from double_groups group by b
+) where b = 3;
+----
+logical_opt	<REGEX>:.*AGGREGATE.*Filters:.*floor.*
+
+# and so does an IN list or a disjunction on the group value
+query II
+explain select v, c from (
+	select v, count(*) as c from double_groups group by v
+) where v in (1.0, 2.0);
+----
+logical_opt	<REGEX>:.*AGGREGATE.*Filters:.*IN.*
+
+query II
+explain select v, c from (
+	select v, count(*) as c from double_groups group by v
+) where v = 1.0 or v = 2.0;
+----
+logical_opt	<REGEX>:.*AGGREGATE.*Filters:.*IN.*
+
+# a comparison between two group keys cannot separate equal groups either, so it still reaches the scan
+statement ok
+create table double_keys as select (i % 100)::double as v, (i % 99)::double as w from range(1000) t(i);
+
+query II
+explain select v, w, c from (
+	select v, w, count(*) as c from double_keys group by v, w
+) where v = w;
+----
+logical_opt	<REGEX>:.*AGGREGATE.*Filters: v = w.*
+
+query II
+explain select v, w, n from (
+	select v, w, count(*) over (partition by v, w order by v) as n from double_keys
+) where v = w;
+----
+logical_opt	<REGEX>:.*WINDOW.*Filters: v = w.*
+
+# an operand that is not itself a key stays above the operator
+query II
+explain select v, w, c from (
+	select v, w, count(*) as c from double_keys group by v, w
+) where v = floor(w);
+----
+logical_opt	<REGEX>:.*FILTER.*AGGREGATE.*
+
+# the filter of TPC-DS query 8 still reaches the scan through its group
+statement ok
+create table customer_address as select lpad((i % 1000)::varchar, 5, '0') as ca_zip from range(2000) t(i);
+
+query II
+explain select ca_zip, cnt from (
+	select ca_zip, count(*) as cnt from customer_address group by ca_zip
+) where substring(ca_zip, 1, 5) in ('00123', '00456');
+----
+logical_opt	<REGEX>:.*AGGREGATE.*Filters:.*substring.*
+
+# constants inside a lambda or a list differ in representation as well
+statement ok
+create table nested_probe(v double, k integer);
+
+statement ok
+insert into nested_probe values ('0', 1), ('1', 1);
+
+query II
+select v, count(*) over (partition by v, floor(list_transform([v], lambda x: atan2(x, '0'::double))[1])) as n
+from nested_probe qualify list_transform([v], lambda x: atan2(x, '-0'::double))[1] > 1 order by v;
+----
+0.0	1
+1.0	1
+
+query II
+select v, n from (
+	select v, k, count(*) over (partition by v, k, floor(atan2(v, ['0'::double, '5'::double][k]))) as n from nested_probe
+) where atan2(v, ['-0'::double, '5'::double][k]) > 1 order by v;
+----
+0.0	1
+1.0	1
+
+# a partition expression that holds a zero still matches the same expression in the filter
+query II
+explain select b, rn from (
+	select case when v > 0 then 'positive' when v < 0 then 'negative' else 'zero' end as b,
+		rank() over (partition by case when v > 0 then 'positive' when v < 0 then 'negative' else 'zero' end order by k) as rn
+	from nested_probe
+) where b = 'positive';
+----
+logical_opt	<REGEX>:.*WINDOW.*Filters:.*
+
+# a boolean combination of comparisons on the partition columns gives one answer per partition
+query II
+explain select v, w, n from (
+	select v, w, count(*) over (partition by v, w order by v) as n from double_keys
+) where (v > 1.0 and v < 3.0) or v = 7.0;
+----
+logical_opt	<REGEX>:.*WINDOW.*Filters:.*
+
+query II
+explain select v, w, n from (
+	select v, w, count(*) over (partition by v, w order by v) as n from double_keys
+) where not (v in (1.0, 3.0));
+----
+logical_opt	<REGEX>:.*WINDOW.*Filters:.*
+
+# a filter on a function of a partition column stays above the window: the function can tell equal values apart
+query II
+explain select v, n from (
+	select v, count(*) over (partition by v, signbit(case when v > 0.5 then 'NaN'::double else v end) order by v) as n
+	from double_keys
+) where signbit(case when v > 0.5 then '-NaN'::double else v end);
+----
+logical_opt	<REGEX>:.*FILTER.*WINDOW.*
+
+# two constants are the same expression only if no function can tell them apart
+statement ok
+create macro differ(i, l, r) as cast(case when i = 1 then l end as varchar) <> cast(case when i = 1 then r end as varchar);
+
+foreach constants '0'::float,'-0'::float '0'::double,'-0'::double 'NaN'::float,'-NaN'::float 'NaN'::double,'-NaN'::double ['0'::double],['-0'::double] array_value('0'::double),array_value('-0'::double) {'a':'0'::double},{'a':'-0'::double} [interval'1'month],[interval'30'day]
+
+query I
+select differ(id, {constants}) from signed_zeros where id = 1;
+----
+true
+
+endloop
+
+# NULL checks and BETWEEN give one answer per group as well
+statement ok
+insert into double_keys values (null, null);
+
+query II
+explain select v, w, c from (
+	select v, w, count(*) as c from double_keys group by v, w
+) where (v is null or w is not null) and v between 1.0 and 3.0;
+----
+logical_opt	<!REGEX>:.*FILTER.*

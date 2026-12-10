@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -95,7 +96,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		if (!can_pushdown_filter) {
 			continue;
 		}
-		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {
+		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter) ||
+		    !FilterCombiner::TreatsEqualValuesAlike(*f.filter)) {
 			// Keep volatile evaluation counts and the rows seen by throwing group expressions unchanged.
 			continue;
 		}
