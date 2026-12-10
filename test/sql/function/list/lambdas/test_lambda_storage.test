@@ -28,3 +28,16 @@ SELECT lambda_macro(1, 2);
 ----
 [3, 5]
 
+# With DuckDB 1.5.0, at STORAGE_VERSION 'v1.5.0':
+# CREATE VIEW legacy_positional AS
+# SELECT list_transform("lambda" := [4], list := (x -> x + 1))[1] AS result;
+unzip data/storage/legacy_named_lambda_v1_5.db.gz {TEST_DIR}/legacy_named_lambda_v1_5.db
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_lambda_v1_5.db' AS legacy_named_lambda (READ_ONLY);
+
+query I
+SELECT result FROM legacy_named_lambda.legacy_positional;
+----
+5
+

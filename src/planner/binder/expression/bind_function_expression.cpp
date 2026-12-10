@@ -18,6 +18,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/main/settings.hpp"
 
 #include <functional>
@@ -666,6 +667,57 @@ void TryLegacyNamedLambdaCall(ClientContext &context, Binder &binder, const Scal
 }
 
 } // namespace
+
+bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
+                                         bool stores_lambda_keyword, bool can_forward_lambda) {
+	ErrorData error;
+	auto positional = MatchLambdaCall(functions, function, false, error);
+	if (!positional) {
+		return true;
+	}
+	auto &args = function.GetArguments();
+	auto &positional_lambda = args[positional->call_index].GetExpression();
+	if (positional_lambda.GetExpressionClass() != ExpressionClass::LAMBDA &&
+	    !(can_forward_lambda && positional_lambda.GetExpressionClass() == ExpressionClass::COLUMN_REF)) {
+		return true;
+	}
+	error = ErrorData();
+	auto named = MatchLambdaCall(functions, function, true, error);
+	if (!named) {
+		return false;
+	}
+	if (named->call_index != positional->call_index) {
+		auto &named_lambda = args[named->call_index].GetExpression();
+		// A stored keyword in a different slot forces the legacy reader to take the named path.
+		return stores_lambda_keyword && named_lambda.GetExpressionClass() == ExpressionClass::LAMBDA &&
+		       named_lambda.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+	}
+	if (named->callback_arguments != positional->callback_arguments) {
+		return false;
+	}
+
+	// Names can exclude an overload even when both layouts agree on the lambda callback.
+	vector<FunctionCallArgument> named_arguments;
+	vector<FunctionCallArgument> positional_arguments;
+	for (auto &arg : args) {
+		named_arguments.emplace_back(LogicalType::UNKNOWN, arg.GetName());
+		positional_arguments.emplace_back(LogicalType::UNKNOWN);
+	}
+	FunctionCallArguments named_call(std::move(named_arguments));
+	FunctionCallArguments positional_call(std::move(positional_arguments));
+	for (idx_t i = 0; i < functions.GetOverloadCount(); i++) {
+		auto overload = functions.GetSharedOverload(i);
+		auto named_shape = FunctionBinder::MatchOverloadShape(i, overload, named_call);
+		auto positional_shape = FunctionBinder::MatchOverloadShape(i, overload, positional_call);
+		auto named_mapping = std::get_if<vector<idx_t>>(&named_shape);
+		auto positional_mapping = std::get_if<vector<idx_t>>(&positional_shape);
+		if (bool(named_mapping) != bool(positional_mapping) ||
+		    (named_mapping && *named_mapping != *positional_mapping)) {
+			return false;
+		}
+	}
+	return true;
+}
 
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function) {

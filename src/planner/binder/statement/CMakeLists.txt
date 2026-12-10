@@ -30,7 +30,8 @@ add_library_unity(
   bind_update.cpp
   bind_update_extensions.cpp
   bind_vacuum.cpp
-  legacy_case.cpp)
+  legacy_case.cpp
+  legacy_named_lambda.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_bind_statement>
     PARENT_SCOPE)

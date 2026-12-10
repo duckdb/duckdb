@@ -1,0 +1,135 @@
+# name: test/sql/function/list/lambdas/lambda_named_storage.test
+# description: Named lambda calls that can change meaning require v2 storage
+# group: [lambdas]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v12.db' AS v12 (STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE TABLE v12.docs(doc JSON, x JSON);
+
+statement error
+CREATE MACRO v12.m(doc, x) AS invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE MACRO v12.tm(doc, x) AS TABLE SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE VIEW v12.deferred WITH (DEFER_BINDING) AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS r FROM docs;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE TABLE v12.checked(doc JSON, x JSON,
+    CHECK (invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') = 'b'));
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+ALTER TABLE v12.docs ADD COLUMN r VARCHAR DEFAULT
+    invoke(arg1 := ('{"a":4}'::JSON -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE MACRO v12.invoke(arg1, "lambda") AS 'shadow';
+
+# The unqualified scalar can become visible when the shadowing macro is dropped.
+statement error
+CREATE VIEW v12.shadowed WITH (DEFER_BINDING) AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS r FROM docs;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DROP MACRO v12.invoke;
+
+statement ok
+CREATE TABLE IF NOT EXISTS v12.docs(doc JSON, x JSON,
+    CHECK (invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') = 'b'));
+
+statement ok
+CREATE MACRO v12.unchanged(x) AS x;
+
+statement ok
+CREATE MACRO IF NOT EXISTS v12.unchanged(doc, x) AS invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+
+statement ok
+DETACH v12;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+
+statement error
+CREATE MACRO v15.forwarded(doc, f) AS invoke(arg1 := (doc -> 'a'), "lambda" := f);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE VIEW v15.unresolved WITH (DEFER_BINDING) AS
+    SELECT future_scalar(a := lambda x: x);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v15.unresolved_non_lambda WITH (DEFER_BINDING) AS
+    SELECT future_scalar(a := 42);
+
+statement error
+CREATE VIEW v15.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v15.compatible AS
+    SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: a + b, initial_value := 0) AS r,
+           struct_pack(a := ('{"a":4}'::JSON -> 'a')).a AS j;
+
+statement ok
+CREATE VIEW IF NOT EXISTS v15.compatible AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v15.db' AS v15;
+
+query IT
+SELECT * FROM v15.compatible;
+----
+3	4
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE VIEW v20.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_copy.db' AS copy_target (STORAGE_VERSION 'v1.5.0');
+
+statement error
+COPY FROM DATABASE v20 TO copy_target;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20;
+
+query T
+SELECT r FROM v20.reordered;
+----
+[10, 20, 1, 2]
