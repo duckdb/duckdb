@@ -314,8 +314,13 @@ static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, Da
 }
 
 void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                 const optional_idx active_checkpoint) {
+                                 const optional_idx active_checkpoint, const transaction_t commit_id) {
 	auto entry_lock = lock.GetExclusiveLock();
+	const auto removes_rows =
+	    removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY;
+	if (removes_rows && commit_id > last_removal_commit) {
+		last_removal_commit = commit_id;
+	}
 	if (!owned_index->IsBound()) {
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
 		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);

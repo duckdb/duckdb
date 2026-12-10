@@ -28,7 +28,7 @@ class ARTKeySection;
 class RowIdVectorOutput;
 class FixedSizeAllocator;
 
-struct ARTIndexScanState;
+struct ARTScanBindData;
 
 struct DeleteIndexInfo {
 	DeleteIndexInfo() : delete_indexes(nullptr) {
@@ -81,14 +81,13 @@ public:
 	StorageVersion storage_version;
 
 public:
-	//! Try to initialize a scan on the ART with the given expression and filter.
-	//! The scan can return a superset of the rows matching the filter.
-	unique_ptr<IndexScanState> TryInitializeScan(const Expression &expr, const Expression &filter_expr) const;
-	//! Initializes a scan for multiple equality lookup values.
-	unique_ptr<IndexScanState> InitializeBatchScan(unique_ptr<DataChunk> key_columns) const;
+	//! Try to initialize a scan on the ART for predicates over its key, adding the ones it uses to claimed.
+	//! The scan can return a superset of the rows matching the predicates.
+	unique_ptr<IndexScanBindData> TryInitializeScan(const vector<IndexScanPredicate> &predicates,
+	                                                vector<idx_t> &claimed) const;
 	//! Scans the ART and appends matching row IDs to the output collection.
-	//! Returns true on completion, or false and clears the entire collection if its capacity is exceeded.
-	bool Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	//! Returns true on completion, or false if the capacity of the collection is exceeded.
+	bool Scan(IndexScanBindData &bind_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -204,8 +203,8 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(IndexScanState &state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(IndexScanBindData &bind_data, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanRange(ARTScanBindData &scan_state, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;

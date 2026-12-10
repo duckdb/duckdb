@@ -17,8 +17,8 @@
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
-#include "duckdb/execution/index/art/art.hpp"
-#include "duckdb/execution/index/art/iterator.hpp"
+#include "duckdb/execution/index/index_scan.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -212,7 +212,7 @@ public:
 	bool has_local_storage;
 	//! Synchronize changes to the global index scan state.
 	mutex index_scan_lock;
-	//! Keep ART rowids and row-group trees paired while rowid-shifting index vacuum can run.
+	//! Keep index rowids and row-group trees paired while rowid-shifting index vacuum can run.
 	unique_ptr<StorageLockKey> vacuum_lock;
 
 public:
@@ -934,224 +934,6 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 	return std::move(g_state);
 }
 
-struct ComparisonCondition {
-	ExpressionType type;
-	Value constant;
-};
-
-static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, value_set_t &in_values,
-                                                      vector<ComparisonCondition> &comparisons) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
-	    expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
-		auto &op = expr.Cast<BoundOperatorExpression>();
-		if (op.GetChildren().empty() || op.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
-			return false;
-		}
-		for (idx_t i = 1; i < op.GetChildren().size(); i++) {
-			if (op.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-				return false;
-			}
-			auto &value = op.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
-			if (!value.IsNull()) {
-				in_values.insert(value);
-			}
-		}
-		return true;
-	}
-	if (BoundComparisonExpression::IsComparison(expr)) {
-		auto &comp = expr.Cast<BoundFunctionExpression>();
-		Value val;
-		auto &left = BoundComparisonExpression::Left(comp);
-		auto &right = BoundComparisonExpression::Right(comp);
-		bool left_is_ref = left.GetExpressionClass() == ExpressionClass::BOUND_REF;
-		bool right_is_ref = right.GetExpressionClass() == ExpressionClass::BOUND_REF;
-		if (right.GetExpressionType() == ExpressionType::VALUE_CONSTANT && left_is_ref) {
-			val = right.Cast<BoundConstantExpression>().GetValue();
-		} else if (left.GetExpressionType() == ExpressionType::VALUE_CONSTANT && right_is_ref) {
-			val = left.Cast<BoundConstantExpression>().GetValue();
-		} else {
-			return false;
-		}
-		if (val.IsNull()) {
-			return false;
-		}
-		if (comp.GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
-			in_values.insert(val);
-		}
-		comparisons.push_back({comp.GetExpressionType(), std::move(val)});
-		return true;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
-	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-		auto &conj = expr.Cast<BoundConjunctionExpression>();
-		for (auto &child : conj.GetChildren()) {
-			if (!CollectValuesAndComparisonsFromExpression(*child, in_values, comparisons)) {
-				return false;
-			}
-		}
-		return true;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-		auto &func = expr.Cast<BoundFunctionExpression>();
-		if (ExpressionFilter::IsRootOptionalExpression(func)) {
-			auto optional_child = ExpressionFilter::GetOptionalFilterChild(func);
-			return !optional_child ||
-			       CollectValuesAndComparisonsFromExpression(*optional_child, in_values, comparisons);
-		}
-		if (TableFilterFunctions::IsTableFilterFunction(func.Function())) {
-			return true;
-		}
-	}
-	return false;
-}
-
-//! Check if a value qualifies against all extracted comparison conditions.
-static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
-	for (auto &comp : comparisons) {
-		bool passes;
-		switch (comp.type) {
-		case ExpressionType::COMPARE_EQUAL:
-			passes = ValueOperations::Equals(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_NOTEQUAL:
-			passes = ValueOperations::NotEquals(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_GREATERTHAN:
-			passes = ValueOperations::GreaterThan(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_LESSTHAN:
-			passes = ValueOperations::LessThan(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			passes = ValueOperations::LessThanEquals(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_DISTINCT_FROM:
-			passes = ValueOperations::DistinctFrom(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-			passes = ValueOperations::NotDistinctFrom(value, comp.constant);
-			break;
-		default:
-			return true;
-		}
-		if (!passes) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool ExtractValuesFromExpression(const Expression &expr, const LogicalType &key_type, DataChunk &key_columns) {
-	value_set_t in_values;
-	vector<ComparisonCondition> comparisons;
-	if (!CollectValuesAndComparisonsFromExpression(expr, in_values, comparisons) || in_values.empty()) {
-		return false;
-	}
-	key_columns.Initialize(Allocator::DefaultAllocator(), {key_type}, in_values.size());
-	for (const auto &value : in_values) {
-		if (!ValueQualifies(value, comparisons)) {
-			continue;
-		}
-		if (value.type() != key_type) {
-			return false;
-		}
-		key_columns.data[0].Append(value);
-	}
-	return key_columns.size() > 0;
-}
-
-static unique_ptr<IndexScanState> TryInitializeIndexScan(const IndexReadHandle<ART> &art, const Expression &index_expr,
-                                                         const ColumnDefinition &col, const TableFilter &filter,
-                                                         ProjectionIndex storage_index) {
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "TryInitializeIndexScan");
-	ColumnBinding binding(TableIndex(0), storage_index);
-	BoundColumnRefExpression bound_ref(col.Name(), col.Type(), binding);
-
-	auto key_columns = make_uniq<DataChunk>();
-	if (!ExtractValuesFromExpression(*expr_filter.expr, col.Type(), *key_columns)) {
-		auto filter_expr = expr_filter.ToExpression(bound_ref);
-		return art->TryInitializeScan(index_expr, *filter_expr);
-	}
-	if (key_columns->size() == 1) {
-		auto filter_expr =
-		    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, bound_ref.Copy(),
-		                                      make_uniq<BoundConstantExpression>(key_columns->GetValue(0, 0)));
-		return art->TryInitializeScan(index_expr, *filter_expr);
-	}
-
-	if (!bound_ref.Equals(index_expr)) {
-		return nullptr;
-	}
-	return art->InitializeBatchScan(std::move(key_columns));
-}
-
-bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list, TableFunctionInitInput &input,
-                  TableFilterSet &filter_set, RowIdVectorOutput &row_ids) {
-	row_ids.Reset();
-	// FIXME: No support for index scans on compound ARTs.
-	// See note above on multi-filter support.
-	if (art->UnboundExpressionCount() > 1) {
-		return false;
-	}
-
-	auto index_expr = art->CopyUnboundExpression(0);
-	auto indexed_columns = art->GetColumnIds();
-
-	// NOTE: We do not push down multi-column filters, e.g., 42 = a + b.
-	if (indexed_columns.size() != 1) {
-		return false;
-	}
-
-	// Get ART column. GetColumnIds returns physical column IDs, which skip generated columns.
-	auto &col = column_list.GetColumn(PhysicalIndex(indexed_columns[0]));
-
-	// The indexes of the filters match input.column_indexes, which are: i -> column_index.
-	// Try to find a filter on the ART column.
-	ProjectionIndex storage_index;
-	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
-		if (input.column_indexes[i].ToLogical() == col.Logical()) {
-			storage_index = ProjectionIndex(i);
-			break;
-		}
-	}
-
-	// No filter matches the ART column.
-	if (!storage_index.IsValid()) {
-		return false;
-	}
-
-	// A bound column reference in an unbound index expression is an ordinal into indexed_columns, which is not the
-	// column's position in this scan. Rebind the references to the ART column's position in the scan input.
-	index_expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-	    std::move(index_expr), [&](const BoundColumnRefExpression &colref) {
-		    return colref.WithBinding(ColumnBinding(colref.Binding().table_index, storage_index));
-	    });
-
-	// Try to find a matching filter for the column.
-	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
-	if (!filter) {
-		return false;
-	}
-
-	auto scan_state = TryInitializeIndexScan(art, *index_expr, col, *filter, storage_index);
-	if (!scan_state) {
-		return false;
-	}
-	if (!art->Scan(*scan_state, row_ids)) {
-		return false;
-	}
-	for (const auto delta : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
-		auto delta_index = art.FindDelta(delta);
-		if (delta_index && !delta_index->Scan(*scan_state, row_ids)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	D_ASSERT(input.bind_data);
 
@@ -1176,13 +958,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &filter_set = *input.filters;
 
-	// Scan one ART with the filter on its column. The index scan applies all filters to the fetched rows.
-	// FIXME: For multiple filters, i.e., a = 11 AND b = 24, we could also
-	// 1. Scan the ARTs for a = 11 and b = 24, and intersect the row IDs.
-	// 2. (Reorder and) scan a single ART with a compound key of (a, b).
-	// FIXME: We use the first ART within the thresholds, not the most selective one. Each failed probe can scan up
+	// Scan one index that matches the filters. The index scan applies all filters to the fetched rows.
+	// FIXME: We use the first index within the thresholds, not the most selective one. Each failed probe can scan up
 	// to max_count row IDs before falling back to a table scan.
-	if (filter_set.ColumnFilterCount() == 0) {
+	if (!filter_set.HasFilters()) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
@@ -1206,14 +985,18 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto total_rows_from_percentage = LossyNumericCast<idx_t>(double(total_rows) * scan_percentage);
 	auto max_count = MaxValue(scan_max_count, total_rows_from_percentage);
 
-	auto &column_list = duck_table.GetColumns();
-	bool index_scan = false;
-	RowIdVectorOutput row_ids(max_count);
-
 	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
-	info->BindIndexes(context, ART::TYPE_NAME, true);
+	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
+	if (indexes.HasUnbound()) {
+		for (auto &registered_type : index_types.GetIndexTypes()) {
+			auto index_type = index_types.FindByName(registered_type.name);
+			if (index_type && IndexScan::HasScanCallbacks(*index_type)) {
+				info->BindIndexes(context, registered_type.name, true);
+			}
+		}
+	}
 
-	// Exclude rowid-shifting vacuum from the ART probe until the index scan finishes: collected rowids must be
+	// Exclude rowid-shifting vacuum from the index probe until the index scan finishes: collected rowids must be
 	// fetched against the matching row-group tree. Falling back to a table scan releases the lock on return.
 	unique_ptr<StorageLockKey> vacuum_lock;
 	auto &attached = storage.GetAttached();
@@ -1224,17 +1007,23 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+	const IndexScanTableInput scan_input {
+	    context,   duck_table.GetColumns(),          input.column_indexes, filter_set, total_rows,
+	    max_count, transaction.view.visibility_bound};
+	bool index_scan = false;
+	unsafe_vector<row_t> row_ids;
 	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+		if (entry->GetBindState() != IndexBindState::BOUND) {
 			continue;
 		}
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
-		{
-			auto index = entry->GetReadHandle<ART>();
-			index_scan = TryScanIndex(index, column_list, input, filter_set, row_ids);
+		auto index_type = index_types.FindByName(entry->GetIndexType());
+		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
+			continue;
 		}
+		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
 		if (index_scan) {
 			// found an index - break
 			break;
@@ -1244,7 +1033,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	if (!index_scan) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
-	return DuckIndexScanInitGlobal(context, input, bind_data, row_ids.TakeRows(), std::move(vacuum_lock));
+	return DuckIndexScanInitGlobal(context, input, bind_data, std::move(row_ids), std::move(vacuum_lock));
 }
 
 static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {

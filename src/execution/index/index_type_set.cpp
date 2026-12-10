@@ -22,6 +22,11 @@ optional_ptr<IndexType> IndexTypeSet::FindByName(const string &name) {
 }
 
 void IndexTypeSet::RegisterIndexType(const IndexType &index_type) {
+	const auto scan_callbacks =
+	    (index_type.scan_match ? 1 : 0) + (index_type.scan_init ? 1 : 0) + (index_type.scan ? 1 : 0);
+	if (scan_callbacks != 0 && scan_callbacks != 3) {
+		throw InvalidInputException("Index type \"%s\" must set all scan callbacks or none", index_type.name);
+	}
 	lock_guard<mutex> g(lock);
 	if (functions.find(Identifier(index_type.name)) != functions.end()) {
 		throw CatalogException("Index type with name \"%s\" already exists!", index_type.name.c_str());

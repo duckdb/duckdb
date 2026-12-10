@@ -13,6 +13,7 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -31,6 +32,8 @@ class TableIOManager;
 class AttachedDatabase;
 struct IndexStorageInfo;
 class ClientContext;
+class Vector;
+struct IndexScanState;
 
 struct IndexTypeInfo {
 	DUCKDB_API virtual ~IndexTypeInfo() = default;
@@ -204,6 +207,86 @@ struct PlanIndexInput {
 typedef unique_ptr<BoundIndex> (*index_create_function_t)(CreateIndexInput &input);
 typedef PhysicalOperator &(*index_build_plan_t)(PlanIndexInput &input);
 
+//! What an index scan is matched against
+enum class IndexScanMatchKind : uint8_t {
+	//! Predicates the table scan applies to its rows
+	FILTER
+};
+
+//! A predicate of the table scan, offered to an index
+struct IndexScanPredicate {
+	//! The predicate over the index keys: a BoundReferenceExpression with index i stands for key expression i.
+	//! A row whose referenced keys are NULL never satisfies it.
+	unique_ptr<Expression> expression;
+	//! Whether the predicate is a hint the table scan may skip; an index scan may still use it
+	bool optional = false;
+};
+
+//! The scan an index type matched; shared by the scans of the index and of its deltas
+struct IndexScanBindData {
+	DUCKDB_API virtual ~IndexScanBindData() = default;
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
+	template <class TARGET>
+	const TARGET &Cast() const {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<const TARGET &>(*this);
+	}
+};
+
+struct IndexScanMatchInput {
+	ClientContext &context;
+	const BoundIndex &index;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
+	IndexScanMatchKind kind;
+	const vector<IndexScanPredicate> &predicates;
+	//! The number of rows in the table
+	idx_t table_rows;
+	//! The index scan is abandoned if it produces more row ids than this
+	idx_t row_limit;
+};
+
+struct IndexScanMatchOutput {
+	//! Indexes into the offered predicates of the ones the scan uses
+	vector<idx_t> claimed_predicates;
+	//! The number of row ids the scan is expected to produce, if known
+	optional_idx estimated_rows;
+	//! Whether the scan produces only rows satisfying the claimed predicates; they are evaluated again regardless
+	bool exact = false;
+};
+
+struct IndexScanInitInput {
+	ClientContext &context;
+	//! The index or one of its deltas
+	const BoundIndex &index;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
+	IndexScanBindData &bind_data;
+	//! The scan can stop once it has produced more row ids than this
+	idx_t row_limit;
+};
+
+struct IndexScanInput {
+	ClientContext &context;
+	//! The index or one of its deltas
+	const BoundIndex &index;
+	//! Extra information of the index type, if any
+	optional_ptr<IndexTypeInfo> index_info;
+	IndexScanBindData &bind_data;
+	IndexScanState &state;
+};
+
+//! Returns the scan the index can do for the predicates, or nullptr to decline
+typedef unique_ptr<IndexScanBindData> (*index_scan_match_t)(IndexScanMatchInput &input, IndexScanMatchOutput &output);
+typedef unique_ptr<IndexScanState> (*index_scan_init_t)(IndexScanInitInput &input);
+//! Writes up to STANDARD_VECTOR_SIZE row ids into the flat vector and returns their count; 0 ends the scan
+typedef idx_t (*index_scan_t)(IndexScanInput &input, Vector &row_ids);
+
 //! A index "type"
 class IndexType {
 public:
@@ -224,6 +307,12 @@ public:
 
 	index_build_plan_t create_plan = nullptr;          // escape hatch for creating the physical plan
 	index_create_function_t create_instance = nullptr; // function to create an instance of the index
+
+	//! Scan callbacks: all three or none. The row ids may be a superset of the matching rows and may repeat.
+	//! Scans of one index may run concurrently with each other, never with a change to the index.
+	index_scan_match_t scan_match = nullptr;
+	index_scan_init_t scan_init = nullptr;
+	index_scan_t scan = nullptr;
 
 	//! Extension that registered the index type through its loader, else empty
 	string extension_name;

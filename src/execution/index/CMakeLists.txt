@@ -3,6 +3,7 @@ add_library_unity(
   duckdb_execution_index
   OBJECT
   default_index_build.cpp
+  index_scan.cpp
   fixed_size_allocator.cpp
   fixed_size_buffer.cpp
   unbound_index.cpp

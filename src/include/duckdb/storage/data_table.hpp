@@ -215,9 +215,9 @@ public:
 	//! Merge a row group collection directly into this table - appending it to the end of the table without copying
 	void MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state);
 
-	//! Remove the row identifiers from the indexes of the table added before the bound
+	//! Remove the row identifiers from the indexes of the table added before the bound, as part of the commit
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-	                       optional_idx checkpoint_id, VisibilityBound bound);
+	                       optional_idx checkpoint_id, VisibilityBound bound, transaction_t commit_id);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;

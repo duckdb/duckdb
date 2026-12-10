@@ -77,6 +77,8 @@ public:
 
 	const TARGET *operator->() const &;
 	const TARGET *operator->() const && = delete;
+	const TARGET &operator*() const &;
+	const TARGET &operator*() const && = delete;
 
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const &;
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const && = delete;
@@ -140,8 +142,9 @@ public:
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the physical index and its deltas.
+	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                     optional_idx active_checkpoint);
+	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
@@ -242,6 +245,11 @@ public:
 	bool AddedBefore(VisibilityBound bound) const {
 		return last_commit < bound;
 	}
+	//! Whether the bound sees every commit that removed rows from the index: if not, an index without deltas can
+	//! miss rows the bound still sees. Requires a handle to the entry.
+	bool RemovalsVisibleTo(VisibilityBound bound) const {
+		return last_removal_commit < bound;
+	}
 
 private:
 	template <class>
@@ -277,6 +285,8 @@ private:
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit
 	ErrorData build_error;
+	//! The latest commit that removed rows from the index (0 if none)
+	transaction_t last_removal_commit = 0;
 };
 
 template <class TARGET>
@@ -304,6 +314,11 @@ const IndexEntry &IndexReadHandle<TARGET>::GetEntry() const {
 template <class TARGET>
 const TARGET *IndexReadHandle<TARGET>::operator->() const & {
 	return std::addressof(GetEntry().owned_index->template Cast<TARGET>());
+}
+
+template <class TARGET>
+const TARGET &IndexReadHandle<TARGET>::operator*() const & {
+	return GetEntry().owned_index->template Cast<TARGET>();
 }
 
 template <class TARGET>

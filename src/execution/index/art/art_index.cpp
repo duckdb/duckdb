@@ -6,6 +6,9 @@
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art_operator.hpp"
+#include "duckdb/execution/index/art/iterator.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -168,6 +171,46 @@ unique_ptr<BoundIndex> ARTBuildFinalize(IndexBuildFinalizeInput &input) {
 	return std::move(gstate.global_index);
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+// Scan
+//----------------------------------------------------------------------------------------------------------------------
+struct ARTScanState : public IndexScanState {
+	explicit ARTScanState(idx_t capacity) : row_ids(capacity) {
+	}
+
+	RowIdVectorOutput row_ids;
+	bool scanned = false;
+	//! The position of the next row id to return
+	idx_t offset = 0;
+};
+
+unique_ptr<IndexScanBindData> ARTScanMatch(IndexScanMatchInput &input, IndexScanMatchOutput &output) {
+	return input.index.Cast<ART>().TryInitializeScan(input.predicates, output.claimed_predicates);
+}
+
+unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
+	// one row past the limit shows that the limit is exceeded
+	const auto capacity = input.row_limit == NumericLimits<idx_t>::Maximum() ? input.row_limit : input.row_limit + 1;
+	return make_uniq<ARTScanState>(capacity);
+}
+
+idx_t ARTScan(IndexScanInput &input, Vector &row_ids) {
+	auto &state = input.state.Cast<ARTScanState>();
+	if (!state.scanned) {
+		// a scan that exceeds its capacity has collected more than the row limit
+		input.index.Cast<ART>().Scan(input.bind_data, state.row_ids);
+		state.scanned = true;
+	}
+	auto &rows = state.row_ids.Rows();
+	const auto count = MinValue<idx_t>(rows.size() - state.offset, STANDARD_VECTOR_SIZE);
+	auto writer = FlatVector::Writer<row_t>(row_ids, count);
+	for (idx_t i = 0; i < count; i++) {
+		writer.WriteValue(rows[state.offset + i]);
+	}
+	state.offset += count;
+	return count;
+}
+
 } // namespace
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -184,6 +227,9 @@ IndexType ART::GetARTIndexType() {
 	art_index_type.build_sink = ARTBuildSink;
 	art_index_type.build_combine = ARTBuildCombine;
 	art_index_type.build_finalize = ARTBuildFinalize;
+	art_index_type.scan_match = ARTScanMatch;
+	art_index_type.scan_init = ARTScanInit;
+	art_index_type.scan = ARTScan;
 	return art_index_type;
 }
 

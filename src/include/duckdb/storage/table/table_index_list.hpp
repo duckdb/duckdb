@@ -71,9 +71,11 @@ public:
 	//! Appends deleted rows to all unique indexes.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the index entries added before the bound.
+	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx(),
-	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
+	                       transaction_t commit_id = 0);
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	//! Returns the entry matching the index OID.

@@ -1403,9 +1403,9 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 // Indexes
 //===--------------------------------------------------------------------===//
 void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                  optional_idx active_checkpoint, VisibilityBound bound) {
+                                  optional_idx active_checkpoint, VisibilityBound bound, transaction_t commit_id) {
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint,
-	                              bound);
+	                              bound, commit_id);
 }
 
 //===--------------------------------------------------------------------===//
