@@ -313,6 +313,42 @@ SELECT encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') WHERE path
 ----
 PLAIN
 
+# the budget of a requested dictionary is the number of rows of the row group, also for the element of a LIST or ARRAY
+# and the key and value of a MAP: two elements in one row already exceed it, DICTIONARY_SIZE_LIMIT sets the budget directly
+statement ok
+COPY (SELECT [1, 2] AS l) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, COLUMN_ENCODING {l: {element: 'RLE_DICTIONARY'}});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet')
+----
+l, list, element	DELTA_BINARY_PACKED
+
+statement ok
+COPY (SELECT [1, 2] AS l) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, PARQUET_VERSION V2, DICTIONARY_SIZE_LIMIT 2, COLUMN_ENCODING {l: {element: 'RLE_DICTIONARY'}});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet')
+----
+l, list, element	RLE_DICTIONARY
+
+statement ok
+COPY (SELECT MAP {1: 'a', 2: 'b'} AS m) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {m: {key: 'RLE_DICTIONARY', value: 'RLE_DICTIONARY'}});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+m, key_value, key	PLAIN
+m, key_value, value	PLAIN
+
+statement ok
+COPY (SELECT MAP {1: 'a', 2: 'b'} AS m) TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 2, COLUMN_ENCODING {m: {key: 'RLE_DICTIONARY', value: 'RLE_DICTIONARY'}});
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/encoding.parquet') ORDER BY ALL
+----
+m, key_value, key	PLAIN_DICTIONARY
+m, key_value, value	PLAIN_DICTIONARY
+
 # the dictionary of an ENUM column is its dictionary page
 statement ok
 COPY tbl TO '{TEST_DIR}/encoding.parquet' (FORMAT PARQUET, COLUMN_ENCODING {c_enum: 'RLE_DICTIONARY'});
