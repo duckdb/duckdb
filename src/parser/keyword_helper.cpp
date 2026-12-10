@@ -112,7 +112,7 @@ string SQLQuotedIdentifier::ToString(const char *identifier) {
 	return ToString(string(identifier));
 }
 
-SQLString::SQLString(const Identifier &id) : raw_string(id.GetIdentifierName()) {
+SQLString::SQLString(const Identifier &id) : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
 }
 
 string SQLString::ToString(const string &literal) {
@@ -120,6 +120,9 @@ string SQLString::ToString(const string &literal) {
 }
 
 string SQLString::ToString(const Identifier &literal) {
+	if (literal.empty()) {
+		return ToString(string());
+	}
 	return ToString(literal.GetIdentifierName());
 }
 
