@@ -324,6 +324,9 @@ bool RightShiftInRange(T shift) {
 struct BitwiseShiftRightOperator {
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA input, TB shift) {
+		if (shift < 0) {
+			throw OutOfRangeException("Cannot right-shift by negative number %s", NumericHelper::ToString(shift));
+		}
 		return RightShiftInRange(shift) ? input >> shift : 0;
 	}
 };
@@ -335,8 +338,11 @@ void BitwiseShiftRightOperation(DataChunk &args, ExpressionState &state, Vector 
 		    if (shift == 0) {
 			    return input;
 		    }
+		    if (shift < 0) {
+			    throw OutOfRangeException("Cannot right-shift by negative number %s", NumericHelper::ToString(shift));
+		    }
 		    string_t target = StringVector::EmptyString(result, input.GetSize());
-		    if (shift < 0 || shift >= max_shift) {
+		    if (shift >= max_shift) {
 			    Bit::SetEmptyBitString(target, input);
 			    return target;
 		    }

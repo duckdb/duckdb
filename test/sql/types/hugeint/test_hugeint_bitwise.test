@@ -68,10 +68,10 @@ SELECT -27::HUGEINT >> 1
 ----
 -14
 
-query I
+statement error
 SELECT 27::HUGEINT >> -1
 ----
-0
+Out of Range Error: Cannot right-shift by negative number -1
 
 # large shifts
 query II
