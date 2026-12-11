@@ -1,0 +1,21 @@
+# name: benchmark/micro/variant/variant_typeof_partially_shredded.benchmark
+# description: variant_typeof over a partially shredded VARIANT object column, read without unshredding it
+# group: [variant]
+
+name variant_typeof_partially_shredded
+group variant
+storage persistent v2.0.0
+
+cache variant_partially_shredded.duckdb
+
+load
+SET variant_minimum_shredding_size = 0;
+SET force_variant_shredding = 'STRUCT(a INTEGER, b INTEGER, c INTEGER, d INTEGER, e INTEGER, f INTEGER, g INTEGER, h INTEGER)';
+CREATE TABLE tbl AS SELECT {'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5, 'f': 6, 'g': 7, 'h': i, 'extra': i}::VARIANT AS v FROM range(2000000) t(i);
+CHECKPOINT;
+
+run
+SELECT count(*), max(variant_typeof(v)) FROM tbl;
+
+result II
+2000000	OBJECT(a, b, c, d, e, extra, f, g, h)

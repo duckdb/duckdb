@@ -58,7 +58,6 @@ struct VariantPathFunction {
 		ExecuteUnary<RESULT_TYPE>(variant_vec, info.paths[0], result, count, write_fn);
 	}
 
-private:
 	//! Executes a single path and writes RESULT_TYPE per input row.
 	template <class RESULT_TYPE, class WRITE_FUNCTION>
 	static void ExecuteUnary(const Vector &input, const vector<VariantPathComponent> &path, Vector &result,
@@ -71,15 +70,17 @@ private:
 		auto row_writer = FlatVector::Writer<RESULT_TYPE>(result, count);
 
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			if (!variants.RowIsValid(row_idx)) {
+			const auto root = variants[row_idx];
+			if (root.IsNull()) {
 				row_writer.WriteNull();
 				continue;
 			}
 
-			write_fn(ResolvePath(variants[row_idx], path, lookups), row_writer);
+			write_fn(ResolvePath(root, path, lookups), row_writer);
 		}
 	}
 
+private:
 	//! Executes a list of paths and writes LIST<RESULT_TYPE> per input row.
 	template <class RESULT_TYPE, class WRITE_FUNCTION>
 	static void ExecuteMany(const Vector &input, const VariantPathBindData &info, Vector &result, const idx_t count,
@@ -97,12 +98,13 @@ private:
 		//! The value of the current row at each of the paths
 		vector<optional<VariantNode>> selected(paths.size());
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			if (!variants.RowIsValid(row_idx)) {
+			const auto root = variants[row_idx];
+			if (root.IsNull()) {
 				result_writer.WriteNull();
 				continue;
 			}
 
-			ResolvePaths(variants[row_idx], info, lookups, selected);
+			ResolvePaths(root, info, lookups, selected);
 
 			idx_t path_idx = 0;
 			for (auto &path_writer : result_writer.WriteList(paths.size())) {
@@ -184,9 +186,8 @@ private:
 		}
 		//! leftover and unshredded fields are never missing
 		for (const auto raw_count = children.GetRawCount(); raw_pos < raw_count; raw_pos++) {
-			const auto entry = children.RawEntry(raw_pos);
-			if (entry.key == key) {
-				return entry.value;
+			if (children.RawKey(raw_pos) == key) {
+				return children.RawEntry(raw_pos).value;
 			}
 		}
 		return {};

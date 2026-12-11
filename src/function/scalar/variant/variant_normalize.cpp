@@ -10,6 +10,8 @@
 #include "duckdb/common/types/variant_visitor.hpp"
 #include "duckdb/function/variant/variant_normalize.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant/variant_builder.hpp"
 
 namespace duckdb {
 
@@ -187,7 +189,7 @@ void VariantNormalizer::VisitDefault(const LogicalType &type, const_data_ptr_t, 
 	throw InternalException("VariantLogicalType(%s) not handled", type.ToString());
 }
 
-void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
+static void NormalizeUnshredded(const Vector &variant_vec, Vector &result) {
 	D_ASSERT(variant_vec.GetType() == LogicalType::VARIANT());
 	const idx_t count = variant_vec.size();
 
@@ -256,6 +258,84 @@ void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
 
 	VariantUtils::FinalizeVariantKeys(result, dictionary, keys_selvec, ListVector::GetListSize(keys));
 	keys_entry.Slice(keys_selvec, ListVector::GetListSize(keys));
+}
+
+namespace {
+
+//! Emits a value in the normalized layout: the values in pre-order, the children of an OBJECT sorted by key, and the
+//! key slots of an OBJECT taken before its children are emitted
+void EmitNormalized(const VariantNode &node, idx_t depth, VariantBuilder &builder) {
+	if (depth >= VariantVisitor<VariantNormalizer>::MAX_RECURSION_DEPTH) {
+		throw InvalidInputException("VARIANT exceeds maximum recursion depth of %d",
+		                            VariantVisitor<VariantNormalizer>::MAX_RECURSION_DEPTH);
+	}
+	if (node.IsNull() || node.IsMissing()) {
+		builder.EmitNull();
+		return;
+	}
+	const auto type_id = VariantNodeStorageAccess::GetStorageType(node);
+	if (type_id == VariantLogicalType::OBJECT) {
+		const auto children = node.GetObjectChildren(VariantIterationOrder::LEXICOGRAPHIC);
+		auto &entries = children.GetOrderedEntries();
+		const auto block = builder.BeginContainer(VariantLogicalType::OBJECT, entries.size());
+		if (!block.IsValid()) {
+			return;
+		}
+		const auto first_key = builder.LocalKey();
+		for (auto &entry : entries) {
+			builder.key_slots.push_back(builder.GetOrCreateKeyIndex(entry.key));
+		}
+		for (idx_t i = 0; i < entries.size(); i++) {
+			builder.child_value_ids[block.GetIndex() + i] = builder.LocalValue();
+			builder.child_key_ids[block.GetIndex() + i] = first_key + NumericCast<uint32_t>(i);
+			EmitNormalized(entries[i].value, depth + 1, builder);
+		}
+		return;
+	}
+	if (type_id == VariantLogicalType::ARRAY) {
+		const auto elements = node.GetArrayChildren();
+		const auto block = builder.BeginContainer(VariantLogicalType::ARRAY, elements.size());
+		if (!block.IsValid()) {
+			return;
+		}
+		for (idx_t i = 0; i < elements.size(); i++) {
+			builder.AssignArrayChild(block.GetIndex(), i);
+			EmitNormalized(elements[i], depth + 1, builder);
+		}
+		return;
+	}
+	builder.EmitPrimitiveNode(node, type_id);
+}
+
+struct NormalizeSource {
+	explicit NormalizeSource(const Vector &input) : variants(input) {
+	}
+
+	//! Returns whether the row is a SQL NULL
+	bool Emit(idx_t row, VariantBuilder &builder) {
+		const auto root = variants[row];
+		if (root.IsNull()) {
+			builder.EmitNull();
+			return true;
+		}
+		EmitNormalized(root, 0, builder);
+		return false;
+	}
+
+	VectorIterator<VectorVariantType> variants;
+};
+
+} // namespace
+
+void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
+	D_ASSERT(variant_vec.GetType() == LogicalType::VARIANT());
+	//! The iterator reads a shredded vector without unshredding it, but is slower on unshredded data
+	if (variant_vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		NormalizeUnshredded(variant_vec, result);
+		return;
+	}
+	NormalizeSource source(variant_vec);
+	BuildVariant(source, variant_vec.size(), result);
 }
 
 static void VariantNormalizeFunction(DataChunk &input, ExpressionState &state, Vector &result) {
