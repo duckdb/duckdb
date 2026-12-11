@@ -5,6 +5,9 @@
 require skip_reload
 
 statement ok
+SET memory_limit='2GiB';
+
+statement ok
 SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
 
 statement ok
@@ -147,3 +150,45 @@ SELECT count(*) FROM tuple_sparse_probe p JOIN tuple_sparse_build b ON p.a=b.a A
 
 statement ok
 SET debug_force_bloom_filter_replication=false;
+
+# With constant key segments, the tuple Bloom lookup must expand a one-row result to the whole vector.
+statement ok
+ATTACH '{TEST_DIR}/composite_bloom_constant.db' AS constant_keys (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE constant_keys.probe AS
+SELECT i AS id, (i // 2048)::INTEGER AS a, (i // 4096)::INTEGER AS b
+FROM range(8192) t(i);
+
+statement ok
+CREATE TABLE constant_build AS SELECT i::INTEGER a, i::INTEGER b FROM range(4) t(i);
+
+statement ok
+CHECKPOINT constant_keys;
+
+query T
+SELECT DISTINCT compression FROM pragma_storage_info('constant_keys.probe')
+WHERE column_name IN ('a', 'b') AND segment_type <> 'VALIDITY';
+----
+Constant
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(p.id) FROM constant_keys.probe p JOIN constant_build b ON p.a=b.a AND p.b=b.b;
+----
+2048	2096128
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='composite_bloom';
+----
+true

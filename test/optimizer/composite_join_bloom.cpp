@@ -152,6 +152,7 @@ static idx_t LargestScanOutput(const ProfilingNode &node) {
 TEST_CASE("Composite targets require complete same-row provenance and reader acceptance", "[composite_join_bloom]") {
 	DuckDB db;
 	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='2GiB'"));
 	auto capture = make_shared_ptr<CompositeTargetCapture>();
 	OptimizerExtension extension;
 	extension.optimizer_info = capture;

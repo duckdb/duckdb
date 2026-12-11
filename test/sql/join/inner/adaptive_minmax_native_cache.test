@@ -138,6 +138,9 @@ analyzed_plan	<REGEX>:(?s).*dict_recovery[^}]*},\s*"intermediate_rows": 20480,.*
 
 # A plain equality join can also publish a composite filter for the compressed probe.
 statement ok
+SET memory_limit='2GiB';
+
+statement ok
 CALL enable_logging('PhysicalOperator');
 
 query II
