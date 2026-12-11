@@ -239,7 +239,7 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInsta
 	// Install is currently a no-op
 	return nullptr;
 #endif
-	if (IsBuiltInExtension(extension)) {
+	if (IsBuiltInExtension(extension, options.repository ? options.repository->path : string())) {
 		return nullptr;
 	}
 	string local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
@@ -252,7 +252,7 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(ClientContext
 	// Install is currently a no-op
 	return nullptr;
 #endif
-	if (IsBuiltInExtension(extension)) {
+	if (IsBuiltInExtension(extension, options.repository ? options.repository->path : string())) {
 		return nullptr;
 	}
 	auto &db = DatabaseInstance::GetDatabase(context);

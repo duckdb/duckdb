@@ -20,6 +20,15 @@ FORCE INSTALL autocomplete;
 statement ok
 LOAD 'autocomplete';
 
+statement ok
+INSTALL AND LOAD autocomplete FROM core_nightly;
+
+statement ok
+INSTALL AND LOAD autocomplete FROM local_build_release;
+
+statement ok
+FORCE INSTALL autocomplete FROM core;
+
 query I
 SELECT trim(suggestion) FROM sql_auto_complete('SEL') LIMIT 1;
 ----

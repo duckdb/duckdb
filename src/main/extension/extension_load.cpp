@@ -829,9 +829,19 @@ string ExtensionHelper::GetExtensionName(const string &original_name) {
 //! Former extensions whose functions are now part of the core library
 static constexpr const char *BUILT_IN_EXTENSIONS[] = {"autocomplete"};
 
-bool ExtensionHelper::IsBuiltInExtension(const string &extension) {
+bool ExtensionHelper::IsBuiltInExtension(const string &extension, const string &repository) {
 	if (IsFullPath(extension)) {
 		return false;
+	}
+	if (!repository.empty()) {
+		// only the core repositories ship the former extension; others are handled as usual
+		auto repository_name = ExtensionRepository::TryConvertUrlToKnownRepository(repository);
+		ExtensionRepository known_repository;
+		if (!ExtensionRepository::TryGetKnownRepository(repository_name.empty() ? repository : repository_name,
+		                                                known_repository) ||
+		    known_repository.type != ExtensionRepositoryType::CORE) {
+			return false;
+		}
 	}
 	auto name = GetExtensionName(extension);
 	for (auto built_in : BUILT_IN_EXTENSIONS) {
@@ -849,7 +859,7 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 	// Statically linked extensions are inherently core-trusted, so only take this shortcut for a bare
 	// load or an explicit core namespace - never let community/x or myrepo/x resolve to a linked core extension.
 	bool allow_static_shortcut = options.repository.empty() || StringUtil::CIEquals(options.repository, "core");
-	if (allow_static_shortcut && ExtensionHelper::IsBuiltInExtension(options.extension_name)) {
+	if (ExtensionHelper::IsBuiltInExtension(options.extension_name, options.repository)) {
 		return;
 	}
 	if (allow_static_shortcut && !ExtensionHelper::IsFullPath(options.extension_name)) {
