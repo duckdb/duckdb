@@ -173,6 +173,7 @@ private:
 				for (auto &contribution : entry.second) {
 					JoinFilterPushdownFilter filter;
 					filter.dynamic_filters = alternatives[contribution.consumer_idx];
+					filter.runtime_filter_pushdown = get.function.runtime_filter_pushdown;
 					filter.columns.push_back(std::move(contribution.column));
 					filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 					pushdown.cte_filters[contribution.join].push_back(std::move(filter));
