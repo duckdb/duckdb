@@ -6,11 +6,17 @@
 
 namespace duckdb {
 
+static bool IsSingleRowInput(const PhysicalExpressionScan &op) {
+	return !op.children.empty() && op.children[0].get().type == PhysicalOperatorType::DUMMY_SCAN;
+}
+
 class ExpressionScanState : public OperatorState {
 public:
-	explicit ExpressionScanState(Allocator &allocator, const PhysicalExpressionScan &op) {
-		temp_chunk.Initialize(allocator, op.GetTypes());
-		ResetState();
+	explicit ExpressionScanState(Allocator &allocator, const PhysicalExpressionScan &op) : expression_index(0) {
+		if (!op.expressions.empty()) {
+			const idx_t temp_capacity = IsSingleRowInput(op) ? 1 : STANDARD_VECTOR_SIZE;
+			temp_chunk.Initialize(allocator, op.GetTypes(), temp_capacity);
+		}
 	}
 
 	//! The current position in the scan
@@ -18,21 +24,26 @@ public:
 	//! Temporary chunk for evaluating expressions
 	DataChunk temp_chunk;
 
-private:
-	void ResetState() {
-		expression_index = 0;
-		temp_chunk.Reset();
-	}
-
 public:
 	bool SupportsReuse() const override {
 		return true;
 	}
 
 	void Reset() override {
-		ResetState();
+		expression_index = 0;
+		temp_chunk.Reset();
 	}
 };
+
+void PhysicalExpressionScan::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	if (expressions.empty()) {
+		chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
+		return;
+	}
+	const idx_t capacity =
+	    IsSingleRowInput(*this) ? MinValue<idx_t>(expressions.size(), STANDARD_VECTOR_SIZE) : STANDARD_VECTOR_SIZE;
+	chunk.Initialize(allocator, types, capacity);
+}
 
 unique_ptr<OperatorState> PhysicalExpressionScan::GetOperatorState(ExecutionContext &context) const {
 	return make_uniq<ExpressionScanState>(Allocator::Get(context.client), *this);
@@ -41,8 +52,10 @@ unique_ptr<OperatorState> PhysicalExpressionScan::GetOperatorState(ExecutionCont
 OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                    GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<ExpressionScanState>();
+	const idx_t capacity = chunk.GetCapacity();
+	D_ASSERT(expressions.empty() || (input.size() <= state.temp_chunk.GetCapacity() && input.size() <= capacity));
 
-	for (; chunk.size() + input.size() <= STANDARD_VECTOR_SIZE && state.expression_index < expressions.size();
+	for (; chunk.size() + input.size() <= capacity && state.expression_index < expressions.size();
 	     state.expression_index++) {
 		state.temp_chunk.Reset();
 		EvaluateExpression(context.client, state.expression_index, &input, chunk, state.temp_chunk);
