@@ -72,6 +72,31 @@ struct BindingTestStorageExtension : StorageExtension {
 	}
 };
 
+//! A local catalog that accepts time travel and ignores the requested version
+class TimeTravelTestCatalog : public DuckCatalog {
+public:
+	explicit TimeTravelTestCatalog(AttachedDatabase &db) : DuckCatalog(db) {
+	}
+
+	bool SupportsTimeTravel() const override {
+		return true;
+	}
+};
+
+struct TimeTravelTestStorageExtension : StorageExtension {
+	TimeTravelTestStorageExtension() {
+		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+		            AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
+			info.path = IN_MEMORY_PATH;
+			return make_uniq_base<Catalog, TimeTravelTestCatalog>(db);
+		};
+		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
+		                                Catalog &) -> unique_ptr<TransactionManager> {
+			return make_uniq<DuckTransactionManager>(db);
+		};
+	}
+};
+
 struct QueryOutcome {
 	string result;
 	vector<string> pushed;
@@ -459,6 +484,7 @@ static const vector<ExpectedPushdown> EXPECTED_UNQUALIFIED_PUSHDOWN = {
 TEST_CASE("The binder pushes down remote statements", "[api]") {
 	DBConfig config;
 	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 
@@ -588,4 +614,31 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM tbl ORDER BY i", {}, false});
 	result = con.Query("SELECT * FROM tbl ORDER BY i");
 	REQUIRE(CHECK_COLUMN(result, 0, {10, 11}));
+
+	// an unqualified remote macro is only pushed when the remote resolves it in its default schema
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.alt"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.main.mm(x) AS x + 100"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.alt.mm(x) AS x + 1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.alt.only_alt(x) AS x"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("USE s.alt"));
+	check({"SELECT mm(i) AS v FROM (VALUES (1)) AS t(i)", {}, false});
+	check({"SELECT only_alt(i) AS v FROM (VALUES (1)) AS t(i)", {}, false});
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+	check({"SELECT mm(i) AS v FROM (VALUES (1)) AS t(i)",
+	       {"SELECT mm(i) AS v FROM (SELECT * FROM (VALUES (1)) AS valueslist) AS t(i)"},
+	       false});
+
+	// the AT clause is pushed as written, and binds with the casts of the macros it calls
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'tt' AS tt (TYPE test_time_travel)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tt.att AS SELECT 1 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO memory.main.narrow() RETURNS SMALLINT AS 100000"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.main.cutoff() RETURNS DATE AS TIMESTAMP '2024-01-02 15:00:00'"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check({"SELECT * FROM tt.att AT (VERSION => memory.main.narrow())", {}, true});
+	check({"SELECT * FROM s.tbl AT (TIMESTAMP => s.main.cutoff())",
+	       {"SELECT * FROM tbl AT (TIMESTAMP => main.cutoff())"},
+	       false});
 }

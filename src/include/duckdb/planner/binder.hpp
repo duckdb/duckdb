@@ -363,6 +363,8 @@ public:
 	void EnableRemoteBinding(const SQLStatement &statement);
 	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
 	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
+	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();

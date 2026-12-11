@@ -48,7 +48,9 @@ optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 			                             QueryErrorContext(ref.query_location));
 			return entry_retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 		};
-		auto at_clause = BindAtClause(ref.at_clause);
+		// binding rewrites the expression in place, while the reference is still pushed as written
+		auto at_clause_copy = ref.at_clause ? ref.at_clause->Copy() : nullptr;
+		auto at_clause = BindAtClause(at_clause_copy);
 		optional_ptr<CatalogEntry> entry;
 		try {
 			entry = lookup_entry(at_clause ? at_clause.get() : entry_retriever.GetAtClause());
@@ -76,22 +78,21 @@ optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 			// e.g. the default table of a catalog, referenced by the name of the catalog
 			return nullptr;
 		}
-		if (bound_name.Schema().empty()) {
+		if (bound_name.Schema().empty() && !IsRemoteDefaultSchema(entry->ParentSchema())) {
 			// the pushed reference names no schema, so the remote resolves it in its default schema
-			auto default_schema = catalog.GetDefaultSchema();
-			if (!default_schema || !(entry->ParentSchema().name == *default_schema)) {
-				return nullptr;
-			}
-			if (entry->ParentSchema().GetParentSchema()) {
-				// a nested schema of the same name is not the default schema
-				return nullptr;
-			}
+			return nullptr;
 		}
 		return catalog;
 	} catch (std::exception &) {
 		// let the real bind report the error
 		return nullptr;
 	}
+}
+
+bool Binder::IsRemoteDefaultSchema(SchemaCatalogEntry &schema) {
+	auto default_schema = schema.ParentCatalog().GetDefaultSchema();
+	// a nested schema named like the default schema is not the default schema
+	return default_schema && schema.name == *default_schema && !schema.GetParentSchema();
 }
 
 //===--------------------------------------------------------------------===//

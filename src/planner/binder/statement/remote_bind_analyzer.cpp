@@ -1098,9 +1098,14 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const FunctionExp
 			// away, pushdown is blocked
 			state.result = CatalogPushdownResult::Unknown();
 		} else if (state.result.reference_type == CatalogReferenceType::NO_CATALOG_REFERENCED) {
-			// an unqualified remote macro can only be pushed into the catalog that defines it
-			state.result =
-			    Merge(std::move(state.result), CatalogPushdownResult::RemoteReference(entry->ParentCatalog()));
+			if (func.GetQualifiedName().Path().size() <= 1 && !Binder::IsRemoteDefaultSchema(entry->ParentSchema())) {
+				// the remote resolves an unqualified macro in its default schema
+				state.result = CatalogPushdownResult::Unknown();
+			} else {
+				// a remote macro can only be pushed into the catalog that defines it
+				state.result =
+				    Merge(std::move(state.result), CatalogPushdownResult::RemoteReference(entry->ParentCatalog()));
+			}
 		}
 		break;
 	case CatalogType::SCALAR_FUNCTION_ENTRY: {
