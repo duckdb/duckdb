@@ -511,8 +511,14 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		fetch_end = MinValue(fetch_end, file_size);
 		auto lookup = mode == ReadMode::RESIDENT_ONLY ? ExternalFileCache::BlockLookup::EXISTING_ONLY
 		                                              : ExternalFileCache::BlockLookup::CREATE_MISSING;
+		idx_t split_block_size = max_block_size;
+		if (mode == ReadMode::ALLOW_IO) {
+			// a resident lookup creates no blocks and already holds file_handle_mutex
+			split_block_size = GetSplitBlockSize(fetch_end - fetch_location, max_block_size);
+		}
 		return external_file_cache.AcquireBlocks(file, fetch_location, fetch_end - fetch_location, max_block_size,
-		                                         absorb_ranges.empty() ? nullptr : &absorb_ranges, lookup);
+		                                         split_block_size, absorb_ranges.empty() ? nullptr : &absorb_ranges,
+		                                         lookup);
 	};
 
 	shared_ptr<CachedFile> current_cached_file;
@@ -640,25 +646,49 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 }
 
 void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
-	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(path.path);
+	const idx_t block_size = GetSplitBlockSize(nr_bytes, external_file_cache.GetCacheMaxBlockSize(path.path));
 	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
 	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
 	const bool exact_uncached =
 	    !external_file_cache.IsEnabled() &&
 	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
-	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() ||
-	    single_threaded || exact_uncached) {
+	if (nr_bytes <= block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() || single_threaded ||
+	    exact_uncached) {
 		ReadAndRecord(context, buffer, nr_bytes, location);
 		return;
 	}
 	// Split at the same block size as cached reads.
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
-	for (idx_t offset = 0; offset < nr_bytes; offset += max_block_size) {
+	for (idx_t offset = 0; offset < nr_bytes; offset += block_size) {
 		executor.ScheduleTask(make_uniq<ReadRangeTask>(*this, executor, context, buffer + offset,
-		                                               MinValue(max_block_size, nr_bytes - offset), location + offset));
+		                                               MinValue(block_size, nr_bytes - offset), location + offset));
 	}
 	executor.WorkOnTasks();
+}
+
+idx_t CachingFileHandle::GetSplitBlockSize(idx_t nr_bytes, idx_t max_block_size) {
+	if (!IsRemoteFile() || !Settings::Get<ExternalFileCacheRemoteAdaptiveBlockSizeSetting>(db)) {
+		return max_block_size;
+	}
+	shared_ptr<FileHandle> handle;
+	{
+		const annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
+		handle = file_handle;
+	}
+	// the host estimate first, it keeps the lowest latency seen, then an open handle, so that reads served from
+	// the cache do not open the file
+	NetworkThroughputEstimate estimate;
+	if (!ExternalFileCache::TryParseDebugThroughput(Settings::Get<DebugNetworkThroughputEstimateSetting>(db),
+	                                                estimate) &&
+	    !external_file_cache.TryGetHostNetworkThroughput(path.path, estimate) &&
+	    !(handle && handle->TryGetNetworkThroughput(estimate))) {
+		return max_block_size;
+	}
+	// readers that size their own reads (Parquet) fetch them in parallel, others rely on the split for parallelism
+	const idx_t min_blocks_per_read =
+	    flags.GetRequestSizing() == RequestSizing::BY_READER ? 1 : ExternalFileCache::ADAPTIVE_MIN_BLOCKS_PER_READ;
+	return ExternalFileCache::GetAdaptiveBlockSize(nr_bytes, max_block_size, estimate, min_blocks_per_read);
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
@@ -671,9 +701,10 @@ FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
 		if (file_handle->CanSeek()) {
 			const auto file_size = file_handle->GetFileSize();
 			nr_bytes = position >= file_size ? 0 : MinValue(nr_bytes, file_size - position);
-			file_handle->Read(context, buf.GetDataMutable(), nr_bytes, position);
+			ReadAndRecord(context, buf.GetDataMutable(), nr_bytes, position);
 		} else {
 			nr_bytes = NumericCast<idx_t>(file_handle->Read(context, buf.GetDataMutable(), nr_bytes));
+			PublishHostNetworkThroughput(*file_handle);
 		}
 		vector<FileBufferHandleGroup::MemoryHandle> mem_handles;
 		mem_handles.push_back({std::move(buf), 0, nr_bytes});
@@ -853,6 +884,17 @@ void CachingFileHandle::ReadAndRecord(Context &context, data_ptr_t buffer, idx_t
 		}
 	}
 	RecordReadThroughput(duration<double>(steady_clock::now() - read_start).count(), nr_bytes);
+	PublishHostNetworkThroughput(*handle);
+}
+
+void CachingFileHandle::PublishHostNetworkThroughput(FileHandle &handle) {
+	if (!IsRemoteFile() || !Settings::Get<ExternalFileCacheRemoteAdaptiveBlockSizeSetting>(db)) {
+		return;
+	}
+	NetworkThroughputEstimate estimate;
+	if (handle.TryGetNetworkThroughput(estimate)) {
+		external_file_cache.SetHostNetworkThroughput(path.path, estimate);
+	}
 }
 
 bool CachingFileHandle::IsCacheReuseProhibited() {
