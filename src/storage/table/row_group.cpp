@@ -2335,11 +2335,13 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 		return result;
 	}
 
+	// An append creates the version info before it raises the count, so read the count first
+	const idx_t row_count = row_group_ref.count;
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
 	if (vinfo) {
 		result.count = row_group_ref.GetVisibleRowCount(transaction);
 	} else {
-		result.count = row_group_ref.count;
+		result.count = row_count;
 	}
 	result.count_type = CountType::COUNT_EXACT;
 	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
