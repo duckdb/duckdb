@@ -100,7 +100,7 @@ unique_ptr<SelectStatement> SelectStatementFromNode(unique_ptr<SelectNode> node)
 	return statement;
 }
 
-// Save a query older binders can execute: a whole NULL contributes one row, an empty list contributes none.
+// Older binders need one row for a whole NULL list and no rows for an empty list.
 unique_ptr<SelectStatement> QuantifiedListForOlderStorage(const ParsedExpression &rhs) {
 	const Identifier input("quantifier_input"), rows("quantifier_rows"), value("v"), present("__seen");
 

@@ -49,26 +49,31 @@ TEST_CASE("Fixed table macro names in the v2.0 body", "[serialization]") {
 	                            "SELECT * FROM (SELECT unnest({'a': 1, 'b': 2}), 5 = ANY(xs) AS answer) AS t(a, b)";
 	const string setop = "CREATE MACRO m(xs) AS TABLE SELECT TRUE AS answer UNION ALL SELECT 5 = ANY(xs)";
 	const string setop_order = setop + " ORDER BY 1";
-	for (auto &test : vector<pair<string, string>> {{shadowed, "SELECT * FROM m(42)"},
-	                                                {scalar, "SELECT * FROM m(NULL::INT[])"},
-	                                                {scalar_limit, "SELECT * FROM m(NULL::INT[])"},
-	                                                {scalar_distinct, "SELECT * FROM m(NULL::INT[])"},
-	                                                {scalar_order, "SELECT * FROM m(NULL::INT[])"},
-	                                                {exists, "SELECT * FROM m(NULL::INT[])"},
-	                                                {derived, "SELECT * FROM m(NULL::INT[])"},
-	                                                {cte, "SELECT * FROM m(NULL::INT[])"},
-	                                                {struct_alias, "SELECT answer FROM m(NULL::INT[])"},
-	                                                {setop, "SELECT * FROM m(NULL::INT[])"},
-	                                                {setop_order, "SELECT * FROM m(NULL::INT[])"}}) {
-		CAPTURE(test.first);
+	struct MacroCase {
+		string definition;
+		string query;
+	};
+	const vector<MacroCase> cases {{shadowed, "SELECT * FROM m(42)"},
+	                               {scalar, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_limit, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_distinct, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_order, "SELECT * FROM m(NULL::INT[])"},
+	                               {exists, "SELECT * FROM m(NULL::INT[])"},
+	                               {derived, "SELECT * FROM m(NULL::INT[])"},
+	                               {cte, "SELECT * FROM m(NULL::INT[])"},
+	                               {struct_alias, "SELECT answer FROM m(NULL::INT[])"},
+	                               {setop, "SELECT * FROM m(NULL::INT[])"},
+	                               {setop_order, "SELECT * FROM m(NULL::INT[])"}};
+	for (const auto &test : cases) {
+		CAPTURE(test.definition);
 		DuckDB db(nullptr);
 		Connection connection(db);
 		DuckDB old_body_db(nullptr);
 		Connection old_body_connection(old_body_db);
-		connection.Query(test.first)->ThrowIfError();
-		auto expected = connection.Query(test.second);
-		CreateTableMacroWithoutCatalogTags(old_body_connection, test.first);
-		auto old_body = old_body_connection.Query(test.second);
+		connection.Query(test.definition)->ThrowIfError();
+		auto expected = connection.Query(test.query);
+		CreateTableMacroWithoutCatalogTags(old_body_connection, test.definition);
+		auto old_body = old_body_connection.Query(test.query);
 		expected->ThrowIfError();
 		old_body->ThrowIfError();
 		CHECK(old_body->Equals(*expected));
