@@ -385,7 +385,7 @@ unique_ptr<WriteAheadLog> WriteAheadLog::Replay(Context &context, StorageManager
 WriteAheadLogReplayer::WriteAheadLogReplayer(Context &context, StorageManager &storage_manager,
                                              const string &main_wal_path)
     : context(context), storage_manager(storage_manager), database(storage_manager.GetAttached()),
-      main_wal_path(main_wal_path), fs(FileSystem::Get(storage_manager.GetAttached())) {
+      main_wal_path(main_wal_path), fs(context.GetFileSystem()) {
 }
 
 unique_ptr<WriteAheadLog> WriteAheadLogReplayer::Replay() {
@@ -395,7 +395,6 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::Replay() {
 		return make_uniq<WriteAheadLog>(storage_manager, main_wal_path);
 	}
 
-	// context is passed for metric collection purposes only!!
 	auto wal_handle = ReplayLog(std::move(handle));
 	if (wal_handle) {
 		return wal_handle;
@@ -484,7 +483,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	auto &database = storage_manager.GetAttached();
 	Connection con(database.GetDatabase());
 	auto wal_path = handle->GetPath();
-	BufferedFileReader reader(FileSystem::Get(database), std::move(handle));
+	BufferedFileReader reader(fs, std::move(handle));
 	if (reader.Finished()) {
 		// WAL file exists, but it is empty - we can delete the file
 		return nullptr;
