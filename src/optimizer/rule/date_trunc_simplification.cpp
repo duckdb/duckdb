@@ -87,7 +87,7 @@ static unique_ptr<Expression> CopyColumnWithType(ExpressionRewriter &rewriter,
                                                  const LogicalType &return_type) {
 	auto column = column_part.Copy();
 	if (column->GetReturnType().id() != return_type.id()) {
-		column = BoundCastExpression::AddCastToType(rewriter.context, std::move(column), return_type, true);
+		column = BoundCastExpression::AddCastToType(rewriter.context, std::move(column), return_type, false);
 	}
 	return column;
 }
