@@ -113,21 +113,25 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 		}
 	}
 	auto &scan_vector = intermediate.data[0];
-	for (idx_t vector_index = 0; vector_index * STANDARD_VECTOR_SIZE < row_count; vector_index++) {
-		intermediate.Reset();
-		idx_t count = MinValue<idx_t>(row_count - vector_index * STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE);
-		for (idx_t i = 0; i < checkpoint_states.size(); i++) {
-			auto &checkpoint_state = checkpoint_states[i].get();
-			auto scanned =
-			    checkpoint_state.ScanSegmentVector(transaction, vector_index, scan_states[i], scan_vector, count);
-			if (scanned != count) {
-				throw InternalException(
-				    "ColumnDataCheckpointer::ScanSegments - scanned %llu rows instead of %llu of vector %llu of %s",
-				    scanned, count, vector_index, DescribeColumn(checkpoint_state.original_column));
+	// a chunk ends where a segment of the data ends, so that the scan keeps only one of them pinned
+	for (auto &segment_node : col_data.data.SegmentNodes()) {
+		const idx_t segment_end = segment_node.GetRowStart() + segment_node.GetNode().count;
+		idx_t count;
+		for (idx_t row = segment_node.GetRowStart(); row < segment_end; row += count) {
+			intermediate.Reset();
+			count = MinValue<idx_t>(segment_end - row, STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < checkpoint_states.size(); i++) {
+				auto &checkpoint_state = checkpoint_states[i].get();
+				auto scanned = checkpoint_state.ScanSegmentRange(transaction, scan_states[i], scan_vector, count);
+				if (scanned != count) {
+					throw InternalException(
+					    "ColumnDataCheckpointer::ScanSegments - scanned %llu rows instead of %llu at row %llu of %s",
+					    scanned, count, row, DescribeColumn(checkpoint_state.original_column));
+				}
 			}
+			scan_vector.BufferMutable().SetVectorSize(count);
+			callback(scan_vector);
 		}
-		scan_vector.BufferMutable().SetVectorSize(count);
-		callback(scan_vector);
 	}
 }
 

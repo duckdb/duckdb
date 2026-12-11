@@ -225,10 +225,18 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 	InitializeSegmentScan(state);
 }
 
-idx_t ColumnData::ScanSegmentVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
-                                    Vector &result, idx_t scan_count) {
-	return ScanVector(transaction, vector_index, state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR,
-	                  UpdateScanType::STANDARD);
+idx_t ColumnData::ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result,
+                                   idx_t scan_count) {
+	const idx_t start_row = state.offset_in_column;
+	const idx_t scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR);
+	if (scanned == 0) {
+		return scanned;
+	}
+	auto updates_ref = GetUpdates();
+	if (updates_ref) {
+		updates_ref->FetchRange(transaction.view, start_row, scanned, result);
+	}
+	return scanned;
 }
 
 void ColumnData::InitializeSegmentScan(ColumnScanState &state) {

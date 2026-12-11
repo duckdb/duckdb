@@ -160,9 +160,8 @@ public:
 	virtual void InitializeScan(ColumnScanState &state);
 	//! Initialize a scan of this column's own segments only, without its validity or children
 	void InitializeSegmentScan(ColumnScanState &state);
-	//! Scan a flat vector of this column's own segments only, with the updates visible to the transaction
-	idx_t ScanSegmentVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
-	                        idx_t scan_count);
+	//! Scan the next rows of this column's own segments only, with the updates visible to the transaction
+	idx_t ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t scan_count);
 	//! Initialize a scan starting at the specified offset
 	virtual void InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx);
 	//! Scan the next vector from the column
