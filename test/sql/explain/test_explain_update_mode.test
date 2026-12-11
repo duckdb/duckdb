@@ -319,7 +319,7 @@ EXPLAIN UPDATE trg_of SET v = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: In Place.*
 
-# a CHECK over two or more columns adds all of them to every UPDATE, even one that writes none of them
+# a CHECK over two or more columns adds all of them to an UPDATE that writes one of them
 statement ok
 CREATE TABLE chk (a INTEGER, b INTEGER, c INTEGER, CHECK (a <= b));
 
@@ -332,17 +332,54 @@ statement ok
 CREATE INDEX chk_b ON chk(b);
 
 query II
-EXPLAIN UPDATE chk SET c = 1
+EXPLAIN UPDATE chk SET a = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+# but nothing to an UPDATE that writes none of them
+query II
+EXPLAIN UPDATE chk SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 statement ok
 CREATE TABLE chk_list (a INTEGER, c INTEGER, l INTEGER[], CHECK (a <= len(l)));
 
 query II
-EXPLAIN UPDATE chk_list SET c = 1
+EXPLAIN UPDATE chk_list SET a = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query II
+EXPLAIN UPDATE chk_list SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+statement ok
+CREATE TABLE chk_pk (id INTEGER PRIMARY KEY, balance INTEGER, credit INTEGER, note VARCHAR,
+    CHECK (id > 0 AND balance + credit >= 0));
+
+query II
+EXPLAIN UPDATE chk_pk SET note = 'x' WHERE id = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+# the columns added for one CHECK can make the UPDATE write the columns of another one
+statement ok
+CREATE TABLE chk_chain (a INTEGER, b INTEGER, c INTEGER, d INTEGER, CHECK (a <= b), CHECK (b <= c));
+
+statement ok
+CREATE INDEX chk_chain_a ON chk_chain(a);
+
+query II
+EXPLAIN UPDATE chk_chain SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query II
+EXPLAIN UPDATE chk_chain SET d = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 # a one-column CHECK adds nothing
 statement ok

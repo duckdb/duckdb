@@ -305,6 +305,15 @@ bool TableCatalogEntry::ScanColumnSegmentInfo(Context &context, ColumnSegmentInf
 	return false;
 }
 
+static bool UpdatesAnyColumn(const LogicalUpdate &update, const physical_index_set_t &columns) {
+	for (auto &column : update.columns) {
+		if (columns.find(column) != columns.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,
                                               LogicalUpdate &update, ClientContext &context) {
 	// check the constraints and indexes of the table to see if we need to project any additional columns
@@ -313,13 +322,23 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// if we are only updating one of the two columns we add the other one to the UPDATE set
 	// with a "useless" update (i.e. i=i) so we can verify that the CHECK constraint is not violated
 	auto bound_constraints = binder.BindConstraints(GetConstraints(), name, GetColumns());
-	for (auto &constraint : bound_constraints) {
-		if (constraint->type == ConstraintType::CHECK) {
+	// a CHECK needs none or all of its columns updated; adding the columns of one can pull in another one
+	idx_t column_count = 0;
+	do {
+		column_count = update.columns.size();
+		for (auto &constraint : bound_constraints) {
+			if (constraint->type != ConstraintType::CHECK) {
+				continue;
+			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
-			// check constraint! check if we need to add any extra columns to the UPDATE clause
-			LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			if (check.bound_columns.size() <= 1) {
+				continue;
+			}
+			if (UpdatesAnyColumn(update, check.bound_columns)) {
+				LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			}
 		}
-	}
+	} while (update.columns.size() != column_count);
 	if (update.return_chunk) {
 		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}
