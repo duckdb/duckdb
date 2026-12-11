@@ -812,6 +812,14 @@ TEST_CASE("Optional pruning evidence is not a proof about required rows", "[opti
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *hint->expr, stats) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	auto comparison = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
+	auto disjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, hint->expr->Copy(),
+	                                                         std::move(comparison));
+	REQUIRE_FALSE(ExpressionFilter::CanPropagateExpressionStatistics(*disjunction));
+	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *disjunction, stats) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto mixed = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, hint->expr->Copy(),
 	                                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*con.context, *mixed, stats) ==

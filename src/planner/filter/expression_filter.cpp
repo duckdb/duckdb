@@ -624,6 +624,24 @@ static bool CanPropagateExpressionStatisticsInternal(const Expression &expr) {
 		return CanDeriveExpressionStatistics(BoundComparisonExpression::Left(comparison)) &&
 		       CanDeriveExpressionStatistics(BoundComparisonExpression::Right(comparison));
 	}
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL ||
+	    expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL) {
+		const auto &op = expr.Cast<BoundOperatorExpression>();
+		return CanDeriveExpressionStatistics(*op.GetChildren()[0]);
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		const auto &function = expr.Cast<BoundFunctionExpression>();
+		// An optional wrapper's callback describes its private predicate. The wrapper itself can pass every row.
+		if (!function.Function().HasFilterPruneCallback() || IsOptionalInternalFunction(function)) {
+			return false;
+		}
+		for (const auto &child : function.GetChildren()) {
+			if (!CanDeriveExpressionStatistics(*child)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION) {
 		return false;
 	}
