@@ -1,8 +1,6 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
-#include "duckdb/planner/expression/bound_case_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -151,13 +149,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOpera
 			auto &predicate = condition.JoinExpressionReference();
 			const bool has_barrier = ExpressionBarrier::Contains(*predicate);
 			if (preserve_residuals && predicate->CanThrow() && !has_barrier) {
-				if (predicate->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
-					// A CASE keeps conjunction short-circuiting inside the scalar barrier.
-					predicate = make_uniq<BoundCaseExpression>(
-					    std::move(predicate), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
-					    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
-				}
-				predicate = ExpressionBarrier::Wrap(std::move(predicate));
+				predicate = ExpressionBarrier::WrapPredicate(std::move(predicate));
 				keep_join = true;
 			}
 			keep_join |= has_barrier || predicate->IsVolatile();
@@ -344,7 +336,7 @@ void FilterPushdown::Filter::ExtractBarrier() {
 
 void FilterPushdown::Filter::AddBarrier() {
 	if (!has_barrier) {
-		filter = ExpressionBarrier::Wrap(std::move(filter));
+		filter = ExpressionBarrier::WrapPredicate(std::move(filter));
 		has_barrier = true;
 	}
 }

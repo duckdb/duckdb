@@ -4,7 +4,6 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
-#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -446,11 +445,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 			return make_uniq<NodeStatistics>(0U, 0U);
 		}
 		if (!was_and && condition->GetExpressionType() == ExpressionType::CONJUNCTION_AND && !IsRemovable(*condition)) {
-			// Keep the conjuncts together and evaluate them with filter short-circuiting.
-			auto predicate = make_uniq<BoundCaseExpression>(std::move(condition),
-			                                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
-			                                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
-			condition = ExpressionBarrier::Wrap(std::move(predicate));
+			condition = ExpressionBarrier::WrapPredicate(std::move(condition));
 		} else if (original && !original->Equals(*condition)) {
 			if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
 				// A later conjunct can make this NULL check redundant.
