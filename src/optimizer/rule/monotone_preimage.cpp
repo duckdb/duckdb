@@ -1,9 +1,10 @@
 #include "duckdb/optimizer/rule/monotone_preimage.hpp"
 
-#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/arg_properties.hpp"
@@ -31,8 +32,8 @@ MonotonePreimageRule::MonotonePreimageRule(ExpressionRewriter &rewriter) : Rule(
 	root = std::move(op);
 }
 
-//! Finite, midpoint-overflow-safe integer domain of an exact-ordered column type.
-static bool GetFiniteDomain(const LogicalType &type, int64_t &lo, int64_t &hi, bool &has_infinity) {
+//! Finite integer domain of an exact-ordered column type, in hugeint_t internal representation.
+static bool GetFiniteDomain(const LogicalType &type, hugeint_t &lo, hugeint_t &hi, bool &has_infinity) {
 	has_infinity = false;
 	switch (type.id()) {
 	case LogicalTypeId::TINYINT:
@@ -47,6 +48,30 @@ static bool GetFiniteDomain(const LogicalType &type, int64_t &lo, int64_t &hi, b
 		lo = NumericLimits<int32_t>::Minimum();
 		hi = NumericLimits<int32_t>::Maximum();
 		return true;
+	case LogicalTypeId::BIGINT:
+		lo = NumericLimits<int64_t>::Minimum();
+		hi = NumericLimits<int64_t>::Maximum();
+		return true;
+	case LogicalTypeId::HUGEINT:
+		lo = NumericLimits<hugeint_t>::Minimum();
+		hi = NumericLimits<hugeint_t>::Maximum();
+		return true;
+	case LogicalTypeId::UTINYINT:
+		lo = 0;
+		hi = int64_t(NumericLimits<uint8_t>::Maximum());
+		return true;
+	case LogicalTypeId::USMALLINT:
+		lo = 0;
+		hi = int64_t(NumericLimits<uint16_t>::Maximum());
+		return true;
+	case LogicalTypeId::UINTEGER:
+		lo = 0;
+		hi = int64_t(NumericLimits<uint32_t>::Maximum());
+		return true;
+	case LogicalTypeId::UBIGINT:
+		lo = 0;
+		hi = hugeint_t(0, NumericLimits<uint64_t>::Maximum());
+		return true;
 	case LogicalTypeId::DATE:
 		// exclude the ±infinity sentinels so bisection stays inside the finite, totally-ordered range
 		lo = int64_t(date_t::ninfinity().days) + 1;
@@ -55,28 +80,48 @@ static bool GetFiniteDomain(const LogicalType &type, int64_t &lo, int64_t &hi, b
 		return true;
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_TZ:
-		// every non-sentinel int64 is a valid, comparable timestamp (make_timestamp accepts all of them). Search
-		// between the ±infinity sentinels so that hi+1 and lo-1 stay representable. Apply handles the finite
-		// INT64_MIN below -infinity.
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		// every non-sentinel int64 is a valid, comparable timestamp. Search between the ±infinity
+		// sentinels; Apply handles the finite INT64_MIN below -infinity.
 		lo = timestamp_t::ninfinity().value + 1;
 		hi = timestamp_t::infinity().value - 1;
 		has_infinity = true;
 		return true;
 	case LogicalTypeId::DECIMAL: {
-		// the unscaled integer of a decimal is exact like the integer types
+		// the unscaled integer of a fixed-size decimal is exact like the integer types
 		const auto width = DecimalType::GetWidth(type);
-		if (width > Decimal::MAX_WIDTH_INT64) {
+		if (Decimal::IsWide(width)) {
 			return false;
 		}
-		hi = NumericHelper::POWERS_OF_TEN[width] - 1;
+		hi = Hugeint::POWERS_OF_TEN[width] - 1;
 		lo = -hi;
 		return true;
 	}
 	default:
-		// BIGINT's full int64 domain would overflow the never-true bisection sentinels, other timestamp
-		// resolutions, HUGEINT and wide decimals need a wider midpoint, and floating types are only monotone up
-		// to rounding (see FloatRoundingPreimage for the exceptions): all left to a later extension.
+		// UHUGEINT and BIGNUM decimals exceed hugeint_t, TIMESTAMP_S/TIMESTAMP_MS have non-renderable values
+		// outside the TIMESTAMP range, and floating types are handled by FloatRoundingPreimage.
 		return false;
+	}
+}
+
+//! Construct a Value of `type` from its internal hugeint_t representation.
+static Value MakeDomainValue(const LogicalType &type, hugeint_t value) {
+	switch (type.id()) {
+	case LogicalTypeId::HUGEINT:
+		return Value::HUGEINT(value);
+	case LogicalTypeId::UBIGINT:
+		return Value::UBIGINT(Hugeint::Cast<uint64_t>(value));
+	case LogicalTypeId::DECIMAL: {
+		const auto width = DecimalType::GetWidth(type);
+		const auto scale = DecimalType::GetScale(type);
+		if (width > Decimal::MAX_WIDTH_INT64) {
+			return Value::DECIMAL(value, width, scale);
+		}
+		return Value::DECIMAL(Hugeint::Cast<int64_t>(value), width, scale);
+	}
+	default:
+		return Value::Numeric(type, Hugeint::Cast<int64_t>(value));
 	}
 }
 
@@ -137,41 +182,55 @@ static unique_ptr<Expression> FloatRoundingPreimage(ClientContext &context, Inte
 //! Evaluate f at the probe value with internal representation `i`, returning false if the result is
 //! NULL or the evaluation fails (e.g. a domain error) - in which case the rewrite must bail.
 static bool EvalFunc(ClientContext &context, const BoundFunctionExpression &func, const LogicalType &col_type,
-                     int64_t i, Value &out) {
+                     hugeint_t i, Value &out) {
 	auto clone = func.Copy();
 	auto &clone_func = clone->Cast<BoundFunctionExpression>();
-	clone_func.GetChildrenMutable()[0] = make_uniq<BoundConstantExpression>(Value::Numeric(col_type, i));
+	clone_func.GetChildrenMutable()[0] = make_uniq<BoundConstantExpression>(MakeDomainValue(col_type, i));
 	return ExpressionExecutor::TryEvaluateScalar(context, clone_func, out) && !out.IsNull();
 }
 
-//! Midpoint of [l, h] (l <= h) that never overflows, even on the full int64 domain where l + h or
+//! Midpoint of [l, h] (l <= h) that never overflows, even on the full hugeint_t domain where l + h or
 //! h - l would.
-static int64_t SafeMidpoint(int64_t l, int64_t h) {
-	return l + static_cast<int64_t>((static_cast<uint64_t>(h) - static_cast<uint64_t>(l)) / 2);
+static hugeint_t SafeMidpoint(hugeint_t l, hugeint_t h) {
+	D_ASSERT(l <= h);
+	const auto diff = static_cast<uhugeint_t>(h) - static_cast<uhugeint_t>(l);
+	const uhugeint_t half(diff.upper >> 1, (diff.lower >> 1) | (diff.upper << 63));
+	return l + hugeint_t(static_cast<int64_t>(half.upper), half.lower);
 }
 
 //! First index in [lo, hi] where `pred` becomes true, assuming pred is false on a prefix and true on
-//! a suffix. Returns hi+1 if never true. Sets ok=false if any probe cannot be evaluated.
+//! a suffix. Returns false if never true on [lo, hi], or if any probe cannot be evaluated (sets ok=false).
+//! Always probes both endpoints so functions that throw or return NULL at either extreme cause a bail.
 template <class PRED>
-static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
-	bool v;
-	if (!pred(hi, v, ok) || !ok) {
-		return 0;
+static bool FirstTrueSuffix(PRED pred, hugeint_t lo, hugeint_t hi, hugeint_t &out, bool &ok) {
+	bool v_hi;
+	if (!pred(hi, v_hi, ok) || !ok) {
+		return false;
 	}
-	if (!v) {
-		return hi + 1;
+	if (lo == hi) {
+		if (!v_hi) {
+			return false;
+		}
+		out = lo;
+		return true;
 	}
-	if (!pred(lo, v, ok) || !ok) {
-		return 0;
+	bool v_lo;
+	if (!pred(lo, v_lo, ok) || !ok) {
+		return false;
 	}
-	if (v) {
-		return lo;
+	if (!v_hi) {
+		return false;
 	}
-	int64_t l = lo, h = hi; // pred(l) false, pred(h) true
-	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
-		int64_t mid = SafeMidpoint(l, h);
+	if (v_lo) {
+		out = lo;
+		return true;
+	}
+	hugeint_t l = lo, h = hi; // pred(l) false, pred(h) true
+	while (l + 1 < h) {
+		bool v;
+		hugeint_t mid = SafeMidpoint(l, h);
 		if (!pred(mid, v, ok) || !ok) {
-			return 0;
+			return false;
 		}
 		if (v) {
 			h = mid;
@@ -179,31 +238,43 @@ static int64_t FirstTrueSuffix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 			l = mid;
 		}
 	}
-	return h;
+	out = h;
+	return true;
 }
 
 //! Last index in [lo, hi] where `pred` is true, assuming pred is true on a prefix and false on a
-//! suffix. Returns lo-1 if never true.
+//! suffix. Returns false if never true on [lo, hi], or if any probe cannot be evaluated (sets ok=false).
+//! Always probes both endpoints so functions that throw or return NULL at either extreme cause a bail.
 template <class PRED>
-static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
-	bool v;
-	if (!pred(lo, v, ok) || !ok) {
-		return 0;
+static bool LastTruePrefix(PRED pred, hugeint_t lo, hugeint_t hi, hugeint_t &out, bool &ok) {
+	bool v_lo;
+	if (!pred(lo, v_lo, ok) || !ok) {
+		return false;
 	}
-	if (!v) {
-		return lo - 1;
+	if (lo == hi) {
+		if (!v_lo) {
+			return false;
+		}
+		out = hi;
+		return true;
 	}
-	if (!pred(hi, v, ok) || !ok) {
-		return 0;
+	bool v_hi;
+	if (!pred(hi, v_hi, ok) || !ok) {
+		return false;
 	}
-	if (v) {
-		return hi;
+	if (!v_lo) {
+		return false;
 	}
-	int64_t l = lo, h = hi; // pred(l) true, pred(h) false
-	while (static_cast<uint64_t>(h) - static_cast<uint64_t>(l) > 1) {
-		int64_t mid = SafeMidpoint(l, h);
+	if (v_hi) {
+		out = hi;
+		return true;
+	}
+	hugeint_t l = lo, h = hi; // pred(l) true, pred(h) false
+	while (l + 1 < h) {
+		bool v;
+		hugeint_t mid = SafeMidpoint(l, h);
 		if (!pred(mid, v, ok) || !ok) {
-			return 0;
+			return false;
 		}
 		if (v) {
 			l = mid;
@@ -211,14 +282,15 @@ static int64_t LastTruePrefix(PRED pred, int64_t lo, int64_t hi, bool &ok) {
 			h = mid;
 		}
 	}
-	return l;
+	out = l;
+	return true;
 }
 
 //! Emit `col >= bound` (lower) or `col <= bound` (upper). On types with ±infinity a bound on the edge of the
 //! finite domain is written as a strict comparison against the adjacent sentinel instead (`col > -infinity`,
 //! `col < infinity`), as nothing lies between the two.
 static unique_ptr<Expression> MakeColBound(bool lower, const BoundColumnRefExpression &col, const LogicalType &col_type,
-                                           int64_t bound, int64_t dom_edge, bool has_infinity) {
+                                           hugeint_t bound, hugeint_t dom_edge, bool has_infinity) {
 	if (has_infinity && bound == dom_edge) {
 		auto sentinel = lower ? Value::NegativeInfinity(col_type) : Value::Infinity(col_type);
 		return BoundComparisonExpression::Create(lower ? ExpressionType::COMPARE_GREATERTHAN
@@ -227,7 +299,7 @@ static unique_ptr<Expression> MakeColBound(bool lower, const BoundColumnRefExpre
 	}
 	return BoundComparisonExpression::Create(
 	    lower ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_LESSTHANOREQUALTO, col.Copy(),
-	    make_uniq<BoundConstantExpression>(Value::Numeric(col_type, bound)));
+	    make_uniq<BoundConstantExpression>(MakeDomainValue(col_type, bound)));
 }
 
 unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
@@ -251,7 +323,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	auto &col = func.GetChildren()[0]->Cast<BoundColumnRefExpression>();
 	auto &col_type = col.GetReturnType();
 
-	int64_t dom_lo = 0, dom_hi = 0;
+	hugeint_t dom_lo = 0, dom_hi = 0;
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
 	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
@@ -298,97 +370,55 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		return FloatRoundingPreimage(context, rounding, cmp, c, col, col_type);
 	}
 	bool ok = true;
-	auto ge = [&](int64_t i, bool &v, bool &okref) {
-		Value fv;
-		if (!EvalFunc(context, func, col_type, i, fv)) {
-			okref = false;
-			return false;
-		}
-		v = ValueOperations::GreaterThanEquals(fv, c);
-		return true;
-	};
-	auto gt = [&](int64_t i, bool &v, bool &okref) {
-		Value fv;
-		if (!EvalFunc(context, func, col_type, i, fv)) {
-			okref = false;
-			return false;
-		}
-		v = ValueOperations::GreaterThan(fv, c);
-		return true;
+	auto make_pred = [&](ExpressionType pred_cmp) {
+		return [&, pred_cmp](hugeint_t i, bool &v, bool &okref) {
+			Value fv;
+			if (!EvalFunc(context, func, col_type, i, fv)) {
+				okref = false;
+				return false;
+			}
+			switch (pred_cmp) {
+			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+				v = ValueOperations::GreaterThanEquals(fv, c);
+				break;
+			case ExpressionType::COMPARE_GREATERTHAN:
+				v = ValueOperations::GreaterThan(fv, c);
+				break;
+			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+				v = ValueOperations::LessThanEquals(fv, c);
+				break;
+			default:
+				D_ASSERT(pred_cmp == ExpressionType::COMPARE_LESSTHAN);
+				v = ValueOperations::LessThan(fv, c);
+				break;
+			}
+			return true;
+		};
 	};
 
-	// only search for the boundary/boundaries this operator actually uses: >= and < need the f>=c
-	// crossover, > and <= need the f>c crossover, and = needs both.
-	const bool need_ge = cmp == ExpressionType::COMPARE_GREATERTHANOREQUALTO ||
-	                     cmp == ExpressionType::COMPARE_LESSTHAN || cmp == ExpressionType::COMPARE_EQUAL;
-	const bool need_gt = cmp == ExpressionType::COMPARE_GREATERTHAN ||
-	                     cmp == ExpressionType::COMPARE_LESSTHANOREQUALTO || cmp == ExpressionType::COMPARE_EQUAL;
-
-	// [a, b] is the inclusive internal-integer preimage interval (clamped to the finite domain)
-	int64_t a, b;
-	if (IsMonotonicIncreasing(m)) {
-		int64_t x_ge = need_ge ? FirstTrueSuffix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t x_gt = need_gt ? FirstTrueSuffix(gt, dom_lo, dom_hi, ok) : 0;
-		if (!ok) {
-			return nullptr;
-		}
-		switch (cmp) {
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			a = x_ge;
-			b = dom_hi;
-			break;
-		case ExpressionType::COMPARE_GREATERTHAN:
-			a = x_gt;
-			b = dom_hi;
-			break;
-		case ExpressionType::COMPARE_LESSTHAN:
-			a = dom_lo;
-			b = x_ge - 1;
-			break;
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			a = dom_lo;
-			b = x_gt - 1;
-			break;
-		default: // EQUAL
-			a = x_ge;
-			b = x_gt - 1;
-			break;
-		}
+	// [a, b] is the inclusive internal-integer preimage interval within [dom_lo, dom_hi]
+	const bool inc = IsMonotonicIncreasing(m);
+	const bool is_lower =
+	    cmp == ExpressionType::COMPARE_GREATERTHANOREQUALTO || cmp == ExpressionType::COMPARE_GREATERTHAN;
+	hugeint_t a = dom_lo;
+	hugeint_t b = dom_hi;
+	bool found = true;
+	if (cmp == ExpressionType::COMPARE_EQUAL) {
+		const auto lo_cmp =
+		    inc ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_LESSTHANOREQUALTO;
+		const auto hi_cmp =
+		    inc ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+		found = FirstTrueSuffix(make_pred(lo_cmp), dom_lo, dom_hi, a, ok) &&
+		        LastTruePrefix(make_pred(hi_cmp), a, dom_hi, b, ok);
+	} else if (inc == is_lower) {
+		found = FirstTrueSuffix(make_pred(cmp), dom_lo, dom_hi, a, ok);
 	} else {
-		int64_t y_ge = need_ge ? LastTruePrefix(ge, dom_lo, dom_hi, ok) : 0;
-		int64_t y_gt = need_gt ? LastTruePrefix(gt, dom_lo, dom_hi, ok) : 0;
-		if (!ok) {
-			return nullptr;
-		}
-		switch (cmp) {
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			a = dom_lo;
-			b = y_ge;
-			break;
-		case ExpressionType::COMPARE_GREATERTHAN:
-			a = dom_lo;
-			b = y_gt;
-			break;
-		case ExpressionType::COMPARE_LESSTHAN:
-			a = y_ge + 1;
-			b = dom_hi;
-			break;
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			a = y_gt + 1;
-			b = dom_hi;
-			break;
-		default: // EQUAL
-			a = y_gt + 1;
-			b = y_ge;
-			break;
-		}
+		found = LastTruePrefix(make_pred(cmp), dom_lo, dom_hi, b, ok);
 	}
-
-	// clamp to the finite domain
-	a = MaxValue<int64_t>(a, dom_lo);
-	b = MinValue<int64_t>(b, dom_hi);
-
-	if (a > b) {
+	if (!ok) {
+		return nullptr;
+	}
+	if (!found) {
 		// empty preimage. On types with ±infinity, f(±inf) is NULL (not false), so returning a plain
 		// constant would mishandle those rows - bail instead.
 		if (has_infinity) {
@@ -396,6 +426,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		}
 		return ExpressionRewriter::ConstantOrNull(GetContext(), col.Copy(), Value::BOOLEAN(false));
 	}
+	D_ASSERT(a >= dom_lo && a <= b && b <= dom_hi);
 
 	// emit finite-domain bounds. On infinity types both bounds are always kept so ±infinity (whose f is
 	// NULL) is excluded by construction; on infinity-free types a trivial bound is dropped.
