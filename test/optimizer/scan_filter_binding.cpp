@@ -1174,16 +1174,21 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	const auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0));
 	const auto &expression = *filter.Cast<ExpressionFilter>().expr;
 	REQUIRE(expression.CanThrow() == !accepted);
-	DataChunk input;
-	input.Initialize(*con.context, {LogicalType::INTEGER});
-	input.data[0].Append(Value::INTEGER(0));
-	input.data[0].Append(Value::INTEGER(1));
-	input.data[0].Append(Value(LogicalType::INTEGER));
-	input.CheckCardinality(3);
+	const vector<Value> values {Value::INTEGER(0), Value::INTEGER(1), Value(LogicalType::INTEGER)};
 	ExpressionExecutor executor(*con.context, expression);
-	SelectionVector selected(STANDARD_VECTOR_SIZE);
-	REQUIRE(executor.SelectExpression(input, selected) == 1);
-	REQUIRE(selected.get_index(0) == 0);
+	for (idx_t offset = 0; offset < values.size(); offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, values.size() - offset);
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER});
+		for (idx_t row = 0; row < count; row++) {
+			input.data[0].Append(values[offset + row]);
+		}
+		SelectionVector selected(count);
+		REQUIRE(executor.SelectExpression(input, selected) == (offset == 0 ? 1 : 0));
+		if (offset == 0) {
+			REQUIRE(selected.get_index(0) == 0);
+		}
+	}
 	con.Rollback();
 }
 
