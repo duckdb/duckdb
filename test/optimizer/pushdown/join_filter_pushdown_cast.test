@@ -262,6 +262,9 @@ statement ok
 INSERT INTO probe_nested_cast VALUES (1), (3), (3000000000);
 
 statement ok
+INSERT INTO probe_nested_cast SELECT range FROM range(10, 100010);
+
+statement ok
 CREATE TABLE build_nested_cast (k BIGINT);
 
 statement ok
