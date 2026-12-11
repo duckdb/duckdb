@@ -32,6 +32,7 @@ public:
 	                    vector<unique_ptr<Expression>> unbound_expressions, idx_t estimated_cardinality,
 	                    IndexType index_type, unique_ptr<IndexBuildBindData> bind_data,
 	                    unique_ptr<AlterTableInfo> alter_table_info);
+	~PhysicalCreateIndex() override;
 
 	//! The table to create the index for.
 	DuckTableEntry &table;
