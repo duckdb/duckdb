@@ -511,7 +511,7 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	};
 	HTTPHeaders headers(db);
 	GetRequestInfo get_request(url, headers, params, response_handler, content_handler);
-	get_request.try_request = true;
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto response = session.Request(get_request);
 	if (too_large) {
 		throw IOException("Failed to read the %s '%s': it is larger than the %llu bytes a repository metadata file can "

@@ -1,0 +1,12 @@
+diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
+index be0bdab..8311463 100644
+--- a/test/unittest/http/range_read_test.cpp
++++ b/test/unittest/http/range_read_test.cpp
+@@ -681,7 +681,6 @@ TEST_CASE("HTTP GET request errors take precedence over precondition failures",
+ 				return HTTPFSCurlUtil::SendRequest(request, client);
+ 			}
+ 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::PreconditionFailed_412);
+-			response->success = false;
+ 			if (request_error) {
+ 				response->request_error = {HTTPRequestErrorType::UNKNOWN,
+ 				                           serialized ? IOException("incomplete response").what()

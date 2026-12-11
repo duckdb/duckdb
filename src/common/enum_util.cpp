@@ -3304,6 +3304,25 @@ HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *va
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPErrorPolicyValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_ALL_ERRORS), "THROW_ALL_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_REQUEST_ERRORS), "THROW_REQUEST_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::RETURN_ERRORS), "RETURN_ERRORS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value) {
+	return StringUtil::EnumToString(GetHTTPErrorPolicyValues(), 3, "HTTPErrorPolicy", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value) {
+	return static_cast<HTTPErrorPolicy>(StringUtil::StringToEnum(GetHTTPErrorPolicyValues(), 3, "HTTPErrorPolicy", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRequestErrorTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRequestErrorType::NONE), "NONE" },
@@ -3342,6 +3361,26 @@ const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value
 template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value) {
 	return static_cast<HTTPRetryOutcomeOwner>(StringUtil::StringToEnum(GetHTTPRetryOutcomeOwnerValues(), 2, "HTTPRetryOutcomeOwner", value));
+}
+
+const StringUtil::EnumStringLiteral *GetHTTPRetryStopReasonValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRetryStopReason::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::RETRY_LIMIT), "RETRY_LIMIT" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::HOST_QUOTA), "HOST_QUOTA" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::CORRECTION_LIMIT), "CORRECTION_LIMIT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPRetryStopReason>(HTTPRetryStopReason value) {
+	return StringUtil::EnumToString(GetHTTPRetryStopReasonValues(), 4, "HTTPRetryStopReason", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPRetryStopReason EnumUtil::FromString<HTTPRetryStopReason>(const char *value) {
+	return static_cast<HTTPRetryStopReason>(StringUtil::StringToEnum(GetHTTPRetryStopReasonValues(), 4, "HTTPRetryStopReason", value));
 }
 
 const StringUtil::EnumStringLiteral *GetHTTPStatusCodeValues() {

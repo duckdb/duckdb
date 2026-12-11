@@ -1,0 +1,34 @@
+diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
+--- a/src/api/glue_http_client.cpp
++++ b/src/api/glue_http_client.cpp
+@@ -147,12 +147,18 @@
+ 
+ 			unique_ptr<HTTPResponse> response;
+ 			string body_buffer;
++			string response_body;
+ 			switch (ToDuckDBRequestType(request->GetMethod())) {
+ 			case RequestType::GET_REQUEST: {
+ 				GetRequestInfo info(
+-				    url, headers, *params, [](const HTTPResponse &) { return true; },
++				    url, headers, *params,
++				    [&](const HTTPResponse &) {
++					    // Discard partial data when a retry starts a new response.
++					    response_body.clear();
++					    return true;
++				    },
+ 				    [&](const_data_ptr_t data, idx_t len) {
+-					    aws_response->GetResponseBody().write(const_char_ptr_cast(data), NumericCast<int64_t>(len));
++					    response_body.append(const_char_ptr_cast(data), len);
+ 					    return true;
+ 				    });
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+@@ -205,6 +211,9 @@
+ 				aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+ 				aws_response->SetClientErrorMessage(response->GetError().c_str());
+ 				return aws_response;
++			}
++			if (!response_body.empty()) {
++				aws_response->GetResponseBody().write(response_body.data(), NumericCast<int64_t>(response_body.size()));
+ 			}
+ 			aws_response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(static_cast<int>(response->status)));
+ 			for (const auto &header : response->headers) {

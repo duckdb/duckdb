@@ -1,0 +1,447 @@
+diff --git a/src/http/httpfs.cpp b/src/http/httpfs.cpp
+index 3e165d5..f2074d6 100644
+--- a/src/http/httpfs.cpp
++++ b/src/http/httpfs.cpp
+@@ -1,6 +1,5 @@
+ #include "http/httpfs.hpp"
+ #include "s3/s3_provider.hpp"
+-#include "s3/s3_request.hpp"
+ #include "duckdb/logging/logger.hpp"
+ #include "duckdb/logging/log_manager.hpp"
+ 
+@@ -54,12 +53,6 @@ void HTTPFSUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> res
+ 	HTTPUtil::LogRequest(sanitized_request, response);
+ }
+ 
+-bool HTTPFSUtil::ShouldRetry(const BaseRequest &request, const HTTPResponse &response) {
+-	// S3 reports a timed-out request as 400 RequestTimeout: the status is final, the error code is not. Core judges
+-	// statuses only, received or thrown by a handler; the error document is read here, by the S3 XML parser.
+-	return HTTPUtil::ShouldRetry(request, response) || S3RequestUtil::IsRequestTimeout(response);
+-}
+-
+ void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) {
+ 	HTTPUtil::PrepareAttempt(request, attempt, max_attempts);
+ 	if (attempt <= 1 || !request.params.logger ||
+diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
+index c2bf5f0..963497c 100644
+--- a/src/include/http/httpfs_client.hpp
++++ b/src/include/http/httpfs_client.hpp
+@@ -106,8 +106,6 @@ public:
+ 	                                                        optional_ptr<FileLookupInfo> info);
+ 	unique_ptr<HTTPClient> InitializeClient(HTTPParams &http_params, const string &proto_host_port) override;
+ 	void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) override;
+-	//! S3's 400 RequestTimeout is retryable; core only knows the generic statuses.
+-	bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response) override;
+ 	//! Log each retried attempt of a request at the HTTPFS info log level.
+ 	void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) override;
+ 	HTTPTransportReusePolicy GetTransportReusePolicy() const override;
+diff --git a/src/include/s3/s3_request.hpp b/src/include/s3/s3_request.hpp
+index 1ccd31c..c654f54 100644
+--- a/src/include/s3/s3_request.hpp
++++ b/src/include/s3/s3_request.hpp
+@@ -122,6 +122,8 @@ struct S3RequestContext {
+ 	string display_url;
+ 	//! Retries admitted for HTTP 429 or 503 responses.
+ 	idx_t throttled_retries = 0;
++	//! Outer S3 loop's stop reason, separate from the request loop's reason on HTTPResponse.
++	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
+ 
+ 	const S3AuthParams &GetAuthParams() const {
+ 		D_ASSERT(captured.snapshot);
+diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
+index cbff611..53a6acf 100644
+--- a/src/s3/s3_request.cpp
++++ b/src/s3/s3_request.cpp
+@@ -713,7 +713,7 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
+                                        const ReceivedResponseCallback &response_callback) {
+ 	HTTPRetryBudget retry_budget(session.Capture().snapshot->Params());
+ 	S3RequestResult result {};
+-	retry_budget.Run([&]() {
++	const auto stop_reason = retry_budget.Run([&]() {
+ 		auto request_data = CreateRequestData(encryption_util, session.Capture(), spec, retry_budget);
+ 		auto attempt = request(request_data);
+ 		auto &response = attempt.response;
+@@ -736,6 +736,7 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
+ 		return decision;
+ 	});
+ 	result.context.throttled_retries = retry_budget.ThrottledRetries();
++	result.context.retry_stop_reason = stop_reason;
+ 	return result;
+ }
+ 
+diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
+index 8fb1d04..c5f1503 100644
+--- a/test/unittest/http/hffs_test.cpp
++++ b/test/unittest/http/hffs_test.cpp
+@@ -2,6 +2,7 @@
+ #include "test_exception_matcher.hpp"
+ 
+ #include "hffs.hpp"
++#include "http/http_test_helper.hpp"
+ #include "http/httpfs_client.hpp"
+ #include "s3/mock_s3_server.hpp"
+ 
+@@ -91,9 +92,10 @@ public:
+ 	HFListHTTPUtil() : HTTPFSCurlUtil(false) {
+ 	}
+ 
+-	bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response) override {
+-		response_url = response.url;
+-		return HTTPFSUtil::ShouldRetry(request, response);
++	unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
++		auto response = HTTPFSCurlUtil::SendRequest(request, client);
++		response_url = response->url;
++		return response;
+ 	}
+ 
+ 	string response_url;
+@@ -164,7 +166,7 @@ TEST_CASE("Hugging Face list status errors preserve HTTP metadata", "[httpfs][hf
+ 		CHECK(error.ExtraInfo().at("status_code") == "400");
+ 		CHECK(StringUtil::Contains(error.RawMessage(), "HTTP GET error listing"));
+ 	}
+-	// Retry judgment must see the received response, not one reconstructed from an exception.
++	// Observe the received response, not one reconstructed from an exception.
+ 	CHECK(http_util.response_url == server.HTTPPath());
+ 	auto observations = server.Observations();
+ 	REQUIRE(observations.size() == 1);
+@@ -172,6 +174,40 @@ TEST_CASE("Hugging Face list status errors preserve HTTP metadata", "[httpfs][hf
+ 	CHECK(MockS3HeaderValues(observations[0], "X-HF-Test") == vector<string> {"present"});
+ }
+ 
++TEST_CASE("HTTP and Hugging Face do not retry S3 RequestTimeout bodies", "[httpfs][hffs][retry]") {
++	const string client = GENERATE("curl", "httplib");
++	CAPTURE(client);
++	MockS3ServerConfig config;
++	config.failures.transient_get_failures = 1;
++	MockS3Server server(std::move(config));
++	DuckDB db(nullptr);
++	Connection con(db);
++	HTTPTestHelper::Configure(db, con, 1, client);
++
++	SECTION("HTTP object read") {
++		HTTPTestHelper::RequireQueryOk(con, "SET force_download=true");
++		auto result = con.Query("SELECT content FROM read_text('" + server.HTTPPath() + "')");
++		REQUIRE(result->HasError());
++		CHECK(result->GetErrorType() == ExceptionType::HTTP);
++		CHECK(result->GetErrorObject().ExtraInfo().at("status_code") == "400");
++	}
++	SECTION("Hugging Face listing") {
++		con.BeginTransaction();
++		auto session = HTTPRequestSession::Create(con.context->GetContext(), nullptr);
++		ParsedHFUrl url;
++		url.endpoint = "http://" + server.Endpoint();
++		auto next_page_url = server.HTTPPath();
++		REQUIRE_THROWS_MATCHES(TestHuggingFaceFileSystem::ListHFRequest(url, *session, next_page_url), std::exception,
++		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP GET error listing")));
++		con.Rollback();
++	}
++
++	auto observations = server.Observations();
++	INFO(MockS3DescribeObservations(observations));
++	CHECK(HTTPTestHelper::CountRequests(observations, "GET", 400) == 1);
++	CHECK(HTTPTestHelper::CountRequests(observations, "GET", 200) == 0);
++}
++
+ TEST_CASE("Hugging Face list reports exception-shaped request errors as text", "[httpfs][hffs][error]") {
+ 	class FailingHTTPUtil : public HTTPFSCurlUtil {
+ 	public:
+diff --git a/test/unittest/http/positional_read_test.cpp b/test/unittest/http/positional_read_test.cpp
+index eb94c1e..64b7b56 100644
+--- a/test/unittest/http/positional_read_test.cpp
++++ b/test/unittest/http/positional_read_test.cpp
+@@ -440,6 +440,8 @@ static void RunConditionalFullDownload(const string &client_implementation) {
+ static void RunConditionSurvivesRetry(const string &client_implementation, bool s3) {
+ 	MockS3ServerConfig config;
+ 	config.failures.transient_get_failures = 1;
++	// Retry the incomplete transfer without relying on S3-specific error parsing.
++	config.failures.truncate_failure_transfer = true;
+ 	config.metadata.version_id = "version-retry";
+ 	config.metadata.version_on_head = s3;
+ 	MockS3Server server(std::move(config));
+diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
+index 63db222..a21c922 100644
+--- a/test/unittest/s3/s3_request_test.cpp
++++ b/test/unittest/s3/s3_request_test.cpp
+@@ -2289,6 +2289,7 @@ TEST_CASE("S3 region correction retains spent retries", "[httpfs][s3][retry][sha
+ 			auto result = S3RequestExecutor::RunSession(encryption_util, session, spec, request);
+ 			REQUIRE(attempts == 4);
+ 			REQUIRE(result.response->status == HTTPStatusCode::BadRequest_400);
++			CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
+ 		}
+ 		CHECK(session.Capture().snapshot->Cast<S3RequestSnapshot>().auth_params.GetCredentials().region ==
+ 		      (throw_redirect ? "us-east-1" : "eu-central-1"));
+@@ -2340,6 +2341,7 @@ TEST_CASE("S3 repairs share core's correction limit", "[httpfs][s3][retry][share
+ 	REQUIRE(result.response);
+ 	CHECK(result.response->headers.GetHeaderValue("X-Request-Id") == to_string(attempts));
+ 	CHECK(result.context.captured.snapshot == last_snapshot);
++	CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::CORRECTION_LIMIT);
+ }
+ 
+ TEST_CASE("S3 repairs returned authentication failures but not exceptions", "[httpfs][s3][refresh][retry]") {
+@@ -2384,6 +2386,7 @@ TEST_CASE("S3 repairs returned authentication failures but not exceptions", "[ht
+ 		auto result = S3RequestExecutor::RunSession(encryption_util, *session, spec, request);
+ 		REQUIRE(result.response);
+ 		CHECK(result.response->HasRequestError());
++		CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::NONE);
+ 		CHECK(attempts == 1);
+ 		CHECK(session->Capture().snapshot == initial);
+ 		S3TestHelper::AssertNoRefresh(test_id);
+@@ -2392,13 +2395,54 @@ TEST_CASE("S3 repairs returned authentication failures but not exceptions", "[ht
+ 		CHECK(attempts == 2);
+ 		REQUIRE(result.response);
+ 		CHECK(result.response->status == HTTPStatusCode::OK_200);
++		CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::NONE);
+ 		CHECK(session->Capture().snapshot->Cast<S3RequestSnapshot>().credential_generation == 1);
+ 		S3TestHelper::AssertSingleRefresh(test_id);
+ 	}
+ 	S3TestHelper::RequireQueryOk(con, "ROLLBACK");
+ }
+ 
++TEST_CASE("S3 request retry refusal survives the outer loop finishing", "[httpfs][s3][retry][shared_retry]") {
++	const string client = GENERATE("curl", "httplib");
++	const bool empty_quota = GENERATE(false, true);
++	MockS3ServerConfig config;
++	config.auth.stale_key_id.clear();
++	config.failures.transient_get_failures = 3;
++	config.failures.truncate_failure_transfer = true;
++	MockS3Server server(std::move(config));
++	DuckDB db(nullptr);
++	Connection con(db);
++	HTTPTestHelper::Configure(db, con, 2, client);
++	con.BeginTransaction();
++	auto session = S3RequestExecutor::CreateSession(con.context->GetContext(), OpenFileInfo("s3://bucket/key"),
++	                                                ResolveTestAuth(TestAuthConfig()));
++	if (empty_quota) {
++		auto quota = HTTPUtil::Get(*db.instance).GetRetryQuota("http://" + server.Endpoint());
++		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
++	}
++	::AESStateSSLFactory encryption_util;
++	S3RequestSpec spec {"s3://bucket/key", S3RequestOperation::GET_OBJECT, {}, "", "", ""};
++	idx_t outer_attempts = 0;
++	auto result = S3RequestExecutor::RunSession(encryption_util, *session, spec, [&](S3RequestData &request_data) {
++		outer_attempts++;
++		GetRequestInfo request(server.HTTPPath(), {}, *request_data.http_params, nullptr, nullptr);
++		return HTTPResultBase {S3RequestExecutor::SendSessionRequest(*session, request_data, request)};
++	});
++	REQUIRE(result.response);
++	CHECK(result.response->HasRequestError());
++	CHECK_FALSE(result.response->Success());
++	CHECK(result.response->retry_stop_reason ==
++	      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
++	CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::NONE);
++	CHECK(outer_attempts == 1);
++	auto observations = server.Observations();
++	CHECK(observations.size() == (empty_quota ? 1 : 3));
++	CHECK(HTTPTestHelper::CountRequests(observations, "GET", 400) == observations.size());
++	con.Rollback();
++}
++
+ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[httpfs][s3][retry][shared_retry]") {
++	const bool empty_quota = GENERATE(false, true);
+ 	bool transient_response = false;
+ 	SECTION("Malformed successful response") {
+ 	}
+@@ -2419,8 +2463,12 @@ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[ht
+ 			                                                ResolveTestAuth(TestAuthConfig()));
+ 			::AESStateSSLFactory encryption_util;
+ 			S3RequestSpec spec {"s3://bucket/key", S3RequestOperation::LIST_OBJECTS, {}, "", "", ""};
++			if (empty_quota) {
++				auto quota = HTTPUtil::Get(*db.instance).GetRetryQuota("http://" + server.Endpoint());
++				REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
++			}
+ 			idx_t attempts = 0;
+-			S3RequestExecutor::RunSession(
++			auto result = S3RequestExecutor::RunSession(
+ 			    encryption_util, *session, spec,
+ 			    [&](S3RequestData &request_data) {
+ 				    HeadRequestInfo request(server.HTTPPath(), {}, *request_data.http_params);
+@@ -2437,7 +2485,13 @@ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[ht
+ 			    [](const S3RequestData &, const HTTPResponse &) {
+ 				    return S3ReceivedResponseAction::RETRY_FRESH_CONNECTION;
+ 			    });
+-			REQUIRE(attempts == retries + 1);
++			REQUIRE(attempts == (empty_quota ? 1 : retries + 1));
++			REQUIRE(result.response);
++			CHECK_FALSE(result.response->HasRequestError());
++			CHECK(result.response->Success() == !transient_response);
++			CHECK(result.response->retry_stop_reason == HTTPRetryStopReason::NONE);
++			CHECK(result.context.retry_stop_reason ==
++			      (empty_quota && retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+ 
+ 			// Even the final response must invalidate the connection when no retry can be admitted.
+ 			auto followup = session->Capture().snapshot->CreateRequest();
+diff --git a/test/unittest/s3/s3_retry_test.cpp b/test/unittest/s3/s3_retry_test.cpp
+index fa22e8c..3009ac0 100644
+--- a/test/unittest/s3/s3_retry_test.cpp
++++ b/test/unittest/s3/s3_retry_test.cpp
+@@ -71,31 +71,6 @@ TEST_CASE("HTTP retry driver owns admission and callback execution", "[httpfs][r
+ 		});
+ 		REQUIRE(attempts == 2);
+ 	}
+-	SECTION("Core retry hook errors are not transport errors") {
+-		HTTPHeaders headers;
+-		GetRequestInfo request("http://localhost/object", headers, params, nullptr, nullptr);
+-		request.retry_budget = budget;
+-		idx_t hooks = 0;
+-		REQUIRE_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
+-		                        [&]() {
+-			                        attempts++;
+-			                        return make_uniq<HTTPResponse>(HTTPStatusCode::InternalServerError_500);
+-		                        },
+-		                        request,
+-		                        [&]() {
+-			                        hooks++;
+-			                        throw IOException("hook failure");
+-		                        }),
+-		                    Catch::Contains("hook failure"));
+-		REQUIRE(attempts == 1);
+-		REQUIRE(hooks == 1);
+-		attempts = 0;
+-		budget.Run([&]() {
+-			attempts++;
+-			return HTTPRetryDecision::Retry();
+-		});
+-		REQUIRE(attempts == 2);
+-	}
+ #ifndef DUCKDB_CRASH_ON_ASSERT
+ 	SECTION("Missing callback is a contract error") {
+ 		REQUIRE_THROWS_WITH(budget.Run({}), Catch::Contains("requires an attempt callback"));
+@@ -347,7 +322,8 @@ static void RunMultipartInitNotRetriedScenario(const string &client_implementati
+ }
+ 
+ // A RequestTimeout retry must run on a fresh connection instead of the stalled one.
+-static void RunFreshConnectionRetryScenario(const string &client_implementation, bool connection_caching) {
++static void RunFreshConnectionRetryScenario(const string &client_implementation, bool connection_caching,
++                                            idx_t retries) {
+ 	MockS3ServerConfig config;
+ 	config.object.bucket = S3TestHelper::BUCKET;
+ 	config.object.key = S3TestHelper::OBJECT_KEY;
+@@ -360,14 +336,50 @@ static void RunFreshConnectionRetryScenario(const string &client_implementation,
+ 	Connection con(db);
+ 	S3TestHelper::ConfigureRefresh(db, con, server, client_implementation, connection_caching);
+ 
+-	S3TestHelper::RequireQueryOk(con, "SET http_retries=3");
++	S3TestHelper::RequireQueryOk(con, "SET http_retries=" + to_string(retries));
+ 	S3TestHelper::RequireQueryOk(con, "SET http_retry_wait_ms=1");
+ 	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
+-	S3TestHelper::WriteSinglePutPayload(con);
++	auto &context = con.context->GetContext();
++	FileLookupInfo info {S3TestHelper::S3_PATH};
++	auto session = S3RequestExecutor::CreateSession(context, info.file, S3AuthResolver::Resolve(context, info));
++	::AESStateSSLFactory encryption_util;
++	const string payload = "single PUT payload";
++	const string content_type = "application/octet-stream";
++	S3RequestSpec spec {
++	    S3TestHelper::S3_PATH,
++	    S3RequestOperation::PUT_OBJECT,
++	    {},
++	    S3RequestUtil::GetPayloadHash(encryption_util, const_data_ptr_cast(payload.data()), payload.size()),
++	    content_type,
++	    ""};
++	idx_t operation_attempts = 0;
++	auto request = [&](S3RequestData &request_data) {
++		operation_attempts++;
++		PutRequestInfo put(request_data.target.http_url, request_data.headers, *request_data.http_params,
++		                   const_data_ptr_cast(payload.data()), payload.size(), content_type);
++		return HTTPResultBase {S3RequestExecutor::SendSessionRequest(*session, request_data, put)};
++	};
++	auto result = S3RequestExecutor::RunSession(encryption_util, *session, spec, request);
++	REQUIRE(result.response);
++	CHECK_FALSE(result.response->HasRequestError());
++	CHECK(result.response->status == (retries ? HTTPStatusCode::OK_200 : HTTPStatusCode::BadRequest_400));
++	CHECK(result.response->retry_stop_reason == HTTPRetryStopReason::NONE);
++	CHECK(result.context.retry_stop_reason == (retries ? HTTPRetryStopReason::NONE : HTTPRetryStopReason::RETRY_LIMIT));
++	// Each RequestTimeout must return to the coordinator before another send.
++	CHECK(operation_attempts == (retries ? 2 : 1));
++	REQUIRE(server.Observations().size() == operation_attempts);
++	if (!retries) {
++		// A refused retry must still discard the connection before the next operation.
++		auto followup = S3RequestExecutor::RunSession(encryption_util, *session, spec, request);
++		REQUIRE(followup.response);
++		REQUIRE(followup.response->Success());
++	}
+ 	S3TestHelper::RequireQueryOk(con, "COMMIT");
+ 
+ 	auto observations = server.Observations();
+ 	INFO(MockS3DescribeObservations(observations));
++	REQUIRE(observations.size() == 2);
++	REQUIRE(server.UploadedObject() == payload);
+ 	int failed_port = 0;
+ 	int success_port = 0;
+ 	for (auto &observation : observations) {
+@@ -418,6 +430,8 @@ static void RunTransientGetRetryScenario(const string &client_implementation) {
+ 	config.auth.stale_key_id = S3TestHelper::STALE_KEY_ID;
+ 	config.auth.refresh_target = MockS3RefreshTarget::DELETE_OBJECT;
+ 	config.failures.transient_get_failures = 2;
++	// The successful object's contents are data, even when they look like an S3 error.
++	config.object.data = "<Error><Code>RequestTimeout</Code></Error>";
+ 	auto object_data = config.object.data;
+ 	MockS3Server server(std::move(config));
+ 
+@@ -431,16 +445,16 @@ static void RunTransientGetRetryScenario(const string &client_implementation) {
+ 	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
+ 	auto &fs = FileSystem::GetFileSystem(*con.context);
+ 	auto handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ);
+-	string buffer(8, '\0');
++	string buffer(object_data.size(), '\0');
+ 	handle->Read(*con.context, &buffer[0], buffer.size(), 0);
+-	REQUIRE(buffer == object_data.substr(0, buffer.size()));
++	REQUIRE(buffer == object_data);
+ 	S3TestHelper::RequireQueryOk(con, "COMMIT");
+ 
+ 	auto observations = server.Observations();
+ 	INFO(MockS3DescribeObservations(observations));
+-	// The read hit transient RequestTimeout 400s and was retried until it succeeded.
+-	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::STALE_KEY_ID, 400));
+-	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::STALE_KEY_ID, 200));
++	// Only the failed responses are retried, not the successful XML-shaped object.
++	REQUIRE(S3TestHelper::CountObservations(observations, "GET", S3TestHelper::STALE_KEY_ID, 400) == 2);
++	REQUIRE(S3TestHelper::CountObservations(observations, "GET", S3TestHelper::STALE_KEY_ID, 200) == 1);
+ }
+ 
+ static void RunSharedReadBudgetScenario(const string &client, bool range, bool caching, idx_t retries, idx_t failures,
+@@ -1225,13 +1239,13 @@ TEST_CASE("HTTPFS retries transient S3 RequestTimeout across request types", "[h
+ 		RunAllTransientRetryScenarios("curl");
+ 	}
+ 	SECTION("httplib retries RequestTimeout on a fresh connection") {
+-		RunFreshConnectionRetryScenario("httplib", false);
++		RunFreshConnectionRetryScenario("httplib", false, GENERATE(0, 3));
+ 	}
+ 	SECTION("session-local curl retries RequestTimeout on a fresh connection") {
+-		RunFreshConnectionRetryScenario("curl", false);
++		RunFreshConnectionRetryScenario("curl", false, GENERATE(0, 3));
+ 	}
+ 	SECTION("shared curl retries RequestTimeout on a fresh connection") {
+-		RunFreshConnectionRetryScenario("curl", true);
++		RunFreshConnectionRetryScenario("curl", true, GENERATE(0, 3));
+ 	}
+ }
+ 
+@@ -1739,7 +1753,7 @@ TEST_CASE("S3 parallel glob does not reissue thrown throttling errors", "[httpfs
+ 	CHECK(CountShrinkWarnings(con) == 0);
+ }
+ 
+-TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[httpfs][s3][retry]") {
++TEST_CASE("S3 parallel glob reports request-error text without extra listing retries", "[httpfs][s3][retry]") {
+ 	class FailingListHTTPUtil : public HTTPFSCurlUtil {
+ 	public:
+ 		explicit FailingListHTTPUtil(DatabaseInstance &db) : HTTPFSCurlUtil(false, &db) {
+@@ -1747,7 +1761,7 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
+ 
+ 		unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
+ 			if (StringUtil::Contains(request.url, "d05")) {
+-				// Inject a final outcome, bypassing core's transport retries.
++				// Each injected attempt goes through core's transport retries.
+ 				prefix_attempts++;
+ 				auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
+ 				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+@@ -1783,7 +1797,8 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
+ 	REQUIRE_THROWS_MATCHES(list(), std::exception,
+ 	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith("UNKNOWN: " + provider->request_error +
+ 	                                                                             " error for HTTP GET to '")));
+-	CHECK(provider->prefix_attempts.load() == 1);
++	// One initial send and two core retries, with no additional listing-level reissue.
++	CHECK(provider->prefix_attempts.load() == 3);
+ 	con.Rollback();
+ 	CHECK(CountShrinkWarnings(con) == 0);
+ }

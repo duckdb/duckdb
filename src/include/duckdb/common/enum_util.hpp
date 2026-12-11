@@ -316,9 +316,13 @@ enum class HLLStorageType : uint8_t;
 
 enum class HTTPClientCachePolicy : uint8_t;
 
+enum class HTTPErrorPolicy : uint8_t;
+
 enum class HTTPRequestErrorType : uint8_t;
 
 enum class HTTPRetryOutcomeOwner : uint8_t;
+
+enum class HTTPRetryStopReason : uint8_t;
 
 enum class HTTPStatusCode : uint16_t;
 
@@ -1168,10 +1172,16 @@ template<>
 const char* EnumUtil::ToChars<HTTPClientCachePolicy>(HTTPClientCachePolicy value);
 
 template<>
+const char* EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value);
+
+template<>
 const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
+
+template<>
+const char* EnumUtil::ToChars<HTTPRetryStopReason>(HTTPRetryStopReason value);
 
 template<>
 const char* EnumUtil::ToChars<HTTPStatusCode>(HTTPStatusCode value);
@@ -2231,10 +2241,16 @@ template<>
 HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *value);
 
 template<>
+HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value);
+
+template<>
 HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value);
 
 template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
+
+template<>
+HTTPRetryStopReason EnumUtil::FromString<HTTPRetryStopReason>(const char *value);
 
 template<>
 HTTPStatusCode EnumUtil::FromString<HTTPStatusCode>(const char *value);

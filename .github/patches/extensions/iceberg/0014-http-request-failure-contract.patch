@@ -1,0 +1,460 @@
+diff --git a/src/catalog/rest/api/api_utils.cpp b/src/catalog/rest/api/api_utils.cpp
+index ab58496..37ea596 100644
+--- a/src/catalog/rest/api/api_utils.cpp
++++ b/src/catalog/rest/api/api_utils.cpp
+@@ -29,26 +29,31 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
+ 
+ 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
+ 	auto &params = session.Parameters();
++	auto perform_request = [&session](BaseRequest &request) {
++		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
++		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
++		return session.Request(request);
++	};
+ 
+ 	switch (request_type) {
+ 	case RequestType::GET_REQUEST: {
+ 		GetRequestInfo get_request(request_url, headers, params, nullptr, nullptr);
+-		return session.Request(get_request);
++		return perform_request(get_request);
+ 	}
+ 	case RequestType::DELETE_REQUEST: {
+ 		DeleteRequestInfo delete_request(request_url, headers, params);
+-		return session.Request(delete_request);
++		return perform_request(delete_request);
+ 	}
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, headers, params, reinterpret_cast<const_data_ptr_t>(data.data()),
+ 		                             data.size());
+-		auto response = session.Request(post_request);
++		auto response = perform_request(post_request);
+ 		response->body = post_request.buffer_out;
+ 		return response;
+ 	}
+ 	case RequestType::HEAD_REQUEST: {
+ 		HeadRequestInfo head_request(request_url, headers, params);
+-		return session.Request(head_request);
++		return perform_request(head_request);
+ 	}
+ 	default:
+ 		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
+diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
+index e280efc..ec19b43 100644
+--- a/src/catalog/rest/api/catalog_api.cpp
++++ b/src/catalog/rest/api/catalog_api.cpp
+@@ -55,9 +55,7 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
+ 	return ret;
+ }
+ 
+-[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method) {
+-	D_ASSERT(!response.Success());
+-
++[[noreturn]] void IRCAPI::ThrowException(const string &url, const HTTPResponse &response, const string &method) {
+ 	if (response.HasRequestError()) {
+ 		//! Request error - this means something went wrong performing the request
+ 		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
+@@ -112,12 +110,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 	if (execute_head) {
+ 		// First response of Head request
+ 		response = catalog.auth_handler->Request(RequestType::HEAD_REQUEST, context, url_builder, headers);
++		if (response->retry_stop_reason != HTTPRetryStopReason::NONE) {
++			// Do not start GET with a fresh retry budget after HEAD retries were refused.
++			ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
++		}
+ 		if (response->status == HTTPStatusCode::Forbidden_403 || response->status == HTTPStatusCode::Unauthorized_401) {
+ 			// A denied existence check is authoritative, even if GET would return success or not found.
+ 			ThrowException(url_builder.GetURLEncoded(), *response, "HEAD");
+ 		}
+-		// the httputil currently only sets 200 and 304 response to success
+-		// for AWS all responses < 400 are successful
+ 		entry_status = CheckVerificationResponse(context, response->status);
+ 		switch (entry_status) {
+ 		case IRCEntryLookupStatus::EXISTS:
+@@ -129,9 +129,8 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 		}
+ 	}
+ 	D_ASSERT(entry_status == IRCEntryLookupStatus::API_ERROR);
++	// If HEAD returns an unexpected status, fall back to GET just in case.
+ 	response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+-	// if execute head has a weird response, fall back to GET just in case.
+-	// check response of GET REQUEST
+ 	entry_status = CheckVerificationResponse(context, response->status);
+ 	switch (entry_status) {
+ 	case IRCEntryLookupStatus::EXISTS:
+@@ -139,8 +138,6 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+ 	case IRCEntryLookupStatus::NOT_FOUND:
+ 		return false;
+ 	default:
+-		// both head and get responses have returned a status that is an
+-		// error status
+ 		ThrowException(url_builder.GetURLEncoded(), *response, "GET");
+ 	}
+ }
+@@ -194,7 +191,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+ 		return ret;
+@@ -257,7 +254,7 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.status_ = result->status;
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+@@ -294,7 +291,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(result->body);
++			IRCAPI::ThrowException(result->url, *result, "GET");
+ 		}
+ 		ret.status_ = result->status;
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+@@ -351,7 +348,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
+ 				return nullopt;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -412,7 +409,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
+ 				return result;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -688,7 +685,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
+ 				return nullopt;
+ 			}
+ 			auto url = url_builder.GetURLEncoded();
+-			ThrowException(url, *response, "GET");
++			IRCAPI::ThrowException(url, *response, "GET");
+ 		}
+ 
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+@@ -736,7 +733,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
+ 		unique_ptr<JSONDocument> out_doc;
+ 		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
+ 		if (!error_obj.IsValid()) {
+-			throw InvalidConfigurationException(response->body);
++			IRCAPI::ThrowException(response->url, *response, "GET");
+ 		}
+ 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+ 		return ret;
+diff --git a/src/catalog/rest/api/iceberg_scan_planning.cpp b/src/catalog/rest/api/iceberg_scan_planning.cpp
+index 491c974..ff6fce4 100644
+--- a/src/catalog/rest/api/iceberg_scan_planning.cpp
++++ b/src/catalog/rest/api/iceberg_scan_planning.cpp
+@@ -11,6 +11,7 @@
+ #include "duckdb/common/json_document.hpp"
+ 
+ #include "iceberg_logging.hpp"
++#include "catalog/rest/api/catalog_api.hpp"
+ #include "catalog/rest/api/catalog_utils.hpp"
+ #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
+ #include "catalog/rest/catalog_entry/table/iceberg_table.hpp"
+@@ -514,8 +515,13 @@ bool IcebergServerSideScanPlanning::Plan(ClientContext &context, IcebergTable &t
+ 				cancel_endpoint.AddPathComponent(IRCPathComponent::RegularComponent(*active_plan_id));
+ 				auto cancel_headers = PlanningHeaders(context);
+ 				cancel_headers.Insert("Idempotency-Key", UUID::ToString(UUID::GenerateRandomUUID()));
+-				table_info.catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context, cancel_endpoint,
+-				                                         cancel_headers);
++				auto cancel_response = table_info.catalog.auth_handler->Request(RequestType::DELETE_REQUEST, context,
++				                                                                cancel_endpoint, cancel_headers);
++				// Tolerate 404/410 during best-effort cleanup.
++				if (!cancel_response->Success() && cancel_response->status != HTTPStatusCode::NotFound_404 &&
++				    cancel_response->status != HTTPStatusCode::Gone_410) {
++					IRCAPI::ThrowException(cancel_response->url, *cancel_response, "DELETE");
++				}
+ 			} catch (std::exception &e) {
+ 				auto error = ErrorData(e);
+ 				DUCKDB_LOG(context, IcebergLogType,
+diff --git a/src/catalog/rest/storage/authorization/oauth2.cpp b/src/catalog/rest/storage/authorization/oauth2.cpp
+index 4f83a2f..75afe0b 100644
+--- a/src/catalog/rest/storage/authorization/oauth2.cpp
++++ b/src/catalog/rest/storage/authorization/oauth2.cpp
+@@ -116,7 +116,7 @@ static const ClientCredentials &GetClientCredentials(const OAuth2Credentials &cr
+ }
+ 
+ //! Helper function to fetch OAuth2 token and parse full response (RFC 6749).
+-//! Relies on DuckDB's built-in HTTP retry infrastructure (RunRequestWithRetry) for transient errors.
++//! Relies on DuckDB's built-in HTTP retry infrastructure (HTTPUtil::Request) for transient errors.
+ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientContext &context,
+                                                                      const OAuth2Credentials &credentials,
+                                                                      const string &uri, const string &scope) {
+diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
+index d057d5d..99e25b9 100644
+--- a/src/catalog/rest/storage/aws.cpp
++++ b/src/catalog/rest/storage/aws.cpp
+@@ -259,24 +259,29 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
+ 	string request_url = URL();
+ 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
+ 	auto &params = session.Parameters();
++	auto perform_request = [&session](BaseRequest &request) {
++		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
++		request.error_policy = HTTPErrorPolicy::THROW_REQUEST_ERRORS;
++		return session.Request(request);
++	};
+ 
+ 	switch (request_type) {
+ 	case RequestType::HEAD_REQUEST: {
+ 		HeadRequestInfo head_request(request_url, res, params);
+-		return session.Request(head_request);
++		return perform_request(head_request);
+ 	}
+ 	case RequestType::DELETE_REQUEST: {
+ 		DeleteRequestInfo delete_request(request_url, res, params);
+-		return session.Request(delete_request);
++		return perform_request(delete_request);
+ 	}
+ 	case RequestType::GET_REQUEST: {
+ 		GetRequestInfo get_request(request_url, res, params, nullptr, nullptr);
+-		return session.Request(get_request);
++		return perform_request(get_request);
+ 	}
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, res, params, reinterpret_cast<const_data_ptr_t>(data.c_str()),
+ 		                             data.size());
+-		auto x = session.Request(post_request);
++		auto x = perform_request(post_request);
+ 		if (x) {
+ 			x->body = post_request.buffer_out;
+ 		}
+diff --git a/src/include/catalog/rest/api/catalog_api.hpp b/src/include/catalog/rest/api/catalog_api.hpp
+index d15c6bd..d997420 100644
+--- a/src/include/catalog/rest/api/catalog_api.hpp
++++ b/src/include/catalog/rest/api/catalog_api.hpp
+@@ -150,6 +150,8 @@ public:
+ class IRCAPI {
+ public:
+ 	static const string API_VERSION_1;
++	//! Report an unsuccessful API response with its HTTP context.
++	[[noreturn]] static void ThrowException(const string &url, const HTTPResponse &response, const string &method);
+ 	//! Returns 'nullopt' if the catalog refused the listing, which must not be read as "the schema is empty".
+ 	static IcebergListTablesResult GetTables(ClientContext &context, IcebergCatalog &catalog,
+ 	                                         const IcebergSchemaEntry &schema);
+diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
+index 4c702be..d4fe986 100644
+--- a/test/native_catalog/catalog_transport.cpp
++++ b/test/native_catalog/catalog_transport.cpp
+@@ -73,11 +73,11 @@ public:
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(ClientContext &context, const string &url) override {
+ 		CheckOrigin(url);
+-		return HTTPUtil::InitializeParameters(context.GetContext(), nullptr);
++		return InitializeCatalogParameters(context.GetContext());
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(DatabaseInstance &db, const string &url) override {
+ 		CheckOrigin(url);
+-		return HTTPUtil::InitializeParameters(db.GetContext(), nullptr);
++		return InitializeCatalogParameters(db.GetContext());
+ 	}
+ 	unique_ptr<HTTPParams> InitializeParameters(Context &context, optional_ptr<FileLookupInfo>) override {
+ 		// HTTPFS casts filesystem-session parameters to its own HTTPFSParams before
+@@ -96,6 +96,14 @@ public:
+ 	}
+ 
+ private:
++	unique_ptr<HTTPParams> InitializeCatalogParameters(Context &context) {
++		auto params = HTTPUtil::InitializeParameters(context, nullptr);
++		context.TryGetCurrentSetting("http_retries", params->retries);
++		context.TryGetCurrentSetting("http_retry_wait_ms", params->retry_wait_ms);
++		context.TryGetCurrentSetting("http_retry_backoff", params->retry_backoff);
++		return params;
++	}
++
+ 	static void CheckOrigin(const string &url) {
+ 		string path;
+ 		string origin;
+@@ -184,36 +192,36 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
+ 	auto &body = arguments[2];
+ 	if (method == "GET") {
+ 		GetRequestInfo request(url, headers, params, nullptr, nullptr);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "POST") {
+ 		PostRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size());
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		auto result = session.Request(request);
+ 		result->body = request.buffer_out;
+ 		return result;
+ 	}
+ 	if (method == "DELETE") {
+ 		DeleteRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "HEAD") {
+ 		HeadRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "PUT") {
+ 		string content_type = "application/json";
+ 		PutRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size(),
+ 		                       content_type);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	if (method == "OPTIONS") {
+ 		OptionsRequestInfo request(url, headers, params);
+-		request.try_request = true;
++		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 		return session.Request(request);
+ 	}
+ 	throw InvalidInputException("Unsupported native catalog request method '%s'", method);
+diff --git a/test/sql/local/native_catalog/attach_config.test b/test/sql/local/native_catalog/attach_config.test
+index 9eb589f..ee67101 100644
+--- a/test/sql/local/native_catalog/attach_config.test
++++ b/test/sql/local/native_catalog/attach_config.test
+@@ -275,6 +275,30 @@ true
+ statement ok
+ DETACH config_credential;
+ 
++# A returned 401 triggers one token refresh, even if the refreshed token is also rejected.
++query I
++SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
++	'{"method":"GET","path":"/v1/config","status":401,"body":null}');
++----
++204
++
++statement ok
++CALL truncate_duckdb_logs();
++
++statement error
++ATTACH '' AS config_rejected (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
++	TOKEN 'stale-token', "credential" 'client:secret:with:colons',
++	"oauth2-server-uri" 'http://iceberg-mock.invalid/token');
++----
++non-200 status code
++
++query II
++SELECT request.url, request.headers['Authorization'] FROM duckdb_logs_parsed('HTTP') ORDER BY timestamp;
++----
++http://iceberg-mock.invalid/v1/config	Bearer stale-token
++http://iceberg-mock.invalid/token	Basic Y2xpZW50OnNlY3JldDp3aXRoOmNvbG9ucw==
++http://iceberg-mock.invalid/v1/config	Bearer issued-token
++
+ # The negotiated auth manager can change, and properties for other managers are ignored.
+ query I
+ SELECT * FROM config_response('{"default_schema":"default","rest.signing-region":"unused"}',
+diff --git a/test/sql/local/native_catalog/attach_config_sigv4.test b/test/sql/local/native_catalog/attach_config_sigv4.test
+index d17c3a2..5823695 100644
+--- a/test/sql/local/native_catalog/attach_config_sigv4.test
++++ b/test/sql/local/native_catalog/attach_config_sigv4.test
+@@ -48,6 +48,14 @@ true
+ statement ok
+ DETACH signing_client;
+ 
++# Signed requests also return 404 to the catalog's namespace absence handling.
++statement error
++ATTACH '' AS signing_missing (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
++	AUTHORIZATION_TYPE 'sigv4', SECRET config_s3, SIGV4_REGION 'us-east-1', SIGV4_SERVICE 'client',
++	DEFAULT_SCHEMA 'missing');
++----
++default_schema 'missing' does not exist
++
+ # Overrides replace native signing options after the initial config request.
+ query I
+ SELECT * FROM config_response('{"default_schema":"default"}',
+diff --git a/test/sql/local/native_catalog/namespace_existence.test b/test/sql/local/native_catalog/namespace_existence.test
+index a12118a..bab4269 100644
+--- a/test/sql/local/native_catalog/namespace_existence.test
++++ b/test/sql/local/native_catalog/namespace_existence.test
+@@ -1,5 +1,5 @@
+ # name: test/sql/local/native_catalog/namespace_existence.test
+-# description: Namespace existence distinguishes permission errors, absence and unsupported HEAD
++# description: Namespace existence distinguishes HEAD failures, absence and unsupported methods
+ # group: [native_catalog]
+ 
+ require-env CATALOG_TEST_CONFIG_SETUP mock
+@@ -93,6 +93,60 @@ endloop
+ 
+ endloop
+ 
++# Exhausted HEAD retries must not gain a GET fallback.
++statement ok
++SET http_retry_wait_ms=0;
++
++statement ok
++SET http_retry_throttled_wait_ms=0;
++
++foreach retries 0 1
++
++statement ok
++SET http_retries={retries};
++
++foreach head_status,get_status 429,200 503,404
++
++query I
++SELECT * FROM existence_response('HEAD', {head_status}, NULL);
++----
++204
++
++query I
++SELECT * FROM existence_response('GET', {get_status}, '{"namespace":["existence"],"properties":{}}');
++----
++204
++
++statement ok
++CALL truncate_duckdb_logs();
++
++statement error
++CREATE SCHEMA IF NOT EXISTS my_datalake.existence;
++----
++<REGEX>:.*HEAD request.*HTTP (429|503).*
++
++query II
++SELECT CASE WHEN {retries} = 0 THEN count(*) FILTER (WHERE request.type = 'HEAD') = 1
++	ELSE count(*) FILTER (WHERE request.type = 'HEAD') > 1 END,
++	count(*) FILTER (WHERE request.type = 'GET')
++FROM duckdb_logs_parsed('HTTP')
++WHERE request.url LIKE '%/namespaces/existence';
++----
++true	0
++
++endloop
++
++endloop
++
++statement ok
++RESET http_retries;
++
++statement ok
++RESET http_retry_wait_ms;
++
++statement ok
++RESET http_retry_throttled_wait_ms;
++
+ # Both standard success codes establish existence without GET, even if GET would be denied.
+ foreach status_code 200 204
+ 
+@@ -145,8 +199,8 @@ FROM duckdb_logs_parsed('HTTP');
+ ----
+ 2	0
+ 
+-# Preserve DuckDB's compatibility fallback for servers that advertise an unsupported HEAD.
+-foreach head_status 405 501
++# Preserve DuckDB's compatibility fallback for unexpected HEAD responses without retry exhaustion.
++foreach head_status 400 405 501
+ 
+ query I
+ SELECT * FROM existence_response('HEAD', {head_status}, NULL);
