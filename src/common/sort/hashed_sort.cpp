@@ -660,7 +660,7 @@ void HashedSort::GenerateOrderings(Orders &partitions, Orders &orders,
 HashedSort::HashedSort(ClientContext &client, const vector<unique_ptr<Expression>> &partition_bys,
                        const vector<BoundOrderByNode> &order_bys, const Types &input_types,
                        const vector<unique_ptr<BaseStatistics>> &partition_stats, idx_t estimated_cardinality,
-                       bool require_payload)
+                       bool require_payload, bool sort_by_partition_hash)
     : SortStrategy(input_types), estimated_cardinality(estimated_cardinality) {
 	GenerateOrderings(partitions, orders, partition_bys, order_bys, partition_stats);
 	partition_key_count = partitions.size();
@@ -725,8 +725,34 @@ HashedSort::HashedSort(ClientContext &client, const vector<unique_ptr<Expression
 		partition_ids.emplace_back(i);
 	}
 
+	// Sort by the stored partition hash first, so that radix sort need not walk long partition keys.
+	// The partition columns stay in the key to order hash collisions.
+	bool wide_key = partition_key_count > 1;
+	for (auto &type : partition_key_types) {
+		wide_key = wide_key || !TypeIsConstantSize(type.InternalType());
+	}
+	const bool sort_by_hash = sort_by_partition_hash && orders.size() > partition_key_count && wide_key;
+	if (!sort_by_hash) {
+		vector<idx_t> projection_map;
+		sort = make_uniq<Sort>(client, orders, payload_types, projection_map);
+		return;
+	}
+
+	const auto hash_col_idx = payload_types.size();
+	auto sort_types = payload_types;
+	sort_types.push_back(LogicalType::HASH);
+	partition_ids.push_back(hash_col_idx);
 	vector<idx_t> projection_map;
-	sort = make_uniq<Sort>(client, orders, payload_types, projection_map);
+	for (idx_t i = 0; i < hash_col_idx; ++i) {
+		projection_map.push_back(i);
+	}
+	Orders sort_orders;
+	sort_orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_FIRST,
+	                         make_uniq<BoundReferenceExpression>(LogicalType::HASH, hash_col_idx), nullptr);
+	for (auto &order : orders) {
+		sort_orders.emplace_back(order.Copy());
+	}
+	sort = make_uniq<Sort>(client, sort_orders, sort_types, projection_map);
 }
 
 unique_ptr<GlobalSinkState> HashedSort::GetGlobalSinkState(ClientContext &client) const {
