@@ -756,6 +756,7 @@ static void NormalizeIntervals(Vector &vec, idx_t count) {
 		NormalizeIntervals(ArrayVector::GetChildMutable(vec), count * ArrayType::GetSize(type));
 		break;
 	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::UNION: {
 		vec.Flatten();
 		auto &validity = FlatVector::Validity(vec);
@@ -824,7 +825,7 @@ AggregateFunction GetEntropyFunction(const LogicalType &type) {
 		return GetTypedEntropyFunction<string_t, ModeString>(type);
 #endif
 	case PhysicalType::INTERVAL:
-		// sort keys hold the months, days and micros as stored: equal intervals must share one bucket
+		// equal intervals must share one bucket, while sort keys hold the months, days and micros as stored
 		return GetTypedEntropyFunction<interval_t>(type);
 	default:
 		return GetFallbackEntropyFunction(type);

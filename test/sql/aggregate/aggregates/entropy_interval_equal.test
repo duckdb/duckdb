@@ -227,3 +227,45 @@ query RRR
 SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES ([[INTERVAL '720 hours']]), ([[INTERVAL '30 days']]), ([[INTERVAL '1 month']])) t(v))
 ----
 0.0	0.0	0.0
+
+# unnamed structs
+query R
+SELECT list_entropy([row(INTERVAL '1 month'), row(INTERVAL '30 days')])
+----
+0.0
+
+query R
+SELECT DISTINCT entropy(v) OVER () FROM (VALUES (row(INTERVAL '1 month')), (row(INTERVAL '30 days'))) t(v)
+----
+0.0
+
+query RRR
+SELECT round(entropy(v), 6), round(list_entropy(list(v)), 6), round(any_value(w), 6) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES (row(INTERVAL '1 month', 1)), (row(INTERVAL '30 days', 1)), (row(INTERVAL '2 months', 1))) t(v))
+----
+0.918296	0.918296	0.918296
+
+query R
+SELECT list_entropy([[row(INTERVAL '1 month')], [row(INTERVAL '30 days')]])
+----
+0.0
+
+# arrays, maps and unions
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES ([INTERVAL '1 month']::INTERVAL[1]), ([INTERVAL '30 days']::INTERVAL[1])) t(v))
+----
+0.0	0.0	0.0
+
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES (MAP {'a': INTERVAL '1 month'}), (MAP {'a': INTERVAL '30 days'})) t(v))
+----
+0.0	0.0	0.0
+
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES (union_value(i := INTERVAL '1 month')::UNION(i INTERVAL, k INTEGER)), (union_value(i := INTERVAL '30 days')::UNION(i INTERVAL, k INTEGER))) t(v))
+----
+0.0	0.0	0.0
+
+query RRR
+SELECT entropy(v), list_entropy(list(v)), any_value(w) FROM (SELECT v, entropy(v) OVER () w FROM (VALUES (union_value(i := INTERVAL '1 month')::UNION(i INTERVAL, k INTEGER)), (union_value(k := 1)::UNION(i INTERVAL, k INTEGER))) t(v))
+----
+1.0	1.0	1.0
