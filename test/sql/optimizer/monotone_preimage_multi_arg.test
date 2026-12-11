@@ -1,0 +1,345 @@
+# name: test/sql/optimizer/monotone_preimage_multi_arg.test
+# description: Monotone preimage rewrites for multi-argument functions with constant other arguments
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+# ---------------------------------------------------------------------------
+# Multi-argument INTEGER rounding/truncation: trunc(i, p), round(i, p), round_even(i, p)
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE ints AS SELECT range::INTEGER AS i FROM range(500000);
+
+query II
+EXPLAIN ANALYZE SELECT sum(i) FROM ints WHERE trunc(i, -2) = 495000;
+----
+analyzed_plan	<REGEX>:.*Filters:.*\(i >= 495000\) AND \(i <= 495099\).*Row Groups Scanned: 1 / 5.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(i) FROM ints WHERE round(i, -2) = 495000;
+----
+analyzed_plan	<REGEX>:.*Filters:.*\(i >= 494950\) AND \(i <= 495049\).*Row Groups Scanned: 1 / 5.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(i) FROM ints WHERE round_even(i, -2) = 495000;
+----
+analyzed_plan	<REGEX>:.*Filters:.*\(i >= 494950\) AND \(i <= 495050\).*Row Groups Scanned: 1 / 5.*
+
+query III
+SELECT
+  (SELECT count(*) FROM ints WHERE trunc(i, -2) = 495000),
+  (SELECT count(*) FROM ints WHERE round(i, -2) = 495000),
+  (SELECT count(*) FROM ints WHERE round_even(i, -2) = 495000);
+----
+100	100	101
+
+statement ok
+CREATE TABLE edge_i(i INTEGER);
+
+statement ok
+INSERT INTO edge_i VALUES
+  (-2147483647 - 1), (-5050), (-5000), (-4950), (-50), (-49), (0),
+  (49), (50), (4950), (5000), (5050), (2147483647), (NULL);
+
+foreach fn trunc round round_even
+
+foreach op = < <= > >=
+
+foreach c -5000 0 5000
+
+query I
+SELECT count(*) FROM edge_i
+WHERE ({fn}(i, -2) {op} {c}) IS DISTINCT FROM ({fn}(CASE WHEN random() >= 0 THEN i END, -2) {op} {c});
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+# NULL constant argument bails cleanly; empty preimage folds to ConstantOrNull preserving NULL
+query III
+SELECT
+  (SELECT count(*) FROM edge_i WHERE round(i, NULL::INTEGER) = 5000),
+  count(*) FILTER (WHERE (round(i, -2) = 123) IS FALSE),
+  count(*) FILTER (WHERE (round(i, -2) = 123) IS NULL)
+FROM edge_i;
+----
+0	13	1
+
+query II
+EXPLAIN SELECT count(*) FROM edge_i WHERE round(i, -2) = 123;
+----
+logical_opt	<!REGEX>:.*round.*
+
+# Overflowing precision at domain edge (round(INT32_MAX, -1)) bails cleanly without swallowing runtime errors
+query II
+EXPLAIN SELECT count(*) FROM ints WHERE round(i, -1) = 5000;
+----
+logical_opt	<REGEX>:.*round.*
+
+query I
+SELECT count(*) FROM ints WHERE round(i, -1) = 5000;
+----
+10
+
+statement error
+SELECT count(*) FROM edge_i WHERE round(i, -1) = 5000;
+----
+Overflow in ROUND of integer
+
+statement error
+SELECT count(*) FROM edge_i WHERE round(i, -1) < -2147483647;
+----
+Overflow in ROUND of integer
+
+# ---------------------------------------------------------------------------
+# Multi-argument DECIMAL rounding/truncation: round(dec, p), round_even(dec, p), trunc(dec, p)
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE decs AS SELECT ((range - 250000) / 100.0)::DECIMAL(10, 2) AS dec FROM range(500000);
+
+query II
+EXPLAIN SELECT count(*) FROM decs WHERE round(dec, 1) = 5.2;
+----
+logical_opt	<REGEX>:.*dec >= 5\.15.*dec <= 5\.24.*
+
+query II
+EXPLAIN SELECT count(*) FROM decs WHERE trunc(dec, 1) = -5.2;
+----
+logical_opt	<REGEX>:.*dec >= -5\.29.*dec <= -5\.20.*
+
+query II
+SELECT
+  (SELECT count(*) FROM decs WHERE round(dec, 1) = 5.2),
+  (SELECT count(*) FROM decs WHERE trunc(dec, 1) = -5.2);
+----
+10	10
+
+statement ok
+CREATE TABLE edge_dec(dec DECIMAL(10, 2));
+
+statement ok
+INSERT INTO edge_dec VALUES
+  (-5.29), (-5.25), (-5.20), (-0.05), (0.00), (0.05), (5.14), (5.15), (5.20), (5.24), (5.25), (NULL);
+
+foreach fn trunc round round_even
+
+foreach op = < <= > >=
+
+foreach c -5.2 0.0 5.2
+
+query I
+SELECT count(*) FROM edge_dec
+WHERE ({fn}(dec, 1) {op} {c}) IS DISTINCT FROM (CASE WHEN random() >= 0 THEN {fn}(dec, 1) END {op} {c});
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+# ---------------------------------------------------------------------------
+# Multi-argument DATE functions: date_diff (both increasing and decreasing arg)
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE dates AS SELECT (DATE '2020-01-01' + INTERVAL (range) DAY)::DATE AS d FROM range(500000);
+
+# Increasing argument (index 2) and decreasing argument (index 1)
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01', d) = 100;
+----
+analyzed_plan	<REGEX>:.*2020-04-10.*Row Groups Scanned: 1 / 5.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dates WHERE date_diff('day', d, DATE '2020-04-10') = 100;
+----
+analyzed_plan	<REGEX>:.*2020-01-01.*Row Groups Scanned: 1 / 5.*
+
+# Non-literal foldable constant argument
+query II
+EXPLAIN SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + INTERVAL 10 DAY, d) = 90;
+----
+logical_opt	<!REGEX>:.*date_diff.*
+
+# Results including safe bail when domain-edge evaluation throws (time_bucket('1 month', DATE_MIN))
+query IIII
+SELECT
+  (SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01', d) = 100),
+  (SELECT count(*) FROM dates WHERE date_diff('day', d, DATE '2020-04-10') = 100),
+  (SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + INTERVAL 10 DAY, d) = 90),
+  (SELECT count(*) FROM dates WHERE time_bucket(INTERVAL '1 month', d) = DATE '2020-06-01');
+----
+1	1	1	30
+
+statement ok
+CREATE TABLE edge_d(d DATE);
+
+statement ok
+INSERT INTO edge_d VALUES
+  (make_date(-2147483647 - 1)), ('-infinity'), (make_date(-2147483646)),
+  ('2019-12-31'), ('2020-01-01'), ('2020-06-15'), ('2020-06-30'), ('2020-07-01'),
+  (make_date(2147483646)), ('infinity'), (NULL);
+
+foreach op = < <= > >=
+
+foreach c -1000 0 180
+
+query II
+SELECT
+  (SELECT list(d ORDER BY d) FROM edge_d WHERE date_diff('day', DATE '2020-01-01', d) {op} {c})
+  IS NOT DISTINCT FROM
+  (SELECT list(d ORDER BY d) FROM edge_d WHERE date_diff('day', DATE '2020-01-01', CASE WHEN random() >= 0 THEN d END) {op} {c}),
+  (SELECT list(d ORDER BY d) FROM edge_d WHERE date_diff('day', d, DATE '2020-01-01') {op} {c})
+  IS NOT DISTINCT FROM
+  (SELECT list(d ORDER BY d) FROM edge_d WHERE date_diff('day', CASE WHEN random() >= 0 THEN d END, DATE '2020-01-01') {op} {c});
+----
+true	true
+
+endloop
+
+endloop
+
+# Non-root infinity-domain predicates must preserve NULL from ±infinity
+query II
+SELECT count(*) FILTER (WHERE (date_diff('day', DATE '2020-01-01', d) = 0) IS FALSE),
+       count(*) FILTER (WHERE (date_diff('day', DATE '2020-01-01', d) = 0) IS NULL)
+FROM edge_d;
+----
+7	3
+
+# ---------------------------------------------------------------------------
+# Multi-argument TIMESTAMP functions: date_sub and infinity-preserving time_bucket
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE tss AS SELECT (TIMESTAMP '2020-01-01 00:00:00' + INTERVAL (range) HOUR)::TIMESTAMP AS ts FROM range(500000);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM tss WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) = 100;
+----
+analyzed_plan	<REGEX>:.*2020-04-10.*Row Groups Scanned: 1 / 5.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM tss WHERE time_bucket(INTERVAL '2 microseconds', ts) = TIMESTAMP '2020-04-10 00:00:00';
+----
+analyzed_plan	<REGEX>:.*2020-04-10.*Row Groups Scanned: 1 / 5.*
+
+# 3-argument function with constant arguments on both sides of the column (col_idx = 1)
+query II
+EXPLAIN SELECT count(*) FROM tss WHERE time_bucket(INTERVAL '2 microseconds', ts, TIMESTAMP '2020-01-01 00:00:00') = TIMESTAMP '2020-04-10 00:00:00';
+----
+logical_opt	<!REGEX>:.*time_bucket.*
+
+query III
+SELECT
+  (SELECT count(*) FROM tss WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) = 100),
+  (SELECT count(*) FROM tss WHERE time_bucket(INTERVAL '2 microseconds', ts) = TIMESTAMP '2020-04-10 00:00:00'),
+  (SELECT count(*) FROM tss WHERE time_bucket(INTERVAL '2 microseconds', ts, TIMESTAMP '2020-01-01 00:00:00') = TIMESTAMP '2020-04-10 00:00:00');
+----
+24	1	1
+
+# time_bucket preserves ±infinity (f(±inf) = ±inf), whereas date_sub maps ±infinity to NULL
+statement ok
+CREATE TABLE edge_ts(ts TIMESTAMP);
+
+statement ok
+INSERT INTO edge_ts VALUES
+  (make_timestamp(-9223372036854775807 - 1)), ('-infinity'), (make_timestamp(-9223372036854775806)),
+  ('2020-01-01 00:00:00'), ('2020-01-01 00:00:00.000001'), ('2020-01-01 00:00:00.000002'),
+  ('2020-06-01 00:00:00'), ('2020-06-01 00:00:00.000001'),
+  (make_timestamp(9223372036854775806)), ('infinity'), (NULL);
+
+query II
+EXPLAIN SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '2020-06-01 00:00:00';
+----
+logical_opt	<!REGEX>:.*time_bucket.*
+
+query II
+EXPLAIN SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) <= TIMESTAMP '2020-01-01 00:00:00';
+----
+logical_opt	<!REGEX>:.*time_bucket.*
+
+# >= -infinity keeps -infinity and +infinity while excluding INT64_MIN below -infinity
+query II
+EXPLAIN SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '-infinity';
+----
+logical_opt	<REGEX>:.*ts >= '-infinity'.*
+
+query III
+SELECT
+  (SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '2020-06-01 00:00:00'),
+  (SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) <= TIMESTAMP '2020-01-01 00:00:00'),
+  (SELECT count(*) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) >= TIMESTAMP '-infinity');
+----
+4	5	9
+
+foreach op = < <= > >=
+
+foreach c '2020-01-01 00:00:00' '2020-06-01 00:00:00' '-infinity' 'infinity'
+
+query I
+SELECT
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c})
+  IS NOT DISTINCT FROM
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', CASE WHEN random() >= 0 THEN ts END) {op} TIMESTAMP {c});
+----
+true
+
+endloop
+
+foreach c -100 0 100
+
+query I
+SELECT
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', ts) {op} {c})
+  IS NOT DISTINCT FROM
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE date_sub('day', TIMESTAMP '2020-01-01 00:00:00', CASE WHEN random() >= 0 THEN ts END) {op} {c});
+----
+true
+
+endloop
+
+endloop
+
+# ---------------------------------------------------------------------------
+# Negative cases: multiple columns, repeated column, non-monotone arg position
+# ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE two_dates(d1 DATE, d2 DATE);
+
+statement ok
+INSERT INTO two_dates VALUES ('2020-01-01', '2020-01-11'), ('2020-01-01', '2020-01-20');
+
+query II
+EXPLAIN SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d2) = 10;
+----
+logical_opt	<REGEX>:.*date_diff.*
+
+query II
+EXPLAIN SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d1) = 0;
+----
+logical_opt	<REGEX>:.*date_diff.*
+
+statement ok
+CREATE TABLE precs(p INTEGER);
+
+statement ok
+INSERT INTO precs VALUES (-3), (-2), (-1), (0), (NULL);
+
+query II
+EXPLAIN SELECT count(*) FROM precs WHERE round(1234, p) = 1200;
+----
+logical_opt	<REGEX>:.*round.*
+
+query III
+SELECT
+  (SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d2) = 10),
+  (SELECT count(*) FROM two_dates WHERE date_diff('day', d1, d1) = 0),
+  (SELECT count(*) FROM precs WHERE round(1234, p) = 1200);
+----
+1	2	1
