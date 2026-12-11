@@ -14,8 +14,6 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
-#include "duckdb/storage/table/column_data.hpp"
-#include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/update_segment.hpp"
@@ -231,7 +229,7 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	update_chunk->Initialize(Allocator::DefaultAllocator(), update_types);
 
 	// fetch the updated values from the base segment
-	info.segment->FetchCommitted(info.vector_index, update_chunk->data[0]);
+	segment.FetchCommitted(info.vector_index, update_chunk->data[0]);
 
 	// write the row ids into the chunk
 	auto row_ids = FlatVector::GetDataMutable<row_t>(update_chunk->data[1]);
@@ -252,7 +250,7 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	SelectionVector sel(tuples, info.N);
 	update_chunk->Slice(sel, info.N);
 
-	// construct the column index path: the top-level column, then the path down to the updated column
+	// the column index path starts at the top-level column and ends at the updated column
 	vector<column_t> column_indexes;
 	column_indexes.push_back(info.column_index);
 	auto &nested_column_path = segment.GetNestedColumnPath();

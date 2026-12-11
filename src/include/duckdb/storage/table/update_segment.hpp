@@ -25,7 +25,8 @@ struct UpdateNode;
 struct UpdateStringHeap;
 struct UndoBufferAllocator;
 
-//! The updates to one column of a row group: per vector, a root with the newest values and a chain of older ones
+//! The updates to one column of a row group
+//! Per vector, a root holds the newest values and a chain holds the older ones
 class UpdateSegment {
 public:
 	explicit UpdateSegment(ColumnData &column_data);
