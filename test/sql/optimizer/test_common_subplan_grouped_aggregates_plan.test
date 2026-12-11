@@ -505,6 +505,61 @@ JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) 
 ----
 logical_opt	<!REGEX>:.*CTE.*
 
+# A join filter reaches the seed of a recursive CTE through the columns the recursion carries unchanged, and
+# filters the scan of an aggregate there: such aggregates stay apart as well.
+statement ok
+CREATE TABLE seed_facts AS SELECT (i // 10)::INTEGER AS root, i::INTEGER AS v FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE seed_wanted AS SELECT i::INTEGER AS root, i = 7 AS keep FROM range(100) t(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH RECURSIVE w(root, s, depth) AS (
+    SELECT root, sum(v), 0 FROM seed_facts GROUP BY root
+    UNION ALL
+    SELECT root, s, depth + 1 FROM w WHERE depth < 3
+)
+SELECT w.root, w.s, w.depth FROM w JOIN seed_wanted b ON w.root = b.root WHERE b.keep
+UNION ALL
+SELECT root, m, -1 FROM (SELECT root, max(v) AS m FROM seed_facts GROUP BY root);
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH RECURSIVE w(root, s, depth) AS (
+    SELECT root, sum(v), 0 FROM seed_facts GROUP BY root
+    UNION ALL
+    SELECT root, s, depth + 1 FROM w WHERE depth < 3
+)
+SELECT w.root, w.s, w.depth FROM w JOIN seed_wanted b ON w.root = b.root WHERE b.keep
+UNION ALL
+SELECT root, m, -1 FROM (SELECT root, max(v) AS m FROM seed_facts GROUP BY root);
+----
+logical_opt	<!REGEX>:.*__common_subplan.*
+
+# The seed scan reads the rows of the one root the join keeps.
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH RECURSIVE w(root, s, depth) AS (
+    SELECT root, sum(v), 0 FROM seed_facts GROUP BY root
+    UNION ALL
+    SELECT root, s, depth + 1 FROM w WHERE depth < 3
+)
+SELECT w.root, w.s, w.depth FROM w JOIN seed_wanted b ON w.root = b.root WHERE b.keep
+UNION ALL
+SELECT root, m, -1 FROM (SELECT root, max(v) AS m FROM seed_facts GROUP BY root);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seed_facts"[^}]*},\s*"intermediate_rows": 10,.*
+
+endloop
+
 # Equal aggregates are shared as a whole, as before.
 query II
 EXPLAIN (FORMAT JSON)

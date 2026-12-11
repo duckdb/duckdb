@@ -1103,7 +1103,8 @@ public:
 			}
 		}
 		reference_set_t<const PlanSignature> probed;
-		CollectProbedAggregates(root, occurrences, probed);
+		reference_map_t<LogicalRecursiveCTE, vector<bool>> invariant_columns;
+		CollectProbedAggregates(root, occurrences, probed, invariant_columns);
 		// Every aggregate of a probed signature is matched as a whole, so that equal ones still match
 		reference_set_t<const LogicalOperator> result;
 		for (auto &entry : operator_infos) {
@@ -1155,7 +1156,8 @@ private:
 
 	//! Whether a group of the aggregate reaches one of the scan columns the join filter reaches
 	static bool GroupReachesTarget(LogicalOperator &aggregate_op, idx_t group_index,
-	                               const vector<PushdownFilterTarget> &targets) {
+	                               const vector<PushdownFilterTarget> &targets,
+	                               reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
 		auto &aggregate = aggregate_op.Cast<LogicalAggregate>();
 		vector<JoinFilterPushdownColumn> columns(1);
 		if (group_index >= aggregate.groups.size() ||
@@ -1164,7 +1166,7 @@ private:
 		}
 		vector<PushdownFilterTarget> group_targets;
 		JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*aggregate.children[0], columns, group_targets,
-		                                                      EqualityPropagation::ENABLED, true);
+		                                                      invariant_columns);
 		for (auto &group_target : group_targets) {
 			for (auto &target : targets) {
 				if (!RefersToSameObject(group_target.get, target.get)) {
@@ -1201,9 +1203,10 @@ private:
 
 	void CollectProbedAggregates(unique_ptr<LogicalOperator> &op,
 	                             const reference_map_t<const PlanSignature, idx_t> &occurrences,
-	                             reference_set_t<const PlanSignature> &probed) {
+	                             reference_set_t<const PlanSignature> &probed,
+	                             reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
 		for (auto &child : op->children) {
-			CollectProbedAggregates(child, occurrences, probed);
+			CollectProbedAggregates(child, occurrences, probed, invariant_columns);
 		}
 		if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			return;
@@ -1233,7 +1236,7 @@ private:
 			}
 			vector<PushdownFilterTarget> targets;
 			JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*join.children[0], columns, targets,
-			                                                      EqualityPropagation::ENABLED, true);
+			                                                      invariant_columns);
 			reference_set_t<const LogicalOperator> scans;
 			for (auto &target : targets) {
 				scans.insert(target.get);
@@ -1256,7 +1259,7 @@ private:
 				}
 				// The keys are the same group of a sibling with the same input and groups, leaving nothing to filter
 				if (key_signature && RefersToSameObject(*key_signature, *info->second.signature) &&
-				    GroupReachesTarget(*aggregate.get(), key_group_index, targets)) {
+				    GroupReachesTarget(*aggregate.get(), key_group_index, targets, invariant_columns)) {
 					continue;
 				}
 				probed.insert(*info->second.signature);

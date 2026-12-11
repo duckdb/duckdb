@@ -53,6 +53,11 @@ public:
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
+	//! The targets a join filter reaches, through secure views, along equalities, and into the seed of a recursive
+	//! CTE on its invariant columns. The map caches the invariant columns of each CTE between calls on one plan
+	static void GetPushdownFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
+	                                     vector<PushdownFilterTarget> &targets,
+	                                     reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns);
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);

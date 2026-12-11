@@ -522,6 +522,24 @@ ORDER BY ALL;
 3	0	21	180.00
 3	1	13	130.00
 
+# An aggregate in the seed of a recursive CTE whose scan a join filters, with a sibling outside the CTE.
+statement ok
+CREATE TABLE seed_facts AS SELECT (i // 10)::INTEGER AS root, i::INTEGER AS v FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE seed_wanted AS SELECT i::INTEGER AS root, i = 7 AS keep FROM range(100) t(i);
+
+query II
+WITH RECURSIVE w(root, s, depth) AS (
+    SELECT root, sum(v), 0 FROM seed_facts GROUP BY root
+    UNION ALL
+    SELECT root, s, depth + 1 FROM w WHERE depth < 3
+)
+SELECT (SELECT count(*) || '/' || sum(s) FROM w JOIN seed_wanted b ON w.root = b.root WHERE b.keep) AS joined,
+       (SELECT count(*) || '/' || sum(m) FROM (SELECT root, max(v) AS m FROM seed_facts GROUP BY root)) AS siblings;
+----
+4/2980	100/50400
+
 # Stacked projections between the join and the readers.
 query III
 SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)

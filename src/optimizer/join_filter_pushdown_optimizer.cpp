@@ -910,6 +910,17 @@ void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(LogicalOperator &op,
 	}
 }
 
+void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(
+    LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns, vector<PushdownFilterTarget> &targets,
+    reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
+	FilterTargetFinder finder(invariant_columns);
+	FilterTargets result(true);
+	finder.Find(op, columns, result);
+	for (auto &target : result.targets) {
+		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
+	}
+}
+
 void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
     LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
     reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets) {
@@ -1183,13 +1194,12 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		return;
 	}
 	// recurse the query tree to find the LogicalGets in which we can push the filter info
-	FilterTargets pushdown_filter_targets(true);
+	vector<PushdownFilterTarget> pushdown_filter_targets;
 	if (!pushdown_columns.empty()) {
-		FilterTargetFinder finder(invariant_columns);
-		finder.Find(*join.children[0], pushdown_columns, pushdown_filter_targets);
+		GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets, invariant_columns);
 	}
-	for (auto &target : pushdown_filter_targets.targets) {
-		auto &get = target.op.Cast<LogicalGet>();
+	for (auto &target : pushdown_filter_targets) {
+		auto &get = target.get;
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
 			const auto comparison =
