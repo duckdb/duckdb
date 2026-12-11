@@ -217,6 +217,7 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client) {
+	request.InterruptCheck();
 	if (request.params.db && !request.params.skip_external_access_check) {
 		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
@@ -244,6 +245,15 @@ BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders 
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
 // loadable side-module extensions (e.g. the aws/httpfs extensions) can link against them at load time.
 BaseRequest::~BaseRequest() = default;
+
+void BaseRequest::InterruptCheck() const {
+	if (deadline.IsValid() && NumericCast<idx_t>(TimePoint::GetTickMs()) >= deadline.GetIndex()) {
+		throw InterruptException("HTTP request deadline exceeded");
+	}
+	if (interrupt_context) {
+		interrupt_context->InterruptCheck();
+	}
+}
 GetRequestInfo::~GetRequestInfo() = default;
 PutRequestInfo::~PutRequestInfo() = default;
 HeadRequestInfo::~HeadRequestInfo() = default;
@@ -469,6 +479,10 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
+		    if (response->HasRequestError()) {
+			    // Preserve caller cancellation even when a failed request cannot be replayed.
+			    request.InterruptCheck();
+		    }
 		    should_retry = params.http_util.ShouldRetry(request, *response);
 		    if (!should_retry) {
 			    auto response_code = static_cast<uint16_t>(response->status);
@@ -490,7 +504,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    }
 		    return HTTPRetryDecision::Retry();
 	    },
-	    retry_cb);
+	    retry_cb, request);
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
