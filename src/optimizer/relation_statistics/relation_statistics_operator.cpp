@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 namespace duckdb {
@@ -41,16 +42,15 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 			return {};
 		}
 		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
-		// base stats do not account for NULLs added by an outer join
-		if (!null_extended) {
-			result.columns.back().base_stats = source->base_stats;
-		}
-		if (source->list_stats) {
-			if (null_extended) {
-				// null-extended join sides grow through rows that hold no lists: keep the source total
-				result.columns.back().list_stats = source->list_stats;
-			} else {
-				result.columns.back().list_stats =
+		auto &column = result.columns.back();
+		if (null_extended) {
+			// NULL-extended rows add no list elements.
+			column.list_stats = source->list_stats;
+			column.MarkNullExtended();
+		} else {
+			column.base_stats = source->base_stats;
+			if (source->list_stats) {
+				column.list_stats =
 				    RelationStatisticsHelper::ScaleListStats(source->list_stats, source_cardinality, cardinality);
 			}
 		}
@@ -211,6 +211,28 @@ static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientC
 	// A table-in/table-out function can expand its input.
 	result.max_cardinality = optional_idx();
 	RelationColumnStatsLookup child_columns(child_stats);
+	if (ExpressionBinder::IsUnnestFunction(get.function.GetName()) && get.function.in_out_function &&
+	    !get.children[0]->types.empty()) {
+		// The bound table-in/out call consumes the child's first column as the list argument.
+		auto input = child_columns.Find(get.children[0]->GetColumnBindings()[0]);
+		auto list = input ? input->list_stats.get() : nullptr;
+		auto stats = list ? list : input ? input->base_stats.get() : nullptr;
+		const auto width = RelationStatisticsHelper::GetUnnestWidth(get.children[0]->types[0], stats);
+		result.max_cardinality =
+		    RelationStatisticsHelper::MultiplyCardinalityBounds(child_stats.max_cardinality, width.maximum);
+		const auto exact_width = width.Exact();
+		if (exact_width.IsValid()) {
+			result.cardinality = child_stats.cardinality * exact_width.GetIndex();
+		} else if (list) {
+			auto total = ListStats::TotalListLength(*list);
+			if (total.IsValid()) {
+				result.cardinality = CardinalityValue(total.GetIndex());
+			}
+		}
+		if (width.minimum > 0) {
+			result.cardinality = MaxValue(result.cardinality, child_stats.cardinality * width.minimum);
+		}
+	}
 	for (auto &binding : get.GetColumnBindings()) {
 		if (binding.table_index == get.table_index) {
 			continue;
@@ -231,9 +253,7 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
                                                   ClientContext &context) {
 	auto &unnest = op.Cast<LogicalUnnest>();
 	RelationColumnStatsLookup child_columns(child_stats);
-	// UNNEST multiplies its input by the list lengths, which plain child cardinality cannot capture:
-	// unnest((SELECT list(x) FROM tbl)) collapses to a single-row estimate and derails join ordering.
-	// When the unnested column carries list statistics with an element count, use it as the estimate.
+	UnnestWidth width {0, optional_idx(0)};
 	CardinalityValue element_cardinality = 0;
 	// distinct element counts of the unnested lists, zero when unknown
 	vector<idx_t> element_domains(op.expressions.size(), 0);
@@ -244,6 +264,17 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 		}
 		auto &unnest_child = *expr->Cast<BoundUnnestExpression>().Child();
 		auto list_stats = RelationStatisticsHelper::DeriveListStats(unnest_child, child_columns, context);
+		optional_ptr<const BaseStatistics> width_stats = list_stats.get();
+		if (!width_stats && unnest_child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			// Base statistics can cover rows outside the current input, so only use their per-row width.
+			auto column = child_columns.Find(unnest_child.Cast<BoundColumnRefExpression>().Binding());
+			width_stats = column ? column->base_stats.get() : nullptr;
+		}
+		const auto input_width = RelationStatisticsHelper::GetUnnestWidth(unnest_child.GetReturnType(), width_stats);
+		width.ZipWith(input_width);
+		if (input_width.minimum > 0) {
+			element_cardinality = MaxValue(element_cardinality, child_stats.cardinality * input_width.minimum);
+		}
 		if (!list_stats) {
 			continue;
 		}
@@ -255,7 +286,13 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 		element_domains[expr_idx] = element_stats.GetDistinctCount();
 	}
 	RelationStats result;
-	result.cardinality = MaxValue(child_stats.cardinality, element_cardinality);
+	result.max_cardinality =
+	    RelationStatisticsHelper::MultiplyCardinalityBounds(child_stats.max_cardinality, width.maximum);
+	// Totals can describe different long rows in each list and are only a cost estimate.
+	const auto exact_width = width.Exact();
+	result.cardinality = exact_width.IsValid() ? child_stats.cardinality * exact_width.GetIndex()
+	                                           : MaxValue(child_stats.cardinality, element_cardinality);
+	result.cardinality = result.GetCardinality();
 	result.stats_initialized = true;
 	result.table_name = Identifier(op.GetName());
 	for (auto &binding : op.GetColumnBindings()) {
@@ -279,6 +316,7 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 			return {};
 		}
 	}
+	result.CapCurrentDomainsToCardinality();
 	result.Verify(op.GetColumnBindings());
 	return result;
 }

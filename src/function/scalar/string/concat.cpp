@@ -389,6 +389,11 @@ unique_ptr<BaseStatistics> ListConcatStats(ClientContext &context, FunctionStati
 	for (idx_t i = 1; i < child_stats.size(); i++) {
 		stats->Merge(child_stats[i]);
 	}
+	const auto &bind_data = input.bind_data->Cast<ConcatFunctionData>();
+	if (!bind_data.is_operator) {
+		stats->Set(StatsInfo::CAN_HAVE_VALID_VALUES);
+		stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
 	// NULL lists are skipped, so the result length is the sum of the input lengths
 	idx_t min_length = 0;
 	optional_idx max_length = 0;
