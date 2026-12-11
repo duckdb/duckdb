@@ -1208,12 +1208,6 @@ static double SumSubtreeTime(ProfilingNode &node) {
 	return result;
 }
 
-//! Drop the operators of a secure view, keeping only the metrics that describe the view as a whole: the time spent
-//! in it (accumulated over its operators) and the rows it returned, which are observable regardless. The remaining
-//! metrics of the operators inside the view are discarded rather than accumulated, because their sum describes the
-//! contents of the view - how many rows it processed internally, how much of the table it scanned.
-//! This runs before any profiling output is produced, so every consumer (EXPLAIN ANALYZE in any format, the
-//! profiling output, the query profile result) sees the collapsed tree.
 static void CollectSubtree(ProfilingNode &node, reference_set_t<ProfilingNode> &nodes) {
 	nodes.insert(node);
 	for (idx_t i = 0; i < node.GetChildCount(); i++) {
@@ -1221,6 +1215,12 @@ static void CollectSubtree(ProfilingNode &node, reference_set_t<ProfilingNode> &
 	}
 }
 
+//! Drop the operators of a secure view, keeping only the metrics that describe the view as a whole: the time spent
+//! in it (accumulated over its operators) and the rows it returned, which are observable regardless. The remaining
+//! metrics of the operators inside the view are discarded rather than accumulated, because their sum describes the
+//! contents of the view - how many rows it processed internally, how much of the table it scanned.
+//! This runs before any profiling output is produced, so every consumer (EXPLAIN ANALYZE in any format, the
+//! profiling output, the query profile result) sees the collapsed tree.
 static void CollapseSecureViews(ProfilingNode &node, QueryProfiler::TreeMap &tree_map,
                                 reference_set_t<const PhysicalOperator> &collapsed_operators) {
 	if (node.GetOperatorMetrics().operator_type == PhysicalOperatorType::SECURE_VIEW) {
