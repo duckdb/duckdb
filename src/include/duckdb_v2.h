@@ -5265,6 +5265,19 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_identifier_render_quoted(const char *name
 
 /* --- Enums for index type --- */
 
+/*!
+ * What a strategy of an index type declares that an index of the type can be used for. Pass one of these to
+ * `duckdb_v2_index_type_add_strategy()`.
+ */
+typedef enum DUCKDB_V2_INDEX_STRATEGY_KIND {
+	/*!
+	 * A filter the index can scan for: a call of a scalar function with a key of the index as one argument and
+	 * constants as the others.
+	 */
+	DUCKDB_V2_INDEX_STRATEGY_KIND_FILTER = 0,
+	DUCKDB_V2_INDEX_STRATEGY_KIND_MAX_ENUM = 0x7FFFFFFF,
+} DUCKDB_V2_INDEX_STRATEGY_KIND;
+
 /* --- Struct forward declarations for index type --- */
 
 /* --- Types for index type --- */
@@ -5278,6 +5291,16 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_identifier_render_quoted(const char *name
 typedef struct _duckdb_v2_index_type {
 	void *internal_ptr;
 } * duckdb_v2_index_type_handle;
+
+/*!
+ * A borrowed opaque handle to a strategy of an index type being built. Obtained from
+ * `duckdb_v2_index_type_add_strategy()`, filled in with `duckdb_v2_index_strategy_set_function_name()` and the other
+ * setters, and valid until the index type is destroyed with `duckdb_v2_index_type_destroy()`. It is never destroyed on
+ * its own.
+ */
+typedef struct _duckdb_v2_index_strategy {
+	void *internal_ptr;
+} * duckdb_v2_index_strategy_handle;
 
 /*!
  * A borrowed opaque handle to one index of an index type, received by every callback of the index type and valid only
@@ -5565,49 +5588,160 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_set_size_callback(duckdb_v2_in
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Declares a filter strategy of the index type: a filter an index of this type can scan for.
+ * Adds a strategy to the index type and returns a handle to fill it in: something an index of this type can be used
+ * for. The kind is fixed when the strategy is added. `INDEX_STRATEGY_KIND_FILTER` is the only kind for now: a filter an
+ * index of this type can scan for.
  *
- * A filter of a table scan matches the strategy if it is a call of the scalar function `function_name` whose argument
- * at position `key_argument` is a key of the index and whose other arguments are constants, after DuckDB has folded
+ * A filter of a table scan matches a filter strategy if it is a call of the scalar function of the strategy whose
+ * argument at the key argument is a key of the index and whose other arguments are constants, after DuckDB has folded
  * constant expressions. A match reaches the scan callbacks as a scan key that carries `strategy_id`, the index of the
  * key and the other arguments in order, see `duckdb_v2_index_scan_keys_get_argument()`. DuckDB does not interpret
- * `strategy_id`: the index type chooses it, and may use one id for several declarations.
+ * `strategy_id`: the index type chooses it, and may use one id for several strategies.
  *
- * The function is named as the bound function is, matched case-insensitively. Operators are functions: `=`, `!=`, `<`,
- * `<=`, `>`, `>=`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`. `key BETWEEN lower AND upper` always arrives as two scan
- * keys, one comparison per bound with the key at position 0: `>=` or `>` for the lower bound and `<=` or `<` for the
- * upper bound, depending on whether the bound is included. So an index type declares the comparison functions and never
- * `__between`: declaring it is not refused, but it never matches. If only one of the two comparisons is declared, only
- * that scan key arrives. A call through an alias carries the name of the alias, so each spelling is declared on its
- * own, and a macro is the functions of its body. A function is declared once per key position, so `<` can map to one id
- * with the key at position 0 and to another with the key at position 1: `constant < key`. Declaring a function and
- * position again fails.
- *
- * `key IN (constants)` is not a function call and matches as `list_contains(list, key)`: declare `list_contains` with
- * `key_argument` 1. The scan key has one argument, a LIST of the type of the key holding the constants that are not
- * NULL, which may be none. A call of `list_contains` with a constant list matches the same strategy and passes its list
- * as it is.
+ * The function is identified by its schema and its name, see `duckdb_v2_index_strategy_set_function_schema()` and
+ * `duckdb_v2_index_strategy_set_function_name()`, and optionally by the types of its arguments, see
+ * `duckdb_v2_index_strategy_add_argument_type()`. The position of the key is set with
+ * `duckdb_v2_index_strategy_set_key_argument()`, so `<` can map to one id with the key at position 0 and to another
+ * with the key at position 1: `constant < key`. A filter is matched against the strategies in the order they were
+ * added, and becomes a scan key of the first one it matches. Registration fails if two strategies have the same
+ * function, key argument and argument types, and if a strategy has no function name.
  *
  * A filter that matches no strategy is not a scan key, and an index is not scanned unless there is at least one.
  * Strategies require the scan init and scan callbacks.
  *
+ * The handle is borrowed and stays valid, also when further strategies are added, until the index type is destroyed.
+ * Registration copies the strategies as they are at that moment, like the rest of the index type: a setter called on a
+ * strategy afterwards succeeds and changes what a later registration of the handle registers, but never the index type
+ * that is already registered.
+ *
  * history:
  * - unstable: v2.1.0
  *
- * @param type The index type to declare the filter strategy of.
+ * @param type The index type to add the strategy to.
+ * @param kind The kind of the strategy.
  * @param strategy_id The id scan keys of this strategy carry. Any value; not interpreted by DuckDB.
- * @param function_name The name of the scalar function. Borrowed and copied.
- * @param function_name_length The length of `function_name` in bytes. `function_name` must be valid UTF-8, need not be
- * null-terminated, and must not be empty.
- * @param key_argument The position of the key among the arguments of the function, starting at 0.
+ * @param out_strategy Receives the borrowed strategy. Valid until the index type is destroyed.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_add_filter_strategy(duckdb_v2_index_type_handle type,
-                                                                      idx_t strategy_id, const char *function_name,
-                                                                      idx_t function_name_length, idx_t key_argument,
-                                                                      duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_type_add_strategy(duckdb_v2_index_type_handle type,
+                                                               DUCKDB_V2_INDEX_STRATEGY_KIND kind, idx_t strategy_id,
+                                                               duckdb_v2_index_strategy_handle *out_strategy,
+                                                               duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the schema of the scalar function of the strategy. Without this call it is `main`.
+ *
+ * It is the schema of the function in the system catalog, matched case-insensitively. That is `main` for the functions
+ * DuckDB provides and for the functions extensions register, including those registered with
+ * `duckdb_v2_connection_register_scalar_function()` or `duckdb_v2_extension_register_scalar_function()`, unless the
+ * function was given another schema with `duckdb_v2_scalar_function_set_schema()`. A function of the same name in
+ * another schema, or in another catalog than the system catalog, does not match. The schema is borrowed and copied.
+ * Calling this again replaces the previous schema.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param strategy The strategy to set the function schema of.
+ * @param schema The name of the schema. Borrowed and copied.
+ * @param schema_length The length of `schema` in bytes. `schema` must be valid UTF-8, need not be null-terminated, and
+ * must not be empty.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_function_schema(duckdb_v2_index_strategy_handle strategy,
+                                                                          const char *schema, idx_t schema_length,
+                                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the name of the scalar function of the strategy. Required: registration fails for an index type with a strategy
+ * that has no function name.
+ *
+ * The function is named as the bound function is, matched case-insensitively. A call through an alias carries the name
+ * of the alias, so each spelling gets a strategy of its own, and a macro is the functions of its body.
+ *
+ * Operators are functions: `=`, `!=`, `<`, `<=`, `>`, `>=`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`. These names
+ * stand for the comparisons DuckDB provides, in the schema `main`, and for nothing else: a function a user registered
+ * under the name of a comparison never matches. `key BETWEEN lower AND upper` always arrives as two scan keys, one
+ * comparison per bound with the key at position 0: `>=` or `>` for the lower bound and `<=` or `<` for the upper bound,
+ * depending on whether the bound is included. So an index type declares the comparison functions and never `__between`:
+ * declaring it is not refused, but it never matches. If only one of the two comparisons is declared, only that scan key
+ * arrives.
+ *
+ * `key IN (constants)` is not a function call and matches as `list_contains(list, key)` of the schema `main`: declare
+ * `list_contains` with the key argument 1. The scan key has one argument, a LIST of the type of the key holding the
+ * constants that are not NULL, which may be none. A call of `list_contains` with a constant list matches the same
+ * strategy and passes its list as it is.
+ *
+ * The name is borrowed and copied. Calling this again replaces the previous name.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param strategy The strategy to set the function name of.
+ * @param name The name of the scalar function. Borrowed and copied.
+ * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and must
+ * not be empty.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_function_name(duckdb_v2_index_strategy_handle strategy,
+                                                                        const char *name, idx_t name_length,
+                                                                        duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the position of the key among the arguments of the function of the strategy. Without this call it is 0, the
+ * first argument. Calling this again replaces the previous position. With argument types, registration fails if the
+ * position is not one of them.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param strategy The strategy to set the key argument of.
+ * @param position The position of the key among the arguments of the function, starting at 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_key_argument(duckdb_v2_index_strategy_handle strategy,
+                                                                       idx_t position,
+                                                                       duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Adds the type of the next argument of the function of the strategy. Optional: call it once per argument of the
+ * function, in order, to limit the strategy to the calls of the function with these argument types.
+ *
+ * Without any call, the strategy matches every overload of the function that has the key at the key argument. With
+ * argument types, a filter only matches if the function is called with as many arguments as there are types, and each
+ * argument has the type at its position: the type the function was bound with, which is the parameter type of the
+ * overload, and for a parameter of any type, such as those of the comparisons, the type of the argument itself. Types
+ * are compared exactly, without casts. A null `type`, or the type ANY, matches an argument of any type; the entry of
+ * the key argument may be null as well, to match a key of any type. For `list_contains` as `IN` arrives, the arguments
+ * are the LIST of the type of the key, and the key.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param strategy The strategy to add the argument type to.
+ * @param type The type of the argument, or null for an argument of any type. Borrowed and copied.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_strategy_add_argument_type(duckdb_v2_index_strategy_handle strategy,
+                                                                        duckdb_v2_logical_type_handle type,
+                                                                        duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -5885,7 +6019,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_keys_get_count(duckdb_v2_index
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Returns the strategy id of the scan key at the given index: the id the filter strategy it matches was declared with
- * via `duckdb_v2_index_type_add_filter_strategy()`. Fails if the index is out of bounds.
+ * via `duckdb_v2_index_type_add_strategy()`. Fails if the index is out of bounds.
  *
  * history:
  * - unstable: v2.1.0
@@ -6180,11 +6314,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_info_set_count(duckdb_v2_index
  *
  * Registration is not transactional and requires a name. With a create callback, it requires the append, delete and
  * clear callbacks too; without one, `CREATE INDEX ... USING <name>` fails with an error. The scan init and scan
- * callbacks are set both or not at all, and only with a create callback; filter strategies require them. It fails when
- * the name is taken: by an index type DuckDB provides itself, such as `ART`, or by one registered before. A registered
- * index type cannot be unregistered. The index type must have been created through a factory of the same instance. Its
- * user data passes to the registered index type. The caller still owns the handle after registration and must destroy
- * it with `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
+ * callbacks are set both or not at all, and only with a create callback; strategies require them, and each strategy
+ * requires a function name. It fails when the name is taken: by an index type DuckDB provides itself, such as `ART`, or
+ * by one registered before. A registered index type cannot be unregistered. The index type must have been created
+ * through a factory of the same instance. Its user data passes to the registered index type. The caller still owns the
+ * handle after registration and must destroy it with `duckdb_v2_index_type_destroy()`, which does not affect the
+ * registered index type.
  *
  * history:
  * - unstable: v2.1.0
@@ -6207,11 +6342,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_instance_register_index_type(duckdb_v2_in
  * The index type is attributed to the extension. Use this from the extension's load callback. Registration is not
  * transactional and requires a name. With a create callback, it requires the append, delete and clear callbacks too;
  * without one, `CREATE INDEX ... USING <name>` fails with an error. The scan init and scan callbacks are set both or
- * not at all, and only with a create callback; filter strategies require them. It fails when the name is taken: by an
- * index type DuckDB provides itself, such as `ART`, or by one registered before. A registered index type cannot be
- * unregistered. The index type must have been created through a factory of the same instance. Its user data passes to
- * the registered index type. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
+ * not at all, and only with a create callback; strategies require them, and each strategy requires a function name. It
+ * fails when the name is taken: by an index type DuckDB provides itself, such as `ART`, or by one registered before. A
+ * registered index type cannot be unregistered. The index type must have been created through a factory of the same
+ * instance. Its user data passes to the registered index type. The caller still owns the handle after registration and
+ * must destroy it with `duckdb_v2_index_type_destroy()`, which does not affect the registered index type.
  *
  * history:
  * - unstable: v2.1.0

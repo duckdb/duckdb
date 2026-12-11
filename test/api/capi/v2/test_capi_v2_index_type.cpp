@@ -730,6 +730,12 @@ constexpr idx_t LOOKUP_LESS_EQUAL = 13;
 constexpr idx_t LOOKUP_LESS = 14;
 // Declared for __between, which never arrives.
 constexpr idx_t LOOKUP_NEVER = 15;
+// The key is the argument plus ten.
+constexpr idx_t LOOKUP_SHIFTED = 16;
+// Declared, but the index has no lookup for them and declines.
+constexpr idx_t LOOKUP_FLAG = 17;
+constexpr idx_t LOOKUP_UNARY = 18;
+constexpr idx_t LOOKUP_ANY = 19;
 
 struct LookupIndex;
 
@@ -915,6 +921,13 @@ bool ReadLookup(duckdb_v2_index_scan_keys_handle keys, LookupCursor &cursor) {
 				return true;
 			}
 		}
+		if (strategy_id == LOOKUP_SHIFTED) {
+			int32_t key = 0;
+			if (ReadKeyArgument(keys, i, 0, key)) {
+				cursor.keys.push_back(key + 10);
+				return true;
+			}
+		}
 		if (strategy_id == LOOKUP_IN) {
 			cursor.keys = ReadKeyList(keys, i);
 			return true;
@@ -1054,32 +1067,142 @@ void LookupBetweenExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v
 	}
 }
 
-void RegisterLookupBetween(duckdb_v2_connection_handle conn) {
-	auto integer = MakeType(FactoryOf(conn), DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+// Registers a scalar function that returns BOOLEAN, in a schema of the system catalog if one is given.
+void RegisterPredicate(duckdb_v2_connection_handle conn, const char *schema, const char *name,
+                       const std::vector<DUCKDB_V2_LOGICAL_TYPE_ID> &parameter_types,
+                       duckdb_v2_scalar_function_exec_callback_fn exec) {
 	auto boolean = MakeType(FactoryOf(conn), DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN);
 	duckdb_v2_scalar_function_handle function = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_create(FactoryOf(conn), &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	const char *name = "lookup_between";
 	REQUIRE(duckdb_v2_scalar_function_set_name(function, name, strlen(name), nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (schema) {
+		REQUIRE(duckdb_v2_scalar_function_set_schema(function, schema, strlen(schema), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+	}
 	duckdb_v2_function_signature_handle signature = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &signature, nullptr) == DUCKDB_V2_ERROR_NONE);
-	for (const char *parameter : {"input", "lower", "upper"}) {
-		REQUIRE(duckdb_v2_function_signature_add_parameter(signature, parameter, strlen(parameter), integer, nullptr,
-		                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
-		                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *parameter_names[] = {"first", "second", "third"};
+	REQUIRE(parameter_types.size() <= 3);
+	for (idx_t i = 0; i < parameter_types.size(); i++) {
+		auto parameter_name = parameter_names[i];
+		auto parameter_type = MakeType(FactoryOf(conn), parameter_types[i]);
+		REQUIRE(duckdb_v2_function_signature_add_parameter(
+		            signature, parameter_name, strlen(parameter_name), parameter_type, nullptr,
+		            DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_logical_type_destroy(&parameter_type);
 	}
 	REQUIRE(duckdb_v2_function_signature_set_return_type(signature, boolean, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, LookupBetweenExec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, exec, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_connection_register_scalar_function(conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_scalar_function_destroy(&function);
-	duckdb_v2_logical_type_destroy(&integer);
 	duckdb_v2_logical_type_destroy(&boolean);
 }
 
-void AddFilterStrategy(duckdb_v2_index_type_handle type, idx_t strategy_id, const char *function_name,
-                       idx_t key_argument) {
-	REQUIRE(duckdb_v2_index_type_add_filter_strategy(type, strategy_id, function_name, strlen(function_name),
-	                                                 key_argument, nullptr) == DUCKDB_V2_ERROR_NONE);
+void RegisterLookupBetween(duckdb_v2_connection_handle conn) {
+	const auto integer = DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER;
+	RegisterPredicate(conn, nullptr, "lookup_between", {integer, integer, integer}, LookupBetweenExec);
+}
+
+// Evaluates a predicate over two arguments. The result is NULL if one of them is.
+template <class SECOND, class PREDICATE>
+void ExecBinaryPredicate(duckdb_v2_scalar_function_exec_info_handle info, PREDICATE predicate) {
+	duckdb_v2_vector_view views[2] {};
+	for (idx_t i = 0; i < 2; i++) {
+		duckdb_v2_vector_handle argument = nullptr;
+		duckdb_v2_scalar_function_exec_get_arg(info, i, &argument, nullptr);
+		duckdb_v2_vector_get_view(argument, &views[i], nullptr);
+	}
+	idx_t count = 0;
+	duckdb_v2_scalar_function_exec_get_row_count(info, &count, nullptr);
+	duckdb_v2_vector_handle result = nullptr;
+	duckdb_v2_scalar_function_exec_get_result(info, &result, nullptr);
+	void *data = nullptr;
+	duckdb_v2_vector_get_data_mutable(result, &data, nullptr);
+	auto result_data = static_cast<bool *>(data);
+	uint64_t *validity = nullptr;
+	duckdb_v2_vector_flat_get_validity_mutable(result, &validity, nullptr);
+	for (idx_t row = 0; row < count; row++) {
+		const auto first_index = SelAt(views[0].sel, row);
+		const auto second_index = SelAt(views[1].sel, row);
+		if (!RowValid(views[0], first_index) || !RowValid(views[1], second_index)) {
+			validity[row / 64] &= ~(uint64_t(1) << (row % 64));
+			continue;
+		}
+		auto first = static_cast<const int32_t *>(views[0].data)[first_index];
+		auto second = static_cast<const SECOND *>(views[1].data)[second_index];
+		result_data[row] = predicate(first, second);
+	}
+}
+
+// first = second
+void ProbeEqualExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                    duckdb_v2_error_info_handle *) {
+	ExecBinaryPredicate<int32_t>(info, [](int32_t first, int32_t second) { return first == second; });
+}
+
+// first = second + 10
+void ProbeShiftedExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                      duckdb_v2_error_info_handle *) {
+	ExecBinaryPredicate<int32_t>(info, [](int32_t first, int32_t second) { return first == second + 10; });
+}
+
+void ProbeTrueExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                   duckdb_v2_error_info_handle *) {
+	ExecBinaryPredicate<int32_t>(info, [](int32_t, int32_t) { return true; });
+}
+
+// The BOOLEAN second argument
+void ProbeFlagExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                   duckdb_v2_error_info_handle *) {
+	ExecBinaryPredicate<bool>(info, [](int32_t, bool flag) { return flag; });
+}
+
+// Registers probe_eq(a, b) as a = b in the default schema, and as a = b + 10 in pg_catalog.
+void RegisterProbeEqual(duckdb_v2_connection_handle conn) {
+	const auto integer = DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER;
+	const char *name = "probe_eq";
+	RegisterPredicate(conn, nullptr, name, {integer, integer}, ProbeEqualExec);
+	RegisterPredicate(conn, "pg_catalog", name, {integer, integer}, ProbeShiftedExec);
+}
+
+// Registers the overloads probe(INTEGER, INTEGER), which is a = b, and probe(INTEGER, BOOLEAN), which is b.
+void RegisterProbeOverloads(duckdb_v2_connection_handle conn) {
+	const char *name = "probe";
+	RegisterPredicate(conn, nullptr, name, {DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER},
+	                  ProbeEqualExec);
+	RegisterPredicate(conn, nullptr, name, {DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN},
+	                  ProbeFlagExec);
+}
+
+// Adds a filter strategy with a function name, leaving the rest as it is.
+duckdb_v2_index_strategy_handle AddNamedStrategy(duckdb_v2_index_type_handle type, idx_t strategy_id,
+                                                 const char *function_name) {
+	duckdb_v2_index_strategy_handle strategy = nullptr;
+	REQUIRE(duckdb_v2_index_type_add_strategy(type, DUCKDB_V2_INDEX_STRATEGY_KIND_FILTER, strategy_id, &strategy,
+	                                          nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(strategy != nullptr);
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(strategy, function_name, strlen(function_name), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	return strategy;
+}
+
+duckdb_v2_index_strategy_handle AddFilterStrategy(duckdb_v2_index_type_handle type, idx_t strategy_id,
+                                                  const char *function_name, idx_t key_argument) {
+	auto strategy = AddNamedStrategy(type, strategy_id, function_name);
+	REQUIRE(duckdb_v2_index_strategy_set_key_argument(strategy, key_argument, nullptr) == DUCKDB_V2_ERROR_NONE);
+	return strategy;
+}
+
+// Adds the type of the next argument to the strategy; INVALID stands for a null type.
+void AddArgumentType(duckdb_v2_factory_handle factory, duckdb_v2_index_strategy_handle strategy,
+                     DUCKDB_V2_LOGICAL_TYPE_ID id) {
+	if (id == DUCKDB_V2_LOGICAL_TYPE_ID_INVALID) {
+		REQUIRE(duckdb_v2_index_strategy_add_argument_type(strategy, nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+		return;
+	}
+	auto type = MakeType(factory, id);
+	REQUIRE(duckdb_v2_index_strategy_add_argument_type(strategy, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&type);
 }
 
 // An index type that maintains a lookup index, without scan callbacks yet.
@@ -1095,11 +1218,25 @@ duckdb_v2_index_type_handle MakeLookupIndexType(EnvFixture &fx, const char *name
 	return type;
 }
 
-// Registers the lookup index type and creates a table `tbl` with a lookup index on `k`, and its copy `plain` without.
-void CreateLookupTables(EnvFixture &fx, LookupRecord &record) {
-	auto type = MakeLookupIndexType(fx, "lookup", record);
+// An index type that maintains a lookup index and scans it, without strategies yet.
+duckdb_v2_index_type_handle MakeScanIndexType(EnvFixture &fx, const char *name, LookupRecord &record) {
+	auto type = MakeLookupIndexType(fx, name, record);
 	REQUIRE(duckdb_v2_index_type_set_scan_init_callback(type, LookupScanInit, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_index_type_set_scan_callback(type, LookupScan, nullptr) == DUCKDB_V2_ERROR_NONE);
+	return type;
+}
+
+// Creates a table with the keys 0 to 99, a NULL key, and an index of the index type on `k`.
+void CreateIndexedTable(EnvFixture &fx, const std::string &table, const std::string &index_type) {
+	ExecSQL(fx.conn, "CREATE TABLE " + table + " (k INTEGER, v INTEGER)");
+	ExecSQL(fx.conn, "INSERT INTO " + table + " SELECT i, i * 2 FROM range(100) t(i)");
+	ExecSQL(fx.conn, "INSERT INTO " + table + " VALUES (NULL, -1)");
+	ExecSQL(fx.conn, "CREATE INDEX " + table + "_idx ON " + table + " USING " + index_type + " (k)");
+}
+
+// Registers the lookup index type and creates a table `tbl` with a lookup index on `k`, and its copy `plain` without.
+void CreateLookupTables(EnvFixture &fx, LookupRecord &record) {
+	auto type = MakeScanIndexType(fx, "lookup", record);
 	const char *equal = "=";
 	AddFilterStrategy(type, LOOKUP_EQUAL, equal, 0);
 	AddFilterStrategy(type, LOOKUP_EQUAL_FLIPPED, equal, 1);
@@ -1453,29 +1590,297 @@ TEST_CASE("V2 index type: scan callbacks and filter strategies come together", "
 		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 		duckdb_v2_index_type_destroy(&type);
 	}
-	// A function is declared once per key position, under any spelling of its name.
+	// A function is declared once per key position and argument types, under any spelling of its name.
 	{
-		auto type = MakeLookupIndexType(fx, "declared_twice", record);
+		auto type = MakeScanIndexType(fx, "declared_twice", record);
 		const char *lower_name = "list_contains";
 		const char *upper_name = "LIST_CONTAINS";
 		AddFilterStrategy(type, LOOKUP_IN, lower_name, 1);
-		duckdb_v2_error_info_handle err = nullptr;
-		REQUIRE(duckdb_v2_index_type_add_filter_strategy(type, LOOKUP_EQUAL, upper_name, strlen(upper_name), 1, &err) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
-		REQUIRE(ConsumeIndexTypeError(err).find("already has a filter strategy") != std::string::npos);
 		AddFilterStrategy(type, LOOKUP_IN, lower_name, 0);
-		REQUIRE(duckdb_v2_index_type_add_filter_strategy(type, LOOKUP_EQUAL, nullptr, 0, 0, nullptr) ==
-		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		auto typed = AddFilterStrategy(type, LOOKUP_IN, lower_name, 1);
+		AddArgumentType(fx.factory, typed, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID);
+		AddArgumentType(fx.factory, typed, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+		auto repeated = AddFilterStrategy(type, LOOKUP_EQUAL, upper_name, 1);
+		duckdb_v2_error_info_handle err = nullptr;
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+		REQUIRE(ConsumeIndexTypeError(err).find("already has a filter strategy") != std::string::npos);
+
+		// The function of the same name in another schema is another function.
+		const char *schema = "pg_catalog";
+		REQUIRE(duckdb_v2_index_strategy_set_function_schema(repeated, schema, strlen(schema), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
 		duckdb_v2_index_type_destroy(&type);
 	}
-	REQUIRE(duckdb_v2_index_type_add_filter_strategy(nullptr, LOOKUP_EQUAL, function_name, strlen(function_name), 0,
-	                                                 nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_keys_get_count(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_init_info_get_table_row_count(nullptr, nullptr, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_init_info_decline(nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_init_info_set_row_limit(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_info_set_count(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2 index type: a function with the name of a comparison is not the comparison", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	ExecSQL(fx.conn, "CREATE TABLE art_tbl (k INTEGER, v INTEGER)");
+	ExecSQL(fx.conn, "INSERT INTO art_tbl VALUES (1, 1), (42, 42)");
+	ExecSQL(fx.conn, "CREATE INDEX art_idx ON art_tbl (k)");
+	const char *call = "\"=\"(k, 42)";
+	const char *comparison = "k = 42";
+
+	// A call of the comparison DuckDB provides is that comparison, for the lookup index and for the ART.
+	REQUIRE(LookupValues(fx.conn, "tbl", call) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.strategy_id == LOOKUP_EQUAL);
+	REQUIRE(LookupValues(fx.conn, "art_tbl", call) == std::vector<int32_t> {42});
+
+	// An overload of `=` that is true for every row is not: no index answers it as an equality.
+	const auto integer = DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER;
+	RegisterPredicate(fx.conn, nullptr, "=", {integer, integer}, ProbeTrueExec);
+	REQUIRE(LookupValues(fx.conn, "art_tbl", call) == std::vector<int32_t> {1, 42});
+	REQUIRE(LookupValues(fx.conn, "tbl", call).size() == 100);
+	REQUIRE(LookupValues(fx.conn, "tbl", call) == LookupValues(fx.conn, "plain", call));
+	REQUIRE(record.scan_states == 1);
+
+	// The operator is still the comparison.
+	REQUIRE(LookupValues(fx.conn, "art_tbl", comparison) == std::vector<int32_t> {42});
+	REQUIRE(LookupValues(fx.conn, "tbl", comparison) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+}
+
+TEST_CASE("V2 index type: a strategy matches the function of its schema only", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	RegisterProbeEqual(fx.conn);
+	const char *function_name = "probe_eq";
+	const char *main_filter = "probe_eq(k, 42)";
+	const char *qualified_filter = "main.probe_eq(k, 42)";
+	const char *other_filter = "pg_catalog.probe_eq(k, 32)";
+	ExecSQL(fx.conn, "CREATE TABLE plain AS SELECT i::INTEGER AS k, (i * 2)::INTEGER AS v FROM range(100) t(i)");
+
+	// Without a schema, the strategy is for the function in the default schema. The key argument defaults to 0.
+	auto main_type = MakeScanIndexType(fx, "main_probe", record);
+	AddNamedStrategy(main_type, LOOKUP_EQUAL, function_name);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, main_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&main_type);
+	CreateIndexedTable(fx, "main_tbl", "main_probe");
+
+	REQUIRE(LookupValues(fx.conn, "main_tbl", main_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.strategy_id == LOOKUP_EQUAL);
+	REQUIRE(record.key_index == 0);
+	REQUIRE(record.lookup_keys == std::vector<int32_t> {42});
+	REQUIRE(LookupValues(fx.conn, "main_tbl", qualified_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+	// The function of the same name in another schema is not scanned for as an equality.
+	REQUIRE(LookupValues(fx.conn, "main_tbl", other_filter) == std::vector<int32_t> {84});
+	REQUIRE(LookupValues(fx.conn, "main_tbl", other_filter) == LookupValues(fx.conn, "plain", other_filter));
+	REQUIRE(record.scan_states == 2);
+
+	// With a schema, in any case, the strategy is for the function in that schema.
+	auto other_type = MakeScanIndexType(fx, "other_probe", record);
+	auto strategy = AddNamedStrategy(other_type, LOOKUP_SHIFTED, function_name);
+	const char *schema = "PG_CATALOG";
+	REQUIRE(duckdb_v2_index_strategy_set_function_schema(strategy, schema, strlen(schema), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, other_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&other_type);
+	CreateIndexedTable(fx, "other_tbl", "other_probe");
+
+	REQUIRE(LookupValues(fx.conn, "other_tbl", other_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(record.strategy_id == LOOKUP_SHIFTED);
+	REQUIRE(record.lookup_keys == std::vector<int32_t> {42});
+	REQUIRE(LookupValues(fx.conn, "other_tbl", main_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 3);
+}
+
+TEST_CASE("V2 index type: a strategy with argument types matches the calls with those types", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	RegisterProbeOverloads(fx.conn);
+	const char *function_name = "probe";
+	const char *integer_filter = "probe(k, 42)";
+	const char *flag_filter = "probe(k, true)";
+	const auto integer = DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER;
+	const auto boolean = DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN;
+	const auto any_type = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+
+	// One strategy per overload. A filter becomes a scan key of the first strategy it matches.
+	auto typed = MakeScanIndexType(fx, "typed_probe", record);
+	// The number of argument types is the number of arguments of the call.
+	AddArgumentType(fx.factory, AddNamedStrategy(typed, LOOKUP_UNARY, function_name), integer);
+	auto ternary = AddNamedStrategy(typed, LOOKUP_UNARY, function_name);
+	for (idx_t i = 0; i < 3; i++) {
+		AddArgumentType(fx.factory, ternary, integer);
+	}
+	auto equal = AddNamedStrategy(typed, LOOKUP_EQUAL, function_name);
+	AddArgumentType(fx.factory, equal, integer);
+	AddArgumentType(fx.factory, equal, integer);
+	// A null type is an argument of any type, also for the key.
+	auto flag = AddNamedStrategy(typed, LOOKUP_FLAG, function_name);
+	AddArgumentType(fx.factory, flag, any_type);
+	AddArgumentType(fx.factory, flag, boolean);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, typed, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&typed);
+	CreateIndexedTable(fx, "typed_tbl", "typed_probe");
+
+	REQUIRE(LookupValues(fx.conn, "typed_tbl", integer_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.strategy_ids == std::vector<idx_t> {LOOKUP_EQUAL});
+	REQUIRE(record.declines == 0);
+	REQUIRE(LookupValues(fx.conn, "typed_tbl", flag_filter).size() == 100);
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(record.strategy_ids == std::vector<idx_t> {LOOKUP_FLAG});
+	REQUIRE(record.declines == 1);
+
+	// A strategy for one overload leaves the other one alone.
+	auto single = MakeScanIndexType(fx, "single_probe", record);
+	auto only_flag = AddNamedStrategy(single, LOOKUP_FLAG, function_name);
+	AddArgumentType(fx.factory, only_flag, integer);
+	AddArgumentType(fx.factory, only_flag, boolean);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, single, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&single);
+	CreateIndexedTable(fx, "single_tbl", "single_probe");
+
+	REQUIRE(LookupValues(fx.conn, "single_tbl", integer_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(LookupValues(fx.conn, "single_tbl", flag_filter).size() == 100);
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(record.strategy_ids == std::vector<idx_t> {LOOKUP_FLAG});
+
+	// Without argument types the strategy matches every overload.
+	auto untyped = MakeScanIndexType(fx, "untyped_probe", record);
+	AddNamedStrategy(untyped, LOOKUP_ANY, function_name);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, untyped, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&untyped);
+	CreateIndexedTable(fx, "untyped_tbl", "untyped_probe");
+
+	REQUIRE(LookupValues(fx.conn, "untyped_tbl", integer_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 4);
+	REQUIRE(record.strategy_ids == std::vector<idx_t> {LOOKUP_ANY});
+	REQUIRE(LookupValues(fx.conn, "untyped_tbl", flag_filter).size() == 100);
+	REQUIRE(record.scan_states == 5);
+	REQUIRE(record.strategy_ids == std::vector<idx_t> {LOOKUP_ANY});
+}
+
+TEST_CASE("V2 index type: what a strategy refuses", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	const char *function_name = "probe_eq";
+	const char *schema = "main";
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	const auto filter_kind = DUCKDB_V2_INDEX_STRATEGY_KIND_FILTER;
+
+	auto type = MakeScanIndexType(fx, "refused", record);
+	duckdb_v2_index_strategy_handle strategy = nullptr;
+	REQUIRE(duckdb_v2_index_type_add_strategy(nullptr, filter_kind, LOOKUP_EQUAL, &strategy, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_type_add_strategy(type, filter_kind, LOOKUP_EQUAL, nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	// A kind that does not exist adds nothing, and clears the handle.
+	duckdb_v2_error_info_handle err = nullptr;
+	strategy = reinterpret_cast<duckdb_v2_index_strategy_handle>(&record);
+	REQUIRE(duckdb_v2_index_type_add_strategy(type, static_cast<DUCKDB_V2_INDEX_STRATEGY_KIND>(1), LOOKUP_EQUAL,
+	                                          &strategy, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(strategy == nullptr);
+	REQUIRE(ConsumeIndexTypeError(err).find("strategy kind") != std::string::npos);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&type);
+
+	type = MakeScanIndexType(fx, "unnamed", record);
+	REQUIRE(duckdb_v2_index_type_add_strategy(type, filter_kind, LOOKUP_EQUAL, &strategy, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(strategy != nullptr);
+
+	// Null handles, and names that are null or empty.
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(nullptr, function_name, strlen(function_name), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(strategy, nullptr, 4, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(strategy, nullptr, 0, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(ConsumeIndexTypeError(err).find("cannot be empty") != std::string::npos);
+	REQUIRE(duckdb_v2_index_strategy_set_function_schema(nullptr, schema, strlen(schema), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_strategy_set_function_schema(strategy, nullptr, 4, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_strategy_set_function_schema(strategy, schema, 0, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(ConsumeIndexTypeError(err).find("cannot be empty") != std::string::npos);
+	REQUIRE(duckdb_v2_index_strategy_set_key_argument(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_index_strategy_add_argument_type(nullptr, integer, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	// A strategy without a function name fails the registration.
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(ConsumeIndexTypeError(err).find("function name must be set") != std::string::npos);
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(strategy, function_name, strlen(function_name), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+
+	// The key is one of the arguments the strategy has types for.
+	REQUIRE(duckdb_v2_index_strategy_add_argument_type(strategy, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_index_strategy_set_key_argument(strategy, 1, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(ConsumeIndexTypeError(err).find("argument types") != std::string::npos);
+	REQUIRE(duckdb_v2_index_strategy_add_argument_type(strategy, nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	duckdb_v2_index_type_destroy(&type);
+	duckdb_v2_logical_type_destroy(&integer);
+	// Only the two successful registrations are listed next to ART.
+	REQUIRE(IndexTypeRowCount(fx.conn, "SELECT 1 FROM duckdb_index_types()") == 3);
+}
+
+TEST_CASE("V2 index type: a strategy handle outlives further strategies and the registration",
+          "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	RegisterProbeEqual(fx.conn);
+	RegisterProbeOverloads(fx.conn);
+	const char *probe_eq_filter = "probe_eq(k, 42)";
+	const char *probe_filter = "probe(k, 42)";
+	const char *probe_name = "probe";
+	const char *list_contains = "list_contains";
+	const auto filter_kind = DUCKDB_V2_INDEX_STRATEGY_KIND_FILTER;
+
+	// The first strategy is filled in after many more were added.
+	auto type = MakeScanIndexType(fx, "early_probe", record);
+	duckdb_v2_index_strategy_handle first = nullptr;
+	REQUIRE(duckdb_v2_index_type_add_strategy(type, filter_kind, LOOKUP_EQUAL, &first, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	for (idx_t i = 0; i < 100; i++) {
+		auto strategy = AddFilterStrategy(type, LOOKUP_IN, list_contains, 1);
+		// Distinct argument types keep the strategies apart.
+		for (idx_t argument = 0; argument < i + 2; argument++) {
+			AddArgumentType(fx.factory, strategy, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+		}
+	}
+	const char *probe_eq_name = "probe_eq";
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(first, probe_eq_name, strlen(probe_eq_name), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	CreateIndexedTable(fx, "early_tbl", "early_probe");
+	REQUIRE(LookupValues(fx.conn, "early_tbl", probe_eq_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 1);
+	REQUIRE(record.strategy_id == LOOKUP_EQUAL);
+
+	// A setter after the registration succeeds, and leaves the registered index type as it is.
+	REQUIRE(duckdb_v2_index_strategy_set_function_name(first, probe_name, strlen(probe_name), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(LookupValues(fx.conn, "early_tbl", probe_eq_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+	REQUIRE(LookupValues(fx.conn, "early_tbl", probe_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 2);
+
+	// The next registration of the handle has the change.
+	const char *late_name = "late_probe";
+	REQUIRE(duckdb_v2_index_type_set_name(type, late_name, strlen(late_name), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_index_type_destroy(&type);
+	CreateIndexedTable(fx, "late_tbl", "late_probe");
+	REQUIRE(LookupValues(fx.conn, "late_tbl", probe_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 3);
+	REQUIRE(LookupValues(fx.conn, "late_tbl", probe_eq_filter) == std::vector<int32_t> {84});
+	REQUIRE(record.scan_states == 3);
 }
 
 TEST_CASE("V2 index type: commits during the build of an index reach it", "[capi_v2][index_type]") {

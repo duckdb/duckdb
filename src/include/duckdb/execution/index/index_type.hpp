@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/constants.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -210,12 +211,18 @@ typedef PhysicalOperator &(*index_build_plan_t)(PlanIndexInput &input);
 //! Declares that an index type can use a filter "function(..., key, ...)" whose other arguments are constants.
 //! BETWEEN arrives as its two comparisons and IN as list_contains(list, key).
 struct IndexFilterStrategy {
-	//! The name of the scalar function, as the bound function carries it (operators are functions: "=", "<", ...)
+	//! The schema of the scalar function in the system catalog
+	string function_schema = DEFAULT_SCHEMA;
+	//! The name of the scalar function, as the bound function carries it (operators are functions: "=", "<", ...).
+	//! The name of a comparison only matches the built-in comparison, never another function of that name.
 	string function_name;
 	//! The position of the index key among the arguments of the function
-	idx_t key_argument;
+	idx_t key_argument = 0;
+	//! The types the arguments of the function must be bound with, ANY for an argument of any type.
+	//! Empty if the strategy matches every overload of the function.
+	vector<LogicalType> argument_types;
 	//! Chosen by the index type and handed back in the scan keys; DuckDB does not interpret it
-	idx_t strategy_id;
+	idx_t strategy_id = 0;
 };
 
 //! A filter of the table scan that matches a filter strategy of the index type.
@@ -293,8 +300,11 @@ public:
 	bool internal = false;
 
 public:
-	//! Declares a filter strategy; a function can be declared once per key position
+	//! Declares a filter strategy for every overload of a function in the main schema
 	DUCKDB_API void AddFilterStrategy(const string &function_name, idx_t key_argument, idx_t strategy_id);
+	//! Declares a filter strategy; a function can be declared once per key position and argument types.
+	//! A filter is matched against the strategies in the order they were declared.
+	DUCKDB_API void AddFilterStrategy(IndexFilterStrategy strategy);
 };
 
 } // namespace duckdb

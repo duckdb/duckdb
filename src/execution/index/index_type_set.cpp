@@ -7,14 +7,39 @@
 namespace duckdb {
 
 void IndexType::AddFilterStrategy(const string &function_name, idx_t key_argument, idx_t strategy_id) {
-	for (auto &strategy : filter_strategies) {
-		if (strategy.key_argument == key_argument && StringUtil::CIEquals(strategy.function_name, function_name)) {
-			throw InvalidInputException(
-			    "Index type \"%s\" already has a filter strategy for argument %llu of function \"%s\"", name,
-			    key_argument, function_name);
-		}
+	IndexFilterStrategy strategy;
+	strategy.function_name = function_name;
+	strategy.key_argument = key_argument;
+	strategy.strategy_id = strategy_id;
+	AddFilterStrategy(std::move(strategy));
+}
+
+void IndexType::AddFilterStrategy(IndexFilterStrategy strategy) {
+	if (strategy.function_name.empty()) {
+		throw InvalidInputException("A filter strategy of index type \"%s\" has no function name", name);
 	}
-	filter_strategies.push_back(IndexFilterStrategy {function_name, key_argument, strategy_id});
+	if (strategy.function_schema.empty()) {
+		throw InvalidInputException("The filter strategy for function \"%s\" of index type \"%s\" has no schema",
+		                            strategy.function_name, name);
+	}
+	if (!strategy.argument_types.empty() && strategy.key_argument >= strategy.argument_types.size()) {
+		throw InvalidInputException("The filter strategy for function \"%s\" of index type \"%s\" has its key at "
+		                            "argument %llu, but declares %llu argument types",
+		                            strategy.function_name, name, strategy.key_argument,
+		                            idx_t(strategy.argument_types.size()));
+	}
+	for (auto &existing : filter_strategies) {
+		if (existing.key_argument != strategy.key_argument ||
+		    !StringUtil::CIEquals(existing.function_name, strategy.function_name) ||
+		    !StringUtil::CIEquals(existing.function_schema, strategy.function_schema) ||
+		    existing.argument_types != strategy.argument_types) {
+			continue;
+		}
+		throw InvalidInputException(
+		    "Index type \"%s\" already has a filter strategy for argument %llu of function \"%s\"", name,
+		    strategy.key_argument, strategy.function_name);
+	}
+	filter_strategies.push_back(std::move(strategy));
 }
 
 IndexTypeSet::IndexTypeSet() {

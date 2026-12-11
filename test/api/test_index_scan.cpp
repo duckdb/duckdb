@@ -211,7 +211,12 @@ enum BucketStrategy : idx_t {
 	BUCKET_GREATER_EQUAL = 7,
 	BUCKET_LESS_EQUAL = 8,
 	//! declared for __between, which never arrives
-	BUCKET_NEVER = 9
+	BUCKET_NEVER = 9,
+	// strategies the index has no lookup for: it scans every row
+	BUCKET_OTHER_SCHEMA = 20,
+	BUCKET_INTEGER = 21,
+	BUCKET_FLAG = 22,
+	BUCKET_UNARY = 23
 };
 
 struct BucketScanState : public IndexScanState {
@@ -368,13 +373,20 @@ idx_t BucketScan(IndexScanInput &input, Vector &row_ids) {
 	return count;
 }
 
-shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
-	auto info = make_shared_ptr<BucketIndexTypeInfo>();
+//! The bucket index type, without filter strategies
+IndexType MakeBucketIndexType(shared_ptr<BucketIndexTypeInfo> info) {
 	IndexType index_type;
 	index_type.name = BucketIndex::TYPE_NAME;
 	index_type.create_instance = BucketIndex::Create;
 	index_type.scan_init = BucketScanInit;
 	index_type.scan = BucketScan;
+	index_type.index_info = std::move(info);
+	return index_type;
+}
+
+shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
+	auto info = make_shared_ptr<BucketIndexTypeInfo>();
+	auto index_type = MakeBucketIndexType(info);
 	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
 	index_type.AddFilterStrategy("bucket_equal", 0, BUCKET_EQUAL);
 	index_type.AddFilterStrategy("bucket_equal", 1, BUCKET_EQUAL_FLIPPED);
@@ -386,7 +398,6 @@ shared_ptr<BucketIndexTypeInfo> RegisterBucketIndexType(DuckDB &db) {
 	index_type.AddFilterStrategy("__between", 0, BUCKET_NEVER);
 	index_type.AddFilterStrategy("list_contains", 1, BUCKET_IN);
 	index_type.AddFilterStrategy("<", 0, BUCKET_LESS);
-	index_type.index_info = info;
 	DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type);
 	return info;
 }
@@ -402,17 +413,36 @@ void BucketBetween(DataChunk &args, ExpressionState &, Vector &result) {
 	    [](int32_t input, int32_t lower, int32_t upper) { return input >= lower && input <= upper; });
 }
 
+void BucketEqualShifted(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<int32_t, int32_t, bool>(args.data[0], args.data[1], result,
+	                                                [](int32_t left, int32_t right) { return left == right + 10; });
+}
+
+void BucketAlwaysTrue(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<int32_t, int32_t, bool>(args.data[0], args.data[1], result,
+	                                                [](int32_t, int32_t) { return true; });
+}
+
+void BucketFlag(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<int32_t, bool, bool>(args.data[0], args.data[1], result,
+	                                             [](int32_t, bool flag) { return flag; });
+}
+
+//! Registers a scalar function in a schema of the system catalog, as a further overload if the function exists
+void RegisterFunction(Connection &con, const ScalarFunction &function, const char *schema = DEFAULT_SCHEMA) {
+	CreateScalarFunctionInfo info(function);
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), Identifier(schema), function.GetName()));
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	con.context->RunFunctionInTransaction(
+	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+}
+
 //! Registers bucket_equal(a, b) and bucket_between(input, lower, upper)
 void RegisterBucketFunctions(Connection &con) {
 	const auto integer = LogicalType::INTEGER;
-	ScalarFunction equal("bucket_equal", {integer, integer}, LogicalType::BOOLEAN, BucketEqual);
-	ScalarFunction between("bucket_between", {integer, integer, integer}, LogicalType::BOOLEAN, BucketBetween);
-	CreateScalarFunctionInfo equal_info(equal);
-	CreateScalarFunctionInfo between_info(between);
-	con.context->RunFunctionInTransaction([&]() {
-		Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, equal_info);
-		Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, between_info);
-	});
+	RegisterFunction(con, ScalarFunction("bucket_equal", {integer, integer}, LogicalType::BOOLEAN, BucketEqual));
+	RegisterFunction(
+	    con, ScalarFunction("bucket_between", {integer, integer, integer}, LogicalType::BOOLEAN, BucketBetween));
 }
 
 bool IsIndexScan(Connection &con, const string &query) {
@@ -450,10 +480,30 @@ TEST_CASE("Index scan callbacks and filter strategies must fit together", "[inde
 	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
 	REQUIRE_THROWS(index_types.RegisterIndexType(index_type));
 
-	// a function is declared once per key position
-	REQUIRE_THROWS(index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL_FLIPPED));
+	// a function is declared once per key position and argument types
+	REQUIRE_THROWS_WITH(index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL_FLIPPED),
+	                    Catch::Contains("already has a filter strategy"));
 	REQUIRE_NOTHROW(index_type.AddFilterStrategy("=", 1, BUCKET_EQUAL_FLIPPED));
-	REQUIRE(index_type.filter_strategies.size() == 2);
+	IndexFilterStrategy strategy;
+	strategy.function_name = "=";
+	strategy.strategy_id = BUCKET_INTEGER;
+	strategy.argument_types = {LogicalType::INTEGER, LogicalType::INTEGER};
+	REQUIRE_NOTHROW(index_type.AddFilterStrategy(strategy));
+	REQUIRE_THROWS_WITH(index_type.AddFilterStrategy(strategy), Catch::Contains("already has a filter strategy"));
+	strategy.function_schema = "pg_catalog";
+	REQUIRE_NOTHROW(index_type.AddFilterStrategy(strategy));
+	REQUIRE(index_type.filter_strategies.size() == 4);
+	REQUIRE(index_type.filter_strategies[0].function_schema == DEFAULT_SCHEMA);
+	REQUIRE(index_type.filter_strategies[0].argument_types.empty());
+
+	// a strategy names its function, and has its key among the argument types
+	strategy.key_argument = 2;
+	REQUIRE_THROWS_WITH(index_type.AddFilterStrategy(strategy), Catch::Contains("argument types"));
+	strategy.key_argument = 0;
+	strategy.function_schema = "";
+	REQUIRE_THROWS_WITH(index_type.AddFilterStrategy(strategy), Catch::Contains("has no schema"));
+	REQUIRE_THROWS_WITH(index_type.AddFilterStrategy("", 0, BUCKET_EQUAL), Catch::Contains("has no function name"));
+	REQUIRE(index_type.filter_strategies.size() == 4);
 	index_type.scan_init = BucketScanInit;
 	index_type.scan = BucketScan;
 	REQUIRE_NOTHROW(index_types.RegisterIndexType(index_type));
@@ -659,6 +709,137 @@ TEST_CASE("Index scan keys follow the filter strategies of the index type", "[in
 	REQUIRE(info->declined_count == 1);
 	REQUIRE(info->scan_count == 0);
 	REQUIRE(!IsIndexScan(con, "SELECT count(*) FROM tbl WHERE k < 5"));
+}
+
+TEST_CASE("Index scan tells functions of the same name apart", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto info = RegisterBucketIndexType(db);
+	CreateTable(con);
+	const auto integer = LogicalType::INTEGER;
+
+	// a function of the same name in another schema is another function
+	RegisterBucketFunctions(con);
+	RegisterFunction(con, ScalarFunction("bucket_equal", {integer, integer}, LogicalType::BOOLEAN, BucketEqualShifted),
+	                 "pg_catalog");
+	auto result = con.Query("SELECT v FROM tbl WHERE main.bucket_equal(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE pg_catalog.bucket_equal(k, 32)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->OfferedCount() == 0);
+
+	// a call of the built-in comparison by its name is the comparison
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE \"=\"(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+
+	// a function that has the name of a comparison is not
+	RegisterFunction(con, ScalarFunction("=", {integer, integer}, LogicalType::BOOLEAN, BucketAlwaysTrue));
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE \"=\"(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+	REQUIRE(info->OfferedCount() == 0);
+	result = con.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+
+	// neither for the ART
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE art_tbl (k INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO art_tbl VALUES (1), (42)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX art_idx ON art_tbl (k)"));
+	result = con.Query("SELECT k FROM art_tbl WHERE \"=\"(k, 42) ORDER BY k");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 42}));
+	result = con.Query("SELECT k FROM art_tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+TEST_CASE("Index scan matches the schema and the argument types of a filter strategy", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto info = make_shared_ptr<BucketIndexTypeInfo>();
+	auto index_type = MakeBucketIndexType(info);
+	const auto integer = LogicalType::INTEGER;
+
+	IndexFilterStrategy other_schema;
+	other_schema.function_schema = "PG_CATALOG";
+	other_schema.function_name = "bucket_equal";
+	other_schema.strategy_id = BUCKET_OTHER_SCHEMA;
+	index_type.AddFilterStrategy(other_schema);
+	// the number of argument types is the number of arguments
+	IndexFilterStrategy unary;
+	unary.function_name = "bucket_probe";
+	unary.strategy_id = BUCKET_UNARY;
+	unary.argument_types = {integer};
+	index_type.AddFilterStrategy(unary);
+	IndexFilterStrategy typed;
+	typed.function_name = "bucket_probe";
+	typed.strategy_id = BUCKET_INTEGER;
+	typed.argument_types = {integer, integer};
+	index_type.AddFilterStrategy(typed);
+	// ANY is an argument of any type
+	IndexFilterStrategy flag;
+	flag.function_name = "bucket_probe";
+	flag.strategy_id = BUCKET_FLAG;
+	flag.argument_types = {LogicalType::ANY, LogicalType::BOOLEAN};
+	index_type.AddFilterStrategy(flag);
+	// without argument types every overload matches
+	index_type.AddFilterStrategy("bucket_any", 0, BUCKET_GREATER);
+	// the comparison of two keys of another type
+	IndexFilterStrategy bigint_equal;
+	bigint_equal.function_name = "=";
+	bigint_equal.strategy_id = BUCKET_NEVER;
+	bigint_equal.argument_types = {LogicalType::BIGINT, LogicalType::BIGINT};
+	index_type.AddFilterStrategy(bigint_equal);
+	index_type.AddFilterStrategy("=", 0, BUCKET_EQUAL);
+	DBConfig::GetConfig(*db.instance).GetIndexTypes().RegisterIndexType(index_type);
+	CreateTable(con);
+
+	RegisterBucketFunctions(con);
+	RegisterFunction(con, ScalarFunction("bucket_equal", {integer, integer}, LogicalType::BOOLEAN, BucketEqualShifted),
+	                 "pg_catalog");
+	for (auto name : {"bucket_probe", "bucket_any"}) {
+		RegisterFunction(con, ScalarFunction(name, {integer, integer}, LogicalType::BOOLEAN, BucketEqual));
+		RegisterFunction(con, ScalarFunction(name, {integer, LogicalType::BOOLEAN}, LogicalType::BOOLEAN, BucketFlag));
+	}
+
+	// the function in the schema of the strategy, not the one in main
+	auto result = con.Query("SELECT v FROM tbl WHERE pg_catalog.bucket_equal(k, 32)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:20(32)");
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE bucket_equal(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->OfferedCount() == 0);
+
+	// each overload matches the strategy with its argument types
+	result = con.Query("SELECT v FROM tbl WHERE bucket_probe(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:21(42)");
+	REQUIRE(info->OfferedCount() == 1);
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE bucket_probe(k, true)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+	REQUIRE_OFFERED(info, "#0:22(true)");
+	REQUIRE(info->OfferedCount() == 1);
+
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE bucket_any(k, 42)");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:3(42)");
+	info->Reset();
+	result = con.Query("SELECT count(*) FROM tbl WHERE bucket_any(k, true)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+	REQUIRE_OFFERED(info, "#0:3(true)");
+
+	// the arguments of a comparison have the type they are compared as
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE_OFFERED(info, "#0:1(42)");
+	REQUIRE(info->OfferedCount() == 1);
 }
 
 TEST_CASE("Index scan over a struct field and an expression", "[index_scan]") {

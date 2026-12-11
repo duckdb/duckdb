@@ -29,8 +29,13 @@ public:
 	duckdb_v2_index_type_size_callback_fn size_cb = nullptr;
 	duckdb_v2_index_type_scan_init_callback_fn scan_init_cb = nullptr;
 	duckdb_v2_index_type_scan_callback_fn scan_cb = nullptr;
-	vector<IndexFilterStrategy> filter_strategies;
 	shared_ptr<CV2UserData> user_data;
+};
+
+//! A strategy of an index type being built
+struct CV2IndexStrategy {
+	DUCKDB_V2_INDEX_STRATEGY_KIND kind;
+	IndexFilterStrategy filter;
 };
 
 using CV2IndexOptions = vector<std::pair<string, Value>>;
@@ -434,8 +439,14 @@ public:
 			throw InvalidInputException(
 			    "The scan init and scan callbacks of an index type must be set both or not at all.");
 		}
-		if (!has_scan_cbs && !info.filter_strategies.empty()) {
+		if (!has_scan_cbs && !strategies.empty()) {
 			throw InvalidInputException("Filter strategies require the scan init and scan callbacks of an index type.");
+		}
+		for (auto &strategy : strategies) {
+			if (strategy->filter.function_name.empty()) {
+				throw InvalidInputException("A function name must be set for every strategy of an index type.");
+			}
+			result.AddFilterStrategy(strategy->filter);
 		}
 		if (!info.create_cb) {
 			if (info.destroy_cb || info.append_cb || info.delete_cb || info.clear_cb || info.size_cb || any_scan_cb) {
@@ -456,7 +467,6 @@ public:
 		if (has_scan_cbs) {
 			result.scan_init = CV2IndexScanInit;
 			result.scan = CV2IndexScan;
-			result.filter_strategies = info.filter_strategies;
 		}
 		return result;
 	}
@@ -465,6 +475,8 @@ public:
 	//! The database it was created for: the only one it can be registered on.
 	DatabaseInstance &db;
 	CV2IndexTypeInfo info;
+	//! Each strategy keeps its address, as handles to them are handed out
+	vector<unique_ptr<CV2IndexStrategy>> strategies;
 };
 
 static auto Convert(duckdb_v2_index_type_handle type) -> CV2IndexType * {
@@ -472,6 +484,13 @@ static auto Convert(duckdb_v2_index_type_handle type) -> CV2IndexType * {
 }
 static auto Convert(CV2IndexType *type) -> duckdb_v2_index_type_handle {
 	return reinterpret_cast<duckdb_v2_index_type_handle>(type);
+}
+
+static auto Convert(duckdb_v2_index_strategy_handle strategy) -> CV2IndexStrategy * {
+	return reinterpret_cast<CV2IndexStrategy *>(strategy);
+}
+static auto Convert(CV2IndexStrategy *strategy) -> duckdb_v2_index_strategy_handle {
+	return reinterpret_cast<duckdb_v2_index_strategy_handle>(strategy);
 }
 
 } // namespace duckdb::capiv2
@@ -552,25 +571,70 @@ DUCKDB_V2_ERROR duckdb_v2_index_type_set_size_callback(duckdb_v2_index_type_hand
 	return WithErrorHandler(err, [&]() { Convert(type)->info.size_cb = callback; });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_index_type_add_filter_strategy(duckdb_v2_index_type_handle type, idx_t strategy_id,
-                                                         const char *function_name, idx_t function_name_length,
-                                                         idx_t key_argument, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_index_type_add_strategy(duckdb_v2_index_type_handle type, DUCKDB_V2_INDEX_STRATEGY_KIND kind,
+                                                  idx_t strategy_id, duckdb_v2_index_strategy_handle *out_strategy,
+                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(type);
-	DUCKDB_CHECK_STR_ARG(function_name, function_name_length);
+	DUCKDB_CHECK_ARG(out_strategy);
+	*out_strategy = nullptr;
 	return WithErrorHandler(err, [&]() {
-		if (function_name_length == 0) {
-			throw duckdb::InvalidInputException("The function name of a filter strategy cannot be empty.");
+		if (kind != DUCKDB_V2_INDEX_STRATEGY_KIND_FILTER) {
+			throw duckdb::InvalidInputException("Unknown index strategy kind.");
 		}
-		const duckdb::string name(function_name, function_name_length);
-		auto &strategies = Convert(type)->info.filter_strategies;
-		for (auto &strategy : strategies) {
-			if (strategy.key_argument == key_argument && duckdb::StringUtil::CIEquals(strategy.function_name, name)) {
-				throw duckdb::InvalidInputException(
-				    "The index type already has a filter strategy for argument %llu of function \"%s\"", key_argument,
-				    name);
-			}
+		auto strategy = duckdb::make_uniq<CV2IndexStrategy>();
+		strategy->kind = kind;
+		strategy->filter.strategy_id = strategy_id;
+		*out_strategy = Convert(strategy.get());
+		Convert(type)->strategies.push_back(std::move(strategy));
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_function_schema(duckdb_v2_index_strategy_handle strategy,
+                                                             const char *schema, idx_t schema_length,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(strategy);
+	DUCKDB_CHECK_STR_ARG(schema, schema_length);
+	return WithErrorHandler(err, [&]() {
+		auto name = ConvertIdentifierName(schema, schema_length);
+		if (name.empty()) {
+			throw duckdb::InvalidInputException("The function schema of a strategy cannot be empty.");
 		}
-		strategies.push_back(duckdb::IndexFilterStrategy {name, key_argument, strategy_id});
+		Convert(strategy)->filter.function_schema = duckdb::string(name);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_function_name(duckdb_v2_index_strategy_handle strategy, const char *name,
+                                                           idx_t name_length, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(strategy);
+	DUCKDB_CHECK_STR_ARG(name, name_length);
+	return WithErrorHandler(err, [&]() {
+		auto function_name = ConvertIdentifierName(name, name_length);
+		if (function_name.empty()) {
+			throw duckdb::InvalidInputException("The function name of a strategy cannot be empty.");
+		}
+		Convert(strategy)->filter.function_name = duckdb::string(function_name);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_index_strategy_set_key_argument(duckdb_v2_index_strategy_handle strategy, idx_t position,
+                                                          duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(strategy);
+	return WithErrorHandler(err, [&]() { Convert(strategy)->filter.key_argument = position; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_index_strategy_add_argument_type(duckdb_v2_index_strategy_handle strategy,
+                                                           duckdb_v2_logical_type_handle type,
+                                                           duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(strategy);
+	return WithErrorHandler(err, [&]() {
+		auto &argument_types = Convert(strategy)->filter.argument_types;
+		if (!type) {
+			// ANY stands for an argument of any type
+			argument_types.push_back(duckdb::LogicalType::ANY);
+			return;
+		}
+		auto argument_type = Convert(type);
+		argument_types.push_back(*argument_type);
 	});
 }
 

@@ -11,6 +11,7 @@
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -341,11 +342,105 @@ optional_ptr<const Value> GetConstant(const Expression &expr) {
 	return &expr.Cast<BoundConstantExpression>().GetValue();
 }
 
+//! The comparison a function name stands for, INVALID if it is not the name of a comparison
+ExpressionType GetComparisonType(const string &function_name) {
+	static constexpr std::pair<const char *, ExpressionType> COMPARISONS[] = {
+	    {OperatorEqualFun::Name, ExpressionType::COMPARE_EQUAL},
+	    {OperatorNotEqualFun::Name, ExpressionType::COMPARE_NOTEQUAL},
+	    {"<>", ExpressionType::COMPARE_NOTEQUAL},
+	    {OperatorLessThanFun::Name, ExpressionType::COMPARE_LESSTHAN},
+	    {OperatorLessThanEqualsFun::Name, ExpressionType::COMPARE_LESSTHANOREQUALTO},
+	    {OperatorGreaterThanFun::Name, ExpressionType::COMPARE_GREATERTHAN},
+	    {OperatorGreaterThanEqualsFun::Name, ExpressionType::COMPARE_GREATERTHANOREQUALTO},
+	    {IsDistinctFromFun::Name, ExpressionType::COMPARE_DISTINCT_FROM},
+	    {IsNotDistinctFromFun::Name, ExpressionType::COMPARE_NOT_DISTINCT_FROM}};
+	for (auto &comparison : COMPARISONS) {
+		if (StringUtil::CIEquals(function_name, comparison.first)) {
+			return comparison.second;
+		}
+	}
+	return ExpressionType::INVALID;
+}
+
+//! The function of a predicate, as the filter strategies identify it
+struct PredicateFunction {
+	//! The schema of the function in the system catalog
+	string schema;
+	string name;
+	//! The comparison the function performs, INVALID unless it is a built-in comparison
+	ExpressionType comparison = ExpressionType::INVALID;
+
+	//! A function DuckDB provides in the main schema
+	static PredicateFunction BuiltIn(const string &name) {
+		return PredicateFunction {DEFAULT_SCHEMA, name, ExpressionType::INVALID};
+	}
+	static PredicateFunction Comparison(const char *name) {
+		return PredicateFunction {DEFAULT_SCHEMA, name, GetComparisonType(name)};
+	}
+};
+
+//! Identifies the function of a call. Returns false for a function of another catalog than the system catalog.
+bool GetPredicateFunction(const BoundFunctionExpression &call, PredicateFunction &result) {
+	auto &function = call.Function();
+	auto &catalog = function.GetCatalogName();
+	auto &schema = function.GetSchemaName();
+	if (!catalog.empty() && !(catalog == SYSTEM_CATALOG)) {
+		return false;
+	}
+	// a function DuckDB bound without looking it up carries no schema: it is a built-in
+	result.schema = schema.empty() ? DEFAULT_SCHEMA : schema.GetIdentifierName();
+	result.name = function.GetName().GetIdentifierName();
+	// only the built-in comparisons report a comparison as their expression type
+	const auto type = call.GetExpressionType();
+	result.comparison = BoundComparisonExpression::IsComparison(type) ? type : ExpressionType::INVALID;
+	return true;
+}
+
+//! Whether the strategy is declared for the function, whatever the arguments
+bool MatchesFunction(const IndexFilterStrategy &strategy, const PredicateFunction &function) {
+	if (!StringUtil::CIEquals(strategy.function_schema, function.schema)) {
+		return false;
+	}
+	const auto comparison = GetComparisonType(strategy.function_name);
+	if (comparison != ExpressionType::INVALID) {
+		// the name of a comparison stands for the built-in comparison only
+		return comparison == function.comparison;
+	}
+	return StringUtil::CIEquals(strategy.function_name, function.name);
+}
+
+//! Whether the arguments are bound with the argument types of the strategy, if it declares them
+bool MatchesArgumentTypes(const IndexFilterStrategy &strategy, const vector<reference<const Expression>> &arguments) {
+	auto &types = strategy.argument_types;
+	if (types.empty()) {
+		return true;
+	}
+	if (types.size() != arguments.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < types.size(); i++) {
+		if (types[i].id() != LogicalTypeId::ANY && types[i] != arguments[i].get().GetReturnType()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool HasStrategy(const IndexType &index_type, const PredicateFunction &function) {
+	for (auto &strategy : index_type.filter_strategies) {
+		if (MatchesFunction(strategy, function)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Matches "function(..., key, ...)" with constants for the other arguments against the filter strategies
-void MatchFunction(const IndexType &index_type, const string &function_name,
+void MatchFunction(const IndexType &index_type, const PredicateFunction &function,
                    const vector<reference<const Expression>> &arguments, bool optional, vector<IndexScanKey> &result) {
 	for (auto &strategy : index_type.filter_strategies) {
-		if (strategy.key_argument >= arguments.size() || !StringUtil::CIEquals(strategy.function_name, function_name)) {
+		if (strategy.key_argument >= arguments.size() || !MatchesFunction(strategy, function) ||
+		    !MatchesArgumentTypes(strategy, arguments)) {
 			continue;
 		}
 		auto &key = arguments[strategy.key_argument].get();
@@ -383,6 +478,10 @@ void MatchInList(const IndexType &index_type, const BoundOperatorExpression &in_
 	if (children.empty() || children[0]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
 		return;
 	}
+	const auto list_contains = PredicateFunction::BuiltIn(ListContainsFun::Name);
+	if (!HasStrategy(index_type, list_contains)) {
+		return;
+	}
 	auto &key_type = children[0]->GetReturnType();
 	vector<Value> values;
 	for (idx_t i = 1; i < children.size(); i++) {
@@ -395,7 +494,7 @@ void MatchInList(const IndexType &index_type, const BoundOperatorExpression &in_
 		}
 	}
 	const BoundConstantExpression list(Value::LIST(key_type, std::move(values)));
-	MatchFunction(index_type, ListContainsFun::Name, {list, *children[0]}, optional, result);
+	MatchFunction(index_type, list_contains, {list, *children[0]}, optional, result);
 }
 
 //! Matches a predicate over the keys of the index against the filter strategies of the index type
@@ -408,25 +507,28 @@ void MatchPredicate(const IndexType &index_type, const Expression &predicate, bo
 	if (predicate.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return;
 	}
-	auto &function = predicate.Cast<BoundFunctionExpression>();
+	auto &call = predicate.Cast<BoundFunctionExpression>();
 	vector<reference<const Expression>> arguments;
-	for (auto &child : function.GetChildren()) {
+	for (auto &child : call.GetChildren()) {
 		arguments.push_back(*child);
 	}
 	if (predicate.GetExpressionType() != ExpressionType::COMPARE_BETWEEN) {
-		MatchFunction(index_type, function.Function().GetName().GetIdentifierName(), arguments, optional, result);
+		PredicateFunction function;
+		if (GetPredicateFunction(call, function)) {
+			MatchFunction(index_type, function, arguments, optional, result);
+		}
 		return;
 	}
 	// BETWEEN is its two comparisons: the name of the function does not tell which bounds are inclusive
-	if (arguments.size() != 3 || !BoundBetweenExpression::HasValidBindData(function)) {
+	if (arguments.size() != 3 || !BoundBetweenExpression::HasValidBindData(call)) {
 		return;
 	}
-	const auto lower = BoundBetweenExpression::LowerInclusive(function) ? OperatorGreaterThanEqualsFun::Name
-	                                                                    : OperatorGreaterThanFun::Name;
+	const auto lower = BoundBetweenExpression::LowerInclusive(call) ? OperatorGreaterThanEqualsFun::Name
+	                                                                : OperatorGreaterThanFun::Name;
 	const auto upper =
-	    BoundBetweenExpression::UpperInclusive(function) ? OperatorLessThanEqualsFun::Name : OperatorLessThanFun::Name;
-	MatchFunction(index_type, lower, {arguments[0], arguments[1]}, optional, result);
-	MatchFunction(index_type, upper, {arguments[0], arguments[2]}, optional, result);
+	    BoundBetweenExpression::UpperInclusive(call) ? OperatorLessThanEqualsFun::Name : OperatorLessThanFun::Name;
+	MatchFunction(index_type, PredicateFunction::Comparison(lower), {arguments[0], arguments[1]}, optional, result);
+	MatchFunction(index_type, PredicateFunction::Comparison(upper), {arguments[0], arguments[2]}, optional, result);
 }
 
 //! The filters of the table scan the index type has a filter strategy for

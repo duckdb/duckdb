@@ -2307,9 +2307,6 @@ typedef struct {
 	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t *strategy_id, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_is_optional)
 	(duckdb_v2_index_scan_keys_handle keys, idx_t index, bool *optional, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_filter_strategy)
-	(duckdb_v2_index_type_handle type, idx_t strategy_id, const char *function_name, idx_t function_name_length,
-	 idx_t key_argument, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_type_create)
 	(duckdb_v2_factory_handle factory, duckdb_v2_index_type_handle *type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_index_type_destroy)(duckdb_v2_index_type_handle *type);
@@ -2343,6 +2340,18 @@ typedef struct {
 	(duckdb_v2_index_type_handle type, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_index_type)
 	(duckdb_v2_instance_handle instance, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_add_argument_type)
+	(duckdb_v2_index_strategy_handle strategy, duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_name)
+	(duckdb_v2_index_strategy_handle strategy, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_schema)
+	(duckdb_v2_index_strategy_handle strategy, const char *schema, idx_t schema_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_key_argument)
+	(duckdb_v2_index_strategy_handle strategy, idx_t position, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_strategy)
+	(duckdb_v2_index_type_handle type, DUCKDB_V2_INDEX_STRATEGY_KIND kind, idx_t strategy_id,
+	 duckdb_v2_index_strategy_handle *out_strategy, duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -5279,9 +5288,6 @@ typedef struct {
 #define duckdb_v2_index_scan_keys_is_optional duckdb_ext_api.duckdb_v2_index_scan_keys_is_optional
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_index_type_add_filter_strategy duckdb_ext_api.duckdb_v2_index_type_add_filter_strategy
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_type_create duckdb_ext_api.duckdb_v2_index_type_create
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -5319,6 +5325,21 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_instance_register_index_type duckdb_ext_api.duckdb_v2_instance_register_index_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_add_argument_type duckdb_ext_api.duckdb_v2_index_strategy_add_argument_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_function_name duckdb_ext_api.duckdb_v2_index_strategy_set_function_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_function_schema duckdb_ext_api.duckdb_v2_index_strategy_set_function_schema
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_key_argument duckdb_ext_api.duckdb_v2_index_strategy_set_key_argument
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_add_strategy duckdb_ext_api.duckdb_v2_index_type_add_strategy
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION

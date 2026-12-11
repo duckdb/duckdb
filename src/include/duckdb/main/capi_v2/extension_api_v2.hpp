@@ -2233,9 +2233,6 @@ typedef struct {
 	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t *strategy_id, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_is_optional)
 	(duckdb_v2_index_scan_keys_handle keys, idx_t index, bool *optional, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_filter_strategy)
-	(duckdb_v2_index_type_handle type, idx_t strategy_id, const char *function_name, idx_t function_name_length,
-	 idx_t key_argument, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_index_type_create)
 	(duckdb_v2_factory_handle factory, duckdb_v2_index_type_handle *type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_index_type_destroy)(duckdb_v2_index_type_handle *type);
@@ -2269,6 +2266,18 @@ typedef struct {
 	(duckdb_v2_index_type_handle type, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_index_type)
 	(duckdb_v2_instance_handle instance, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_add_argument_type)
+	(duckdb_v2_index_strategy_handle strategy, duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_name)
+	(duckdb_v2_index_strategy_handle strategy, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_schema)
+	(duckdb_v2_index_strategy_handle strategy, const char *schema, idx_t schema_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_key_argument)
+	(duckdb_v2_index_strategy_handle strategy, idx_t position, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_strategy)
+	(duckdb_v2_index_type_handle type, DUCKDB_V2_INDEX_STRATEGY_KIND kind, idx_t strategy_id,
+	 duckdb_v2_index_strategy_handle *out_strategy, duckdb_v2_error_info_handle *err);
 } duckdb_ext_api_v2;
 
 //===--------------------------------------------------------------------===//
@@ -3252,7 +3261,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_index_scan_keys_get_key_index = duckdb_v2_index_scan_keys_get_key_index;
 	result.duckdb_v2_index_scan_keys_get_strategy = duckdb_v2_index_scan_keys_get_strategy;
 	result.duckdb_v2_index_scan_keys_is_optional = duckdb_v2_index_scan_keys_is_optional;
-	result.duckdb_v2_index_type_add_filter_strategy = duckdb_v2_index_type_add_filter_strategy;
 	result.duckdb_v2_index_type_create = duckdb_v2_index_type_create;
 	result.duckdb_v2_index_type_destroy = duckdb_v2_index_type_destroy;
 	result.duckdb_v2_index_type_set_append_callback = duckdb_v2_index_type_set_append_callback;
@@ -3266,6 +3274,11 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_index_type_set_size_callback = duckdb_v2_index_type_set_size_callback;
 	result.duckdb_v2_index_type_set_user_data = duckdb_v2_index_type_set_user_data;
 	result.duckdb_v2_instance_register_index_type = duckdb_v2_instance_register_index_type;
+	result.duckdb_v2_index_strategy_add_argument_type = duckdb_v2_index_strategy_add_argument_type;
+	result.duckdb_v2_index_strategy_set_function_name = duckdb_v2_index_strategy_set_function_name;
+	result.duckdb_v2_index_strategy_set_function_schema = duckdb_v2_index_strategy_set_function_schema;
+	result.duckdb_v2_index_strategy_set_key_argument = duckdb_v2_index_strategy_set_key_argument;
+	result.duckdb_v2_index_type_add_strategy = duckdb_v2_index_type_add_strategy;
 	return result;
 }
 
