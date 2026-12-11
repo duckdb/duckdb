@@ -57,6 +57,12 @@ struct LogicalPlanSQLExportHelpers {
 	static LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
 	ExportTypedNull(const LogicalType &type, const LogicalPlanVerificationPath &path);
 
+	//! Exports an expression that is written for an operator and is none of its expressions.
+	//! Its issues are plan export issues of the operator at the path.
+	static LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
+	ExportAtOperator(const Expression &expression, const BoundExpressionSQLExportContext &context,
+	                 const LogicalPlanVerificationPath &path);
+
 	static LogicalPlanVerificationIssue PlanUnsupportedFeature(const LogicalPlanVerificationPath &path, string feature,
 	                                                           string message);
 

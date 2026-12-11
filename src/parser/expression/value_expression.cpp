@@ -228,6 +228,11 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 		result->ElseMutable() = empty_list ? ListValueExpression({}) : ConstantExpression::Null();
 		return std::move(result);
 	}
+	if (!value && type.HasAlias()) {
+		// The name states the whole type. A constructor cast to it would lose the name of a list: the binder adds no
+		// cast between two lists of one child type.
+		return CastTo(type, ConstantExpression::Null());
+	}
 	if (type.id() == LogicalTypeId::MAP) {
 		vector<Value> keys, values;
 		if (value) {

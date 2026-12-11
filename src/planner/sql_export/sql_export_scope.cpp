@@ -29,7 +29,14 @@ LogicalPlanVerificationPath LogicalPlanSQLExportHelpers::PlanExpressionPath(cons
 
 LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
 LogicalPlanSQLExportHelpers::ExportTypedNull(const LogicalType &type, const LogicalPlanVerificationPath &path) {
-	auto result = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(type)), {});
+	return ExportAtOperator(BoundConstantExpression(Value(type)), {}, path);
+}
+
+LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
+LogicalPlanSQLExportHelpers::ExportAtOperator(const Expression &expression,
+                                              const BoundExpressionSQLExportContext &context,
+                                              const LogicalPlanVerificationPath &path) {
+	auto result = BoundExpressionSQLExporter::Export(expression, context);
 	if (!result.HasError()) {
 		return result;
 	}
