@@ -143,6 +143,10 @@ public:
 	DUCKDB_API idx_t SizeInBytes() const;
 	//! Get the currently allocated size in bytes (cached, read from "allocated_size")
 	DUCKDB_API idx_t AllocationSize() const;
+	//! Estimate of what a default arena allocates to hold "size" bytes: the sum of the blocks it grows by.
+	//! The real allocation can be larger: a request that does not fit the next block skips ahead or exceeds
+	//! the maximum block size, and the unused tail of a block is lost when the next one starts.
+	DUCKDB_API static idx_t EstimateAllocationSize(idx_t size);
 
 	//! Returns an "Allocator" wrapper for this arena allocator
 	Allocator &GetAllocator() {
@@ -190,6 +194,8 @@ public:
 	}
 
 private:
+	//! The capacity of the block that follows a block of the given capacity
+	static idx_t NextBlockCapacity(idx_t capacity);
 	DUCKDB_API void AllocateNewBlock(idx_t min_size);
 	//! Rewind to a position in an older chunk, or to the position of an arena that was empty
 	DUCKDB_API void RewindSlow(const Position &position);
