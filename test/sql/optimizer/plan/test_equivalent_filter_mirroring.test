@@ -5,6 +5,8 @@
 statement ok
 CREATE TABLE tmp AS SELECT * FROM range(1000);
 
+# a predicate that can throw must not be mirrored: the copy is evaluated on rows that the join drops,
+# and the multiplication overflows on them
 query II
 EXPLAIN
 SELECT *
@@ -12,7 +14,7 @@ FROM tmp AS t1
 NATURAL JOIN tmp AS t2
 WHERE t1.range * t1.range = 0
 ----
-physical_plan	<REGEX>:.*range.*range.*
+physical_plan	<!REGEX>:[\s\S]*\(range \* range\) = 0[\s\S]*\(range \* range\) = 0[\s\S]*
 
 statement ok
 CREATE TABLE t (f VARCHAR);
@@ -20,24 +22,34 @@ CREATE TABLE t (f VARCHAR);
 statement ok
 INSERT INTO t (f) VALUES ('42'), ('43');
 
-# right(...) should be pushed to both scans
+# an expression that cannot throw is still pushed to both scans
+query II
+explain SELECT *
+FROM t AS t1
+JOIN t AS t2 on t1.f = t2.f
+WHERE upper(t1.f) = '42'
+----
+physical_plan	<REGEX>:[\s\S]*upper\(f\) = '42'[\s\S]*upper\(f\) = '42'[\s\S]*
+
+
+# a predicate that can throw is not pushed to the other scan either
 query II
 explain SELECT *
 FROM t AS t1
 JOIN t AS t2 on t1.f = t2.f
 WHERE right(t1.f, 1) = '2'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<!REGEX>:.*right.*right.*
 
 
-# same for a LEFT join. The filter must be pushed to the right side
+# same for a LEFT join. The filter must not be pushed to the right side either
 query II
 explain SELECT *
 FROM t AS t1
 LEFT JOIN t AS t2 on t1.f = t2.f
 WHERE right(t1.f, 1) = '2'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<!REGEX>:.*right.*right.*
 
 
 # volatile expressions must NOT be propagated across the join
