@@ -224,8 +224,11 @@ public:
 static CardinalityValue GetResidualOnSelectivity(const Expression &expression);
 
 CardinalityEstimation::CardinalityEstimation(JoinRelationSetManager &set_manager,
-                                             const JoinPredicateModel &predicate_model, CardinalityStage stage)
-    : set_manager(set_manager), predicate_model(predicate_model), stage(std::move(stage)) {
+                                             const JoinPredicateModel &predicate_model,
+                                             optional_ptr<const shared_group_domains_t> shared_group_domains,
+                                             CardinalityStage stage)
+    : set_manager(set_manager), predicate_model(predicate_model), shared_group_domains(shared_group_domains),
+      stage(std::move(stage)) {
 }
 
 CardinalityEstimation::~CardinalityEstimation() = default;
@@ -548,10 +551,13 @@ private:
 	//! Exact key coverage stays pair-specific; statistical support can be shared across factors.
 	bool CoversUniqueKey(RelationIndex relation, const column_binding_set_t &bindings) const;
 	CardinalityValue GetUniqueKeyDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
-	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
+	optional<CardinalityValue> GetSharedGroupDomain(JoinRelationSet &join_pair,
+	                                                const vector<EqualitySelectivityTerm> &terms);
+	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms,
+	                                optional<CardinalityValue> group_domain = {});
 	optional<CardinalityValue> GetDomainCap(const vector<EqualitySelectivityTerm> &terms, CardinalityValue largest);
 	CardinalityValue EstimateFactor(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor,
-	                                DomainCombination combination);
+	                                DomainCombination combination, optional<CardinalityValue> group_domain = {});
 
 private:
 	CardinalityEstimation &estimation;
@@ -606,6 +612,42 @@ CardinalityEstimation::EqualityEstimates::GetUniqueKeyDomain(JoinRelationSet &jo
 }
 
 optional<CardinalityValue>
+CardinalityEstimation::EqualityEstimates::GetSharedGroupDomain(JoinRelationSet &join_pair,
+                                                               const vector<EqualitySelectivityTerm> &terms) {
+	if (!estimation.shared_group_domains || estimation.shared_group_domains->empty()) {
+		return {};
+	}
+	auto entry = estimation.shared_group_domains->find(join_pair);
+	if (entry == estimation.shared_group_domains->end() || terms.size() != entry->second.columns.size()) {
+		return {};
+	}
+	auto &domain = entry->second;
+	for (auto index : estimation.leaf_filters) {
+		auto &filter = estimation.predicate_model.GetPredicates()[index].get().GetFilter();
+		if (join_pair.Contains(filter.set.get().relations[0])) {
+			return {};
+		}
+	}
+	for (auto index : domain.predicates) {
+		auto &filter = estimation.predicate_model.GetPredicates()[index].get().GetFilter();
+		if (estimation.stage.deferred_filters.count(index) || !estimation.IsFilterApplicable(filter, join_pair)) {
+			return {};
+		}
+	}
+	// Joint factors contain one term per distinct coordinate, all between the two inputs.
+	for (auto &term : terms) {
+		auto left = equalities.GetColumnBinding(term.left_value);
+		auto right = equalities.GetColumnBinding(term.right_value);
+		if (!left || !right || left->column_index != right->column_index ||
+		    !std::binary_search(domain.columns.begin(), domain.columns.end(), left->column_index.GetIndex()) ||
+		    equalities.GetFallbackSupport(term.equality_class).IsValid()) {
+			return {};
+		}
+	}
+	return MinValue(domain.distinct_count, estimation.GetJoinPairCap(join_pair));
+}
+
+optional<CardinalityValue>
 CardinalityEstimation::EqualityEstimates::GetDomainCap(const vector<EqualitySelectivityTerm> &terms,
                                                        CardinalityValue largest) {
 	vector<idx_t> coordinates;
@@ -634,9 +676,9 @@ CardinalityEstimation::EqualityEstimates::GetDomainCap(const vector<EqualitySele
 	return cap;
 }
 
-CardinalityValue
-CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_pair,
-                                                         const vector<EqualitySelectivityTerm> &terms) {
+CardinalityValue CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_pair,
+                                                                          const vector<EqualitySelectivityTerm> &terms,
+                                                                          optional<CardinalityValue> group_domain) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
 	for (auto &term : terms) {
@@ -649,6 +691,9 @@ CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_p
 	auto key_domain = GetUniqueKeyDomain(join_pair, terms);
 	if (key_domain > 0) {
 		return MaxValue(largest, key_domain);
+	}
+	if (group_domain) {
+		return MaxValue(largest, MinValue(product, *group_domain));
 	}
 	auto cap = GetDomainCap(terms, largest);
 	if (cap) {
@@ -669,7 +714,8 @@ CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_p
 
 CardinalityValue CardinalityEstimation::EqualityEstimates::EstimateFactor(JoinRelationSet &join_pair,
                                                                           const EqualitySelectivityFactor &factor,
-                                                                          DomainCombination combination) {
+                                                                          DomainCombination combination,
+                                                                          optional<CardinalityValue> group_domain) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
 	for (auto &term : factor.terms) {
@@ -679,7 +725,7 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::EstimateFactor(JoinRe
 		implied_domain *= term.domain;
 	}
 	if (combination == DomainCombination::JOINT) {
-		domain = GetJointDomain(join_pair, factor.terms);
+		domain = GetJointDomain(join_pair, factor.terms, group_domain);
 		implied_domain = GetJointDomain(join_pair, factor.implied);
 	}
 	return MinValue(CardinalityValue(1), factor.scalar_adjustment * implied_domain / domain);
@@ -693,7 +739,12 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRe
 	}
 	// Preserve the full factor's scalar rank when isolating its supported contribution.
 	auto combination = coordinates.size() == factor.terms.size() ? DomainCombination::JOINT : DomainCombination::SCALAR;
-	auto result = EstimateFactor(join_pair, factor, combination);
+	// Only the original complete factor can use the producer's tuple count.
+	optional<CardinalityValue> group_domain;
+	if (combination == DomainCombination::JOINT && factor.terms.size() > 1) {
+		group_domain = GetSharedGroupDomain(join_pair, factor.terms);
+	}
+	auto result = EstimateFactor(join_pair, factor, combination, group_domain);
 	if (equalities.GetFallbackSupports().empty()) {
 		return result;
 	}
@@ -1535,7 +1586,7 @@ optional<RelationStats> CardinalityEstimation::ProjectStageStats(JoinRelationSet
 	if (stage.Empty()) {
 		return ProjectStats(set, bindings);
 	}
-	CardinalityEstimation evaluation(set_manager, predicate_model, stage);
+	CardinalityEstimation evaluation(set_manager, predicate_model, shared_group_domains, stage);
 	evaluation.Initialize(relations, operators, sources);
 	return evaluation.ProjectStats(set, bindings);
 }
