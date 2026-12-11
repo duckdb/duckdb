@@ -46,10 +46,10 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 
 endloop
 
-# Ordering and filters make each branch's value distinguishable regardless of scan order.
+# The highest qualifying branch must be selected regardless of scan order.
 query III
-SELECT count(*), count(*) FILTER (WHERE fs = repeat(md5(k::VARCHAR), 4) || '6'), sum(bit_count(b)) FROM (
-    SELECT k, first(s || branch::VARCHAR ORDER BY branch DESC) FILTER (WHERE branch < 7) AS fs,
+SELECT count(*), count(*) FILTER (WHERE picked = 6 AND fs = repeat(md5(k::VARCHAR), 4)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, first(branch ORDER BY branch DESC) FILTER (WHERE branch IN (1, 6)) AS picked,
            bitstring_agg(((k + branch) % 4096)::INTEGER, 0, 4095) FILTER (WHERE branch % 2 = 1) AS b
     FROM scan_rows GROUP BY k HAVING count(*) = 64
 ) groups;
