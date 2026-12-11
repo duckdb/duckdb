@@ -139,23 +139,21 @@ UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entr
 void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {
 	lock_guard<mutex> l(sequence_lock);
 	auto entry = sequence_usage.find(sequence);
+	UndoBufferReference undo_entry;
 	if (entry == sequence_usage.end()) {
-		auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue));
-		auto sequence_info = reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
-		sequence_info->entry = &sequence;
-		sequence_info->usage_count = data.usage_count;
-		sequence_info->counter = data.counter;
-		sequence_info->has_last_value = data.last_value.has_value();
-		sequence_info->last_value = data.last_value.value_or(0);
-		sequence_usage.emplace(sequence, *sequence_info);
+		undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue));
+		reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable())->entry = &sequence;
+		sequence_usage.emplace(sequence, undo_entry.GetBufferPointer());
 	} else {
-		auto &sequence_info = entry->second.get();
-		D_ASSERT(RefersToSameObject(*sequence_info.entry, sequence));
-		sequence_info.usage_count = data.usage_count;
-		sequence_info.counter = data.counter;
-		sequence_info.has_last_value = data.last_value.has_value();
-		sequence_info.last_value = data.last_value.value_or(0);
+		// re-pin: the undo block may have been evicted since the last time we used this sequence
+		undo_entry = entry->second.Pin();
 	}
+	auto &sequence_info = *reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
+	D_ASSERT(RefersToSameObject(*sequence_info.entry, sequence));
+	sequence_info.usage_count = data.usage_count;
+	sequence_info.counter = data.counter;
+	sequence_info.has_last_value = data.last_value.has_value();
+	sequence_info.last_value = data.last_value.value_or(0);
 }
 
 bool DuckTransaction::ChangesMade() {
