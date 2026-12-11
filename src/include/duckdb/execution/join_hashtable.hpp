@@ -652,8 +652,8 @@ private:
 	//! Whether or not NULL values are considered equal in each of the comparisons
 	vector<bool> null_values_are_equal;
 
-	//! Bitmaps published to scans. The join hash covers all equality keys; individual column hashes are
-	//! needed only when a multi-key join also pushes filters on its individual columns.
+	//! Bitmaps published to scans. The join hash covers all equality keys.
+	//! Individual column hashes support filters on those columns in multi-key joins.
 	struct ScanBloomFilters {
 		shared_ptr<BloomFilter> join_hash;
 		vector<shared_ptr<BloomFilter>> columns;

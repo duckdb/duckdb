@@ -88,7 +88,7 @@ EXECUTE tuple_join;
 statement ok
 SET debug_force_external=false;
 
-# Inequalities are join checks; they are not components of the tuple hash.
+# The join checks inequalities after matching the hashed equality keys.
 query I
 SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b AND p.id>b.a;
 ----
@@ -100,7 +100,7 @@ SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b WHE
 ----
 512
 
-# Preserve probe rows on an outer join; NULL-safe equality keeps its existing filter policy.
+# The outer join preserves probe rows. NULL-safe equality retains its own filter policy.
 query I
 SELECT count(*) FROM tuple_probe p LEFT JOIN tuple_build b ON p.a=b.a AND p.b=b.b;
 ----

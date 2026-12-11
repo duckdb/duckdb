@@ -837,6 +837,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 			continue;
 		}
 		const auto budget = GetMemoryBudget(context);
+		// Reserve room for prefix-range build lanes before finalize knows how many it will run.
 		const auto reserved =
 		    ht->ShouldBuildPrefixRangeFilter()
 		        ? MaxValue(ht->GetPrefixRangeBuildStateSize(), MinValue(budget, MAX_PREFIX_RANGE_BUILD_MEMORY))

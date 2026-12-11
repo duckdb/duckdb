@@ -224,7 +224,7 @@ TEST_CASE("Composite targets require complete same-row provenance and reader acc
 	      "JOIN tuple_build b ON p.a=b.a AND q.b=b.b",
 	      0, true);
 	check("SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND abs(p.b-16)=b.b", 0, true);
-	// Keep the null-safe condition in the optimized join: non-null inputs simplify it to ordinary equality.
+	// Nullable inputs keep the optimizer from simplifying the null-safe condition to ordinary equality.
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO tuple_probe VALUES (NULL,NULL)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO tuple_build VALUES (NULL,NULL)"));
 	check("SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b IS NOT DISTINCT FROM b.b", 0, true);
