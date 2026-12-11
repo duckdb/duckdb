@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <thread>
 
 namespace duckdb {
 
@@ -37,7 +38,7 @@ PhysicalBatchCopyToFile::PhysicalBatchCopyToFile(PhysicalPlan &physical_plan, ve
                                                  CopyFunction function_p, unique_ptr<FunctionData> bind_data_p,
                                                  idx_t estimated_cardinality)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::BATCH_COPY_TO_FILE, std::move(types),
-	                   estimated_cardinality),
+                       estimated_cardinality),
       function(std::move(function_p)), bind_data(std::move(bind_data_p)) {
 	if (!function.flush_batch || !function.prepare_batch) {
 		throw InternalException("PhysicalFixedBatchCopy created for copy function that does not have "
@@ -118,6 +119,9 @@ public:
 	//! Raw batches waiting for their order-dependent planning, and whether a plan task is active
 	std::deque<unique_ptr<FixedRawBatchData>> plan_queue;
 	bool plan_in_progress = false;
+	//! Whether the copy function wants ordered planning for this query - decided once, when the global
+	//! function state is created, so copies that do not need planning never enter the planning stage
+	bool planning_enabled = false;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
 	//! Whether or not any threads are finished
@@ -149,6 +153,7 @@ public:
 		}
 		global_state = std::move(new_global_state);
 		written_file_info = std::move(new_written_file_info);
+		planning_enabled = op.function.plan_batch && global_state->NeedsBatchPlanning();
 		initialized.store(true, std::memory_order_release);
 	}
 
@@ -162,6 +167,11 @@ public:
 		if (!entry.second) {
 			throw InternalException("Duplicate batch index %llu encountered in PhysicalFixedBatchCopy", batch_index);
 		}
+	}
+
+	//! Batches whose ordered planning has not published its preparation task yet
+	bool HasDeferredPlanWork() const {
+		return plan_in_progress || !plan_queue.empty();
 	}
 
 	idx_t MaxThreads(idx_t source_max_threads) override {
@@ -290,8 +300,18 @@ public:
 	}
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		while (op.ExecuteTask(context, gstate)) {
-			op.FlushBatchData(context, gstate);
+		// execute tasks until the queue is empty and no batch is waiting for ordered planning - a plan
+		// task running on another worker only publishes its preparation task after its scan, so workers
+		// wait for that work instead of finishing while nothing is runnable
+		while (true) {
+			if (op.ExecuteTask(context, gstate)) {
+				op.FlushBatchData(context, gstate);
+				continue;
+			}
+			if (!gstate.HasDeferredPlanWork()) {
+				break;
+			}
+			std::this_thread::yield();
 		}
 		event->FinishTask();
 		return TaskExecutionResult::TASK_FINISHED;
@@ -364,8 +384,9 @@ SinkFinalizeType PhysicalBatchCopyToFile::Finalize(Pipeline &pipeline, Event &ev
 	auto min_batch_index = idx_t(NumericLimits<int64_t>::Maximum());
 	// repartition any remaining batches
 	RepartitionBatches(context, input.global_state, min_batch_index, true);
-	// check if we have multiple tasks to execute
-	if (gstate.task_manager.TaskCount() <= 1) {
+	// check if we have multiple tasks to execute - batches that still wait for ordered planning are
+	// more work than the single plan task in the manager suggests, so they force the parallel path
+	if (gstate.task_manager.TaskCount() <= 1 && !gstate.HasDeferredPlanWork()) {
 		// we don't - just execute the remaining task and finish flushing to disk
 		ExecuteTasks(context, input.global_state);
 		FinalFlush(context, input.global_state);
@@ -424,22 +445,28 @@ public:
 			batch = std::move(gstate.plan_queue.front());
 			gstate.plan_queue.pop_front();
 		}
-		// planning runs outside COPY's bookkeeping lock, in the order the batches were scheduled
-		unique_ptr<CopyBatchPlan> plan;
-		D_ASSERT(gstate.global_state);
-		plan = op.function.plan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
-		                              batch->batch_index);
-		{
-			lock_guard<mutex> guard(gstate.lock);
-			batch->plan = std::move(plan);
-			auto batch_index = batch->batch_index;
-			gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
-			if (gstate.plan_queue.empty()) {
-				gstate.plan_in_progress = false;
-			} else {
-				gstate.task_manager.AddTask(make_uniq<PlanBatchTask>());
+		// keeps the planning chain alive: schedules the next batch for planning, or marks the planning
+		// stage finished - also when planning throws, so a failed scan cannot stall the remaining batches.
+		struct PlanChainGuard {
+			FixedBatchCopyGlobalState &gstate;
+			explicit PlanChainGuard(FixedBatchCopyGlobalState &gstate_p) : gstate(gstate_p) {
 			}
-		}
+			~PlanChainGuard() {
+				lock_guard<mutex> guard(gstate.lock);
+				if (gstate.plan_queue.empty()) {
+					gstate.plan_in_progress = false;
+				} else {
+					gstate.task_manager.AddTask(make_uniq<PlanBatchTask>());
+				}
+			}
+		} plan_chain_guard(gstate);
+		// planning runs outside COPY's bookkeeping lock, in the order the batches were scheduled
+		D_ASSERT(gstate.global_state);
+		auto plan = op.function.plan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
+		                                   batch->batch_index);
+		lock_guard<mutex> guard(gstate.lock);
+		batch->plan = std::move(plan);
+		gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch->batch_index, std::move(batch)));
 	}
 };
 
@@ -494,7 +521,7 @@ void PhysicalBatchCopyToFile::SchedulePrepareBatchTask(ClientContext &context, G
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 	auto batch_index = gstate.scheduled_batch_index++;
 	batch->batch_index = batch_index;
-	if (!function.plan_batch) {
+	if (!gstate.planning_enabled) {
 		gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
 		return;
 	}

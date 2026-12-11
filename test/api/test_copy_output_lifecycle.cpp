@@ -25,7 +25,12 @@ namespace {
 
 struct LifecycleCopyInfo : CopyFunctionInfo {
 	idx_t fail_finalize_after = DConstants::INVALID_INDEX;
+	idx_t fail_plan_at = DConstants::INVALID_INDEX;
 	atomic<idx_t> finalize_attempts {0};
+	//! Total flushed batches, mirrored from the global state so tests can observe it after COPY returns
+	atomic<idx_t> flushed_batches {0};
+	//! Whether the copy wants the ordered planning stage; false exercises the COPY-side bypass
+	bool wants_planning = true;
 	mutex lock;
 	vector<string> initialized_paths;
 	vector<string> finalized_paths;
@@ -129,7 +134,14 @@ struct LifecycleCopyGlobalData : GlobalFunctionData {
 
 	string path;
 	unique_ptr<FileHandle> handle;
+	//! Mirrored in the info so tests can observe it after COPY returns
+	shared_ptr<CopyFunctionInfo> info;
 	idx_t flushed_batches = 0;
+	bool wants_planning = true;
+
+	bool NeedsBatchPlanning() const override {
+		return wants_planning;
+	}
 };
 
 unique_ptr<FunctionData> LifecycleCopyBind(ClientContext &, CopyFunctionBindInput &input, const vector<Identifier> &,
@@ -146,6 +158,8 @@ unique_ptr<GlobalFunctionData> LifecycleCopyInitializeGlobal(ClientContext &cont
 	auto state = make_uniq<LifecycleCopyGlobalData>(context, path);
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
 	lock_guard<mutex> guard(info.lock);
+	state->wants_planning = info.wants_planning;
+	state->info = bind_data.Cast<LifecycleCopyBindData>().info;
 	info.initialized_paths.push_back(path);
 	return std::move(state);
 }
@@ -185,6 +199,9 @@ CopyFunctionExecutionMode LifecycleBatchExecutionMode(bool, bool) {
 unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
                                                  ColumnDataCollection &, idx_t batch_index) {
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	if (batch_index == info.fail_plan_at) {
+		throw IOException("Injected COPY planning failure");
+	}
 	if (info.block_second_plan && batch_index == 1) {
 		unique_lock<mutex> guard(info.lock);
 		if (!info.plan_cv.wait_for(guard, std::chrono::seconds(10), [&]() { return info.first_prepared; })) {
@@ -213,7 +230,11 @@ unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, Functio
 }
 
 void LifecycleCopyFlushBatch(ClientContext &, FunctionData &, GlobalFunctionData &global_data, PreparedBatchData &) {
-	global_data.Cast<LifecycleCopyGlobalData>().flushed_batches++;
+	auto &global = global_data.Cast<LifecycleCopyGlobalData>();
+	global.flushed_batches++;
+	if (global.info) {
+		global.info->Cast<LifecycleCopyInfo>().flushed_batches++;
+	}
 }
 
 idx_t LifecycleCopyFileSize(GlobalFunctionData &global_data) {
@@ -372,6 +393,45 @@ TEST_CASE("Batch COPY plans batches in order and prepares their plans", "[api][c
 	for (idx_t i = 0; i < prepared.size(); i++) {
 		REQUIRE(prepared[i] == i);
 	}
+}
+
+TEST_CASE("Batch COPY bypasses the planning stage when the copy does not want it", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->wants_planning = false;
+	RegisterLifecycleCopyFunction(db, "copy_scan_bypass", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_bypass_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_bypass");
+	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(
+	    "COPY copy_scan_bypass_input TO '%s' (FORMAT copy_scan_bypass, ROW_GROUP_SIZE 2048)", output)));
+
+	// the copy function defines plan_batch, but the global state opted out - no batch is planned and
+	// preparation sees no plans
+	REQUIRE(info->flushed_batches > 0);
+	lock_guard<mutex> guard(info->lock);
+	REQUIRE(info->plan_batches.empty());
+	REQUIRE(info->prepared_batches.empty());
+}
+
+TEST_CASE("Batch COPY surfaces planning failures and leaves no output", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->fail_plan_at = 1;
+	RegisterLifecycleCopyFunction(db, "copy_scan_failure", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_failure_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_failure");
+	auto result = connection.Query(StringUtil::Format(
+	    "COPY copy_scan_failure_input TO '%s' (FORMAT copy_scan_failure, ROW_GROUP_SIZE 2048)", output));
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("Injected COPY planning failure") != string::npos);
+	result.reset();
+	REQUIRE(info->initialized_paths.size() == 1);
+	REQUIRE(!fs.FileExists(output));
 }
 
 TEST_CASE("Partitioned COPY bounds overlapping input and wakes combined producers", "[api][copy]") {

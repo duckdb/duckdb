@@ -1555,4 +1555,9 @@ void ParquetWriter::SetWrittenStatistics(CopyFunctionFileStatistics &written_sta
 
 ParquetWriteGlobalState::ParquetWriteGlobalState() = default;
 
+bool ParquetWriteGlobalState::NeedsBatchPlanning() const {
+	// ordinary parquet exports never enter the ordered planning stage
+	return writer && writer->ContentDefinedChunking();
+}
+
 } // namespace duckdb

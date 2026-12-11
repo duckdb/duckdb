@@ -141,6 +141,8 @@ struct ParquetWriteGlobalState : public GlobalFunctionData {
 public:
 	ParquetWriteGlobalState();
 
+	bool NeedsBatchPlanning() const override;
+
 public:
 	unique_ptr<ParquetWriter> writer;
 	optional_ptr<const PhysicalOperator> op;

@@ -60,6 +60,12 @@ struct LocalFunctionData {
 struct GlobalFunctionData {
 	virtual ~GlobalFunctionData() = default;
 
+	//! Whether this copy wants ordered batch planning for the current query. Only consulted when plan_batch is
+	//! defined; when it returns false, COPY never schedules the planning stage. Defaults to false.
+	virtual bool NeedsBatchPlanning() const {
+		return false;
+	}
+
 	template <class TARGET>
 	TARGET &Cast() {
 		DynamicCastCheck<TARGET>(this);
@@ -193,6 +199,7 @@ typedef CopyFunctionExecutionMode (*copy_to_execution_mode_t)(bool preserve_inse
 
 //! Optional ordered planning. COPY calls this in batch order, outside its bookkeeping lock, for a fixed
 //! destination file, and owns the result until that batch is prepared. The result must not point into writer state.
+//! Only called when the global state opts in through NeedsBatchPlanning.
 typedef unique_ptr<CopyBatchPlan> (*copy_plan_batch_t)(ClientContext &context, FunctionData &bind_data,
                                                        GlobalFunctionData &gstate, ColumnDataCollection &collection,
                                                        idx_t batch_index);
