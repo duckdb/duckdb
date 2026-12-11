@@ -20,10 +20,10 @@ statement ok
 CREATE OR REPLACE MACRO expected(i) AS CASE WHEN i%3=0 THEN NULL ELSE (hash(i)%127)::BIGINT + CASE WHEN '{type}' LIKE 'U%' THEN 0 ELSE -63 END END;
 
 statement ok
-CREATE TABLE db.t(id INTEGER, k32 INTEGER, k97 INTEGER, k1024 INTEGER, v {type} USING COMPRESSION bitpacking);
+CREATE TABLE db.t(id INTEGER, k32 INTEGER, k97 INTEGER, k1024 INTEGER, k2048 INTEGER, v {type} USING COMPRESSION bitpacking);
 
 statement ok
-INSERT INTO db.t SELECT i, i%32, i%97, i%1024, expected(i)::{type} FROM range(8197) t(i);
+INSERT INTO db.t SELECT i, i%32, i%97, i%1024, i%2048, expected(i)::{type} FROM range(8197) t(i);
 
 statement ok
 CHECKPOINT db;
@@ -44,19 +44,31 @@ SELECT bool_and(compression='Uncompressed') FROM pragma_storage_info('db.t') WHE
 ----
 true
 
-# Selections around the sparse/dense cutoff, plus dense groups.
-foreach selected 1 2 4 5 16 31
+# Selections on both sides of the shuffle-kernel cutoff, plus dense groups.
+foreach predicate k97<1 k97<2 k32<1 k32<2 k32<5 k32<16 k32<31
 
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k32 < {selected};
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE {predicate};
 ----
 true
 
 endloop
 
-# Low overall density with dense clusters must use the normal group decoder.
+# Low overall density with dense clusters must use the group decoder.
 query I
 SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k1024 < 16;
+----
+true
+
+# Two 16-row clusters touch only two groups despite spanning the whole vector.
+query I
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 16 OR k2048 >= 2032;
+----
+true
+
+# One 64-row cluster also touches only two groups.
+query I
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 64;
 ----
 true
 
