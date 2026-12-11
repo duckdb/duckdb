@@ -178,6 +178,9 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 			throw SerializationException("Failed to deserialize query node: missing result modifier");
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			if (modifier->Cast<OrderModifier>().orders.empty()) {
+				throw SerializationException("Failed to deserialize query node: ORDER BY without expressions");
+			}
 			for (auto &order : modifier->Cast<OrderModifier>().orders) {
 				if (!order.expression) {
 					throw SerializationException("Failed to deserialize query node: missing ORDER BY expression");

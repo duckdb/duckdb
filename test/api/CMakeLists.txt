@@ -19,12 +19,16 @@ set(TEST_API_OBJECTS
     test_bind_statement.cpp
     test_function_binding.cpp
     test_monotone_preimage.cpp
+    test_client_context_register_function.cpp
+    test_compressed_file_reader.cpp
     test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
+    test_state_layout_finalize.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
+    test_function_transaction.cpp
     test_config.cpp
     test_context.cpp
     test_shared_transaction.cpp
@@ -34,6 +38,7 @@ set(TEST_API_OBJECTS
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
     test_remote_pushdown_macro_arguments.cpp
+    test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
     test_compression_select.cpp
@@ -80,6 +85,7 @@ set(TEST_API_OBJECTS
     test_extension_metrics.cpp
     test_read_ahead_abandon.cpp
     test_read_ahead_progress.cpp
+    test_read_head_affinity.cpp
     test_native_scan.cpp
     test_read_ahead_failure.cpp
     test_row_id_deduplicator.cpp
@@ -91,6 +97,7 @@ set(TEST_API_OBJECTS
     test_query_node_copy.cpp
     test_statement_tostring.cpp
     test_grammar_extension.cpp
+    test_recovery_rule_overlap.cpp
     test_parser_query_completeness.cpp
     test_passthrough_dialect.cpp
     test_passthrough_token_matcher.cpp
@@ -114,7 +121,8 @@ set(TEST_API_OBJECTS
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
-    test_no_destructor.cpp)
+    test_no_destructor.cpp
+    test_task_executor_query.cpp)
 
 if(NOT WIN32)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_read_only.cpp)
@@ -130,6 +138,12 @@ if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
 endif()
 
 add_library(test_api OBJECT ${TEST_API_OBJECTS})
+set_source_files_properties(
+  test_read_head_affinity.cpp
+  PROPERTIES
+    INCLUDE_DIRECTORIES
+    "${PROJECT_SOURCE_DIR}/extension/parquet/include;${PROJECT_SOURCE_DIR}/third_party/thrift"
+)
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_api>
     PARENT_SCOPE)

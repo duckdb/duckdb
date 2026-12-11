@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/execution/join_hashtable.hpp"
@@ -269,18 +270,14 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
 	    {type, &op, info.dynamic_filters, column.Copy(), filter_col_idx, key_idx});
 }
 
-bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context,
-                                                          JoinHashTable &ht, const PhysicalOperator &op,
+bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
+                                                          const PhysicalOperator &op,
                                                           const JoinFilterPushdownColumn &column,
                                                           ProjectionIndex filter_col_idx, idx_t key_idx,
                                                           const Value &min_val, const Value &max_val, idx_t max_bits,
                                                           JoinFilterGlobalState &gstate) const {
 	if (!ht.GetPrefixRangeFilter(key_idx)) {
-		const auto key_type = ht.conditions[key_idx].GetLHS().GetReturnType();
-		auto prefix_filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
-		prefix_filter->Initialize(context, ht.Count(), min_val, max_val, max_bits);
-		ht.SetPrefixRangeFilter(key_idx, std::move(prefix_filter));
-		ht.SetBuildPrefixRangeFilter();
+		ht.InitializePrefixRangeFilter(key_idx, min_val, max_val, max_bits);
 	}
 
 	DeferRuntimeFilter(DeferredRuntimeFilterType::PREFIX_RANGE, op, info, column, filter_col_idx, key_idx, gstate);
@@ -369,7 +366,7 @@ static unique_ptr<Expression> CreateRuntimeFilterExpression(ClientContext &conte
 		if (!prefix_range_filter || !prefix_range_filter->IsInitialized()) {
 			return nullptr;
 		}
-		prefix_range_filter->MarkPublished();
+		ht.MarkPrefixRangeFilterPublished(key_idx);
 		filter_expr = make_uniq<BoundFunctionExpression>(
 		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(filter_input_type)), std::move(children),
 		    make_uniq<PrefixRangeFunctionData>(prefix_range_filter, filters_null_values, key_name, key_type,
@@ -410,6 +407,8 @@ static void PublishDeferredRuntimeFilters(ClientContext &context, JoinHashTable 
 		           {{"kind", GetRuntimeFilterTypeName(deferred.type)},
 		            {"storage_type", deferred.column.storage_type.ToString()},
 		            {"reconstruction_mode", GetRuntimeFilterReconstructionModeName(deferred.column.mode)},
+		            {"input_expression",
+		             deferred.column.input_expression ? deferred.column.input_expression->ToString() : string()},
 		            {"uses_try_cast", to_string(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(deferred.column))}});
 	}
 	gstate.deferred_runtime_filters.clear();
@@ -526,7 +525,7 @@ static bool CollectInFilterValues(ClientContext &context, TupleDataCollection &c
 bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
                                           const JoinFilterPushdownColumn &column, JoinHashTable &ht,
                                           const PhysicalOperator &op, idx_t filter_idx, ProjectionIndex filter_col_idx,
-                                          InFilterMode mode) const {
+                                          InFilterMode mode, optional_ptr<const uhugeint_t> build_key_span) const {
 	// Generate an IN filter by scanning the build-side key column.
 	auto build_idx = join_condition[filter_idx];
 	const auto &runtime_type = ht.conditions[build_idx].GetLHS().GetReturnType();
@@ -548,10 +547,15 @@ bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilt
 		filter_input = make_uniq<BoundReferenceExpression>(column.storage_type, static_cast<idx_t>(0));
 	}
 
-	const auto dynamic_or_filter_threshold = Settings::Get<DynamicOrFilterThresholdSetting>(context);
+	auto max_distinct_keys = Settings::Get<DynamicOrFilterThresholdSetting>(context);
+	if (build_key_span && runtime_type.IsIntegral() && filter_input_type == runtime_type &&
+	    *build_key_span < max_distinct_keys) {
+		// Seeing more than max - min distinct integers fills the range, so an IN filter adds nothing.
+		max_distinct_keys = build_key_span->lower;
+	}
 	vector<Value> in_list;
-	if (!CollectInFilterValues(context, ht.GetDataCollection(), build_idx, filter_input_type,
-	                           dynamic_or_filter_threshold, retain_nulls, in_list)) {
+	if (!CollectInFilterValues(context, ht.GetDataCollection(), build_idx, filter_input_type, max_distinct_keys,
+	                           retain_nulls, in_list)) {
 		return false;
 	}
 
@@ -764,8 +768,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	const auto exact_prf_bits =
 	    MinValue<idx_t>(JoinFilterPushdownConfig::SMALL_EXACT_PRF_BITS, prefix_range_bit_budget);
 	bool registered_prf =
-	    can_emit_prf && span < exact_prf_bits &&
-	    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+	    can_emit_prf && (ht->GetPrefixRangeFilter(key_idx) || span < exact_prf_bits) &&
+	    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 	                                          min_val_before_cast, max_val_before_cast, exact_prf_bits, *gstate);
 
 	if (can_emit_prf && !registered_prf) {
@@ -776,7 +780,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		const auto bloom_filter_bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
 		registered_prf =
 		    span <= bloom_filter_bits &&
-		    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
+		    pushdown.TryRegisterPrefixRangeFilter(info, *ht, op, pushdown_column, filter_col_idx, key_idx,
 		                                          min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
 	}
 	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&
@@ -788,8 +792,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		    registered_prf && ht->conditions[key_idx].GetLHS().GetReturnType().InternalType() != PhysicalType::VARCHAR;
 		const auto mode =
 		    prefer_prf || can_use_bloom ? InFilterMode::PRUNING_ONLY : InFilterMode::ADAPTIVE_ROW_FILTERING;
-		pushed_in_filter =
-		    pushdown.PushInFilter(context, info, pushdown_column, *ht, op, filter_idx, filter_col_idx, mode);
+		pushed_in_filter = pushdown.PushInFilter(context, info, pushdown_column, *ht, op, filter_idx, filter_col_idx,
+		                                         mode, can_compute_span ? &span : nullptr);
 	}
 	// Keep multi-key min/max filters for their complementary statistics pruning.
 	if (registered_prf && ht->HasSingleEqualityKey()) {
@@ -875,15 +879,17 @@ public:
 		if (phase == HashJoinFilterCopyPhase::PRIMARY || ((force || group == copy.replica_group.GetIndex()) &&
 		                                                  !copy.claimed.exchange(true, std::memory_order_relaxed))) {
 			try {
-				auto buffer = copy.filter->CopyBuffer(context);
+				auto buffer = BufferAllocator::Get(context).AllocateHuge(copy.filter->GetBitmapSize());
 				const auto home = buffer.GetAllocationShard();
 				if (force || home.IsValid()) {
 					const auto buffer_group =
 					    force ? group : BlockAllocator::GetShardGroup(home.GetIndex(), shard_count);
-					if (phase == HashJoinFilterCopyPhase::PRIMARY) {
-						copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
-						copy.buffer = std::move(buffer);
-					} else if (force || buffer_group == copy.replica_group.GetIndex()) {
+					if (phase == HashJoinFilterCopyPhase::PRIMARY || force ||
+					    buffer_group == copy.replica_group.GetIndex()) {
+						copy.filter->CopyBuffer(context, buffer);
+						if (phase == HashJoinFilterCopyPhase::PRIMARY) {
+							copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
+						}
 						copy.buffer = std::move(buffer);
 					}
 				}
@@ -968,8 +974,8 @@ void JoinFilterPushdownInfo::FinalizeRuntimeFilters(Pipeline &pipeline, Event &e
                                                     JoinHashTable &ht, optional_ptr<JoinFilterGlobalState> filter_state,
                                                     idx_t num_threads) {
 	auto &context = pipeline.GetClientContext();
+	ht.SealBloomFilters();
 	if (filter_state) {
-		ht.SealBloomFilters();
 		auto &gstate = *filter_state;
 		const auto shard_count = BlockAllocator::Get(*context.db).GetFallbackShardCount();
 		const auto force = Settings::Get<DebugForceBloomFilterReplicationSetting>(context);

@@ -9,13 +9,14 @@
 #pragma once
 
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 
 namespace duckdb {
 class Optimizer;
 class LogicalAggregate;
 class LogicalMaterializedCTE;
 
-//! Restrict local grouped aggregates to their consumer's demand keys.
+//! Choose key domains and result recovery for aggregate and existence consumers.
 class DuplicateEliminatedDomainOptimizer : public LayoutPreservingRewriter {
 public:
 	explicit DuplicateEliminatedDomainOptimizer(Optimizer &optimizer);
@@ -24,6 +25,8 @@ public:
 	void Optimize(unique_ptr<LogicalOperator> &op);
 
 private:
+	bool OptimizeConsumer(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements);
+	bool TryOptimizeExistence(unique_ptr<LogicalOperator> &op);
 	bool EnterOperator(LogicalOperator &op) override;
 	void EnterChild(LogicalOperator &op, idx_t child_index) override;
 	void RewriteOperator(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements) override;
@@ -35,6 +38,6 @@ private:
 
 private:
 	Optimizer &optimizer;
-	vector<reference<LogicalMaterializedCTE>> cte_scopes;
+	DomainAnalysis analysis;
 };
 } // namespace duckdb

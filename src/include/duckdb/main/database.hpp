@@ -15,12 +15,12 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/valid_checker.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb_static_extension.h"
 
 namespace duckdb {
 class LocalDatabaseFileSystem;
+class ExtensionLoader;
 
 class BufferManager;
 class DatabaseManager;

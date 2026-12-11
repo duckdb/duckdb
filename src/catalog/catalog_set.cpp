@@ -133,6 +133,10 @@ static bool IsDependencyEntry(CatalogEntry &entry) {
 }
 
 void CatalogSet::CheckCatalogEntryInvariants(CatalogEntry &value, const Identifier &name) {
+	if (name.empty()) {
+		// only columns can have an empty name
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(value.type));
+	}
 	if (value.internal && !catalog.IsSystemCatalog() && name != DEFAULT_SCHEMA) {
 		throw InternalException("Attempting to create internal entry %s in non-system catalog - internal entries "
 		                        "can only be created in the system catalog",
@@ -275,6 +279,10 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto &original_name = old.name;
 
 	auto &context = *transaction.context;
+	if (new_name.empty()) {
+		old.UndoAlter(context, alter_info);
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(old.type));
+	}
 	auto entry_value = map.GetEntry(new_name);
 	if (entry_value) {
 		auto &existing_entry = GetEntryForTransaction(transaction, *entry_value);
@@ -380,11 +388,14 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;
 	if (transaction.transaction) {
-		// serialize the AlterInfo into a temporary buffer
+		// serialize the AlterInfo into a temporary buffer: it is read back in memory and written to the WAL with the
+		// database's own options, so it must round-trip everything an alter can carry. This copy no longer rejects
+		// content the database's storage version cannot represent: such feature gates belong in AlterEntry
 		MemoryStream stream(Allocator::Get(transaction.db));
-		BinarySerializer serializer(stream);
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::Latest();
+		BinarySerializer serializer(stream, options);
 		serializer.Begin();
-		serializer.WriteProperty(100, "column_name", alter_info.GetColumnName());
 		serializer.WriteProperty(101, "alter_info", &alter_info);
 		serializer.End();
 

@@ -1,0 +1,131 @@
+# name: test/optimizer/filter_pushdown/multi_column_native_transactions.test
+# description: Multi-column scan filtering preserves local storage and transaction visibility
+# group: [filter_pushdown]
+
+statement ok
+CREATE TABLE mapped_local(id INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO mapped_local VALUES (0, 0, 1);
+
+statement ok
+CHECKPOINT;
+
+statement ok snapshot
+BEGIN;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok writer
+BEGIN;
+
+# Two completely rejected local vectors precede the first match.
+statement ok writer
+INSERT INTO mapped_local SELECT i, 1, CASE WHEN i<4500 THEN 0 ELSE 2 END FROM range(1,5001) r(i);
+
+query II writer
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+502	2379750
+
+statement ok writer
+UPDATE mapped_local SET a=4 WHERE id=0;
+
+statement ok writer
+DELETE FROM mapped_local WHERE id=4999;
+
+statement ok writer
+UPDATE mapped_local SET a=NULL WHERE id=4500;
+
+statement ok writer
+INSERT INTO mapped_local VALUES (6000, 0, NULL);
+
+query II writer
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok writer
+COMMIT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+1	0
+
+statement ok snapshot
+COMMIT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+statement ok snapshot
+CHECKPOINT;
+
+query II snapshot
+SELECT count(*), sum(id) FROM mapped_local WHERE a<b;
+----
+499	2370251
+
+statement ok
+DROP TABLE mapped_local;
+
+# The first two vectors fail a<b, the third fails gate=2, and the fourth has no deleted rows.
+statement ok
+CREATE TABLE filtered_positions AS SELECT i AS id, i%7 AS a, IF(i<4096, -1, i%5) AS b,
+    IF(i BETWEEN 4096 AND 6143, 0, i%3) AS gate, 'row-' || i AS payload FROM range(8192) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+DELETE FROM filtered_positions WHERE id<6144 AND id%29=1;
+
+query III
+SELECT count(*), sum(id), bool_and(payload='row-' || id AND a=id%7 AND b=id%5)
+FROM filtered_positions WHERE gate=2 AND a<b;
+----
+195	1396932	true
+
+query III
+SELECT count(*), sum(id), bool_and(payload='row-' || id AND a=id%7 AND b=id%5)
+FROM filtered_positions WHERE a>=2 AND a<b;
+----
+345	2127160	true
+
+query III
+SELECT count(*), sum(id), bool_and(payload='row-' || id AND a=id%7 AND b=id%5)
+FROM filtered_positions WHERE a>=2 AND b<=3 AND a<b;
+----
+115	709715	true
+
+# Every row in the final vector passes the predicate.
+query III
+SELECT count(*), sum(id), bool_and(payload='row-' || id AND a=id%7 AND b=id%5)
+FROM filtered_positions WHERE a < CASE WHEN b>=0 THEN a+1 ELSE b END;
+----
+4026	24805411	true
+
+# The cast must only see rows that passed a>=2, whether b was filtered or gathered.
+query II
+SELECT count(*), sum(id) FROM filtered_positions WHERE a>=2 AND b>=0 AND (a-2)::UTINYINT < b;
+----
+1150	7081395
+
+query II
+SELECT count(*), sum(id) FROM filtered_positions WHERE a>=2 AND gate=2 AND (a-2)::UTINYINT < b;
+----
+194	1390483
+
+statement ok
+DROP TABLE filtered_positions;

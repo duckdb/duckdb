@@ -321,6 +321,8 @@ TEST_CASE("Test arrow NULL value roundtrip", "[arrow]") {
 	TestArrowRoundtrip("SELECT [NULL, NULL]");
 	TestArrowRoundtrip("SELECT {'x': NULL, 'y': NULL}");
 	TestArrowRoundtrip("SELECT [{'x': NULL, 'y': NULL}, {'x': NULL, 'y': NULL}]");
+	// empty member names are kept, only TUPLE members get synthesized names
+	TestArrowRoundtrip("SELECT {'': i} AS s, {'a': i, '': i + 1} AS r FROM range(10) tbl(i)");
 }
 
 TEST_CASE("Test Arrow fixed-size binary format parsing", "[arrow]") {
@@ -941,20 +943,13 @@ void MakeMutatedVariantStream(Connection &con, const string &query, VariantMutat
 //! Scans the stream and expects the BIND to refuse it with `expected_error`
 void ExpectVariantScanError(Connection &con, ArrowArrayStream &stream, const string &expected_error) {
 	auto params = ArrowTestHelper::ConstructArrowScan(stream);
-	bool refused = false;
-	string error_message;
-	try {
+	auto scan = [&]() {
 		auto result = con.Query(ArrowTestHelper::ArrowScanSelect(params));
 		if (result->HasError()) {
-			refused = true;
-			error_message = result->GetError();
+			result->ThrowError();
 		}
-	} catch (std::exception &ex) {
-		refused = true;
-		error_message = ex.what();
-	}
-	REQUIRE(refused);
-	REQUIRE(StringUtil::Contains(error_message, expected_error));
+	};
+	REQUIRE_THROWS_WITH(scan(), Catch::Contains(expected_error));
 	if (stream.release) {
 		stream.release(&stream);
 	}

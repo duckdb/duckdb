@@ -23,36 +23,43 @@ enums:
 
   TABLE_VIRTUAL_COLUMN:
     description: |
-      A column a table function can produce next to the columns it declares in bind. A query asks for it by name,
-      but it is not part of the function's result columns. Declared with `[[table_function_add_virtual_column]]`.
-      In the column lists of the scan (e.g. `[[data_source_exec_get_column_index]]`), a virtual column is
-      identified by 2^63 plus its value in this enum.
+      A column a table function can produce next to the columns it declares in bind. A query asks for it by name, but it
+      is not part of the function's result columns. Declared with `[[table_function_add_virtual_column]]`. In the column
+      lists of the scan (e.g. `[[data_source_exec_get_column_index]]`), a virtual column is identified by `2^63` plus
+      its value in this enum.
     values:
       TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
         value: 0
         description: |
-          `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
-          from 0. A function that reads a single file produces it when it is wrapped in a multi-file function (see
+          `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting from 0.
+          A function that reads a single file produces it when it is wrapped in a multi-file function (see
           `[[multi_file_function_create]]`), which is where the name of the file comes from.
+      TABLE_VIRTUAL_COLUMN_EMPTY:
+        value: 1
+        description: |
+          A column that stands in for the columns of the table when a query reads none of them (e.g. `count(*)`), as the
+          scan still has to produce rows. Without it, the scan produces its first declared column instead. Its vector in
+          the output chunk carries only the number of rows: the scan sets the size of the chunk and writes no values, so
+          it need not read any of the data behind its columns.
 
   TABLE_OPERATOR_INPUT:
     description: |
-      Where the input of a table function's operator comes from: what the rows of the input chunks the operator
-      receives are. Chosen with `[[table_function_set_operator]]`.
+      Where the input of a table function's operator comes from: what the rows of the input chunks the operator receives
+      are. Chosen with `[[table_function_set_operator]]`.
     values:
       TABLE_OPERATOR_INPUT_ARGUMENTS:
         value: 0
         description: |
-          The positional arguments of a call of the function are the columns of the operator's input, one row per
-          set of arguments. Called with constant arguments, e.g. `f(1, 'a')`, the operator receives a single input
-          row. Called with arguments that reference the columns of a table that precedes the call in the `FROM`
-          clause, e.g. `FROM t, f(t.x)` (an implicit `LATERAL` join), it receives one input row per row of that
-          table, one at a time, and every row it produces is joined to the row of `t` it was produced for.
+          The positional arguments of a call of the function are the columns of the operator's input, one row per set of
+          arguments. Called with constant arguments, e.g. `f(1, 'a')`, the operator receives a single input row. Called
+          with arguments that reference the columns of a table that precedes the call in the `FROM` clause, e.g.
+          `FROM t, f(t.x)` (an implicit `LATERAL` join), it receives one input row per row of that table, one at a time,
+          and every row it produces is joined to the row of `t` it was produced for.
       TABLE_OPERATOR_INPUT_TABLE:
         value: 1
         description: |
-          The function takes a table as its first argument, written as a subquery, e.g. `f((SELECT * FROM t))`, and
-          the operator receives the rows of that table as its input, chunk by chunk, possibly on several threads. The
+          The function takes a table as its first argument, written as a subquery, e.g. `f((SELECT * FROM t))`, and the
+          operator receives the rows of that table as its input, chunk by chunk, possibly on several threads. The
           columns of its input are the columns of the table.
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -70,41 +77,41 @@ handles:
   table_function_bind_info:
     description: |
       A borrowed opaque handle to the result of a table function's "bind" phase. The "bind" callback receives this
-      handle next to a `[[function_bind_info]]`, which gives access to the arguments, the user data and the bind
-      data. It must use this handle to declare the columns the function returns, and can use it to hint at the
-      number of rows the scan will produce.
+      handle next to a `[[function_bind_info]]`, which gives access to the arguments, the user data and the bind data.
+      It must use this handle to declare the columns the function returns, and can use it to hint at the number of rows
+      the scan will produce.
 
   table_function_filter_pushdown_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a table function during the "filter pushdown" phase of
-      query optimization. The "filter pushdown" callback receives this handle and can use it to inspect the filter
-      predicates the query applies to the function's rows, and to accept the ones it will apply itself.
+      A borrowed opaque handle to the arguments supplied to a table function during the "filter pushdown" phase of query
+      optimization. The "filter pushdown" callback receives this handle and can use it to inspect the filter predicates
+      the query applies to the function's rows, and to accept the ones it will apply itself.
 
   table_function_stats_info:
     description: |
       A borrowed opaque handle to the arguments supplied to a table function during the "stats" phase of query
-      optimization. The engine invokes the callback once per column the query reads, and the callback can use the
-      handle to find out which column is asked about and to report what it knows about the column's values (its
-      minimum and maximum, whether it holds NULLs, ...) by narrowing the statistics of that column.
+      optimization. The engine invokes the callback once per column the query reads, and the callback can use the handle
+      to find out which column is asked about and to report what it knows about the column's values (its minimum and
+      maximum, whether it holds NULLs, ...) by narrowing the statistics of that column.
 
   table_function_partitioning_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a table function during the "partitioning" phase
-      of query optimization. The engine invokes the callback once per candidate `GROUP BY` column set, before
-      execution starts, to decide whether the scan can feed a partitioned aggregate directly instead of hashing.
+      A borrowed opaque handle to the arguments supplied to a table function during the "partitioning" phase of query
+      optimization. The engine invokes the callback once per candidate `GROUP BY` column set, before execution starts,
+      to decide whether the scan can feed a partitioned aggregate directly instead of hashing.
 
   table_function_get_bind_info_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a table function when the engine asks it to describe a
-      bound call. The "get bind info" callback receives this handle, and can use it to describe the call in more
-      detail than its columns: with identifiers of its columns (e.g. field ids), and with options - key-value facts
-      about what the call reads.
+      A borrowed opaque handle to the arguments supplied to a table function when the engine asks it to describe a bound
+      call. The "get bind info" callback receives this handle, and can use it to describe the call in more detail than
+      its columns: with identifiers of its columns (e.g. field ids), and with options - key-value facts about what the
+      call reads.
 
   table_function_to_string_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to a table function when the engine describes a bound call
-      of it in a query plan, e.g. for `EXPLAIN`. The "to string" callback receives this handle and can use it to
-      report the key-value pairs the plan shows for the scan.
+      A borrowed opaque handle to the arguments supplied to a table function when the engine describes a bound call of
+      it in a query plan, e.g. for `EXPLAIN`. The "to string" callback receives this handle and can use it to report the
+      key-value pairs the plan shows for the scan.
 
   multi_file_function:
     description: |
@@ -125,11 +132,12 @@ callbacks:
       info:
         type: function_bind_info
         description: |
-          Borrowed opaque handle providing access to the arguments of the call site being bound, the user data and
-          the bind data.
+          Borrowed opaque handle providing access to the arguments of the call site being bound, the user data and the
+          bind data.
       result:
         type: table_function_bind_info
-        description: Borrowed opaque handle to declare the result columns and the estimated cardinality of the scan through.
+        description: Borrowed opaque handle to declare the result columns and the estimated cardinality of the scan
+          through.
       context:
         type: context
         description: Borrowed handle to the context of the query currently executing the callback.
@@ -215,7 +223,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Creates a new table function through a factory.
 
@@ -240,7 +248,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -248,12 +257,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Sets the name of the table function.
 
-      The name is borrowed and copied. Calling this again replaces the previous name.
-      A name must be set before registration.
+      The name is borrowed and copied. Calling this again replaces the previous name. A name must be set before
+      registration.
     parameters:
       function:
         type: table_function
@@ -266,17 +275,19 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   table_function_get_docs:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Returns the documentation of the function so it can be filled in.
 
@@ -297,18 +308,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_get_signature:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Returns the function's signature so it can be configured.
 
-      Add parameters with `[[function_signature_add_parameter]]`. The signature is modified in place. A table
-      function declares the columns it returns from its bind callback instead of through a return type, so
-      registration rejects a signature whose return type was set with `[[function_signature_set_return_type]]`.
+      Add parameters with `[[function_signature_add_parameter]]`. The signature is modified in place. A table function
+      declares the columns it returns from its bind callback instead of through a return type, so registration rejects a
+      signature whose return type was set with `[[function_signature_set_return_type]]`.
     parameters:
       function:
         type: table_function
@@ -323,21 +335,23 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-27" ]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Sets a property on the table function.
 
-      Only `FUNCTION_PROPERTY_STABILITY` is supported for table functions; any other key, a key that is not
-      valid for table functions, or a value that does not belong to `key` results in an error. A table function
-      defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring
-      `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that repeated executions with the same bound
-      data and input rows return equivalent rows within one query and have no observable side effects, which allows
-      the optimizer to share identical scans.
+      Table functions support `FUNCTION_PROPERTY_STABILITY` and `FUNCTION_PROPERTY_TABLE_RETURN_TYPE`; any other key, a
+      key that is not valid for table functions, or a value that does not belong to `key` results in an error. A table
+      function defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring
+      `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that repeated executions with the same bound data
+      and input rows return equivalent rows within one query and have no observable side effects, which allows the
+      optimizer to share identical scans. `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a single-column
+      call name its column, as for PostgreSQL's set-returning functions such as `generate_series`.
     parameters:
       function:
         type: table_function
@@ -351,19 +365,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Sets arbitrary user data on the table function.
 
       Associates an opaque pointer with the function, retrievable from the callbacks via
       `[[function_bind_get_user_data]]`, `[[data_source_init_global_get_user_data]]`,
-      `[[data_source_exec_get_user_data]]` and their counterparts on the other phases. The opaque handle
-      bundles the pointer with an optional destructor, invoked when the data is no longer needed.
+      `[[data_source_exec_get_user_data]]` and their counterparts on the other phases. The opaque handle bundles the
+      pointer with an optional destructor, invoked when the data is no longer needed.
     parameters:
       function:
         type: table_function
@@ -375,19 +390,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_bind_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Sets the bind callback of the table function.
 
-      The bind callback is invoked during query planning for each call site of the function. It must declare the
-      columns the function returns via `[[table_function_bind_add_result_column]]`. Through its
-      `[[function_bind_info]]` it can also inspect the constant argument values and set "bind data" that is shared
-      with all later callbacks. A bind callback must be set before registration.
+      The bind callback is invoked during query planning for each call site of the function. It must declare the columns
+      the function returns via `[[table_function_bind_add_result_column]]`. Through its `[[function_bind_info]]` it can
+      also inspect the constant argument values and set "bind data" that is shared with all later callbacks. A bind
+      callback must be set before registration.
     parameters:
       function:
         type: table_function
@@ -398,20 +414,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_projection_pushdown:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Sets whether the table function supports projection pushdown. Defaults to false.
 
       With projection pushdown, the engine asks the function for only the columns a query actually uses: the exec
-      callback's output chunk holds one vector per requested column rather than one per column declared in bind,
-      and the global init, local init and exec callbacks can look up which declared column each vector stands for
-      via e.g. `[[data_source_exec_get_column_index]]`. Without it the output chunk always holds every declared
-      column, and the engine drops the unused ones itself.
+      callback's output chunk holds one vector per requested column rather than one per column declared in bind, and the
+      global init, local init and exec callbacks can look up which declared column each vector stands for via e.g.
+      `[[data_source_exec_get_column_index]]`. Without it the output chunk always holds every declared column, and the
+      engine drops the unused ones itself.
     parameters:
       function:
         type: table_function
@@ -422,21 +439,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_add_virtual_column:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-27" ]
+      - ["unstable", "v2.1.0", "2026-10-27"]
     description: |
       Declares that the table function can produce the given virtual column.
 
-      A virtual column is not one of the columns declared in bind: the query asks for it by name, and the function
-      only produces it when it is asked for. It then takes up a vector of the exec callback's output chunk, like any
-      other column the scan produces. This requires projection pushdown (see
-      `[[table_function_set_projection_pushdown]]`), which is what lets the engine ask for it. The global init, local
-      init and exec callbacks recognize the vector by its column index, which is 2^63 plus the value of the
-      `[[TABLE_VIRTUAL_COLUMN]]` (see e.g. `[[data_source_exec_get_column_index]]`).
+      A virtual column is not one of the columns declared in bind: the query asks for it by name, and the function only
+      produces it when it is asked for. It then takes up a vector of the exec callback's output chunk, like any other
+      column the scan produces. This requires projection pushdown (see `[[table_function_set_projection_pushdown]]`),
+      which is what lets the engine ask for it. The global init, local init and exec callbacks recognize the vector by
+      its column index, which is `2^63` plus the value of the `[[TABLE_VIRTUAL_COLUMN]]` (see e.g.
+      `[[data_source_exec_get_column_index]]`).
     parameters:
       function:
         type: table_function
@@ -447,31 +465,32 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_filter_pushdown_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Sets the optional filter pushdown callback of the table function.
 
-      The filter pushdown callback is invoked while the query is optimized, after the bind callback and before any
-      init callback, with the filter predicates the query applies to the function's rows. Each predicate is a
-      bound expression the callback can inspect with the `expression` functions; the callback accepts the
-      predicates it will apply itself via `[[table_function_filter_pushdown_accept]]`, typically after
-      recording what they select in the bind data. The engine then stops applying the accepted predicates and
-      keeps applying the rest above the scan, so accepting a predicate is a promise to filter the rows exactly as
-      it would have. The optimizer may invoke the callback more than once for the same query, each time with the
-      predicates not yet accepted; it is not invoked when there are none.
+      The filter pushdown callback is invoked while the query is optimized, after the bind callback and before any init
+      callback, with the filter predicates the query applies to the function's rows. Each predicate is a bound
+      expression the callback can inspect with the `expression` functions; the callback accepts the predicates it will
+      apply itself via `[[table_function_filter_pushdown_accept]]`, typically after recording what they select in the
+      bind data. The engine then stops applying the accepted predicates and keeps applying the rest above the scan, so
+      accepting a predicate is a promise to filter the rows exactly as it would have. The optimizer may invoke the
+      callback more than once for the same query, each time with the predicates not yet accepted; it is not invoked when
+      there are none.
 
       A function that also has projection pushdown (see `[[table_function_set_projection_pushdown]]`) is offered the
-      predicates that apply to a single column of it once more when a scan starts, just before the global init
-      callback, in the same form, with the column references resolved by `[[table_function_filter_pushdown_get_column_index]]`
-      as at optimization time. This is how the callback of a function wrapped in a multi-file function sees the
-      predicates, which the optimizer only offers to the wrapper. The engine applies these predicates to the rows the
-      function produces itself, so the function may use them to skip what the query can never use but does not have to
-      understand them, and accepting one has no effect. The scan keeps the columns the predicates are applied to.
+      predicates that apply to a single column of it once more when a scan starts, just before the global init callback,
+      in the same form, with the column references resolved by `[[table_function_filter_pushdown_get_column_index]]` as
+      at optimization time. This is how the callback of a function wrapped in a multi-file function sees the predicates,
+      which the optimizer only offers to the wrapper. The engine applies these predicates to the rows the function
+      produces itself, so the function may use them to skip what the query can never use but does not have to understand
+      them, and accepting one has no effect. The scan keeps the columns the predicates are applied to.
     parameters:
       function:
         type: table_function
@@ -482,23 +501,23 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_partitioning_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: |
       Sets the optional "partitioning" callback of the table function.
 
-      The callback tells the query optimizer, for a candidate `GROUP BY` column set, whether every partition the
-      scan produces carries exactly one distinct value for those columns; only
-      `TABLE_PARTITION_INFO_SINGLE_VALUE_PARTITIONS` unlocks the partitioned aggregate optimization; any other
-      result, or leaving this callback unset, keeps the regular hash aggregate. It runs on the planning thread,
-      before execution starts, and must be deterministic for a given column set since it may be called on a plan
-      the optimizer later discards. Registration fails unless
-      `[[data_source_set_partition_data_callback]]` is set too, since the engine asks that callback for the
-      partitioning column values once this one claims single-value partitions.
+      The callback tells the query optimizer, for a candidate `GROUP BY` column set, whether every partition the scan
+      produces carries exactly one distinct value for those columns; only `TABLE_PARTITION_INFO_SINGLE_VALUE_PARTITIONS`
+      unlocks the partitioned aggregate optimization; any other result, or leaving this callback unset, keeps the
+      regular hash aggregate. It runs on the planning thread, before execution starts, and must be deterministic for a
+      given column set since it may be called on a plan the optimizer later discards. Registration fails unless
+      `[[data_source_set_partition_data_callback]]` is set too, since the engine asks that callback for the partitioning
+      column values once this one claims single-value partitions.
     parameters:
       function:
         type: table_function
@@ -509,12 +528,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_set_stats_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Sets the optional stats callback of the table function.
 
@@ -526,8 +546,8 @@ functions:
       the children of a nested column, ... Leaving the statistics unchanged tells the engine nothing about the column.
       The statistics must hold for every row the call produces: a bound that excludes a value the scan then produces
       leads to wrong results. A function without a stats callback gives the engine no statistics for its columns. The
-      callback is only asked about whole declared columns, never about virtual columns or about fields extracted from
-      a column.
+      callback is only asked about whole declared columns, never about virtual columns or about fields extracted from a
+      column.
     parameters:
       function:
         type: table_function
@@ -538,7 +558,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -546,14 +567,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_bind_add_result_column:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Declares one of the columns the function returns.
 
-      Call this once per column, in order: the columns declared here are the columns of the table the function
-      produces, and the vectors of the output chunk the exec callback fills follow the same order. At least one
-      column must be declared. The type must be a fully defined concrete type; ANY is rejected, as a result
-      column carries data. The name and type are borrowed and copied.
+      Call this once per column, in order: the columns declared here are the columns of the table the function produces,
+      and the vectors of the output chunk the exec callback fills follow the same order. At least one column must be
+      declared. The type must be a fully defined concrete type; ANY is rejected, as a result column carries data. The
+      name and type are borrowed and copied.
     parameters:
       info:
         type: table_function_bind_info
@@ -566,24 +587,26 @@ functions:
         description: The name of the column. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       type:
         type: logical_type
         description: The type of the column. Borrowed and copied.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_bind_set_cardinality:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Sets the estimated number of rows the scan will produce.
 
-      The estimate is a hint for the optimizer, not a limit: producing a different number of rows is not an
-      error. Without it, the optimizer falls back on its own defaults.
+      The estimate is a hint for the optimizer, not a limit: producing a different number of rows is not an error.
+      Without it, the optimizer falls back on its own defaults.
     parameters:
       info:
         type: table_function_bind_info
@@ -597,21 +620,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_bind_set_order_preservation:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-28" ]
+      - ["unstable", "v2.0.0", "2026-09-28"]
     description: |
       Sets the order guarantee of the rows this call of the function produces. Defaults to
       `ORDER_PRESERVATION_INSERTION_ORDER`.
 
       With `ORDER_PRESERVATION_NO_ORDER`, a scan that reports more than one thread via
-      `[[data_source_init_global_set_max_threads]]` runs in parallel into query results, INSERT and COPY without
-      a `[[data_source_set_partition_data_callback]]`, and the rows arrive in no particular order. With
-      insertion order kept, those consumers need the partition data callback to run in parallel. Fails with
-      `ERROR_INPUT_INVALID` when order is not one of the enum's declared values.
+      `[[data_source_init_global_set_max_threads]]` runs in parallel into query results, INSERT and COPY without a
+      `[[data_source_set_partition_data_callback]]`, and the rows arrive in no particular order. With insertion order
+      kept, those consumers need the partition data callback to run in parallel. Fails with `ERROR_INPUT_INVALID` when
+      order is not one of the enum's declared values.
     parameters:
       info:
         type: table_function_bind_info
@@ -622,7 +646,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -630,7 +655,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_filter_pushdown_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Retrieves the user data set via `[[table_function_set_user_data]]`, or null if none was set.
     parameters:
@@ -645,12 +670,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Retrieves the bind data set via `[[function_bind_set_bind_data]]`, or null if none was set.
 
@@ -668,18 +694,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_get_filter_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the number of filter predicates offered to the function.
 
-      The predicates are combined with `AND`: every row the scan produces must satisfy all of them. Valid indices
-      for `[[table_function_filter_pushdown_get_filter]]` and `[[table_function_filter_pushdown_accept]]` are
-      `0` up to (but excluding) this count.
+      The predicates are combined with `AND`: every row the scan produces must satisfy all of them. Valid indices for
+      `[[table_function_filter_pushdown_get_filter]]` and `[[table_function_filter_pushdown_accept]]` are `0` up to (but
+      excluding) this count.
     parameters:
       info:
         type: table_function_filter_pushdown_info
@@ -692,19 +719,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_get_filter:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Retrieves the filter predicate at the given index.
 
-      Fails if the index is out of bounds. The predicate is a bound expression evaluating to `BOOLEAN`; inspect it
-      with `[[expression_get_type]]` and the other `expression` functions, and resolve the column references it
-      contains via `[[table_function_filter_pushdown_get_column_index]]`. Borrowed; valid only for the duration of
-      the callback.
+      Fails if the index is out of bounds. The predicate is a bound expression evaluating to `BOOLEAN`; inspect it with
+      `[[expression_get_type]]` and the other `expression` functions, and resolve the column references it contains via
+      `[[table_function_filter_pushdown_get_column_index]]`. Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: table_function_filter_pushdown_info
@@ -720,18 +747,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_accept:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Accepts the filter predicate at the given index: the function will apply it itself.
 
-      The engine stops applying an accepted predicate, so the scan must produce only rows that satisfy it, or the
-      query returns rows it should not. Predicates left unaccepted are applied by the engine as usual, so a callback
-      that recognizes nothing can simply return. Fails if the index is out of bounds.
+      The engine stops applying an accepted predicate, so the scan must produce only rows that satisfy it, or the query
+      returns rows it should not. Predicates left unaccepted are applied by the engine as usual, so a callback that
+      recognizes nothing can simply return. Fails if the index is out of bounds.
     parameters:
       info:
         type: table_function_filter_pushdown_info
@@ -742,17 +770,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_get_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the number of columns the predicates can refer to.
 
-      A column reference inside a predicate (`[[expression_column_ref_get_index]]`) indexes the columns the query
-      reads from the function, not the columns declared in bind. Valid indices for
+      A column reference inside a predicate (`[[expression_column_ref_get_index]]`) indexes the columns the query reads
+      from the function, not the columns declared in bind. Valid indices for
       `[[table_function_filter_pushdown_get_column_index]]` are `0` up to (but excluding) this count.
     parameters:
       info:
@@ -766,18 +795,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_filter_pushdown_get_column_index:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Resolves a column reference found in a predicate to the declared column it refers to.
 
-      Takes the index a `EXPRESSION_TYPE_BOUND_COLUMN_REF` node reports and returns the index of the column among
-      the ones declared with `[[table_function_bind_add_result_column]]`, in declaration order. Fails if the index
-      is out of bounds.
+      Takes the index a `EXPRESSION_TYPE_BOUND_COLUMN_REF` node reports and returns the index of the column among the
+      ones declared with `[[table_function_bind_add_result_column]]`, in declaration order. Fails if the index is out of
+      bounds.
     parameters:
       info:
         type: table_function_filter_pushdown_info
@@ -793,7 +823,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -801,7 +832,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_partitioning_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: Retrieves the user data set via `[[table_function_set_user_data]]`.
     parameters:
       info:
@@ -815,12 +846,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_partitioning_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -834,17 +866,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_partitioning_get_partition_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: |
       Returns the number of columns the optimizer is asking about: the candidate `GROUP BY` column set.
 
-      Valid indices for `[[table_function_partitioning_get_partition_column_index]]` are `0` up to (but
-      excluding) this count.
+      Valid indices for `[[table_function_partitioning_get_partition_column_index]]` are `0` up to (but excluding) this
+      count.
     parameters:
       info:
         type: table_function_partitioning_info
@@ -857,17 +890,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_partitioning_get_partition_column_index:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: |
       Returns which declared column the candidate `GROUP BY` column at the given index stands for.
 
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration
-      order. Fails if the index is out of bounds.
+      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order.
+      Fails if the index is out of bounds.
     parameters:
       info:
         type: table_function_partitioning_info
@@ -883,18 +917,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_partitioning_set_partition_info:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-15" ]
+      - ["unstable", "v2.0.0", "2026-09-15"]
     description: |
-      Reports whether every partition the scan produces carries exactly one distinct value for the candidate
-      `GROUP BY` column set.
+      Reports whether every partition the scan produces carries exactly one distinct value for the candidate `GROUP BY`
+      column set.
 
-      Only `TABLE_PARTITION_INFO_SINGLE_VALUE_PARTITIONS` unlocks the partitioned aggregate optimization; any
-      other value keeps the regular hash aggregate. A callback that never calls this is treated as reporting
+      Only `TABLE_PARTITION_INFO_SINGLE_VALUE_PARTITIONS` unlocks the partitioned aggregate optimization; any other
+      value keeps the regular hash aggregate. A callback that never calls this is treated as reporting
       `TABLE_PARTITION_INFO_NOT_PARTITIONED`. Fails with `ERROR_INPUT_INVALID` when partition_info is not one of the
       enum's declared values.
     parameters:
@@ -907,12 +942,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_bind_get_input_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Returns the number of columns of the input of the function's operator (see `[[table_function_set_operator]]`).
 
@@ -933,12 +969,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_bind_get_input_column_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the type of the operator's input column at the given index (see
       `[[table_function_bind_get_input_column_count]]`).
@@ -960,19 +997,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_bind_get_input_column_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the name of the operator's input column at the given index (see
       `[[table_function_bind_get_input_column_count]]`).
 
       For `TABLE_OPERATOR_INPUT_TABLE` this is the name of the column of the table argument. The arguments of
-      `TABLE_OPERATOR_INPUT_ARGUMENTS` have no names, and yield an empty name. Fails if the index is out of bounds.
-      The name is borrowed and valid only for the duration of the callback.
+      `TABLE_OPERATOR_INPUT_ARGUMENTS` have no names, and yield an empty name. Fails if the index is out of bounds. The
+      name is borrowed and valid only for the duration of the callback.
     parameters:
       info:
         type: table_function_bind_info
@@ -994,7 +1032,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1002,7 +1041,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_stats_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the user data set via `[[table_function_set_user_data]]`.
     parameters:
       info:
@@ -1016,12 +1055,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_stats_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1035,18 +1075,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_stats_get_column_index:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Returns which declared column the statistics describe.
 
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order.
-      It is never the index of a virtual column or of a field extracted from a column; the callback is not asked
-      about those.
+      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order. It
+      is never the index of a virtual column or of a field extracted from a column; the callback is not asked about
+      those.
     parameters:
       info:
         type: table_function_stats_info
@@ -1059,12 +1100,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_stats_get_result_stats:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Retrieves the statistics of the column, for the callback to narrow.
 
@@ -1073,8 +1115,8 @@ functions:
       `[[stats_get_value]]` returns - e.g. `{'min': 20, 'max': 30, 'has_null': false}` for an INTEGER column, or the
       statistics of the fields of a STRUCT column under `child_stats` - and with `[[stats_set_can_have_null]]` /
       `[[stats_set_can_have_valid]]`. Statistics built with `[[stats_create]]`, e.g. combined from the files of a scan
-      with `[[stats_merge]]`, are copied in with `[[stats_assign]]`. They describe every value the scan produces for
-      the column. Borrowed; valid only for the duration of the callback.
+      with `[[stats_merge]]`, are copied in with `[[stats_assign]]`. They describe every value the scan produces for the
+      column. Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: table_function_stats_info
@@ -1087,7 +1129,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
@@ -1096,17 +1139,17 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   connection_register_table_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Registers the table function, making it available for use in SQL queries.
 
       The function is registered on the connection's database, visible to every connection, in the connection's
       transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits,
-      and a rollback undoes it. Registration requires a name, a bind callback and either a data source or an operator (see `[[table_function_set_operator]]`), and rejects a
-      signature that declares a return type, since a table function declares the columns it returns from its bind
-      callback. The table function must have been created through a factory of the same database. The caller still owns
-      the handle after registration and must destroy it with `[[table_function_destroy]]`, which does not affect the
-      registered function.
+      and a rollback undoes it. Registration requires a name, a bind callback and either a data source or an operator
+      (see `[[table_function_set_operator]]`), and rejects a signature that declares a return type, since a table
+      function declares the columns it returns from its bind callback. The table function must have been created through
+      a factory of the same database. The caller still owns the handle after registration and must destroy it with
+      `[[table_function_destroy]]`, which does not affect the registered function.
     role: method
     belongs_to: connection
     parameters:
@@ -1124,16 +1167,16 @@ functions:
 
   extension_register_table_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Registers the table function, making it available for use in SQL queries.
 
       The function is registered on the loading extension's database and attributed to the extension. Use this from the
-      extension's load callback. Registration requires a name, a bind callback and either a data source or an operator (see `[[table_function_set_operator]]`), and rejects a
-      signature that declares a return type, since a table function declares the columns it returns from its bind
-      callback. The table function must have been created through a factory of the same database. The caller still owns
-      the handle after registration and must destroy it with `[[table_function_destroy]]`, which does not affect the
-      registered function.
+      extension's load callback. Registration requires a name, a bind callback and either a data source or an operator
+      (see `[[table_function_set_operator]]`), and rejects a signature that declares a return type, since a table
+      function declares the columns it returns from its bind callback. The table function must have been created through
+      a factory of the same database. The caller still owns the handle after registration and must destroy it with
+      `[[table_function_destroy]]`, which does not affect the registered function.
     role: method
     belongs_to: extension
     parameters:
@@ -1154,13 +1197,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-01" ]
+      - ["unstable", "v2.0.0", "2026-09-01"]
     description: |
       Destroys the table function, releasing its resources.
 
-      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to
-      prevent double-destruction. Destroying the handle after registration does not affect the registered
-      function.
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered function.
     parameters:
       function:
         type: table_function
@@ -1173,7 +1215,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_get_bind_info_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-06" ]
+      - ["unstable", "v2.0.0", "2026-10-06"]
     description: |
       Sets the optional "get bind info" callback of the table function.
 
@@ -1193,12 +1235,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_get_bind_info_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-06" ]
+      - ["unstable", "v2.0.0", "2026-10-06"]
     description: Retrieves the user data set via `[[table_function_set_user_data]]`.
     parameters:
       info:
@@ -1212,12 +1255,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_get_bind_info_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-06" ]
+      - ["unstable", "v2.0.0", "2026-10-06"]
     description: Retrieves the bind data the function's bind callback set for the bound call being described.
     parameters:
       info:
@@ -1231,24 +1275,25 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_get_bind_info_set_column_identifier:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-06" ]
+      - ["unstable", "v2.0.0", "2026-10-06"]
     description: |
       Attaches an identifier to a result column of the bound call, or to a field nested inside one.
 
-      A multi-file reader can then map the columns of every file onto the columns of its scan by identifier rather
-      than by name - e.g. by the field ids of a file format that carries them, so that renamed columns and fields are
-      still found. An identifier is an INTEGER field id or a VARCHAR name.
+      A multi-file reader can then map the columns of every file onto the columns of its scan by identifier rather than
+      by name - e.g. by the field ids of a file format that carries them, so that renamed columns and fields are still
+      found. An identifier is an INTEGER field id or a VARCHAR name.
 
       The nested field is addressed by a path of child indexes, starting at the result column at `column_index`: a
-      STRUCT field by its index, the elements of a LIST or ARRAY by `0`, the keys of a MAP by `0` and its values by
-      `1`, and a UNION member by its index. An empty path addresses the result column itself. Setting an identifier
-      again for the same column or field replaces it. Fails with `ERROR_INPUT_INVALID` when the column index is out
-      of range, or the path does not address a nested field of the column's type.
+      STRUCT field by its index, the elements of a LIST or ARRAY by `0`, the keys of a MAP by `0` and its values by `1`,
+      and a UNION member by its index. An empty path addresses the result column itself. Setting an identifier again for
+      the same column or field replaces it. Fails with `ERROR_INPUT_INVALID` when the column index is out of range, or
+      the path does not address a nested field of the column's type.
     parameters:
       info:
         type: table_function_get_bind_info_info
@@ -1270,15 +1315,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_get_bind_info_set_option:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-06" ]
+      - ["unstable", "v2.0.0", "2026-10-06"]
     description: |
-      Sets an option describing the bound call: a key-value fact about what the call reads, e.g. a property of the
-      file it reads. Setting a key again replaces its value.
+      Sets an option describing the bound call: a key-value fact about what the call reads, e.g. a property of the file
+      it reads. Setting a key again replaces its value.
 
       A multi-file function registered with `[[connection_register_multi_file_function]]` or
       `[[extension_register_multi_file_function]]` exposes the options of the function it wraps as the metadata of the
@@ -1295,14 +1341,16 @@ functions:
         description: The key of the option. Borrowed and copied.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       value:
         type: value
         description: The value of the option. Borrowed and copied.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1310,24 +1358,24 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_to_string_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the optional "to string" callback of the table function.
 
       The engine invokes the callback with the bind data of a bound call when it renders a query plan that scans the
-      function, e.g. for `EXPLAIN`, `EXPLAIN ANALYZE` and the profiler, both for the logical and for the physical
-      plan. The callback reports what the plan shows for the scan as key-value pairs with
-      `[[table_function_to_string_set]]`, e.g. the file or the remote table it reads. Without the callback the physical plan shows the name of the function under
-      the key `Function`; with it, the plan shows what the callback reports instead, so a callback that wants the name
-      shown reports it itself. The engine shows the projections, filters and estimated cardinality of the scan next to
-      them either way. The callback may be invoked more than once for the same bind data, and is not invoked with the
+      function, e.g. for `EXPLAIN`, `EXPLAIN ANALYZE` and the profiler, both for the logical and for the physical plan.
+      The callback reports what the plan shows for the scan as key-value pairs with `[[table_function_to_string_set]]`,
+      e.g. the file or the remote table it reads. Without the callback the physical plan shows the name of the function
+      under the key `Function`; with it, the plan shows what the callback reports instead, so a callback that wants the
+      name shown reports it itself. The engine shows the projections, filters and estimated cardinality of the scan next
+      to them either way. The callback may be invoked more than once for the same bind data, and is not invoked with the
       global state of a scan, so it should only report what the bind already determined. A function wrapped in a
       multi-file function is not asked: the plan describes the multi-file scan.
 
       With profiling enabled (including `EXPLAIN ANALYZE`), the engine also invokes the callback while the query
-      executes, once per worker thread that scans the function. Calls can therefore run concurrently with the same
-      bind data and user data, so the callback must not modify them without synchronization, and an error it reports
-      there fails the query. Builds with assertions enabled also invoke it while executing queries without profiling.
+      executes, once per worker thread that scans the function. Calls can therefore run concurrently with the same bind
+      data and user data, so the callback must not modify them without synchronization, and an error it reports there
+      fails the query. Builds with assertions enabled also invoke it while executing queries without profiling.
     parameters:
       function:
         type: table_function
@@ -1338,12 +1386,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_to_string_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Retrieves the user data set via `[[table_function_set_user_data]]`.
     parameters:
       info:
@@ -1357,12 +1406,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_to_string_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Retrieves the bind data the function's bind callback set for the bound call being described.
     parameters:
       info:
@@ -1376,16 +1426,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_function_to_string_set:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Reports a key-value pair the query plan shows for the scan, e.g. `File` and the path of the file it reads. The
-      plan shows the pairs in the order they were first reported; setting a key again replaces its value in place.
-      Fails with `ERROR_INPUT_INVALID` when the key is empty.
+      plan shows the pairs in the order they were first reported; setting a key again replaces its value in place. Fails
+      with `ERROR_INPUT_INVALID` when the key is empty.
     parameters:
       info:
         type: table_function_to_string_info
@@ -1407,11 +1458,13 @@ functions:
         description: The value. Borrowed and copied. May span several lines.
       value_length:
         type: idx
-        description: The length of `value` in bytes. `value` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `value` in bytes. `value` need not be null-terminated and may be NULL only when this
+          is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1419,28 +1472,29 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_function_set_operator:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Makes the table function a table in-out function, whose rows the given operator produces from an input.
 
       Instead of producing its rows from nothing by scanning a data source, the function then transforms an input into
-      its rows: the operator's execute callback receives the input chunk by chunk, and writes the function's rows
-      into its output chunk, which holds the columns declared by the bind callback. Where the input comes from is set
-      by `input`, see `[[TABLE_OPERATOR_INPUT]]`. The bind callback still runs first, declares the result columns,
-      and can inspect the input columns with `[[table_function_bind_get_input_column_count]]` and its siblings; the
-      operator reaches the bind data via e.g. `[[operator_execute_get_bind_data]]`.
+      its rows: the operator's execute callback receives the input chunk by chunk, and writes the function's rows into
+      its output chunk, which holds the columns declared by the bind callback. Where the input comes from is set by
+      `input`, see `[[TABLE_OPERATOR_INPUT]]`. The bind callback still runs first, declares the result columns, and can
+      inspect the input columns with `[[table_function_bind_get_input_column_count]]` and its siblings; the operator
+      reaches the bind data via e.g. `[[operator_execute_get_bind_data]]`.
 
       The operator's configuration is copied, so the caller still owns `op` and must destroy it with
       `[[operator_destroy]]`; it may be handed to several functions. Calling this again replaces the operator.
 
       Registration rejects a function with an operator that also has a data source, or a callback that is part of
-      scanning: init global, init local, progress, metrics, filter pushdown, partition data, partitioning and claim
-      batch callbacks, projection pushdown and virtual columns. The operator itself carries the init and finalize
-      callbacks. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional parameters, since the
-      table is the only positional argument; registration adds it. It may declare named parameters, which are
-      constant arguments of the call as usual. Such a function cannot be overloaded, and its operator cannot have a
-      finalize callback when it is called with a table that is correlated with an outer query. For
-      `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
+      scanning: init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch
+      callbacks, projection pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A
+      progress callback is allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the
+      signature must not declare positional parameters, since the table is the only positional argument; registration
+      adds it. It may declare named parameters, which are constant arguments of the call as usual. Such a function
+      cannot be overloaded, and its operator cannot have a finalize callback when it is called with a table that is
+      correlated with an outer query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize
+      callback.
     parameters:
       function:
         type: table_function
@@ -1454,7 +1508,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1462,7 +1517,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   multi_file_function_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Creates a new multi-file function through a factory.
 
@@ -1486,12 +1541,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   multi_file_function_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Sets the name of the multi-file function, as SQL will call it.
 
@@ -1509,16 +1565,18 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   multi_file_function_set_single_file_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Sets the name of the table function that reads a single file, which the multi-file function wraps.
 
@@ -1527,14 +1585,16 @@ functions:
       the way a multi-file function takes one: as the VARCHAR path of the file when there is nothing more to know about
       it, and otherwise as a STRUCT holding the path in its `filename` field and the options to open the file with in
       its other fields - e.g. the size of the file, as a file system reported it while globbing, or the options a caller
-      passed along with the file (`read_x([{'filename': 'f.x', 'file_size': 42}])`). Opening the file with those
-      options, set with `[[file_open_options_set_value]]`, lets the file system skip work it would otherwise repeat,
-      such as asking a remote store for the size of the file. A single-file function that takes a VARCHAR parameter
-      instead is still accepted, and only receives the path. Every named parameter the single-file function declares is
-      also a named parameter of the multi-file function, forwarded to it as given. Everything that involves several
-      files - globbing, lists of files, hive partitioning, the `filename` column, `union_by_name` and the like - is
-      provided by the multi-file function on top of it. The name is borrowed and copied. A single-file function must be
-      set before registration.
+      passed along with the file (`read_x([{'filename': 'f.x', 'file_size': 42}])`). Opening the file with those options
+      lets the file system skip work it would otherwise repeat, such as asking a remote store for the size of the file.
+      Set them on the metadata whose view is passed to `[[file_system_open]]`: `type`, `file_size`, `last_modified` and
+      `etag` with `[[file_metadata_set_type]]`, `[[file_metadata_set_size]]`, `[[file_metadata_set_last_modified]]` and
+      `[[file_metadata_set_version_tag]]`, and any other option with `[[file_metadata_set_value]]`. A single-file
+      function that takes a VARCHAR parameter instead is still accepted, and only receives the path. Every named
+      parameter the single-file function declares is also a named parameter of the multi-file function, forwarded to it
+      as given. Everything that involves several files - globbing, lists of files, hive partitioning, the `filename`
+      column, `union_by_name` and the like - is provided by the multi-file function on top of it. The name is borrowed
+      and copied. A single-file function must be set before registration.
     parameters:
       function:
         type: multi_file_function
@@ -1547,21 +1607,23 @@ functions:
         description: The name of the registered single-file table function. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   multi_file_function_set_reader_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Sets how the files the function reads are referred to in messages, e.g. "Avro" or "JSON".
 
-      Optional: without it, the files are referred to by the name of the multi-file function. The name is borrowed
-      and copied.
+      Optional: without it, the files are referred to by the name of the multi-file function. The name is borrowed and
+      copied.
     parameters:
       function:
         type: multi_file_function
@@ -1574,22 +1636,24 @@ functions:
         description: The reader type. Borrowed and copied.
       reader_type_length:
         type: idx
-        description: The length of `reader_type` in bytes. `reader_type` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `reader_type` in bytes. `reader_type` need not be null-terminated and may be NULL
+          only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   multi_file_function_set_file_extension:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Sets the file extension of the files the function reads, e.g. "avro".
 
       Optional. With a file extension, a path that names a directory rather than a file reads the files with that
-      extension inside it. Without one, the paths passed to the function must match at least one file. The
-      extension is given without a leading dot, and is borrowed and copied.
+      extension inside it. Without one, the paths passed to the function must match at least one file. The extension is
+      given without a leading dot, and is borrowed and copied.
     parameters:
       function:
         type: multi_file_function
@@ -1602,16 +1666,18 @@ functions:
         description: The file extension, without a leading dot. Borrowed and copied.
       extension_length:
         type: idx
-        description: The length of `extension` in bytes. `extension` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `extension` in bytes. `extension` need not be null-terminated and may be NULL only
+          when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   connection_register_multi_file_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Registers the multi-file function, making it available for use in SQL queries.
 
@@ -1642,7 +1708,7 @@ functions:
 
   extension_register_multi_file_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Registers the multi-file function, making it available for use in SQL queries.
 
@@ -1672,7 +1738,7 @@ functions:
 
   multi_file_function_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-18" ]
+      - ["unstable", "v2.0.0", "2026-09-18"]
     description: |
       Destroys the multi-file function, releasing its resources.
 

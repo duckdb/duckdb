@@ -19,8 +19,12 @@
 #include "duckdb/planner/logical_tokens.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/common/array_ptr.hpp"
 
 namespace duckdb {
+
+class CTEDefinitionScope;
+class ExpressionFilter;
 
 class Optimizer;
 class ClientContext;
@@ -159,7 +163,26 @@ private:
 	bool HandleJoinAlwaysMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr);
 
 	//! Run a comparison between the statistics and the table filter; returns the prune result
-	FilterPropagateResult PropagateTableFilter(ColumnBinding stats_binding, BaseStatistics &stats, TableFilter &filter);
+	FilterPropagateResult PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
+	                                           array_ptr<const ProjectionIndex> columns,
+	                                           unique_ptr<ExpressionFilter> &replacement);
+	//! Narrow scan inputs using conjuncts without changing the installed predicate's evaluation guards.
+	void UpdateScanFilterStatistics(const Expression &condition);
+	//! Derive value ranges only when evaluating the original expression is safe on the current input domain.
+	unique_ptr<BaseStatistics> TryGetSafeValueStatistics(const Expression &expression,
+	                                                     unique_ptr<Expression> &specialized);
+	struct ScanFilterAnalysis {
+		bool can_skip_evaluation = true;
+		FilterPropagateResult truth = FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		unique_ptr<ExpressionFilter> specialization;
+	};
+	ScanFilterAnalysis PropagateWholeScanPredicate(LogicalGet &get, const ExpressionFilter &filter,
+	                                               array_ptr<const ProjectionIndex> columns,
+	                                               unique_ptr<Expression> logical);
+	ScanFilterAnalysis AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter &filter,
+	                                     array_ptr<const ProjectionIndex> columns);
+	bool PruneSafeScanFilters(LogicalGet &get, bool &can_skip_evaluation);
+	bool AttachScanFilterVerification(LogicalGet &get);
 
 	//! Add cardinalities together (i.e. new max is stats.max + new_stats.max): used for union
 	void AddCardinalities(unique_ptr<NodeStatistics> &stats, NodeStatistics &new_stats);
@@ -217,6 +240,8 @@ private:
 	};
 	//! The map of CTE index -> statistics of its definition
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
+	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
 	//! Node stats for the current node

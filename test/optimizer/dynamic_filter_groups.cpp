@@ -267,14 +267,14 @@ static bool EvaluateGroupTestFilter(ClientContext &context, const TableFilterSet
 		auto result = ExpressionExecutor::EvaluateScalar(context, *expression);
 		return !result.IsNull() && result.GetValue<bool>();
 	};
-	for (auto &entry : filters) {
+	for (auto &entry : filters.ColumnFilters()) {
 		if (!evaluate(entry.Filter().Cast<ExpressionFilter>(), {entry.GetIndex()})) {
 			return false;
 		}
 	}
-	for (auto &filter : filters.GetMultiColumnFilters()) {
+	for (auto filter : filters.GetMultiColumnFilters()) {
 		auto &expression_filter = filter->Cast<ExpressionFilter>();
-		if (!evaluate(expression_filter, expression_filter.column_indexes)) {
+		if (!evaluate(expression_filter, expression_filter.GetColumnIndexes())) {
 			return false;
 		}
 	}

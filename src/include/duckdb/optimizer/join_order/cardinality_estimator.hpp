@@ -18,11 +18,21 @@ namespace duckdb {
 
 class FilterInfo;
 class JoinPredicateModel;
-enum class JoinSelectivityModel;
-struct CardinalityEstimatorState;
-struct FilterInfoWithTotalDomains;
-struct SelectivitySubgraph;
-struct LogicalJoinStats;
+class CardinalityEstimation;
+
+//! The selected plan owns predicate placement; an evaluation owns the resulting numerical evidence.
+struct CardinalityStage {
+public:
+	bool Empty() const {
+		return deferred_filters.empty() && predicate_scopes.empty();
+	}
+
+public:
+	//! Predicates evaluated above the operator being annotated.
+	unordered_set<idx_t> deferred_filters;
+	//! Retained plans can evaluate unscoped predicates and barriers below the canonical region root.
+	unordered_map<idx_t, vector<reference<JoinRelationSet>>> predicate_scopes;
+};
 
 class CardinalityEstimator {
 public:
@@ -40,57 +50,18 @@ public:
 	//! Project immutable region statistics, independently of the selected physical split.
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
 
-private:
-	class ColumnProjection;
-	class CompositeJoinPairCaps;
-	struct SelectivityState;
+	//! Estimate one selected stage from original inputs and its predicate placement.
+	//! Expressions and original operator conditions must remain alive for this call.
+	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
+	                                          const CardinalityStage &stage, const vector<RelationStats> &relations,
+	                                          const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                                          const join_column_sources_t &sources);
 
-	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
-	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
-	//! Estimated rows of the set that hold values of the binding, i.e. excluding NULL-extended rows
-	CardinalityValue EstimateValueRows(JoinRelationSet &set, ColumnBinding binding);
-	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
-	                                                   JoinRelationSet &right, JoinType join_type,
-	                                                   vector<SemiAntiJoinDomain> &domains);
-	CardinalityValue EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
-	                                             JoinRelationSet &right);
-	void InitEquivalentRelations();
-	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
-	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
 	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
-	CardinalityValue GetNumerator(JoinRelationSet &set);
-	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
-	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
-	CardinalityValue GetSelectivity(JoinRelationSet &set);
-	JoinSelectivityModel ChooseSelectivityModel();
-	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
-	                            SelectivityState &state);
-	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
-	                               JoinRelationSet &edge_right_set, SelectivityState &state);
-	void ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
-	                               JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
-	                               bool can_increment_existing_join, SelectivityState &state);
-	void MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections, FilterInfoWithTotalDomains &edge,
-	                               SelectivityState &state);
-	void MergeDisconnectedSelectivitySubgraphs(SelectivityState &state);
-	bool SingleColumnFilter(const FilterInfo &filter_info);
-
-	//! Selectivity calculation
-	CardinalityValue CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
-	                                               FilterInfoWithTotalDomains &filter);
-	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
-	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
-	//! The number of key combinations of a join pair whose equalities cover a unique key of one of its relations,
-	//! or 0 if they cover neither relation's key.
-	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair);
-
-	void AddRelationStats(const FilterInfo &filter_info);
-	bool EmptyFilter(const FilterInfo &filter_info);
 
 private:
-	unique_ptr<CardinalityEstimatorState> state;
-	JoinRelationSetManager &set_manager;
-	const JoinPredicateModel &predicate_model;
+	//! The canonical, fully conditioned evaluation used by enumeration and statistics projection.
+	unique_ptr<CardinalityEstimation> estimation;
 };
 
 } // namespace duckdb

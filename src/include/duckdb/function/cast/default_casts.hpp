@@ -58,6 +58,17 @@ struct BoundCastData {
 	}
 };
 
+//! The local state of a bound cast: the local state of the cast itself, and the local states of its child casts
+struct CastLocalState : public FunctionLocalState {
+	unique_ptr<FunctionLocalState> local_state;
+	//! The states of the child casts - null for a child cast that requires no state
+	vector<unique_ptr<CastLocalState>> child_states;
+
+	//! Initializes the local state of the cast and (recursively) of its child casts
+	DUCKDB_API static unique_ptr<CastLocalState> Initialize(const BoundCastInfo &cast,
+	                                                        optional_ptr<ClientContext> context);
+};
+
 struct CastParameters {
 	CastParameters() {
 	}
@@ -68,6 +79,9 @@ struct CastParameters {
 	    : cast_data(cast_data), strict(strict), error_message(error_message), local_state(local_state),
 	      nullify_parent(nullify_parent_p) {
 	}
+	//! The parameters of a cast with an initialized local state (see CastLocalState::Initialize)
+	DUCKDB_API CastParameters(const BoundCastInfo &cast, bool strict, string *error_message,
+	                          optional_ptr<CastLocalState> cast_state, bool nullify_parent = false);
 	CastParameters(CastParameters &parent, optional_ptr<BoundCastData> cast_data,
 	               optional_ptr<FunctionLocalState> local_state)
 	    : cast_data(cast_data), strict(parent.strict), error_message(parent.error_message), local_state(local_state),
@@ -84,12 +98,21 @@ struct CastParameters {
 	optional_ptr<const Expression> cast_source;
 	//! Target expression
 	optional_ptr<const Expression> cast_target;
-	//! Local state
+	//! The local state of this cast (if any)
 	optional_ptr<FunctionLocalState> local_state;
+	//! The local states of this cast and of its child casts (if any) - local_state is cast_state->local_state
+	optional_ptr<CastLocalState> cast_state;
+	//! The cast that is executed - set by BoundCastInfo::Cast
+	optional_ptr<const BoundCastInfo> cast;
 	//! Query location (if any)
 	QueryLocation query_location;
 	//! In the case of a nested type, when facing a cast error, if we nullify the parent
 	bool nullify_parent = false;
+
+public:
+	//! Executes the child cast with the given index (see BoundCastInfo::AddChildCast)
+	DUCKDB_API bool CastChild(idx_t child_idx, Vector &source, Vector &result, idx_t count,
+	                          bool nullify_parent = false);
 };
 
 struct CastLocalStateParameters {
@@ -112,37 +135,35 @@ typedef bool (*cast_function_t)(Vector &source, Vector &result, idx_t count, Cas
 typedef unique_ptr<FunctionLocalState> (*init_cast_local_state_t)(CastLocalStateParameters &parameters);
 
 struct CastStatisticsInput {
-	DUCKDB_API CastStatisticsInput(BoundCastInfo &bound_cast_p, const LogicalType &source_type_p,
+	DUCKDB_API CastStatisticsInput(BoundCastInfo &cast_p, const LogicalType &source_type_p,
 	                               const LogicalType &target_type_p, const BaseStatistics &child_stats_p,
 	                               optional_ptr<ClientContext> context_p = nullptr);
 
-	//! Replace the execution function while preserving the callback for later propagation passes
-	DUCKDB_API void SetFunction(cast_function_t new_function);
-
+	//! The cast - a statistics callback can replace its function (see BoundCastInfo::ReplaceFunction)
+	BoundCastInfo &cast;
 	const LogicalType &source_type;
 	const LogicalType &target_type;
 	const BaseStatistics &child_stats;
 	optional_ptr<ClientContext> context;
 
-private:
-	BoundCastInfo &bound_cast;
+public:
+	//! Propagates statistics through the child cast with the given index
+	DUCKDB_API unique_ptr<BaseStatistics> PropagateChild(idx_t child_idx, const LogicalType &child_source,
+	                                                     const LogicalType &child_target,
+	                                                     const BaseStatistics &child_source_stats);
 };
 
 typedef unique_ptr<BaseStatistics> (*cast_statistics_t)(CastStatisticsInput &input);
 
 struct BoundCastInfo {
-	friend struct CastStatisticsInput;
-
 	DUCKDB_API
 	BoundCastInfo( // NOLINT: allow explicit cast from cast_function_t
 	    cast_function_t function, unique_ptr<BoundCastData> cast_data = nullptr,
 	    init_cast_local_state_t init_local_state = nullptr);
 
-	bool Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) const {
-		auto all_ok = function(source, result, count, parameters);
-		FlatVector::SetSize(result, count);
-		return all_ok;
-	}
+	//! Executes the cast. If the cast requires a local state and the parameters carry none, a local state is
+	//! initialized for this call - callers that cast repeatedly should initialize one with CastLocalState::Initialize
+	DUCKDB_API bool Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) const;
 
 public:
 	BoundCastInfo Copy() const;
@@ -156,16 +177,17 @@ public:
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
 	}
-	//! Whether the cast can throw whatever its types are, e.g. because an extension implements it
-	bool IsFallible() const {
-		return fallible;
-	}
+	//! Whether the cast (or any of its child casts) can throw whatever its types are, e.g. because an extension
+	//! implements it
+	DUCKDB_API bool IsFallible() const;
 	void SetFallible() {
 		fallible = true;
 	}
 	bool HasInitLocalState() const {
 		return init_local_state;
 	}
+	//! Whether the cast (or any of its child casts) requires a local state
+	DUCKDB_API bool RequiresLocalState() const;
 	unique_ptr<FunctionLocalState> InitLocalState(CastLocalStateParameters &parameters) const {
 		return init_local_state(parameters);
 	}
@@ -176,9 +198,8 @@ public:
 	//! Whether this is the fallback cast used when no cast exists between the types
 	//! It throws for any non-NULL value, regardless of the types involved
 	bool IsNullCast() const;
-	bool Equals(const BoundCastInfo &other) const {
-		return function == other.function && statistics == other.statistics;
-	}
+	//! Whether the casts have the same implementation (including the implementations of their child casts)
+	DUCKDB_API bool Equals(const BoundCastInfo &other) const;
 	bool HasStatisticsCallback() const {
 		return statistics;
 	}
@@ -200,11 +221,27 @@ public:
 		function = new_function;
 		statistics = nullptr;
 	}
+	//! Replace the execution function while preserving the statistics callback (for later propagation passes)
+	void ReplaceFunction(cast_function_t new_function) {
+		function = new_function;
+	}
+
+public:
+	//! Child casts are the casts a nested cast applies to the values of its children (e.g. the elements of a
+	//! LIST). They are executed with CastParameters::CastChild, and are copied, compared and initialized along
+	//! with this cast. Returns the index of the child cast.
+	DUCKDB_API idx_t AddChildCast(BoundCastInfo child_cast);
+	idx_t ChildCastCount() const {
+		return child_casts.size();
+	}
+	DUCKDB_API const BoundCastInfo &GetChildCast(idx_t child_idx) const;
+	DUCKDB_API BoundCastInfo &GetChildCastMutable(idx_t child_idx);
 
 private:
 	cast_function_t function;
 	init_cast_local_state_t init_local_state;
 	unique_ptr<BoundCastData> cast_data;
+	vector<BoundCastInfo> child_casts;
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
 	bool fallible = false;

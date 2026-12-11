@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -42,6 +43,8 @@ class ColumnData;
 class DuckTransaction;
 class RowGroupSegmentTree;
 class TableFilter;
+class ExpressionFilter;
+class ExpressionExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -190,28 +193,73 @@ struct ScanFilter {
 	}
 };
 
+//! A statistics predicate bound to storage columns for the lifetime of a scan.
+struct ScanFilterPruningState {
+	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
+
+	unique_ptr<const Expression> expression;
+	vector<StorageIndex> column_ids;
+};
+
+//! Immutable mapped filter programs shared by the readers of one scan execution.
+struct PreparedScanFilters {
+	vector<ScanFilterPruningState> pruning_filters;
+	unique_ptr<const Expression> row_expression;
+	//! Referenced scan columns, in projection order.
+	vector<ProjectionIndex> row_inputs;
+};
+
+//! Final scan filters and their storage projection.
+class TableScanInput {
+public:
+	TableScanInput() = default;
+	explicit TableScanInput(vector<StorageIndex> column_ids, optional_ptr<TableFilterSet> filters = nullptr);
+
+	const vector<StorageIndex> &GetColumnIds() const {
+		return column_ids;
+	}
+
+	const shared_ptr<const PreparedScanFilters> &GetPreparedFilters() const {
+		return prepared_filters;
+	}
+
+private:
+	friend class TableScanState;
+	friend class ScanFilterInfo;
+
+	vector<StorageIndex> column_ids;
+	//! The physical scan owns these definitions for the lifetime of its readers.
+	optional_ptr<TableFilterSet> filters;
+	shared_ptr<const PreparedScanFilters> prepared_filters;
+};
+
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
 
-	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids);
-
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
 	}
-	optional_ptr<const TableFilterSet> GetTableFilters() const {
-		return table_filters.get();
-	}
-	optional_ptr<const vector<StorageIndex>> GetColumnIds() const {
-		return column_ids;
+	//! This view is valid until the scan is reinitialized.
+	const vector<ScanFilterPruningState> &GetPruningFilters() const {
+		if (prepared_filters) {
+			return prepared_filters->pruning_filters;
+		}
+		static const NoDestructor<vector<ScanFilterPruningState>> empty;
+		return *empty;
 	}
 
 	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
 	AdaptiveFilterState BeginFilter() const;
 	void EndFilter(AdaptiveFilterState state);
 
-	//! Whether or not there is any filter we need to execute
-	bool HasFilters() const;
+	//! Whether any single-column filter still needs evaluation in the current row group.
+	bool HasActiveSingleColumnFilters() const;
+	//! Whether a prepared multi-column row predicate remains to be evaluated.
+	bool HasMultiColumnRowFilters() const;
+	//! Refine a selection in the input chunk's row positions without slicing the chunk.
+	//! Retained results share selection storage; the reader detaches it before subsequent writes.
+	idx_t SelectRows(DataChunk &input, SelectionVector &selection, idx_t count);
 
 	//! Whether or not there is a filter we need to execute for this column currently
 	bool ColumnHasFilters(idx_t col_idx);
@@ -223,10 +271,22 @@ public:
 	void SetFilterAlwaysTrue(idx_t filter_idx);
 
 private:
-	//! The table filters (if any)
-	optional_ptr<TableFilterSet> table_filters;
-	//! Maps scan projection indexes to storage column indexes
-	optional_ptr<const vector<StorageIndex>> column_ids;
+	friend class TableScanState;
+	friend class RowGroup;
+	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
+	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
+	//! Drop retained input vectors and function state before a reader returns to the pool.
+	void ReleaseInputs();
+
+	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
+	shared_ptr<const PreparedScanFilters> prepared_filters;
+	//! The scan context used to create or resume the reader-local row evaluator.
+	optional_ptr<Context> row_context;
+	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
+	unique_ptr<ExpressionExecutor> row_executor;
+	SelectionVector row_selection;
+	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
+	DataChunk predicate_input;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters
@@ -318,6 +378,8 @@ public:
 	optional_idx row_number_base;
 	//! The valid selection
 	SelectionVector valid_sel;
+	//! Reusable visibility buffer when the previous scan output still holds valid_sel.
+	SelectionVector spare_valid_sel;
 	//! The currently prepared vector (see RowGroup::PrepareScan)
 	PreparedScanVector prepared_vector;
 	//! Whether scan I/O for the current row group assignment has been registered
@@ -337,6 +399,7 @@ public:
 
 public:
 	void Initialize(Context &context_p, const vector<LogicalType> &types);
+	bool CanFilterBeforeFetch(UpdateScanType update_type) const;
 	const vector<StorageIndex> &GetColumnIds();
 	ScanFilterInfo &GetFilterInfo();
 	ScanSamplingInfo &GetSamplingInfo();
@@ -381,6 +444,8 @@ private:
 	vector<unique_ptr<AsyncTask>> RegisterAssignmentIO();
 
 private:
+	//! The projection allows the row predicate to run before fetching the remaining columns.
+	bool filter_before_fetch = false;
 	//! The segment node is the traversal cursor, while the shared pointer pins its replaceable payload
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;
@@ -426,6 +491,8 @@ public:
 public:
 	void Initialize(vector<StorageIndex> column_ids, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<TableFilterSet> table_filters = nullptr,
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	void Initialize(TableScanInput input, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
 
 	const vector<StorageIndex> &GetColumnIds();

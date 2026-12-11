@@ -112,6 +112,13 @@
       ]
     },
     {
+      "reason": "Plans serialized at the v1.x storage compatibility version lose the marker of a STRUCT with only empty member names (it requires v2.1.0), so plan serializer verification reads it back as a TUPLE.",
+      "paths": [
+        "test/sql/types/struct/struct_empty_key.test",
+        "test/sql/types/struct/unnamed_struct_to_tuple.test"
+      ]
+    },
+    {
       "reason": "The synchronous task batch does not always reach the scheduler log: timing-dependent assertion (flaky under this config).",
       "paths": [
         "test/sql/parallelism/async_task_synchronous_batch.test"

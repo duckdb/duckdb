@@ -107,12 +107,13 @@ ColumnReader &VariantColumnReader::GetChildReader(idx_t child_idx) {
 }
 
 void VariantColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                         const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
+                                         const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+                                         ParquetPageDecompressor &decompressor_p) {
 	for (auto &child : child_readers) {
 		if (!child) {
 			continue;
 		}
-		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p, decompressor_p);
 	}
 }
 

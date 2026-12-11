@@ -121,6 +121,7 @@ class CountingFileSystem : public LocalFileSystem {
 public:
 	mutable annotated_mutex mu;
 	size_t open_count DUCKDB_GUARDED_BY(mu) = 0;
+	bool fail_next_stats = false;
 
 	string GetName() const override {
 		return "CountingFileSystem";
@@ -135,6 +136,14 @@ public:
 	size_t GetOpenCount() const {
 		const annotated_lock_guard<annotated_mutex> lock(mu);
 		return open_count;
+	}
+
+	FileMetadata Stats(FileHandle &handle) override {
+		if (fail_next_stats) {
+			fail_next_stats = false;
+			throw IOException("Injected metadata failure");
+		}
+		return LocalFileSystem::Stats(handle);
 	}
 
 	bool CanHandleFile(const string &path) override {
@@ -1075,7 +1084,7 @@ TEST_CASE("CachingFileHandle EOF read behavior", "[file_system][caching]") {
 	}
 }
 
-TEST_CASE("Fully cached read skips doesn't open file", "[file_system][caching]") {
+TEST_CASE("Fully cached reads reuse metadata without opening the file", "[file_system][caching]") {
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
 	auto counting_fs = make_uniq<CountingFileSystem>();
@@ -1111,12 +1120,115 @@ TEST_CASE("Fully cached read skips doesn't open file", "[file_system][caching]")
 	// Second read: all blocks are cached, validation is off, so we should not open the underlying file
 	{
 		auto handle = cfs.OpenFile(CfsTestContext(), make_file_info(), FileFlags::FILE_FLAGS_READ);
-		auto group = handle->Read(FILE_SIZE, 0);
-		string result(FILE_SIZE, '\0');
-		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), FILE_SIZE);
-		REQUIRE(result == content);
 		REQUIRE(counting_fs_ptr->GetOpenCount() == 1);
+		auto expected = content;
+		SECTION("current generation") {
+		}
+		SECTION("replacement generation populated by another handle") {
+			auto &cache = db_instance.GetExternalFileCache();
+			cache.SetEnabled(false);
+			cache.SetEnabled(true);
+			expected = string(FILE_SIZE + 128, 'Y');
+			{
+				auto writer = TestLocalFileSystem().OpenFile(
+				    test_file.GetPath(), FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+				writer->Write(CfsTestContext(), &expected[0], expected.size(), 0);
+			}
+			auto replacement = cfs.OpenFile(CfsTestContext(), make_file_info(), FileFlags::FILE_FLAGS_READ);
+			auto populated = replacement->Read(expected.size(), 0);
+			REQUIRE(populated.GetHandles().size() == 2);
+			REQUIRE(counting_fs_ptr->GetOpenCount() == 2);
+		}
+		SECTION("a failed generation refresh is retried before publishing metadata") {
+			auto &cache = db_instance.GetExternalFileCache();
+			cache.SetEnabled(false);
+			cache.SetEnabled(true);
+			counting_fs_ptr->fail_next_stats = true;
+			REQUIRE_THROWS(handle->GetFileSize());
+			REQUIRE(handle->GetFileSize() == FILE_SIZE);
+			REQUIRE(counting_fs_ptr->GetOpenCount() == 3);
+		}
+		SECTION("failed metadata fetch does not publish an underlying handle") {
+			counting_fs_ptr->fail_next_stats = true;
+			REQUIRE_THROWS(handle->GetFileHandle());
+			REQUIRE(handle->GetFileHandle());
+			REQUIRE(counting_fs_ptr->GetOpenCount() == 3);
+		}
+		const auto opens = counting_fs_ptr->GetOpenCount();
+		REQUIRE(handle->GetFileSize() == expected.size());
+		auto group = handle->Read(expected.size(), 0);
+		string result(expected.size(), '\0');
+		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), expected.size());
+		REQUIRE(result == expected);
+		REQUIRE(counting_fs_ptr->GetOpenCount() == opens);
 	}
+}
+
+TEST_CASE("Resident pins distinguish cached memory from spilled blocks", "[file_system][caching]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &cache = db.instance->GetExternalFileCache();
+	TrackingFileSystem fs;
+	BoundFileSystem bound(fs, db.instance->GetContext());
+	CachingFileSystem cfs(bound, *db.instance);
+	string content(4096, 'x');
+	TestFileGuard file("resident_pin.bin", content);
+	auto handle = cfs.OpenFile(db.instance->GetContext(), file.GetPath(), FileFlags::FILE_FLAGS_READ);
+	auto group = handle->Read(content.size(), 0);
+	auto block = group.GetHandles()[0].handle.GetBlockHandle();
+	{
+		auto pin = block->TryPinResident();
+		REQUIRE(pin.IsValid());
+		REQUIRE(block->GetMemory().GetReaders() == 2);
+	}
+	group = FileBufferHandleGroup();
+	REQUIRE(block->GetMemory().GetReaders() == 0);
+
+	SECTION("a resident unpinned block can acquire its first reader") {
+		auto pin = block->TryPinResident();
+		REQUIRE(pin.IsValid());
+		REQUIRE(block->GetMemory().GetReaders() == 1);
+		cache.DropBlocks(*cache.GetOrCreateCachedFile(file.GetPath()));
+		REQUIRE(string(reinterpret_cast<const char *>(pin.Ptr()), content.size()) == content);
+	}
+	SECTION("a contended block is left untouched") {
+		auto lock = block->GetMemory().GetLock();
+		bool pinned = true;
+		std::thread reader([&]() { pinned = block->TryPinResident().IsValid(); });
+		reader.join();
+		REQUIRE_FALSE(pinned);
+		REQUIRE(block->GetMemory().GetReaders() == 0);
+	}
+	SECTION("a detached buffer with an outstanding reader cannot be pinned again") {
+		auto pin = block->TryPinResident();
+		unique_ptr<FileBuffer> detached;
+		{
+			// Conversion moves the buffer before releasing the old handle's final pin.
+			auto lock = block->GetMemory().GetLock();
+			detached = std::move(block->GetMemory().GetBuffer(lock));
+			block->GetMemory().SetState(BlockState::BLOCK_UNLOADED);
+		}
+		const auto pinned = block->TryPinResident().IsValid();
+		const auto readers = block->GetMemory().GetReaders();
+		{
+			auto lock = block->GetMemory().GetLock();
+			block->GetMemory().SetBuffer(std::move(detached));
+			block->GetMemory().SetState(BlockState::BLOCK_LOADED);
+		}
+		REQUIRE_FALSE(pinned);
+		REQUIRE(readers == 1);
+	}
+	SECTION("a spilled block is not loaded") {
+		cache.GetBufferManager().SetTemporaryDirectory(TestDirectoryPath() + "/resident-pin-spill");
+		block->GetMemory().SetDestroyBufferUpon(DestroyBufferUpon::BLOCK);
+		{
+			auto lock = block->GetMemory().GetLock();
+			block->GetMemory().Unload(lock);
+		}
+		REQUIRE_FALSE(block->TryPinResident().IsValid());
+		REQUIRE(block->GetMemory().IsUnloaded());
+		REQUIRE(block->GetMemory().GetReaders() == 0);
+	}
+	REQUIRE(fs.GetReadCount(file.GetPath(), 0, content.size()) == 1);
 }
 
 TEST_CASE("Caching modes return null for missing file with FILE_FLAGS_NULL_IF_NOT_EXISTS", "[file_system][caching]") {

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/enums/date_part_specifier.hpp"
+
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/optimizer/rule.hpp"
 

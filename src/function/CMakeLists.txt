@@ -22,7 +22,9 @@ add_library_unity(
   compression_config.cpp
   copy_function.cpp
   builtin_encodings.cpp
+  builtin_file_compression.cpp
   encoding_function.cpp
+  file_compression_function.cpp
   function.cpp
   function_binder.cpp
   function_binder_result.cpp
