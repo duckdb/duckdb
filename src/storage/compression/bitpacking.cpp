@@ -30,8 +30,6 @@ static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SI
 //! Scan tuning limit in values, independent of the on-disk algorithm group size.
 static constexpr idx_t BITPACKING_PREFETCH_GROUPS = 8;
 static constexpr idx_t BITPACKING_DELTA_BATCH_SIZE = 128;
-//! A dense selection that spans fewer groups than this fraction of the vector decodes only those groups.
-static constexpr idx_t BITPACKING_SELECT_SPAN_FRACTION = 8;
 static constexpr idx_t BITPACKING_MAX_SCALAR_VALUES = 4;
 
 typedef struct {
@@ -652,19 +650,6 @@ void BitpackingFinalizeCompress(CompressionState &state_p) {
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-template <class T, class T_U = typename MakeUnsigned<T>::type>
-static void ApplyFrameOfReference(unsafe_array_ptr<T> values, T frame_of_reference) {
-	if (!frame_of_reference) {
-		return;
-	}
-
-	// The frame of reference is read from disk, so add it with defined wrapping for every T value.
-	auto unsigned_values = reinterpret_cast<T_U *>(values.data());
-	for (idx_t i = 0; i < values.size(); i++) {
-		unsigned_values[i] += static_cast<T_U>(frame_of_reference);
-	}
-}
-
 // Based on https://github.com/lemire/FastPFor (Apache License 2.0)
 template <class T, class T_U = typename MakeUnsigned<T>::type>
 static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
@@ -675,14 +660,14 @@ static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	if constexpr (sizeof(T) == 4) {
 		auto lanes = reinterpret_cast<uint32_t *>(values.data());
 		const auto size = values.size();
-		duckdb_av_u32x4 run = duckdb_av_u32x4 {} + static_cast<uint32_t>(previous_value);
-		size_t k = 0;
+		UInt32x4 run = UInt32x4 {} + static_cast<uint32_t>(previous_value);
+		idx_t k = 0;
 		for (; k + 4 <= size; k += 4) {
-			duckdb_av_u32x4 v;
+			UInt32x4 v;
 			memcpy(&v, lanes + k, 16);
 			v = PrefixSum(v) + run;
 			memcpy(lanes + k, &v, 16);
-			run = duckdb_av_u32x4 {} + v[3];
+			run = UInt32x4 {} + v[3];
 		}
 		uint32_t prev = run[0];
 		for (; k < size; k++) {
@@ -1093,7 +1078,8 @@ public:
 				                                           BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
 				auto skipped_values =
 				    decompression_values.SubArray(offset_in_compression_group, skipping_this_algorithm_group);
-				ApplyFrameOfReference<T_S>(skipped_values, static_cast<T_S>(current_group.frame_of_reference));
+				BitpackingPrimitives::ApplyFrameOfReference(
+				    skipped_values.data(), static_cast<T_S>(current_group.frame_of_reference), skipped_values.size());
 				// The last skipped value becomes the preceding value for the next delta decode.
 				current_group.delta_offset =
 				    static_cast<T>(DeltaDecode<T_S>(skipped_values, static_cast<T_S>(current_group.delta_offset)));
@@ -1233,15 +1219,10 @@ void BitpackingScan(ColumnSegment &segment, ColumnScanState &state, idx_t scan_c
 //===--------------------------------------------------------------------===//
 // Select
 //===--------------------------------------------------------------------===//
-//! Above this fraction of the vector, decoding every row beats the per-value path; only with a fast unpack kernel
-template <class T>
-static constexpr idx_t BitpackingSelectDenseFraction() {
-	return std::is_integral<T>::value ? 64 : 2;
-}
-
 template <class T>
 static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t vector_count, const SelectionVector &sel,
                                     idx_t sel_count) {
+	static constexpr idx_t GROUP_SIZE = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	// load the group the selection starts in, so that its mode is known
 	if (scan_state.IsInitial()) {
 		scan_state.LoadGroup(0);
@@ -1249,6 +1230,9 @@ static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t ve
 	           scan_state.GetCurrentGroup().index + 1 < scan_state.group_count) {
 		scan_state.LoadGroup(scan_state.GetCurrentGroup().index + 1);
 	}
+	idx_t base = 0;
+	bool has_scalar_decoder = false;
+	bool has_fast_unpack = false;
 	if (scan_state.HasCurrentGroup()) {
 		auto &current = scan_state.GetCurrentGroup();
 		if (!current.AtEnd() && (current.metadata.mode == BitpackingMode::CONSTANT ||
@@ -1256,14 +1240,44 @@ static bool BitpackingSelectIsDense(BitpackingScanState<T> &scan_state, idx_t ve
 			// constant modes compute selected rows directly
 			return false;
 		}
+		base = current.offset % GROUP_SIZE;
+		has_scalar_decoder = current.metadata.mode == BitpackingMode::FOR;
+		has_fast_unpack =
+		    vector_count <= current.Remaining() && UseShuffleUnpack<T>(current.width) && CpuBenefitsFromAutoVec();
 	}
-	if (sel_count * BitpackingSelectDenseFraction<T>() < vector_count) {
+	if (sel_count > vector_count / 2) {
+		return true;
+	}
+	const idx_t total_groups = (base + vector_count + GROUP_SIZE - 1) / GROUP_SIZE;
+	// With a shuffle kernel, scan when at least 1/64 of rows touch at least 1/8 of groups.
+	if (has_fast_unpack && sel_count * 64 < vector_count) {
 		return false;
 	}
-	// a selection within a few algorithm groups is served by decoding just those groups
-	constexpr idx_t GROUP_SIZE = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-	const idx_t span_groups = (sel.get_index(sel_count - 1) - sel.get_index(0)) / GROUP_SIZE + 1;
-	return span_groups * BITPACKING_SELECT_SPAN_FRACTION >= vector_count / GROUP_SIZE;
+	const idx_t group_fraction = has_fast_unpack ? 8 : 2;
+	const idx_t dense_threshold = (total_groups + group_fraction - 1) / group_fraction;
+	const idx_t min_rows_per_decoded_group =
+	    has_scalar_decoder && !has_fast_unpack ? BITPACKING_MAX_SCALAR_VALUES + 1 : 1;
+	if (sel_count / min_rows_per_decoded_group < dense_threshold) {
+		return false;
+	}
+	idx_t decoded_groups = 0;
+	idx_t last_group = DConstants::INVALID_INDEX;
+	for (idx_t i = 0; i < sel_count; i++) {
+		const idx_t group = (base + sel.get_index(i)) / GROUP_SIZE;
+		if (group != last_group) {
+			last_group = group;
+			// Groups served by scalar extraction do not require a full group decode.
+			if (min_rows_per_decoded_group > 1 &&
+			    (sel_count - i <= BITPACKING_MAX_SCALAR_VALUES ||
+			     (base + sel.get_index(i + BITPACKING_MAX_SCALAR_VALUES)) / GROUP_SIZE != group)) {
+				continue;
+			}
+			if (++decoded_groups >= dense_threshold) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 template <class T, class T_U = typename MakeUnsigned<T>::type>
