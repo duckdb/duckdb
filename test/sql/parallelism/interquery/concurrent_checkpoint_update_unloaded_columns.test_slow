@@ -1,0 +1,87 @@
+# name: test/sql/parallelism/interquery/concurrent_checkpoint_update_unloaded_columns.test_slow
+# description: Updates load columns that concurrent checkpoints leave unloaded in the row groups they rewrite
+# group: [interquery]
+
+load {TEST_DIR}/concurrent_checkpoint_update_unloaded_columns.db
+
+statement ok
+CREATE TABLE t AS SELECT i c0, i c1, i c2, i c3, i c4, i c5, i c6, i c7, i c8 FROM range(1_000_000) r(i)
+
+loop round 0 3
+
+# every column is unloaded after the restart
+restart
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# each checkpoint pauses between writing its row groups and installing them
+statement ok
+SET debug_checkpoint_scan_sleep_ms=100
+
+# an older snapshot keeps the checkpoints from vacuuming, so that updates run alongside them
+statement ok con9
+BEGIN
+
+query I con9
+SELECT count(*) FROM t WHERE rowid = 0
+----
+1
+
+concurrentloop threadid 0 9
+
+# thread 0 rewrites every row group again and again, leaving the columns it does not change unloaded
+loop x 0 10
+
+onlyif threadid=0
+statement ok
+UPDATE t SET c0 = c0 + 1 WHERE rowid % 122880 = 1000
+
+onlyif threadid=0
+statement ok
+CHECKPOINT
+
+endloop
+
+# the other threads load their column in every row group, through an update or a scan, each on its own rows
+# the first update starts while the first checkpoint pauses
+onlyif threadid>0
+sleep 50 millisecond
+
+loop x 0 5
+
+onlyif threadid>0
+statement ok
+UPDATE t SET c{threadid} = c{threadid} + 1 WHERE rowid % 122880 = {threadid}
+
+onlyif threadid>0
+query I
+SELECT count(*) FROM t WHERE c{threadid} >= 0
+----
+1000000
+
+endloop
+
+endloop
+
+statement ok con9
+COMMIT
+
+# 9 rows of c0 get 10 increments per round, 9 rows of each other column get 5
+query I
+SELECT sum(c0) = 499999500000 + 90 * ({round} + 1) AND sum(c1) = 499999500000 + 45 * ({round} + 1) AND
+       sum(c2) = sum(c1) AND sum(c3) = sum(c1) AND sum(c4) = sum(c1) AND sum(c5) = sum(c1) AND sum(c6) = sum(c1) AND
+       sum(c7) = sum(c1) AND sum(c8) = sum(c1) FROM t
+----
+true
+
+endloop
+
+restart
+
+query IIIIIIIII
+SELECT sum(c0) - 499999500000, sum(c1) - 499999500000, sum(c2) - 499999500000, sum(c3) - 499999500000,
+       sum(c4) - 499999500000, sum(c5) - 499999500000, sum(c6) - 499999500000, sum(c7) - 499999500000,
+       sum(c8) - 499999500000 FROM t
+----
+270	135	135	135	135	135	135	135	135

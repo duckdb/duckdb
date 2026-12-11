@@ -364,6 +364,8 @@ private:
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
+	//! The row group a checkpoint rewrote this one into, through which the columns it left unloaded are loaded
+	shared_ptr<RowGroup> rewritten_into;
 	bool has_metadata_blocks = false;
 	vector<idx_t> extra_metadata_blocks;
 	bool has_per_column_metadata_blocks = false;

@@ -208,6 +208,13 @@ void RowGroup::LoadColumn(storage_t c) const {
 		D_ASSERT(is_loaded[c]);
 		return;
 	}
+	if (rewritten_into) {
+		// share the column with the rewritten row group, so that an update through either reaches both
+		rewritten_into->LoadColumn(c);
+		columns[c] = rewritten_into->columns[c];
+		is_loaded[c] = true;
+		return;
+	}
 	// load the column
 	if (column_pointers.size() != columns.size()) {
 		throw InternalException("Lazy loading a column but the pointer was not set");
@@ -1951,6 +1958,20 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 		}
 	}
 
+	vector<bool> unloaded_columns(GetColumnCount(), false);
+	if (partial_reuse && is_loaded) {
+		// the columns not loaded yet are reused unloaded, and from now on this row group loads them through the new one
+		lock_guard<mutex> l(row_group_lock);
+		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
+			if (!is_loaded[column_idx]) {
+				unloaded_columns[column_idx] = true;
+				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
+				result_row_group->is_loaded[column_idx] = false;
+				rewritten_into = result_row_group;
+			}
+		}
+	}
+
 	RowGroupWriteInfo info(writer.GetTableWriter().GetContext(), writer.GetPartialBlockManager(), compression_types,
 	                       writer.GetCheckpointOptions());
 
@@ -1958,7 +1979,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
 		bool column_has_changes = true;
 		if (partial_reuse) {
-			if (!ColumnIsLoaded(column_idx)) {
+			if (unloaded_columns[column_idx]) {
 				column_has_changes = false;
 			} else if (!columns[column_idx]->HasAnyChanges()) {
 				column_has_changes = false;
@@ -1969,14 +1990,12 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 			// reuse this column's metadata
 			result.states.push_back(nullptr);
 			reused_columns.emplace_back(column_idx);
-			result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
-			// carry forward existing column data and statistics
-			if (!ColumnIsLoaded(column_idx)) {
-				result_row_group->columns[column_idx] = nullptr;
-				result_row_group->is_loaded[column_idx] = false;
+			if (unloaded_columns[column_idx]) {
 				// column not loaded - stats will be merged from previous table stats during Checkpoint
 				result.statistics.push_back(BaseStatistics::CreateEmpty(GetCollection().GetTypes()[column_idx]));
 			} else {
+				// carry forward existing column data and statistics
+				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
 				result_row_group->columns[column_idx] = columns[column_idx];
 				auto col_stats = columns[column_idx]->GetStatistics();
 				result.statistics.push_back(col_stats
@@ -2172,12 +2191,15 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 		metadata_manager->ClearModifiedBlocks(reused_column_blocks);
 	}
 
-	// cache metadata pointers for future checkpoint reuse
-	column_pointers = row_group_pointer.data_pointers;
-	has_metadata_blocks = row_group_pointer.has_metadata_blocks;
-	extra_metadata_blocks = row_group_pointer.extra_metadata_blocks;
-	has_per_column_metadata_blocks = row_group_pointer.has_per_column_metadata_blocks;
-	per_column_metadata_blocks = row_group_pointer.per_column_metadata_blocks;
+	{
+		// cache metadata pointers for future checkpoint reuse, under the lock of loads through an older row group
+		lock_guard<mutex> l(row_group_lock);
+		column_pointers = row_group_pointer.data_pointers;
+		has_metadata_blocks = row_group_pointer.has_metadata_blocks;
+		extra_metadata_blocks = row_group_pointer.extra_metadata_blocks;
+		has_per_column_metadata_blocks = row_group_pointer.has_per_column_metadata_blocks;
+		per_column_metadata_blocks = row_group_pointer.per_column_metadata_blocks;
+	}
 
 	Verify();
 	return row_group_pointer;
