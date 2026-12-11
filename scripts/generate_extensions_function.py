@@ -434,9 +434,10 @@ def get_functions(load="") -> (Set[Function], Dict[Function, List[FunctionOverlo
             parameters,
             return_type
         from duckdb_functions()
-        where function_type <> 'window' and schema_name NOT IN ('collations', 'encodings')
+        where function_type NOT IN ('window', 'copy') and schema_name NOT IN ('collations', 'encodings')
         ORDER BY function_name, function_type;
     """
+    # copy functions (COPY ... (FORMAT x)) are listed in the hand-maintained EXTENSION_COPY_FUNCTIONS instead
     # ['name_1,type_1', ..., 'name_n,type_n']
     results = get_query(GET_FUNCTIONS_QUERY, load)
 
