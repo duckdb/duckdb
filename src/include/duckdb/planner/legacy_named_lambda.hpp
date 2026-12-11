@@ -15,13 +15,15 @@ class CatalogEntry;
 class ClientContext;
 struct CreateInfo;
 class FunctionExpression;
+class MacroFunction;
 class ParsedExpression;
 class ScalarFunctionSet;
 
 struct LegacyNamedLambda {
 	static void Check(ClientContext &context, Catalog &catalog, CreateInfo &info);
 	static void Check(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
-	static void RewriteForExport(ClientContext &context, CatalogEntry &entry, CreateInfo &info);
+	static void RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info);
+	static void RewriteMacroForSQL(ClientContext &context, CatalogEntry &entry, MacroFunction &macro);
 
 	//! Whether a parsed call has the same lambda binding when read as a legacy call.
 	static bool PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,

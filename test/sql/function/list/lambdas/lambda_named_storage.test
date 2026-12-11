@@ -178,6 +178,14 @@ SELECT r FROM v21.reordered;
 #             "lambda" := lambda a, b: list_append(a, b), list := [1, 2]))),
 #     n := ('{"a":42}'::JSON -> 'a')::INTEGER);
 # CREATE VIEW through_macro AS SELECT result.r, result.n FROM (SELECT legacy_reduce() AS result);
+# CREATE MACRO table_reduce() AS TABLE SELECT COLUMNS('^list_reduce[(]initial_value :=') AS r FROM (
+#     SELECT list_reduce(initial_value := [10, 20],
+#         "lambda" := lambda a, b: list_append(a, b), list := [1, 2]));
+# CREATE VIEW nested_name AS SELECT COLUMNS('^list_reduce[(]initial_value :=') AS r FROM (
+#     SELECT list_reduce(initial_value := [10, 20],
+#         "lambda" := lambda a, b: list_append(a, b), list := [1, 2]));
+# CREATE TABLE defaults_table(i INTEGER, r INTEGER[] DEFAULT
+#     list_reduce(initial_value := []::INTEGER[], "lambda" := lambda a, b: [7], list := [1]));
 unzip data/storage/named_lambda_v2_0_1.db.gz {TEST_DIR}/named_lambda_v2_0_1.db
 
 statement ok
@@ -192,6 +200,11 @@ query TI
 SELECT r, n FROM release_v20.through_macro;
 ----
 [1, 2, 10, 20]	42
+
+query TT
+SELECT (SELECT r FROM release_v20.table_reduce()), (SELECT r FROM release_v20.nested_name);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]
 
 statement ok
 ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded (STORAGE_VERSION 'v2.1.0');
@@ -240,9 +253,33 @@ SELECT r, n FROM through_macro;
 ----
 [1, 2, 10, 20]	42
 
+query TT
+SELECT (SELECT r FROM table_reduce()), (SELECT r FROM nested_name);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]
+
+query T
+INSERT INTO defaults_table(i) VALUES (1) RETURNING r;
+----
+[1]
+
 query I
 SELECT count(*) FROM duckdb_columns() old_column JOIN duckdb_columns() new_column USING (column_name)
 WHERE old_column.database_name = 'release_v20' AND old_column.table_name = 'derived_name'
   AND new_column.database_name = 'imported' AND new_column.table_name = 'derived_name';
 ----
 1
+
+query I
+SELECT count(*) FROM duckdb_views()
+WHERE database_name = 'release_v20' AND view_name = 'reordered'
+  AND contains(sql, 'SELECT list_reduce(list_value(10, 20),');
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE database_name = 'release_v20' AND function_name IN ('legacy_reduce', 'table_reduce')
+  AND contains(macro_definition, 'SELECT list_reduce(list_value(10, 20),');
+----
+2

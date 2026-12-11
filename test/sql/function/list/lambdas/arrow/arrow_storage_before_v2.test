@@ -303,3 +303,83 @@ DETACH v12;
 
 statement ok
 RESET lambda_syntax;
+
+unzip data/storage/legacy_named_lambda_v1_5.db.gz {TEST_DIR}/legacy_named_lambda_export.db
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_lambda_export.db' AS legacy_export (READ_ONLY);
+
+query I
+SELECT result FROM legacy_export.legacy_positional;
+----
+5
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_shape.db' AS legacy_shape (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE VIEW legacy_shape.named_slot AS SELECT invoke(arg1 := 4, "lambda" := lambda x: x + 1) AS r;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE VIEW legacy_shape.named_arrow AS SELECT invoke(arg1 := 4, "lambda" := (x -> x + 1)) AS r;
+
+statement ok
+DETACH legacy_shape;
+
+statement ok
+RESET lambda_syntax;
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_shape.db' AS legacy_shape;
+
+query I
+SELECT r FROM legacy_shape.named_slot;
+----
+5
+
+query I
+SELECT r FROM legacy_shape.named_arrow;
+----
+5
+
+statement ok
+USE legacy_shape;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/legacy_named_shape_export';
+
+statement ok
+USE legacy_export;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/legacy_named_lambda_export';
+
+statement ok
+ATTACH ':memory:' AS legacy_import;
+
+statement ok
+USE legacy_import;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/legacy_named_lambda_export';
+
+query I
+SELECT result FROM legacy_positional;
+----
+5
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/legacy_named_shape_export';
+
+query I
+SELECT r FROM named_slot;
+----
+5
+
+query I
+SELECT r FROM named_arrow;
+----
+5

@@ -264,6 +264,9 @@ public:
 
 	//! The argument supplying the signature's lambda parameter, in call order.
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
+	//! The same position, together with whether the binding uses argument names.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
+	                                           bool &use_argument_names);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);

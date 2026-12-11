@@ -644,40 +644,6 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 	return nullopt;
 }
 
-void TryLegacyNamedLambdaCall(ClientContext &context, Binder &binder, const ScalarFunctionSet &functions,
-                              const FunctionExpression &function, const vector<unique_ptr<Expression>> &children,
-                              LambdaCallBinding &binding) {
-	auto &args = function.GetArguments();
-	if (!function.IsLegacyFunctionCall() || function.UsesPositionalLambdaArguments() || binding.use_argument_names ||
-	    std::none_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
-		return;
-	}
-	ErrorData error;
-	auto named = MatchLambdaCall(functions, function, true, error);
-	if (!named || named->call_index != binding.call_index || named->callback_arguments == binding.callback_arguments) {
-		return;
-	}
-
-	// The parsed lambda is the same in either layout. Use already bound children to decide if the legacy
-	// positional interpretation fails, just as for an ordinary legacy call with a named fallback.
-	vector<FunctionCallArgument> positional_args;
-	vector<FunctionCallArgument> named_args;
-	for (idx_t i = 0; i < args.size(); i++) {
-		auto type = i == binding.call_index ? LogicalType(LogicalType::LAMBDA)
-		                                    : ExpressionBinder::GetExpressionReturnType(*children[i]);
-		positional_args.emplace_back(type);
-		named_args.emplace_back(std::move(type), args[i].GetName());
-	}
-	auto limit = binder.GetFixedDecimalWidthLimit();
-	auto positional = FunctionBinder::SelectFunction(&context, functions,
-	                                                 FunctionCallArguments(std::move(positional_args)), false, limit);
-	if (!positional && positional.GetError().GetType() == FunctionBindError::Type::NO_MATCH &&
-	    FunctionBinder::SelectFunction(&context, functions, FunctionCallArguments(std::move(named_args)), false,
-	                                   limit)) {
-		binding = std::move(*named);
-	}
-}
-
 } // namespace
 
 bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
@@ -739,9 +705,19 @@ bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, con
 
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function) {
+	bool use_argument_names;
+	return GetLambdaArgumentIndex(functions, function, use_argument_names);
+}
+
+optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
+                                                      const FunctionExpression &function, bool &use_argument_names) {
 	ErrorData error;
 	auto binding = ResolveLambdaCall(functions, function, error);
-	return binding ? optional_idx(binding->call_index) : optional_idx();
+	if (!binding) {
+		return optional_idx();
+	}
+	use_argument_names = binding->use_argument_names;
+	return binding->call_index;
 }
 
 BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, ScalarFunctionCatalogEntry &func,
@@ -830,7 +806,6 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		}
 	}
 
-	TryLegacyNamedLambdaCall(context, binder, func.functions, function, bound_children, *binding);
 	auto bind_lambda_function = binding->callback;
 
 	auto function_child_types = vector<LogicalType>::WithCapacity(binding->callback_arguments.size());
