@@ -112,8 +112,22 @@ string SQLQuotedIdentifier::ToString(const char *identifier) {
 	return ToString(string(identifier));
 }
 
+SQLString::SQLString(const Identifier &id) : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
+}
+
 string SQLString::ToString(const string &literal) {
 	return KeywordHelper::WriteQuotedAndEscaped(literal, '\'');
+}
+
+string SQLString::ToString(const Identifier &literal) {
+	if (literal.empty()) {
+		return ToString(string());
+	}
+	return ToString(literal.GetIdentifierName());
+}
+
+string SQLString::ToString(const char *literal) {
+	return ToString(string(literal));
 }
 
 } // namespace duckdb
