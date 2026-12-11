@@ -137,25 +137,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOpera
 			return FinishPushdown(std::move(op));
 		}
 	} else {
-		const bool preserve_residuals = preserve_join_filter_evaluation &&
-		                                op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		                                (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT);
-		bool keep_join = false;
 		for (auto &condition : op->Cast<LogicalComparisonJoin>().conditions) {
-			if (condition.IsComparison()) {
-				keep_join |= condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile();
-				continue;
+			const bool keep_join = condition.IsComparison()
+			                           ? condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile()
+			                           : condition.GetJoinExpression().IsVolatile() ||
+			                                 ExpressionBarrier::Contains(condition.GetJoinExpression());
+			if (keep_join) {
+				return FinishPushdown(std::move(op));
 			}
-			auto &predicate = condition.JoinExpressionReference();
-			const bool has_barrier = ExpressionBarrier::Contains(*predicate);
-			if (preserve_residuals && predicate->CanThrow() && !has_barrier) {
-				predicate = ExpressionBarrier::WrapPredicate(std::move(predicate));
-				keep_join = true;
-			}
-			keep_join |= has_barrier || predicate->IsVolatile();
-		}
-		if (keep_join) {
-			return FinishPushdown(std::move(op));
 		}
 	}
 

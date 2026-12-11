@@ -33,6 +33,42 @@ WHERE (a.x > 999 OR CAST(b.payload AS INTEGER) = 1) AND (a.x > 998 OR a.k <> 2);
 ----
 1
 
+# A materialized CTE triggers another pushdown even with an unchanged WHERE clause.
+query II
+WITH m AS MATERIALIZED (SELECT 1)
+SELECT a.k, b.k
+FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a
+LEFT JOIN b ON a.k = b.k AND (a.x > 999 OR CAST(b.payload AS INTEGER) = 1)
+CROSS JOIN m WHERE a.k <> 4 ORDER BY 1;
+----
+1	1
+3	NULL
+
+# The discarded branch can contain the only volatile expression in the join.
+query II
+WITH m AS MATERIALIZED (SELECT 1)
+SELECT a.k, b.k
+FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a
+LEFT JOIN b ON a.k = b.k AND ((a.x > 999 AND random() > 0) OR CAST(b.payload AS INTEGER) = 1)
+CROSS JOIN m WHERE a.k <> 4 ORDER BY 1;
+----
+1	1
+3	NULL
+
+# With no qualifying left input, an arbitrary join has no pairs on which to evaluate the cast.
+query I
+SELECT count(*) FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a, b
+WHERE hash(a.k) = 0 AND (a.x > 999 OR CAST(b.payload AS INTEGER) = 1) AND (a.x > 998 OR a.k <> 2);
+----
+0
+
+# Admitting a left row exposes the invalid right payload to the arbitrary join.
+statement error
+SELECT count(*) FROM (SELECT * FROM a USING SAMPLE 100 PERCENT (system, 42)) a, b
+WHERE (a.x > 999 OR CAST(b.payload AS INTEGER) = 1) AND (a.x > 998 OR a.k <> 2) AND hash(a.k) = hash(1::INTEGER);
+----
+Could not convert string 'bad' to INT32
+
 # A round-tripped ON predicate already has its guard when it is bound.
 query II
 SELECT a.k, b.k

@@ -234,3 +234,13 @@ SELECT count(*) FROM (
 );
 ----
 0
+
+# An unchanged join condition still allows the exposed right-side predicate to reach the scan.
+statement ok
+CREATE TABLE r AS SELECT id, (id % 10)::INTEGER AS y FROM t;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t LEFT JOIN r ON t.id = r.id AND t.top_val + r.y >= 0
+WHERE (t.top_val * t.top_val BETWEEN 100000 AND 200000) OR r.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.r"[^}]*"Filters": "\(y = 1\)".*
