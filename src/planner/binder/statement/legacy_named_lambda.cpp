@@ -30,6 +30,10 @@ optional_ptr<StorageManager> LegacyLambdaStorage(Catalog &catalog, bool temporar
 		return nullptr;
 	}
 	auto &storage = db.GetStorageManager();
+	// Loading a database restores definitions accepted by the original writer.
+	if (!storage.IsLoaded()) {
+		return nullptr;
+	}
 	if (storage.InMemory() || !storage.HasStorageVersion() || storage.GetStorageVersion() >= StorageVersion::V2_1_0) {
 		return nullptr;
 	}

@@ -1,0 +1,50 @@
+# name: test/sql/function/list/lambdas/lambda_named_wal_replay.test
+# description: Replaying stored lambda definitions does not run storage write validation
+# group: [lambdas]
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_replay.db' AS saved (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE VIEW saved.v AS SELECT s.list_transform(lambda x: x + 1) AS r FROM (VALUES ([1])) t(s);
+
+statement ok
+CREATE MACRO saved.m(s) AS s.list_transform(lambda x: x + 1);
+
+statement ok
+CREATE MACRO saved.tm() AS TABLE SELECT s.list_transform(lambda x: x + 1) AS r FROM (VALUES ([1])) t(s);
+
+statement ok
+DETACH saved;
+
+# The qualifier is ambiguous in this session while the WAL replays.
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+ATTACH ':memory:' AS s;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_replay.db' AS saved;
+
+statement ok
+DETACH s;
+
+statement ok
+DROP SCHEMA s;
+
+query TTT
+SELECT (SELECT r FROM saved.v), saved.m([3]), (SELECT r FROM saved.tm());
+----
+[2]	[4]	[2]
+
+statement error
+CREATE MACRO saved.reordered() AS list_reduce(initial_value := 0, "lambda" := lambda a, b: a + b, list := [4]);
+----
+Named lambda calls with a different legacy argument mapping
