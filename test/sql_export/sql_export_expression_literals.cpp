@@ -315,6 +315,22 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	                          "1");
 	RequireStatementRoundTrip(connection, "SELECT x FROM (VALUES (CAST('[z]' AS ci_list)), (NULL)) t(x)", "[z]");
 
+	// A named list without a collation has another constructor path and is written the same way. Its typed NULL was
+	// a cast to the name before, so a CASE over a value and no ELSE tripped the same assertion.
+	RegisterNamedType(db, "int_list", LogicalType::LIST(LogicalType::INTEGER));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE numbers(k INTEGER, il int_list)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO numbers VALUES (1, '[1]')"));
+	for (auto &entry : vector<std::pair<string, string>> {
+	         {"CAST('[7, NULL]' AS int_list)", "[7, NULL]"},
+	         {"CASE WHEN k > 0 THEN CAST('[7]' AS int_list) END", "[7]"},
+	         {"CASE WHEN k > 1 THEN CAST('[7]' AS int_list) ELSE CAST('[8]' AS int_list) END", "[8]"},
+	         {"coalesce(il, CAST('[7]' AS int_list))", "[1]"},
+	         {"{'a': CAST('[7]' AS int_list), 'b': 'x' COLLATE nocase}", "{'a': [7], 'b': x}"},
+	         {"il IN (CAST('[1]' AS int_list), CAST('[2]' AS int_list))", "true"}}) {
+		RequireStatementRoundTrip(connection, StringUtil::Format("SELECT k, %s FROM numbers", entry.first),
+		                          entry.second);
+	}
+
 	// An array holds no more than its maximum size. A longer value of the named list has the list constructor alone,
 	// whose cast to the name the binder elides, and is refused. Binding the text of the longest array is slow
 	// in a build with assertions, so the constructor is read from the text.

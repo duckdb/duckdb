@@ -423,6 +423,10 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 		if (children.empty()) {
 			return CastTo(type, ListValueExpression({}));
 		}
+		if (WrittenAsArray(type, children)) {
+			return CastTo(type, make_uniq<FunctionExpression>(QualifiedName("system", "main", "array_value"),
+			                                                  ChildExpressions(children)));
+		}
 		return ListValueExpression(ChildExpressions(children));
 	}
 	case LogicalTypeId::ARRAY: {
