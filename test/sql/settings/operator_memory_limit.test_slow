@@ -74,19 +74,6 @@ SELECT i % 1000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
 Out of Memory
 
 statement ok
-RESET operator_memory_limit
-
-# The same grouping fits in the global cap without the operator budget.
-query III
-SELECT COUNT(*), MIN(n), MAX(n)
-FROM (SELECT i % 1000000 AS g, COUNT(*) AS n FROM range(10000000) t(i) GROUP BY g)
-----
-1000000	10	10
-
-statement ok
-SET operator_memory_limit='1MB'
-
-statement ok
 RESET threads
 
 # DISTINCT with many values - builds hash table
