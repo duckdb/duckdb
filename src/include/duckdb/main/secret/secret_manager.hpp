@@ -145,6 +145,10 @@ public:
 	DUCKDB_API string ResolveSecretStorage(SecretPersistType &persist_type, const Identifier &storage);
 	//! Lookup the best matching secret by matching the secret scopes to the path
 	DUCKDB_API SecretMatch LookupSecret(CatalogTransaction transaction, const string &path, const string &type);
+	//! Secret scopes are prefixes of the canonical comparison form of a path: dot segments in a remote path
+	//! are resolved before matching, so a path cannot select a scope it resolves out of (or into).
+	//! Scope entries themselves are matched as written; local paths are matched as written.
+	DUCKDB_API static string CanonicalizePathForScopeMatch(CatalogTransaction &transaction, const string &path);
 	//! Get a secret by name, optionally from a specific storage
 	DUCKDB_API unique_ptr<SecretEntry> GetSecretByName(CatalogTransaction transaction, const string &name,
 	                                                   const string &storage = "");

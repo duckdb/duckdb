@@ -40,17 +40,28 @@ INSTALL bogus FROM 'http://127.0.0.1:1/allowed_not';
 ----
 Permission Error: Cannot download extension
 
-# dot segments could be resolved by the server to a location outside of the allowed directory
+# dot segments resolve to a location outside of the allowed directory
 statement error
 INSTALL bogus FROM 'http://127.0.0.1:1/allowed/..';
 ----
 Permission Error: Cannot download extension
 
-# encoded separators must not hide parent segments
+statement error
+INSTALL 'http://127.0.0.1:1/allowed/sub/%2e%2e/../bogus.duckdb_extension';
+----
+Permission Error: Cannot download extension
+
+# a dot segment that resolves back inside the allowed directory passes the check
+statement error
+INSTALL 'http://127.0.0.1:1/allowed/sub/../bogus.duckdb_extension';
+----
+<REGEX>:.*(Permission Error: Cannot read a CA certificate bundle|Failed to download extension).*
+
+# an encoded separator is data for a conformant server, not a parent segment (RFC 3986 2.2)
 statement error
 INSTALL 'http://127.0.0.1:1/allowed/sub%2f..%2f..%2fbogus.duckdb_extension';
 ----
-Permission Error: Cannot download extension
+<REGEX>:.*(Permission Error: Cannot read a CA certificate bundle|Failed to download extension).*
 
 # the default repository can be changed, but its downloads are still checked
 statement ok
