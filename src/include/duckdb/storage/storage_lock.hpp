@@ -10,6 +10,7 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/thread_annotation.hpp"
 
 namespace duckdb {
 struct StorageLockInternals;
@@ -30,10 +31,22 @@ private:
 	StorageLockType type;
 };
 
-class StorageLock {
+class DUCKDB_CAPABILITY("mutex") StorageLock {
 public:
 	StorageLock();
 	~StorageLock();
+
+	// Disable copy construction and assignment
+	StorageLock(const StorageLock &) = delete;
+	StorageLock &operator=(const StorageLock &) = delete;
+
+	//! SharedMutex interface, so the lock works with the (annotated) standard lock guards
+	void lock() DUCKDB_ACQUIRE();
+	bool try_lock() DUCKDB_TRY_ACQUIRE(true);
+	void unlock() DUCKDB_RELEASE();
+	void lock_shared() DUCKDB_ACQUIRE_SHARED();
+	bool try_lock_shared() DUCKDB_TRY_ACQUIRE_SHARED(true);
+	void unlock_shared() DUCKDB_RELEASE_SHARED();
 
 	//! Get an exclusive lock
 	unique_ptr<StorageLockKey> GetExclusiveLock();

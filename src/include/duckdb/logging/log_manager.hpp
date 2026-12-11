@@ -16,6 +16,22 @@
 namespace duckdb {
 class LogType;
 
+struct RegisteredLogSinkType {
+	string name;
+	//! Extension (or alias) that registered the sink type through its loader, else empty
+	string extension_name;
+	//! True for the sink types DuckDB provides (memory, stdout, file)
+	bool internal;
+};
+
+struct RegisteredLogType {
+	string name;
+	LogLevel level;
+	bool is_structured;
+	//! Extension (or alias) that registered the type through its loader, else empty
+	string extension_name;
+};
+
 // Holds global logging state
 // - Handles configuration changes
 // - Creates Loggers with cached configuration
@@ -42,7 +58,15 @@ public:
 
 	RegisteredLoggingContext RegisterLoggingContext(const LoggingContext &context);
 
-	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
+	//! True for the names of the log sinks DuckDB provides (memory, stdout, file), in any casing
+	DUCKDB_API static bool IsBuiltInLogSinkName(const string &name);
+	//! Registers a log sink under its lowercased name (SET logging_sink = name). Returns false when the name is
+	//! taken, by a built-in sink or an earlier registration. ExtensionLoader::RegisterLogSink passes its extension's
+	//! name as extension_name, attributing the sink to that extension.
+	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink,
+	                                const string &extension_name = string());
+	//! Every log sink type SET logging_sink accepts (the built-in ones and the registered ones), sorted by name
+	DUCKDB_API vector<RegisteredLogSinkType> GetLogSinkTypes();
 
 	//! The global logger can be used when
 	DUCKDB_API Logger &GlobalLogger();
@@ -75,7 +99,11 @@ public:
 
 	DUCKDB_API LogConfig GetConfig();
 
+	//! Registers a log type (CALL enable_logging(name)). ExtensionLoader::RegisterLogType sets the type's
+	//! extension_name before calling this, attributing the type to that extension.
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
+	//! Name, level, structured flag and registering extension of every registered log type, sorted by name
+	DUCKDB_API vector<RegisteredLogType> GetLogTypes();
 	DUCKDB_API optional_ptr<const LogType> LookupLogType(const string &type);
 	DUCKDB_API void RegisterDefaultLogTypes();
 
@@ -111,8 +139,14 @@ protected:
 
 	PaddedAtomic<idx_t> next_registered_logging_context_index {0};
 
+	//! One registered log sink: the sink and the extension (or alias) that registered it, else empty
+	struct LogSinkRegistration {
+		shared_ptr<LogSink> sink;
+		string extension_name;
+	};
+
 	// Any additional LogSinks registered (by extensions for example)
-	case_insensitive_map_t<shared_ptr<LogSink>> registered_log_sinks DUCKDB_GUARDED_BY(lock);
+	case_insensitive_map_t<LogSinkRegistration> registered_log_sinks DUCKDB_GUARDED_BY(lock);
 	case_insensitive_map_t<unique_ptr<LogType>> registered_log_types DUCKDB_GUARDED_BY(lock);
 };
 

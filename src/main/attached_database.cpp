@@ -1,4 +1,5 @@
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -27,16 +28,20 @@
 namespace duckdb {
 
 StoredDatabasePath::StoredDatabasePath(DatabaseManager &db_manager, DatabaseFilePathManager &manager, string path_p,
-                                       const Identifier &name)
-    : db_manager(db_manager), manager(manager), path(std::move(path_p)) {
+                                       const Identifier &name_p)
+    : db_manager(db_manager), manager(manager), path(std::move(path_p)), name(name_p) {
 }
 
 StoredDatabasePath::~StoredDatabasePath() {
-	manager.EraseDatabasePath(path);
+	manager.EraseDatabasePath(*this);
 }
 
 void StoredDatabasePath::OnDetach() {
-	manager.DetachDatabase(db_manager, path);
+	manager.DetachDatabase(*this);
+}
+
+void StoredDatabasePath::OnRename(const Identifier &new_name) {
+	manager.RenameDatabasePath(*this, new_name);
 }
 
 //===--------------------------------------------------------------------===//
@@ -47,12 +52,15 @@ AttachOptions::AttachOptions(const DBConfigOptions &options)
 }
 
 //! The spellings of the access mode option, and whether `true` means read-only for each.
-static const unordered_map<string, bool> ACCESS_MODE_OPTIONS = {
-    {"readonly", true}, {"read_only", true}, {"readwrite", false}, {"read_write", false}};
+static StaticStringMap<bool> AccessModeOptions() {
+	static constexpr StaticStringMap<bool>::Entry OPTIONS[] = {
+	    {"readonly", true}, {"read_only", true}, {"readwrite", false}, {"read_write", false}};
+	return StaticStringMap<bool>(OPTIONS);
+}
 
 string AttachOptions::OptionSetting(const string &name) {
 	auto lower = StringUtil::Lower(name);
-	if (ACCESS_MODE_OPTIONS.find(lower) != ACCESS_MODE_OPTIONS.end()) {
+	if (AccessModeOptions().Find(lower)) {
 		return "access_mode";
 	}
 	return lower;
@@ -62,11 +70,11 @@ AttachOptions::AttachOptions(Context &context, const unordered_map<string, Value
                              const AccessMode default_access_mode)
     : access_mode(default_access_mode) {
 	for (auto &entry : attach_options) {
-		auto access_mode_option = ACCESS_MODE_OPTIONS.find(entry.first);
-		if (access_mode_option != ACCESS_MODE_OPTIONS.end()) {
+		auto access_mode_option = AccessModeOptions().Find(entry.first);
+		if (access_mode_option) {
 			// Extract the access mode; the option reads inverted for the readwrite spellings.
 			auto value = BooleanValue::Get(entry.second.CastAs(context, LogicalType::BOOLEAN));
-			access_mode = value == access_mode_option->second ? AccessMode::READ_ONLY : AccessMode::READ_WRITE;
+			access_mode = value == *access_mode_option ? AccessMode::READ_ONLY : AccessMode::READ_WRITE;
 			continue;
 		}
 
@@ -305,6 +313,9 @@ void AttachedDatabase::MarkDetached(DatabaseCloseAction close_action) {
 	}
 	is_detached = true;
 	detach_close_action = close_action;
+	if (stored_database_path) {
+		stored_database_path->OnDetach();
+	}
 }
 
 void AttachedDatabase::InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &attached_db, ClientContext &context) {
@@ -450,8 +461,12 @@ void AttachedDatabase::OnDetach(ClientContext &context) {
 	if (catalog) {
 		catalog->OnDetach(context);
 	}
-	if (stored_database_path && visibility != AttachVisibility::HIDDEN) {
-		stored_database_path->OnDetach();
+}
+
+void AttachedDatabase::SetName(const Identifier &new_name) {
+	name = new_name;
+	if (stored_database_path) {
+		stored_database_path->OnRename(new_name);
 	}
 }
 

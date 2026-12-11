@@ -11,6 +11,8 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -31,6 +33,8 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 
@@ -268,58 +272,114 @@ bool TryGetGroupKeyDistinctUpperBound(const Expression &group, optional_ptr<Base
 	}
 }
 
-// Tighten a plain GROUP BY's estimated cardinality using an upper bound on the number of distinct
-// group-key combinations: the saturating product over the group keys of each key's distinct-value
-// upper bound (see TryGetGroupKeyDistinctUpperBound). The estimate is only ever lowered - we take the
-// min of the bound, the existing estimate and the input's maximum cardinality when that is known.
-void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_ptr<NodeStatistics> input_stats) {
-	if (aggr.groups.empty()) {
-		return; // ungrouped aggregate: handled separately (always one row)
+bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefinitionScope> cte_scope, hugeint_t ceiling,
+                            hugeint_t &bound) {
+	if (aggr.groups.size() == 1) {
+		return TryGetGroupKeyDistinctUpperBound(*aggr.groups[0], aggr.group_stats[0].get(), bound);
 	}
-	if (aggr.grouping_sets.size() > 1) {
-		// multiple grouping sets emit a key combination per set - the simple product bound does not apply
-		return;
-	}
-	if (aggr.group_stats.size() != aggr.groups.size()) {
-		return;
-	}
-
-	// saturate the product at the maximum idx_t so it can never overflow or raise the estimate.
-	// NB: hugeint_t's implicit constructor takes int64_t, so build UINT64_MAX via the {upper, lower} form -
-	// passing the uint64 value directly would wrap to -1.
-	const hugeint_t ceiling(0, NumericLimits<idx_t>::Maximum());
-	hugeint_t domain_bound = 1;
-	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+	vector<hugeint_t> bounds;
+	bounds.reserve(aggr.groups.size());
+	idx_t column_refs = 0;
+	bool can_tighten = false;
+	for (idx_t i = 0; i < aggr.groups.size(); i++) {
 		hugeint_t key_bound;
-		if (!TryGetGroupKeyDistinctUpperBound(*aggr.groups[group_idx], aggr.group_stats[group_idx].get(), key_bound)) {
-			// one key with an unbounded domain makes the whole product unbounded: no useful cap
-			return;
+		if (!TryGetGroupKeyDistinctUpperBound(*aggr.groups[i], aggr.group_stats[i].get(), key_bound)) {
+			return false;
 		}
-		if (key_bound > ceiling) {
-			key_bound = ceiling;
-		}
-		if (!Hugeint::TryMultiply(domain_bound, key_bound, domain_bound) || domain_bound > ceiling) {
-			domain_bound = ceiling;
+		bounds.push_back(key_bound);
+		column_refs += aggr.groups[i]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		can_tighten |= key_bound < ceiling;
+	}
+	// Even if every key is an alias, the domain product cannot be smaller than the smallest bound.
+	if (can_tighten && column_refs >= 2) {
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, nullptr, cte_scope);
+		for (auto merge : properties.GetDirectColumnAliases(*aggr.children[0], aggr.groups)) {
+			bounds[merge.representative] = MinValue(bounds[merge.representative], bounds[merge.alias]);
+			bounds[merge.alias] = 1;
 		}
 	}
 
-	idx_t bound;
-	if (!Hugeint::TryCast<idx_t>(domain_bound, bound)) {
+	bound = 1;
+	for (auto &key_bound : bounds) {
+		if (!Hugeint::TryMultiply(bound, key_bound, bound) || bound >= ceiling) {
+			bound = ceiling;
+			break;
+		}
+	}
+	return true;
+}
+
+void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_ptr<NodeStatistics> input_stats,
+                                               optional_ptr<const CTEDefinitionScope> cte_scope) {
+	// Multiple grouping sets can emit the same combination once per set.
+	if (aggr.groups.empty() || aggr.grouping_sets.size() > 1 || aggr.group_stats.size() != aggr.groups.size()) {
 		return;
 	}
-	// the result of an aggregate can never have more rows than its input: clamp with the input's maximum
-	// cardinality, not its estimate - an estimate is not an upper bound (a cross product is estimated as the
-	// larger of its inputs, not their product)
+	// An input maximum caps the number of groups. Its estimated row count need not be an upper bound.
+	idx_t bound = aggr.has_estimated_cardinality ? aggr.estimated_cardinality : NumericLimits<idx_t>::Maximum();
 	if (input_stats && input_stats->has_max_cardinality) {
 		bound = MinValue<idx_t>(bound, input_stats->max_cardinality);
 	}
-	// only ever tighten the estimate
+	const hugeint_t ceiling(0, bound);
+	hugeint_t domain_bound;
+	if (!TryGetGroupDomainBound(aggr, cte_scope, ceiling, domain_bound)) {
+		return;
+	}
+	bound = Hugeint::Cast<idx_t>(MinValue(domain_bound, ceiling));
 	if (!aggr.has_estimated_cardinality || bound < aggr.estimated_cardinality) {
 		aggr.SetEstimatedCardinality(bound);
 	}
 }
 
 } // namespace
+
+static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
+                                     vector<PartitionStatistics> &partition_stats) {
+	vector<PartitionFilterStatistics> filters;
+	bool can_skip_evaluation = true;
+	get.table_filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(table_filter, "PruneAggregatePartitions");
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			return;
+		}
+		can_skip_evaluation &= !filter.expr->CanThrow();
+		filters.emplace_back(*filter.expr, get, columns);
+	});
+	if (!can_skip_evaluation) {
+		return false;
+	}
+	if (filters.empty()) {
+		return true;
+	}
+	vector<PartitionStatistics> retained;
+	for (auto &partition : partition_stats) {
+		auto group = partition.partition_row_group;
+		if (!group || group->HasPendingWrites()) {
+			return false;
+		}
+		bool rejected = false;
+		bool all_true = true;
+		for (const auto &filter : filters) {
+			auto result = filter.CheckRows(context, *group, PartitionFilterStatistics::MinMaxPolicy::REQUIRE_EXACT);
+			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				rejected = true;
+				break;
+			}
+			all_true &= result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+		if (rejected) {
+			continue;
+		}
+		if (!all_true) {
+			// Partial precomputation is disabled: execution-time row-group indexes can change (PR #24962).
+			return false;
+		}
+		retained.push_back(std::move(partition));
+	}
+	partition_stats = std::move(retained);
+	return true;
+}
 
 void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_ptr<LogicalOperator> &node_ptr) {
 	if (!aggr.groups.empty() || aggr.grouping_sets.size() > 1) {
@@ -427,75 +487,8 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 
 	vector<LogicalType> types;
 	vector<unique_ptr<Expression>> agg_results;
-	bool need_to_scan = false;
-	vector<idx_t> scan_partition_indices;
-	// we can keep execute eager aggregate if all partitions could be either filtered entirely or remained entirely
-	if (get.table_filters.HasFilters()) {
-		map<StorageIndex, reference<TableFilter>> filter_storage_index_map;
-		for (auto &entry : get.table_filters) {
-			auto filter_idx = entry.GetIndex();
-			auto &filter = entry.Filter();
-			auto &column_index = get.GetColumnIndex(filter_idx);
-			StorageIndex storage_index;
-			if (!get.TryGetStorageIndex(column_index, storage_index)) {
-				return;
-			}
-			filter_storage_index_map.emplace(storage_index, filter);
-		}
-		vector<PartitionStatistics> precomputed_partition_stats;
-		for (idx_t partition_idx = 0; partition_idx < partition_stats.size(); partition_idx++) {
-			auto &stats = partition_stats[partition_idx];
-			if (!stats.partition_row_group) {
-				return;
-			}
-			auto filter_result = FilterPropagateResult::FILTER_ALWAYS_TRUE;
-			for (auto &entry : filter_storage_index_map) {
-				auto &storage_index = entry.first;
-				auto &filter = entry.second;
-				auto prg = stats.partition_row_group;
-				if (!prg) {
-					return;
-				}
-				auto column_stats = prg->GetColumnStatistics(storage_index);
-				if (!column_stats) {
-					return;
-				}
-				if (!prg->MinMaxIsExact(storage_index) || prg->HasPendingWrites()) {
-					filter_result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
-					break;
-				}
-				auto &expr_filter =
-				    ExpressionFilter::GetExpressionFilter(filter.get(), "AggregateStats::CheckPartitionFilters");
-				auto col_filter_result = expr_filter.CheckStatistics(context, *column_stats);
-				if (col_filter_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
-					// all data in this partition is filtered out, remove this partition entirely
-					filter_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
-					break;
-				}
-				if (col_filter_result != FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-					filter_result = col_filter_result;
-				}
-			}
-			switch (filter_result) {
-			case FilterPropagateResult::FILTER_ALWAYS_TRUE:
-				precomputed_partition_stats.push_back(std::move(stats));
-				break;
-			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
-				break;
-			default:
-				// Bail out early: partial precomputation is disabled due to unstable row-group indices (PR #24962).
-				return;
-
-				need_to_scan = true;
-				scan_partition_indices.push_back(partition_idx);
-				break;
-			}
-		}
-		if (precomputed_partition_stats.empty()) {
-			// no partitions can be pre-computed
-			return;
-		}
-		partition_stats = std::move(precomputed_partition_stats);
+	if (!PruneAggregatePartitions(get, context, partition_stats)) {
+		return;
 	}
 
 	if (partition_stats.empty()) {
@@ -538,80 +531,17 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 				// we cannot get an exact count
 				return;
 			}
-			count += stats.count;
+			// the counts come from the metadata of the source (e.g. a file footer): their sum can overflow
+			if (!TryAddOperator::Operation(count, stats.count, count) ||
+			    count > NumericCast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+				return;
+			}
 		}
 		for (const auto count_star_idx : count_star_idxs) {
 			auto count_result = make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(count)));
 			agg_results.emplace(agg_results.begin() + NumericCast<int64_t>(count_star_idx), std::move(count_result));
 			types.insert(types.begin() + NumericCast<int64_t>(count_star_idx), LogicalType::BIGINT);
 		}
-	}
-
-	if (need_to_scan) {
-		// Partial precomputation combines plan-time partition statistics with an execution-time scan that
-		// skips partitions by their index in the row-group list. That list can change in between
-		// (concurrent appends, checkpoints), in which case a skipped partition is scanned again and its
-		// rows are counted twice. Only the full precomputation (no scan) is safe.
-		return;
-	}
-	if (need_to_scan) {
-		// Partial precomputation: some partitions need scanning
-		// Insert a LogicalProjection above the aggregate that combines pre-computed constants with scan results
-		if (!get.function.set_partitions_to_scan) {
-			// scan does not support partition filtering - bail out
-			return;
-		}
-
-		// Build projection expressions that merge pre-computed values with aggregate results
-		auto proj_index = optimizer.binder.GenerateTableIndex();
-		vector<unique_ptr<Expression>> proj_expressions;
-		for (idx_t i = 0; i < aggr.expressions.size(); i++) {
-			auto &aggr_expr = aggr.expressions[i]->Cast<BoundAggregateExpression>();
-			auto &fun_name = aggr_expr.Function().GetName();
-
-			// Reference to the aggregate output column
-			auto agg_col_ref = make_uniq<BoundColumnRefExpression>(
-			    aggr_expr.GetReturnType(), ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)));
-
-			if (fun_name == "count_star") {
-				// pre_count + count_star_from_scan
-				auto &pre_count_expr = agg_results[i];
-				auto add_expr = optimizer.BindScalarFunction("+", pre_count_expr->Copy(), std::move(agg_col_ref),
-				                                             aggr.expressions[i]->GetAlias());
-				proj_expressions.push_back(std::move(add_expr));
-			} else if (fun_name == "min" || fun_name == "max") {
-				// For min: COALESCE(least(pre_min, agg_min), pre_min)
-				// For max: COALESCE(greatest(pre_max, agg_max), pre_max)
-				auto &pre_val_expr = agg_results[i];
-				Identifier merge_func((fun_name == "min") ? "least" : "greatest");
-				auto merged = optimizer.BindScalarFunction(merge_func, pre_val_expr->Copy(), std::move(agg_col_ref));
-				auto coalesce =
-				    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, aggr_expr.GetReturnType(),
-				                                       std::move(merged), pre_val_expr->Copy());
-				coalesce->SetAlias(aggr.expressions[i]->GetAlias());
-				proj_expressions.push_back(std::move(coalesce));
-			}
-		}
-
-		// Tell the scan to only scan partitions whose aggregates were NOT pre-computed
-		get.SetPartitionsToScan(std::move(scan_partition_indices));
-
-		// Create LogicalProjection above the aggregate
-		auto projection = make_uniq<LogicalProjection>(proj_index, std::move(proj_expressions));
-		projection->children.push_back(std::move(node_ptr));
-
-		ColumnBindingReplacer replacer;
-		for (idx_t i = 0; i < aggr.expressions.size(); i++) {
-			auto old_binding = ColumnBinding(aggr.aggregate_index, ProjectionIndex(i));
-			auto new_binding = ColumnBinding(proj_index, ProjectionIndex(i));
-			replacer.replacement_bindings.emplace_back(old_binding, new_binding);
-		}
-
-		replacer.stop_operator = projection.get();
-		node_ptr = std::move(projection);
-		node_ptr->ResolveOperatorTypes();
-		replacer.VisitOperator(*root);
-		return;
 	}
 
 	// Set column names
@@ -710,7 +640,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggr
 	// back to an input-proportional guess. Now that the propagated group statistics are available, tighten the
 	// estimate by an upper bound on the number of distinct group-key combinations - the same group-key domain the
 	// physical perfect-hash-aggregate path derives from min/max and type.
-	CapGroupedAggregateCardinalityByKeyDomain(aggr, node_stats.get());
+	CapGroupedAggregateCardinalityByKeyDomain(aggr, node_stats.get(), cte_scope);
 	if (node_stats && node_stats->has_max_cardinality && !aggr.grouping_sets.empty()) {
 		idx_t max_cardinality = 0;
 		for (const auto &grouping_set : aggr.grouping_sets) {

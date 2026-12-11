@@ -1,0 +1,86 @@
+# name: test/sql/join/asof/test_asof_right_unmatched_groups.test
+# description: ASOF RIGHT/FULL joins return the right rows of partitions that have no left rows
+# group: [asof]
+
+# a join that never schedules its last tasks does not return, so bound the queries
+set query_timeout 60
+
+statement ok
+CREATE TABLE build AS SELECT i * 2 + 3 AS t, i % 2 AS k, i AS w FROM range(5) r(i);
+
+statement ok
+CREATE TABLE empty_probe AS SELECT * FROM build WHERE false;
+
+statement ok
+CREATE TABLE probe AS SELECT i AS id, 1 AS k, (i * 37) % 500 AS t FROM range(400) r(i);
+
+statement ok
+CREATE TABLE quotes AS SELECT i AS id, i % 9 AS k, (i * 53) % 400 + 50 AS t FROM range(2500) r(i);
+
+foreach threads 1 2 4
+
+statement ok
+SET threads = {threads};
+
+# one left row: the right rows with keys 10, 11 and 13 have no partner
+query IIII
+SELECT tr.*, qu.*
+FROM (VALUES (12, 5)) tr(sym, ts)
+ASOF RIGHT JOIN (VALUES (10, 1), (11, 1), (12, 1), (13, 1)) qu(sym, ts)
+ON tr.sym = qu.sym AND tr.ts >= qu.ts
+ORDER BY ALL;
+----
+12	5	12	1
+NULL	NULL	10	1
+NULL	NULL	11	1
+NULL	NULL	13	1
+
+query IIII
+SELECT tr.*, qu.*
+FROM (VALUES (12, 5)) tr(sym, ts)
+ASOF FULL JOIN (VALUES (10, 1), (11, 1), (12, 1), (13, 1)) qu(sym, ts)
+ON tr.sym = qu.sym AND tr.ts >= qu.ts
+ORDER BY ALL;
+----
+12	5	12	1
+NULL	NULL	10	1
+NULL	NULL	11	1
+NULL	NULL	13	1
+
+# an empty left side: every right row is returned
+query II
+SELECT p.t, b.w FROM empty_probe p ASOF RIGHT JOIN build b ON p.k = b.k AND p.t >= b.t ORDER BY ALL;
+----
+NULL	0
+NULL	1
+NULL	2
+NULL	3
+NULL	4
+
+# an empty left side without an equality condition
+query II
+SELECT p.t, b.w FROM empty_probe p ASOF RIGHT JOIN build b ON p.t >= b.t ORDER BY ALL;
+----
+NULL	0
+NULL	1
+NULL	2
+NULL	3
+NULL	4
+
+query II
+SELECT p.t, b.w FROM empty_probe p ASOF FULL JOIN build b ON p.t >= b.t ORDER BY ALL;
+----
+NULL	0
+NULL	1
+NULL	2
+NULL	3
+NULL	4
+
+# one left partition against nine right ones: every right row is returned
+query III
+SELECT count(*), count(DISTINCT b.id), count(p.id)
+FROM probe p ASOF RIGHT JOIN quotes b ON p.k = b.k AND p.t >= b.t;
+----
+2634	2500	359
+
+endloop

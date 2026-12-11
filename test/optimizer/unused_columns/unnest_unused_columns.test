@@ -1,0 +1,461 @@
+# name: test/optimizer/unused_columns/unnest_unused_columns.test
+# description: Unreferenced UNNEST expressions are removed when that cannot change the number of rows
+# group: [unused_columns]
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i + 1 AS b, i + 2 AS c, i + 3 AS d, [i, i + 1] AS l FROM range(5) r(i);
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY'
+
+# lists built from the same number of values: the unreferenced UNNEST and its inputs are removed
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+logical_opt	<!REGEX>:.*list_value\(.*list_value\(.*
+
+query I
+SELECT x FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t) ORDER BY ALL
+----
+0
+1
+1
+2
+2
+3
+3
+4
+4
+5
+
+# the expression that stays moves to a new position
+query II
+EXPLAIN (FORMAT yaml) SELECT y FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+logical_opt	<!REGEX>:.*list_value\(.*list_value\(.*
+
+query I
+SELECT sum(y) FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+45
+
+query III
+SELECT z, x, z FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y, unnest([b, c]) AS z FROM t) ORDER BY ALL LIMIT 3
+----
+1	0	1
+2	1	2
+2	1	2
+
+# an unreferenced constant list that is not longer than a list that stays is removed
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest([a, b]) AS x, unnest(['p', 'q']) AS y, unnest([42]) AS z FROM t)
+----
+logical_opt	<!REGEX>:.*('p'|42).*
+
+query I
+SELECT count(x) FROM (SELECT unnest([a, b]) AS x, unnest(['p', 'q']) AS y, unnest([42]) AS z FROM t)
+----
+10
+
+# as are empty and NULL lists, which never add rows
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest(l) AS x, unnest(NULL::INT[]) AS y, unnest([]::INT[]) AS z FROM t)
+----
+logical_opt	<!REGEX>:.*(NULL|\[\]).*
+
+query I
+SELECT count(*) FROM (SELECT x FROM (SELECT unnest(l) AS x, unnest(NULL::INT[]) AS y, unnest([]::INT[]) AS z FROM t))
+----
+10
+
+# an unreferenced list that is longer than the lists that stay determines the row count: it stays
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest([a]) AS x, unnest([b, c, d]) AS y FROM t)
+----
+logical_opt	<REGEX>:.*list_value\(.*list_value\(.*
+
+query I
+SELECT x FROM (SELECT unnest([a]) AS x, unnest([b, c, d]) AS y FROM t WHERE a < 2) ORDER BY ALL
+----
+0
+1
+NULL
+NULL
+NULL
+NULL
+
+query I
+SELECT x FROM (SELECT unnest([1]) AS x, unnest([1, 2, 3]) AS y) ORDER BY ALL
+----
+1
+NULL
+NULL
+
+# ... but only the longest unreferenced list has to stay
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest([a]) AS x, unnest([b, c, d]) AS y, unnest([c, d]) AS z, unnest(['p', 'q', 'r']) AS w FROM t)
+----
+logical_opt	<!REGEX>:.*(list_value\(.*list_value\(.*list_value\(|'p').*
+
+query II
+SELECT count(*), count(x) FROM (SELECT x FROM (SELECT unnest([a]) AS x, unnest([b, c, d]) AS y, unnest([c, d]) AS z, unnest(['p', 'q', 'r']) AS w FROM t))
+----
+15	5
+
+# lists of unknown length stay: they can be longer, shorter, empty or NULL
+statement ok
+CREATE TABLE lists AS SELECT * FROM (VALUES (1, [1], [1, 2, 3]), (2, [1, 2], [1]), (3, [1, 2], NULL), (4, NULL, []), (5, [], [NULL]), (6, NULL, NULL)) v(id, l1, l2);
+
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest(l1) AS x, unnest(l2) AS y FROM lists)
+----
+logical_opt	<REGEX>:.*UNNEST.*l2.*
+
+query II
+SELECT id, x FROM (SELECT id, unnest(l1) AS x, unnest(l2) AS y FROM lists) ORDER BY ALL
+----
+1	1
+1	NULL
+1	NULL
+2	1
+2	2
+3	1
+3	2
+5	NULL
+
+query II
+SELECT id, x FROM (SELECT id, unnest([id, id]) AS x, unnest(l2) AS y FROM lists) ORDER BY ALL
+----
+1	1
+1	1
+1	NULL
+2	2
+2	2
+3	3
+3	3
+4	4
+4	4
+5	5
+5	5
+6	6
+6	6
+
+query II
+SELECT id, count(*) FROM (SELECT id, unnest(l1) AS x, unnest([id]) AS y FROM lists) GROUP BY ALL ORDER BY ALL
+----
+1	1
+2	2
+3	2
+4	1
+5	1
+6	1
+
+query II
+SELECT id, x FROM (SELECT id, unnest(l1) AS x, unnest(NULL::INT[]) AS y, unnest(l2) AS z FROM lists WHERE id >= 4) ORDER BY ALL
+----
+5	NULL
+
+# functions other than list_value have no known length
+query I
+SELECT count(*) FROM (SELECT x FROM (SELECT unnest([id]) AS x, unnest(list_concat(l1, l2)) AS y FROM lists))
+----
+12
+
+query I
+SELECT count(*) FROM (SELECT x FROM (SELECT unnest([id]) AS x, unnest(CASE WHEN id > 2 THEN [1, 2] ELSE [3] END) AS y FROM lists))
+----
+10
+
+# no UNNEST expression is referenced: one expression stays to produce the rows
+query II
+EXPLAIN (FORMAT yaml) SELECT count(*) FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+logical_opt	<REGEX>:.*UNNEST.*
+
+query II
+EXPLAIN (FORMAT yaml) SELECT count(*) FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+logical_opt	<!REGEX>:.*list_value\(.*list_value\(.*
+
+query I
+SELECT count(*) FROM (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y FROM t)
+----
+10
+
+query I
+SELECT count(*) FROM (SELECT unnest([a]) AS x, unnest([b, c, d]) AS y, unnest([c, d]) AS z FROM t)
+----
+15
+
+query I
+SELECT count(*) FROM (SELECT unnest(l1) AS x, unnest(l2) AS y FROM lists)
+----
+8
+
+query I
+SELECT count(*) FROM (SELECT unnest(NULL::INT[]) AS x, unnest([]::INT[]) AS y FROM lists)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT unnest(NULL::INT[]) AS x, unnest([1, 2]) AS y, unnest([]::INT[]) AS z FROM lists)
+----
+12
+
+query I
+SELECT a FROM (SELECT a, unnest([a, b]) AS x, unnest([c, d]) AS y FROM t) ORDER BY ALL LIMIT 3
+----
+0
+0
+1
+
+# volatile expressions are still evaluated
+statement ok
+CREATE SEQUENCE seq;
+
+query I
+SELECT count(x) FROM (SELECT unnest([a, b]) AS x, unnest([nextval('seq'), c]) AS y FROM t)
+----
+10
+
+query I
+SELECT nextval('seq')
+----
+6
+
+# recursive UNNEST and UNNEST of structs
+query I
+SELECT x FROM (SELECT unnest([[a, b], [c]], recursive := true) AS x, unnest([[c, d], [a]], recursive := true) AS y FROM t WHERE a = 0) ORDER BY ALL
+----
+0
+1
+2
+
+query I
+SELECT count(*) FROM (SELECT x FROM (SELECT unnest([[a], [b, c]], recursive := true) AS x, unnest([[c, d], [a, b, c]], recursive := true) AS y FROM t))
+----
+25
+
+query I
+SELECT count(*) FROM (SELECT x FROM (SELECT unnest([[a, b], [c]]) AS x, unnest([c, d, a]) AS y FROM t))
+----
+15
+
+query II
+SELECT p, count(*) FROM (SELECT unnest([{'p': a, 'q': b}, {'p': c, 'q': d}], recursive := true), unnest([c, d, a]) AS y FROM t WHERE a = 0) GROUP BY ALL ORDER BY ALL
+----
+0	1
+2	1
+NULL	1
+
+query I
+SELECT q FROM (SELECT unnest({'p': [a, b], 'q': [c]}, recursive := true), unnest([c, d, a]) AS y FROM t WHERE a = 0) ORDER BY ALL
+----
+[2]
+[2]
+[2]
+
+# UNNEST as a table function, correlated and lateral
+query I
+SELECT count(*) FROM (SELECT 42 FROM unnest([1, 2, 3]) u(x))
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT a FROM t, unnest(l) u(x))
+----
+10
+
+query II
+SELECT id, count(*) FROM (SELECT id FROM lists, unnest(l1) u(x)) GROUP BY ALL ORDER BY ALL
+----
+1	1
+2	2
+3	2
+
+query II
+SELECT id, x FROM (SELECT id, x FROM lists, LATERAL (SELECT unnest(l1) AS x, unnest(l2) AS y)) ORDER BY ALL
+----
+1	1
+1	NULL
+1	NULL
+2	1
+2	2
+3	1
+3	2
+5	NULL
+
+query II
+SELECT id, x FROM (SELECT id, x FROM lists, LATERAL (SELECT unnest([id, id + 1]) AS x, unnest([id + 2, id + 3]) AS y)) WHERE id < 3 ORDER BY ALL
+----
+1	1
+1	2
+2	2
+2	3
+
+query II
+SELECT id, (SELECT sum(x) FROM (SELECT unnest([id, 10]) AS x, unnest(l2) AS y)) FROM lists ORDER BY ALL
+----
+1	11
+2	12
+3	13
+4	14
+5	15
+6	16
+
+query II
+SELECT id, (SELECT count(*) FROM (SELECT unnest([id]) AS x, unnest(l2) AS y)) FROM lists ORDER BY ALL
+----
+1	3
+2	1
+3	1
+4	1
+5	1
+6	1
+
+# materialized CTE read through different columns
+query II
+WITH u AS MATERIALIZED (SELECT unnest([a, b]) AS x, unnest([c, d]) AS y, unnest([d]) AS z FROM t)
+SELECT (SELECT sum(x) FROM u), (SELECT sum(y) FROM u)
+----
+25	45
+
+# recursive CTE
+query I
+WITH RECURSIVE r(n, x, y) AS (
+	SELECT 0, unnest([1, 2]), unnest([3])
+	UNION ALL
+	SELECT n + 1, unnest([x, x]), unnest([y, y, y]) FROM r WHERE n < 2
+)
+SELECT count(*) FROM (SELECT x FROM r)
+----
+26
+
+# list_pack is an alias of list_value
+query II
+EXPLAIN (FORMAT yaml) SELECT x FROM (SELECT unnest(list_pack(a, b)) AS x, unnest(list_pack(c, d)) AS y FROM t)
+----
+logical_opt	<!REGEX>:.*list_pack\(.*list_pack\(.*
+
+query I
+SELECT sum(x) FROM (SELECT unnest(list_pack(a, b)) AS x, unnest(list_pack(c, d)) AS y FROM t)
+----
+25
+
+# UNPIVOT is planned as an UNNEST
+statement ok
+CREATE TABLE wide AS SELECT i AS id, i AS q1, i + 1 AS q2, i + 10 AS p1, NULL::BIGINT AS p2 FROM range(3) r(i);
+
+query II
+SELECT id, q FROM (FROM wide UNPIVOT INCLUDE NULLS ((q, p) FOR n IN ((q1, p1) AS first, (q2, p2) AS second))) ORDER BY ALL
+----
+0	0
+0	1
+1	1
+1	2
+2	2
+2	3
+
+query II
+SELECT n, count(*) FROM (FROM wide UNPIVOT ((q, p) FOR n IN ((q1, p1) AS first, (q2, p2) AS second))) GROUP BY ALL ORDER BY ALL
+----
+first	3
+
+query I
+SELECT count(*) FROM (UNPIVOT wide ON q1, q2, p1, p2 INTO NAME n VALUE v)
+----
+9
+
+# SUMMARIZE: only the requested statistics are computed
+statement ok
+CREATE TABLE s AS SELECT i AS k, i % 7 AS v, 'str' || i AS str, NULL::INT AS n FROM range(100) r(i);
+
+query II
+EXPLAIN (FORMAT yaml) SELECT column_name, count FROM (SUMMARIZE s)
+----
+logical_opt	<!REGEX>:.*(approx_quantile|approx_count_distinct|stddev|avg|min|max).*
+
+query II
+EXPLAIN (FORMAT yaml) SELECT count(*) FROM (SUMMARIZE s)
+----
+logical_opt	<!REGEX>:.*(approx_quantile|approx_count_distinct|stddev|avg|min|max).*
+
+query II
+EXPLAIN (FORMAT yaml) SELECT column_name, min FROM (SUMMARIZE s)
+----
+logical_opt	<REGEX>:.*min.*
+
+query II
+EXPLAIN (FORMAT yaml) SELECT column_name, min FROM (SUMMARIZE s)
+----
+logical_opt	<!REGEX>:.*(approx_quantile|approx_count_distinct|stddev|avg|max).*
+
+query I
+SELECT count(*) FROM (SUMMARIZE s)
+----
+4
+
+query II
+SELECT column_name, count FROM (SUMMARIZE s) ORDER BY ALL
+----
+k	100
+n	100
+str	100
+v	100
+
+query IIII
+SELECT column_name, min, max, null_percentage FROM (SUMMARIZE s) ORDER BY ALL
+----
+k	0	99	0.00
+n	NULL	NULL	100.00
+str	str0	str99	0.00
+v	0	6	0.00
+
+query III
+SELECT null_percentage, column_type, column_name FROM (SUMMARIZE s) ORDER BY ALL
+----
+0.00	BIGINT	k
+0.00	BIGINT	v
+0.00	VARCHAR	str
+100.00	INTEGER	n
+
+query II
+SELECT column_name, avg FROM (SUMMARIZE s) WHERE column_name = 'v'
+----
+v	2.95
+
+query I
+SELECT max FROM (SUMMARIZE s) WHERE column_name = 'k'
+----
+99
+
+# every subset of columns gives the same values as the full SUMMARIZE
+statement ok
+CREATE TABLE full_summary AS SUMMARIZE s;
+
+foreach columns column_name,column_type min,max approx_unique avg,std q25,q50,q75 count,null_percentage column_name,q75,min max,column_name,std,count
+
+query I
+SELECT count(*) FROM ((SELECT {columns} FROM (SUMMARIZE s)) EXCEPT ALL (SELECT {columns} FROM full_summary))
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT {columns} FROM full_summary) EXCEPT ALL (SELECT {columns} FROM (SUMMARIZE s)))
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM (SUMMARIZE SELECT * FROM s WHERE k < 0)
+----
+4
+
+query II
+SELECT column_name, count FROM (SUMMARIZE SELECT * FROM s WHERE k < 0) ORDER BY ALL
+----
+k	0
+n	0
+str	0
+v	0

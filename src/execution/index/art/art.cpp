@@ -1,7 +1,9 @@
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/common/types/variant_comparison.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/settings.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -17,7 +19,7 @@
 #include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
+#include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -70,6 +72,14 @@ struct ARTIndexScanState : public IndexScanState {
 // ART
 //===--------------------------------------------------------------------===//
 
+//! The physical type the keys of a column are generated from: VARIANT keys are variant_comparator BLOBs.
+static PhysicalType GetKeyPhysicalType(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARIANT) {
+		return PhysicalType::VARCHAR;
+	}
+	return type.InternalType();
+}
+
 static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVersion storage_version) {
 	// Preserve the oversized mask and padding of the persisted legacy layout.
 	struct LegacyNode256Leaf {
@@ -99,7 +109,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
       allocators(allocators_ptr), owns_data(false) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
-		switch (types[i]) {
+		switch (GetKeyPhysicalType(logical_types[i])) {
 		case PhysicalType::BOOL:
 		case PhysicalType::INT8:
 		case PhysicalType::INT16:
@@ -124,7 +134,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	SetPrefixCount(info);
 	if (!allocators) {
 		owns_data = true;
-		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		auto &block_manager = table_io_manager.GetIndexBlockManager();
 		const auto leaf256_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
 
@@ -146,6 +156,11 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		// We create a new ART.
 		storage_version = db.GetStorageManager().GetStorageVersion();
 		return;
+	}
+	// The keys of a bound ART are the keys this engine computes: it checkpoints them with its encoding version.
+	auto encoding_difference = DescribeVariantKeyEncodingDifference(logical_types, info);
+	if (!encoding_difference.empty()) {
+		throw InternalException("Cannot load index %s as an ART: %s", name, encoding_difference);
 	}
 
 	if (info.root_block_ptr.IsValid()) {
@@ -266,6 +281,12 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 }
 
 unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+			return nullptr;
+		}
+	}
 	Value low_value, high_value;
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
 	ExpressionType high_comparison_type = ExpressionType::INVALID;
@@ -400,6 +421,9 @@ static void ConcatenateKeys(ArenaAllocator &allocator, const Vector &input, unsa
 
 template <bool IS_NOT_NULL>
 void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) {
+	if (input.size() == 0) {
+		return;
+	}
 	switch (input.data[0].GetType().InternalType()) {
 	case PhysicalType::BOOL:
 		TemplatedGenerateKeys<bool, IS_NOT_NULL>(allocator, input.data[0], keys);
@@ -498,73 +522,82 @@ void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_ve
 	}
 }
 
+//! Whether the GEOMETRY keys of an index of the storage version are in the legacy (pre-v1.5.0) encoding.
+static bool HasLegacyGeometryEncoding(StorageVersion storage_version) {
+	// We only started tracking the storage version of the index in v1.5.0.
+	return storage_version == StorageVersion::INVALID || storage_version < StorageVersion::V1_5_0;
+}
+
+static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
+	if (!HasLegacyGeometryEncoding(storage_version)) {
+		return false;
+	}
+	for (auto &type : types) {
+		// ART does not support nested types, so we only need to check the top-level type.
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether the keys of a column are generated from a converted column rather than from the column itself.
+static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
+	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
+                                  StorageVersion storage_version) {
+	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
+	bool needs_conversion = false;
+	for (auto &type : input.GetTypes()) {
+		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+	}
+	if (!needs_conversion) {
+		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
+		return;
+	}
+
+	vector<LogicalType> new_types;
+	for (auto &type : input.GetTypes()) {
+		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
+	}
+	DataChunk converted;
+	converted.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto &type = input.data[i].GetType();
+		if (!KeyColumnNeedsConversion(type, legacy_geometry)) {
+			converted.data[i].Reference(input.data[i]);
+		} else if (type.id() == LogicalTypeId::VARIANT) {
+			CreateVariantComparatorKeys(input.data[i], input.size(), converted.data[i]);
+		} else {
+			Geometry::ToSpatialGeometry(input.data[i], converted.data[i], input.size());
+		}
+	}
+	// The keys are copied into the allocator, so they outlive the converted chunk.
+	GenerateKeysInternal<IS_NOT_NULL>(allocator, converted, keys);
+}
+
 template <>
 void ART::GenerateKeys<>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<false>(allocator, input, keys);
+	GenerateConvertedKeys<false>(allocator, input, keys, storage_version);
 }
 
 template <>
 void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<true>(allocator, input, keys);
-}
-
-static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
-	// We only started tracking the storage version of the index in v1.5.0.
-	// Old GEOMETRY columns (pre v1.5.0) had a different internal representation.
-	if (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0)) {
-		for (auto &type : types) {
-			// ART does not support nested types, so we only need to check the top-level type.
-			if (type.id() == LogicalTypeId::GEOMETRY) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
-	vector<LogicalType> new_types;
-
-	for (auto &type : input.GetTypes()) {
-		if (type.id() == LogicalTypeId::GEOMETRY) {
-			new_types.push_back(LogicalType::BLOB);
-		} else {
-			new_types.push_back(type);
-		}
-	}
-
-	// Initialize the result chunk with the new types
-	result.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
-
-	// Reference or convert the input data into the result chunk
-	for (idx_t i = 0; i < input.ColumnCount(); i++) {
-		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
-			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
-		} else {
-			result.data[i].Reference(input.data[i]);
-		}
-	}
+	GenerateConvertedKeys<true>(allocator, input, keys, storage_version);
 }
 
 void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
                              unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys) {
-	auto key_input = &input;
-
-	DataChunk converted_chunk;
-	// Do we need to convert the input first before generating keys?
-	if (KeyInputNeedConversion(input.GetTypes(), storage_version)) {
-		ConvertKeyInput(input, converted_chunk);
-		key_input = &converted_chunk;
+	if (input.size() == 0) {
+		return;
 	}
+	GenerateKeys<>(allocator, input, keys);
 
-	GenerateKeys<>(allocator, *key_input, keys);
-
-	DataChunk row_id_chunk;
-	row_id_chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::ROW_TYPE},
-	                        key_input->size());
-	row_id_chunk.data[0].Reference(row_ids);
-	GenerateKeys<>(allocator, row_id_chunk, row_id_keys);
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
 }
 
 //===--------------------------------------------------------------------===//
@@ -684,7 +717,7 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	l.AssertHeld(*this);
 	// Execute all column expressions before inserting the data chunk.
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	try {
 		ExecuteExpressions(chunk, expr_chunk);
 	} catch (std::exception &ex) {
@@ -734,7 +767,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	auto row_count = entries.size();
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, row_count);
 	ExecuteExpressions(entries, expr_chunk);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
@@ -785,9 +818,30 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 	return delete_count;
 }
 
+string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types, const IndexStorageInfo &info) {
+	bool has_variant_key = false;
+	for (auto &type : key_types) {
+		has_variant_key = has_variant_key || type.id() == LogicalTypeId::VARIANT;
+	}
+	if (!has_variant_key) {
+		return string();
+	}
+	auto entry = info.options.find(VARIANT_KEY_ENCODING_OPTION);
+	if (entry == info.options.end()) {
+		return "the index does not record the encoding version of its stored VARIANT keys";
+	}
+	auto version = entry->second.GetValue<uint64_t>();
+	if (version != VARIANT_COMPARATOR_ENCODING_VERSION) {
+		return StringUtil::Format(
+		    "the stored VARIANT keys have encoding version %llu, this engine computes version %llu", version,
+		    VARIANT_COMPARATOR_ENCODING_VERSION);
+	}
+	return string();
+}
+
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
-	return KeyInputNeedConversion(logical_types, storage_version);
+	return HasLegacyGeometryKey(logical_types, storage_version);
 }
 
 //===--------------------------------------------------------------------===//
@@ -871,13 +925,7 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	}
 	ArenaAllocator arena(Allocator::Get(db));
 	unsafe_vector<ARTKey> keys(input.size());
-	if (HasLegacyGeometryKeys()) {
-		DataChunk converted;
-		ConvertKeyInput(input, converted);
-		GenerateKeys<>(arena, converted, keys);
-	} else {
-		GenerateKeys<>(arena, input, keys);
-	}
+	GenerateKeys<>(arena, input, keys);
 	IndexLock guard(*this);
 	for (const auto &key : keys) {
 		D_ASSERT(!key.Empty());
@@ -961,7 +1009,7 @@ ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput 
 
 string ART::GenerateErrorKeyName(DataChunk &input, idx_t row_idx) const {
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, input.size());
 	ExecuteExpressions(input, expr_chunk);
 
 	string key_name;
@@ -1083,7 +1131,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	IndexLock l(*this);
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	ExecuteExpressions(chunk, expr_chunk);
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
@@ -1131,8 +1179,9 @@ void ART::TransformToDeprecated() {
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
 	auto &block_manager = (*allocators)[idx]->block_manager;
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
-	if (prefix_count != Prefix::DEPRECATED_COUNT) {
-		auto prefix_size = NumericCast<idx_t>(Prefix::DEPRECATED_COUNT) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+	if (prefix_count != PrefixHandle::DEPRECATED_COUNT) {
+		auto prefix_size =
+		    NumericCast<idx_t>(PrefixHandle::DEPRECATED_COUNT) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		deprecated_allocator = make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager);
 	}
 
@@ -1147,7 +1196,7 @@ void ART::TransformToDeprecated() {
 	// Replace the prefix allocator with the deprecated allocator.
 	if (state->HasAllocator()) {
 		deprecated_allocator = state->TakeAllocator();
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 
 		D_ASSERT((*allocators)[idx]->Empty());
 		(*allocators)[idx]->Reset();
@@ -1178,6 +1227,17 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 		}
 		info.options["key_types"] = Value::LIST(LogicalType::TYPE(), std::move(key_types));
 	}
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// a test can record another version, as if another engine had computed the keys
+			auto version = Settings::Get<DebugVariantKeyEncodingVersionSetting>(db.GetDatabase());
+			if (version == 0) {
+				version = VARIANT_COMPARATOR_ENCODING_VERSION;
+			}
+			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(version);
+			break;
+		}
+	}
 
 #ifdef DEBUG
 	if (target_format == ARTSerializationFormat::V1_0_0) {
@@ -1185,7 +1245,7 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_15_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_256_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::PREFIX)]->GetSegmentSize() ==
-		         Prefix::DEPRECATED_COUNT + Prefix::METADATA_SIZE);
+		         PrefixHandle::DEPRECATED_COUNT + PrefixHandle::METADATA_SIZE);
 	}
 #endif
 
@@ -1263,25 +1323,25 @@ void ART::Deserialize(const BlockPointer &pointer) {
 
 void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	if (info.IsValid() && info.root_block_ptr.IsValid()) {
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 		return;
 	}
 
 	if (info.IsValid()) {
-		auto serialized_count = info.allocator_infos[0].segment_size - Prefix::METADATA_SIZE;
+		auto serialized_count = info.allocator_infos[0].segment_size - PrefixHandle::METADATA_SIZE;
 		prefix_count = NumericCast<uint8_t>(serialized_count);
 		return;
 	}
 
 	idx_t compound_size = 0;
-	for (const auto &type : types) {
-		compound_size += GetTypeIdSize(type);
+	for (const auto &type : logical_types) {
+		compound_size += GetTypeIdSize(GetKeyPhysicalType(type));
 	}
 
 	// Get the maximum possible prefix size.
 	// Minus one to index the prefix count (last byte).
 	auto numeric_max = NumericLimits<uint8_t>().Maximum();
-	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - Prefix::METADATA_SIZE) - 1;
+	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - PrefixHandle::METADATA_SIZE) - 1;
 
 	// Ceiling of compound size,
 	// minus one to index the prefix count (last byte).
@@ -1489,7 +1549,9 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 		ArenaAllocator arena(Allocator::Get(db));
 		ARTMerger merger(arena, *this);
 		merger.Init(root_ptr, other_art.root_ptr);
-		return merger.Merge() == ARTConflictType::NO_CONFLICT;
+		const auto conflict_type = merger.Merge();
+		other_art.root_ptr.Clear();
+		return conflict_type == ARTConflictType::NO_CONFLICT;
 	}
 
 	root_ptr = other_art.root_ptr;

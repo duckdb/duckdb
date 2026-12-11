@@ -10,9 +10,10 @@
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/constant_propagation.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
-#include "duckdb/optimizer/cte_filter_pusher.hpp"
+#include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/optimizer/deliminator.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/optimizer/empty_result_pullup.hpp"
@@ -62,10 +63,8 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
-#include "duckdb/planner/operator/logical_prepare.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 
@@ -130,29 +129,16 @@ static void ClearProjectionMaps(LogicalOperator &op) {
 	}
 }
 
-static bool ContainsDataSource(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+static bool HasMaterializedCTE(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		return true;
 	}
 	for (auto &child : op.children) {
-		if (ContainsDataSource(*child)) {
+		if (HasMaterializedCTE(*child)) {
 			return true;
 		}
 	}
 	return false;
-}
-
-void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
-	if (!Settings::Get<EnableOptimizerSetting>(context)) {
-		return;
-	}
-	if (DatabaseManager::Get(context).GetRemoteCatalogCount() > 0) {
-		// if we have any remote catalogs attached then pushdown into remote
-		RunOptimizer(OptimizerType::REMOTE_PUSHDOWN, [&]() {
-			RemotePushdownOptimizer optimizer(binder);
-			optimizer.Rewrite(statement);
-		});
-	}
 }
 
 void Optimizer::RunBuiltInOptimizers() {
@@ -160,12 +146,28 @@ void Optimizer::RunBuiltInOptimizers() {
 	case LogicalOperatorType::LOGICAL_TRANSACTION:
 	case LogicalOperatorType::LOGICAL_PRAGMA:
 	case LogicalOperatorType::LOGICAL_SET:
+	case LogicalOperatorType::LOGICAL_RESET:
 	case LogicalOperatorType::LOGICAL_ATTACH:
+	case LogicalOperatorType::LOGICAL_DETACH:
+	case LogicalOperatorType::LOGICAL_LOAD:
+	case LogicalOperatorType::LOGICAL_VACUUM:
+	case LogicalOperatorType::LOGICAL_CONNECT:
+	case LogicalOperatorType::LOGICAL_DISCONNECT:
+	case LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE:
+	case LogicalOperatorType::LOGICAL_ALTER:
+	case LogicalOperatorType::LOGICAL_DROP:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	case LogicalOperatorType::LOGICAL_CREATE_SEQUENCE:
+	case LogicalOperatorType::LOGICAL_CREATE_VIEW:
+	case LogicalOperatorType::LOGICAL_CREATE_SCHEMA:
+	case LogicalOperatorType::LOGICAL_CREATE_MACRO:
+	case LogicalOperatorType::LOGICAL_CREATE_TYPE:
+	case LogicalOperatorType::LOGICAL_CREATE_TRIGGER:
 	case LogicalOperatorType::LOGICAL_UPDATE_EXTENSIONS:
 	case LogicalOperatorType::LOGICAL_CREATE_SECRET:
 	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
 		// skip optimizing simple & often-occurring plans unaffected by rewrites
-		if (plan->children.empty()) {
+		if (plan->children.empty() && plan->expressions.empty()) {
 			return;
 		}
 		break;
@@ -224,6 +226,11 @@ void Optimizer::RunBuiltInOptimizers() {
 		remove_redundant_order.Optimize(plan);
 	});
 
+	RunOptimizer(OptimizerType::CONSTANT_PROPAGATION, [&]() {
+		ConstantPropagation constant_propagation(context);
+		constant_propagation.Optimize(*plan);
+	});
+
 	// perform filter pullup
 	RunOptimizer(OptimizerType::FILTER_PULLUP, [&]() {
 		FilterPullup filter_pullup(context);
@@ -248,6 +255,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		mark_simplifier.Optimize(plan);
 	});
 
+	bool filter_bindings_changed = false;
 	if (!plan->CTEContainsDML()) {
 		RunOptimizer(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN, [&]() {
 			DuplicateEliminatedDomainOptimizer domain_optimizer(*this);
@@ -255,15 +263,20 @@ void Optimizer::RunBuiltInOptimizers() {
 		});
 
 		FilterStatisticsOptimizer filter_statistics(*this);
-		filter_statistics.Optimize(plan);
+		filter_bindings_changed = filter_statistics.Optimize(plan);
+	}
+	if (filter_bindings_changed ||
+	    (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
 	}
 
-	// derive and push filters into materialized CTEs
+	// Add costed correlation-domain joins after scalar restrictions have reached the CTE producers.
 	RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
-		CTEFilterPusher cte_filter_pusher(*this);
-		plan = cte_filter_pusher.Optimize(std::move(plan));
+		CTEJoinFilterPusher cte_join_filter_pusher(*this);
+		cte_join_filter_pusher.Optimize(*plan);
 	});
-	CTEFilterPusher::ClearDependencies(*plan);
+	CTEFilterDependency::Clear(*plan);
 
 	RunOptimizer(OptimizerType::REGEX_RANGE, [&]() {
 		RegexRangeFilter regex_opt(context);
@@ -291,6 +304,17 @@ void Optimizer::RunBuiltInOptimizers() {
 	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
 	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 	aggregate_rewriter.VisitOperator(plan);
+
+	if (aggregate_rewriter.HasNewFilters()) {
+		// Branching exposes filters shared by all aggregates in each branch.
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+			CTEJoinFilterPusher cte_join_filter_pusher(*this);
+			cte_join_filter_pusher.Optimize(*plan);
+		});
+		CTEFilterDependency::Clear(*plan);
+	}
 
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
@@ -613,25 +637,18 @@ unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_pt
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
 	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
 	if (!Settings::Get<EnableOptimizerSetting>(context)) {
-		CTEFilterPusher::ClearDependencies(*plan_p);
+		CTEFilterDependency::Clear(*plan_p);
 		return plan_p;
 	}
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = plan->Cast<LogicalPrepare>().prepared;
-		// Optimizers can embed the current database state in the executable plan.
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(*plan)) {
-			prepared->properties.always_require_rebind = true;
-		}
-	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, pre_optimizer_extension.optimizer_info.get()};
 			if (pre_optimizer_extension.pre_optimize_function) {
-				CTEFilterPusher::ClearDependencies(*plan);
+				CTEFilterDependency::Clear(*plan);
 				pre_optimizer_extension.pre_optimize_function(input, plan);
 			}
 		});

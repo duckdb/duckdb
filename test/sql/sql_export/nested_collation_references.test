@@ -1,0 +1,101 @@
+# name: test/sql/sql_export/nested_collation_references.test
+# description: SQL export of a reference to a nested column under other collations than the column's
+# group: [sql_export]
+
+statement ok
+CREATE TABLE collated(k INTEGER, c VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO collated VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'B');
+
+statement ok
+CREATE TABLE plain(n VARCHAR);
+
+statement ok
+INSERT INTO plain VALUES ('A'), ('b'), ('z');
+
+statement ok
+CREATE VIEW nested AS SELECT k, [c] AS l, {'v': c} AS r FROM collated;
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# A set operation takes its collations from one branch. The other branch is read under them.
+query I
+SELECT count(*) FROM (SELECT l FROM nested UNION ALL SELECT [n] FROM plain) WHERE l = ['A'];
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT [n] AS l FROM plain UNION ALL SELECT l FROM nested) WHERE l = ['A'];
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT l FROM (SELECT l FROM nested UNION ALL SELECT [n] FROM plain));
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT l FROM (SELECT [n] AS l FROM plain UNION ALL SELECT l FROM nested));
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT r FROM nested UNION ALL SELECT {'v': n} FROM plain) WHERE r = {'v': 'A'};
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT {'v': n} AS r FROM plain UNION ALL SELECT r FROM nested) WHERE r = {'v': 'A'};
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT l FROM nested INTERSECT SELECT [n] FROM plain);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT [n] AS l FROM plain INTERSECT SELECT l FROM nested);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT l FROM nested EXCEPT SELECT [n] FROM plain);
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT [n] AS l FROM plain EXCEPT SELECT l FROM nested);
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT [n] AS l FROM plain INTERSECT ALL SELECT l FROM nested);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT l FROM nested EXCEPT ALL SELECT [n] FROM plain);
+----
+3
+
+query TT
+SELECT min(l), max(l) FROM (SELECT [n] AS l FROM plain UNION ALL SELECT l FROM nested);
+----
+[A]	[NULL]
+
+query I
+SELECT l[1] = 'a' FROM (SELECT l FROM nested WHERE k < 3 UNION ALL SELECT [n] AS l FROM plain) ORDER BY ALL;
+----
+false
+false
+true
+true
+true
+
+query I
+SELECT count(*) FROM (SELECT [n] AS l FROM plain UNION ALL SELECT l FROM nested) x JOIN nested y ON x.l = y.l;
+----
+13

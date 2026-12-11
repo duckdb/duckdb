@@ -67,6 +67,8 @@ struct JoinOrderOperator {
 	//! Whether this occurrence must apply its complete conditions together.
 	//! Independent predicates must satisfy each filtering dependency or lie outside its subtree.
 	bool must_apply_as_operator = false;
+	//! Captured from the original inputs before conditions move to the reconstructed plan.
+	bool right_matches_at_most_one = false;
 };
 
 class JoinOrderConflictDetector {
