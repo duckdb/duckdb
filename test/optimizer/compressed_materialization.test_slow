@@ -101,7 +101,7 @@ statement ok
 create table test as
 select (range + 7) % 4 i,
        (range + 7) % 11 j
-from range(10)
+from range(3000)
 
 # should see compress exactly twice (for columns i and j)
 # if we see less than twice we're not compressing,
