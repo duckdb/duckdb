@@ -916,8 +916,8 @@ ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
 	return can_throw;
 }
 
-//! Whether every expression of the operator is NULL for an input row whose columns are all NULL, without side effects:
-//! not volatile, NULL when the columns of the child are, and unable to throw on that input
+//! Whether every expression of the operator is NULL for an input row whose columns are all NULL, without side effects.
+//! Such an expression is not volatile, NULL when the columns of the child are, and unable to throw on that input
 static bool ExpressionsBecomeNull(ClientContext &context, LogicalOperator &op) {
 	auto child_output = op.children[0]->GetColumnBindings();
 	column_binding_set_t child_bindings(child_output.begin(), child_output.end());

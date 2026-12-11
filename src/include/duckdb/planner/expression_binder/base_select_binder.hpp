@@ -35,8 +35,8 @@ public:
 
 	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);
 
-	//! Binds a select list entry whose expression was moved into the GROUP BY clause (GroupBinder::ReplaceSelectRef):
-	//! the entry is a reference to that group
+	//! Binds a select list entry whose expression was moved into the GROUP BY clause (GroupBinder::ReplaceSelectRef).
+	//! The entry is a reference to that group
 	unique_ptr<Expression> BindGroupReference(unique_ptr<ParsedExpression> &expr, ProjectionIndex group_index,
 	                                          optional_ptr<LogicalType> result_type);
 

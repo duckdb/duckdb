@@ -1671,8 +1671,8 @@ OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, 
 	if (sink.external && !state.initialized) {
 		// some initialization for external hash join
 		if (state.spill_chunk.ColumnCount() == 0) {
-			// a reused state (recursive CTE) can have been created while the join was in-memory:
-			// every Finalize decides again whether the join is external
+			// a reused state (recursive CTE) can have been created while the join was in-memory.
+			// Every Finalize decides again whether the join is external
 			state.spill_chunk.Initialize(BufferAllocator::Get(context.client), sink.probe_types,
 			                             vector<bool>(sink.probe_types.size(), false));
 		}
