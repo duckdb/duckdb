@@ -47,6 +47,7 @@ SELECT typeof(median(bigdec)) = typeof(bigdec) FROM '{DATA_DIR}/parquet-testing/
 ----
 true
 
+# rounding a wide decimal is exact
 query I
 SELECT round(bigdec, 1) FROM '{DATA_DIR}/parquet-testing/bigdecimal.parquet'
 ----

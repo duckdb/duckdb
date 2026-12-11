@@ -237,8 +237,10 @@ protected:
 	vector<unique_ptr<Expression>> bound_expressions;
 
 private:
+	//! The context the index expressions run in, only when they need one (NUMERIC kernels are bound at run time)
+	shared_ptr<ClientContext> expression_context;
 	//! Expression executor to execute the index expressions
-	mutable ExpressionExecutor executor;
+	mutable unique_ptr<ExpressionExecutor> executor;
 	//! Whether each bound expression needs an allocated output vector (non-BOUND_REF)
 	vector<bool> initialize_expr_chunk;
 	//! Whether any bound expression is computed (non-BOUND_REF)
