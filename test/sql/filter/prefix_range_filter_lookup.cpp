@@ -37,6 +37,16 @@ TEST_CASE("Prefix range membership collisions follow the configured representati
 		REQUIRE(filter->LookupKeys(probe, selection, 1) == 0);
 	}
 
+	SECTION("An exact bitmap covers the full UINTEGER domain") {
+		constexpr idx_t bit_count = 1ULL << 32;
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::UINTEGER);
+		filter->Initialize(context, 2, Value::UINTEGER(0), Value::UINTEGER(NumericLimits<uint32_t>::Maximum()),
+		                   bit_count);
+		REQUIRE(filter->GetBuildStateSize() >= bit_count / 8);
+		REQUIRE(filter->GetBuildStateSize() == PrefixRangeFilter::ExactBitmapSize(bit_count - 1));
+		REQUIRE(PrefixRangeFilter::ExactBitmapSize(1ULL << 38) == 0);
+	}
+
 	SECTION("Numeric span at the budget has collisions") {
 		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
 		filter->Initialize(context, 2, Value::BIGINT(0), Value::BIGINT(MAX_BITS), MAX_BITS);

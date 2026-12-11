@@ -14,6 +14,7 @@ static bool TypeIsTuple(const LogicalType &type) {
 
 static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique_ptr<Expression>> &result,
                                     const vector<LogicalType> &types, ExpressionType comparison_type) {
+	D_ASSERT(result.empty());
 	// two scenarios
 	// Single Expression (standard):
 	// x IN (...)
@@ -54,9 +55,7 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 		// Keep the struct intact for row-valued comparisons with non-element-wise semantics.
 		return;
 	}
-	for (auto &row_child : function.GetChildrenMutable()) {
-		result.push_back(std::move(row_child));
-	}
+	result = std::move(function.GetChildrenMutable());
 }
 
 BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t depth) {
@@ -171,8 +170,11 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 		return_type = LogicalType::SQLNULL;
 	}
 
-	auto result = make_uniq<BoundSubqueryExpression>(return_type);
+	auto result = make_uniq<BoundSubqueryExpression>(std::move(return_type));
 	if (expr.GetSubqueryType() == SubqueryType::ANY) {
+		result->ChildTypesMutable().reserve(bound_node.types.size());
+		result->ChildTargetsMutable().reserve(bound_node.types.size());
+		result->GetChildrenMutable().reserve(child_expressions.size());
 		// ANY comparison
 		// cast child and subquery child to equivalent types
 		// Special case: if we have a single struct child and multiple subquery types,
@@ -210,7 +212,7 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 				}
 				child = BoundCastExpression::AddCastToType(context, std::move(child), compare_type);
 				result->ChildTypesMutable().push_back(subquery_type);
-				result->ChildTargetsMutable().push_back(compare_type);
+				result->ChildTargetsMutable().push_back(std::move(compare_type));
 				result->GetChildrenMutable().push_back(std::move(child));
 			}
 		}

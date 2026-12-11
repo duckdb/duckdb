@@ -89,8 +89,10 @@ public:
 	vector<unique_ptr<SingleJoinRelation>> GetRelations();
 
 	const vector<RelationStats> GetRelationStats();
+	void PrepareSharedGroupDomains(const JoinPredicateModel &model, optional_ptr<RelationStatsExtractor> extractor);
 	void SetSourceStats(shared_ptr<const JoinOrderSourceStats> stats);
 	const join_column_sources_t &GetColumnSources() const;
+	const shared_group_domains_t &GetSharedGroupDomains() const;
 	void PrintRelationStats();
 
 private:
@@ -145,6 +147,7 @@ private:
 	//! Scan-domain provenance shared by the region.
 	shared_ptr<const JoinOrderSourceStats> source_stats;
 	join_column_sources_t column_sources;
+	shared_group_domains_t shared_group_domains;
 };
 
 } // namespace duckdb

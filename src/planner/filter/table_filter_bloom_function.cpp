@@ -14,6 +14,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -43,6 +44,12 @@ static_assert(MAX_NUM_SECTORS <= (1ULL << SECTOR_HASH_SHIFT) && N_BITS * 8 <= SE
 //! A filter is sized from a cardinality estimate, so never let it claim more than this share of the memory budget
 static constexpr idx_t MAX_MEMORY_FRACTION = 64;
 
+idx_t BloomFilter::GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes) {
+	const auto min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
+	const auto budget_sectors = MaxValue(PreviousPowerOfTwo(max_bitmap_bytes / sizeof(uint64_t)), min_sectors);
+	return 64 + MinValue(GetNumberOfSectors(number_of_rows), budget_sectors) * sizeof(uint64_t);
+}
+
 void BloomFilter::Initialize(ClientContext &context_p, idx_t number_of_rows, idx_t max_bitmap_bytes,
                              Initialization initialization_p) {
 	// a published filter is shared with probe-side consumers and must stay immutable
@@ -52,14 +59,12 @@ void BloomFilter::Initialize(ClientContext &context_p, idx_t number_of_rows, idx
 
 	// a capped filter stays complete - fewer sectors only raise the false positive rate, and Seal drops a
 	// filter that ended up too dense to reject anything
-	const idx_t min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
 	const idx_t budget_bytes = MinValue(buffer_manager.GetMaxMemory() / MAX_MEMORY_FRACTION, max_bitmap_bytes);
 	memory_budget = budget_bytes;
-	const idx_t budget_sectors = MaxValue(PreviousPowerOfTwo(budget_bytes / sizeof(uint64_t)), min_sectors);
-	num_sectors = MinValue(GetNumberOfSectors(number_of_rows), budget_sectors);
+	const auto allocation_size = GetRequiredAllocationSize(number_of_rows, budget_bytes);
+	num_sectors = (allocation_size - 64) / sizeof(uint64_t);
 	bitmask = num_sectors - 1;
 
-	const auto allocation_size = 64 + GetBitmapSize();
 	if (buf_.GetSize() < allocation_size) {
 		buf_ = buffer_manager.GetBufferAllocator().AllocateHuge(allocation_size);
 	}
@@ -425,6 +430,20 @@ static unique_ptr<FunctionLocalState> BloomFilterInitLocalState(ExpressionState 
 	return make_uniq<BloomFilterLocalState>(data.n_vectors_to_check, data.selectivity_threshold);
 }
 
+static idx_t SelectCompositeBloomFilter(DataChunk &args, const BloomFilterFunctionData &data,
+                                        BloomFilterLocalState &state, SelectionVector &selection) {
+	const auto count = args.size();
+	state.Prepare(count);
+	auto &hashes = state.hashes;
+	ChunkHasher::HashColumns(args, hashes);
+	const auto view = GetBloomFilterReadView(*data.filter, data.locality);
+	if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		return view.LookupOne(hashes.Values<hash_t>()[0].GetValue()) ? SetAllTrueSelection(count, &selection, nullptr)
+		                                                             : 0;
+	}
+	return view.LookupHashes(hashes, selection, count);
+}
+
 static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
                                optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
@@ -442,7 +461,9 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 	}
 
 	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, local_state.result_sel);
-	auto approved_count = SelectBloomFilter(args.data[0], func_data, local_state, result_true_sel, count);
+	auto approved_count = args.ColumnCount() == 1
+	                          ? SelectBloomFilter(args.data[0], func_data, local_state, result_true_sel, count)
+	                          : SelectCompositeBloomFilter(args, func_data, local_state, result_true_sel);
 	approved_count = TranslateSelection(count, sel, result_true_sel, approved_count, true_sel, false_sel);
 	if (func_data.n_vectors_to_check != 0) {
 		local_state.Update(approved_count, count);
@@ -485,12 +506,18 @@ static FilterPropagateResult TemplatedBloomFilterPrune(const BloomFilter::ReadVi
 }
 
 ScalarFunction BloomFilterScalarFun::GetFunction(const LogicalType &input_type) {
-	ScalarFunction func(NAME, {input_type}, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
+	return GetFunction(vector<LogicalType> {input_type});
+}
+
+ScalarFunction BloomFilterScalarFun::GetFunction(const vector<LogicalType> &input_types) {
+	ScalarFunction func(NAME, input_types, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
 	func.GetSignature().GetParameter(0).SetName("col");
 	func.SetInitStateCallback(BloomFilterInitLocalState);
 	func.SetSelectCallback(BloomFilterSelect);
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	func.SetFilterPruneCallback(BloomFilterScalarFun::FilterPrune);
+	if (input_types.size() == 1) {
+		func.SetFilterPruneCallback(BloomFilterScalarFun::FilterPrune);
+	}
 	func.SetSerializeCallback(TableFilterFunctionSerialize);
 	func.SetDeserializeCallback(TableFilterFunctionDeserialize);
 	return func;

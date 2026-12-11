@@ -28,45 +28,49 @@ module: function properties
 enums:
   FUNCTION_PROPERTY_KEY:
     description: |
-      Identifies a configurable function property. Pass one of these to
-      `[[scalar_function_set_property]]`, `[[aggregate_function_set_property]]` or `[[table_function_set_property]]` together with a
-      matching `[[FUNCTION_PROPERTY_VALUE]]`. The high byte is the function-type
-      group: COMMON (`0x01xxxx`) keys apply to all function types, while
-      group-specific keys (e.g. aggregate `0x03xxxx`) are only valid for that
-      function type and are rejected with an error otherwise.
+      Identifies a configurable function property. Pass one of these to `[[scalar_function_set_property]]`,
+      `[[aggregate_function_set_property]]` or `[[table_function_set_property]]` together with a matching
+      `[[FUNCTION_PROPERTY_VALUE]]`. The high byte is the function-type group: COMMON (`0x01xxxx`) keys apply to all
+      function types, while group-specific keys (e.g. aggregate `0x03xxxx`) are only valid for that function type and
+      are rejected with an error otherwise.
     values:
       # COMMON group (0x01xxxx)
       FUNCTION_PROPERTY_STABILITY:
         value: 0x010000
-        description: "How stable/deterministic the function's result is across rows and queries. Accepts the `FUNCTION_PROPERTY_STABILITY_*` values. Defaults to `CONSISTENT`."
+        description: "How stable/deterministic the function's result is across rows and queries. Accepts the `FUNCTION_PROPERTY_STABILITY_*`
+          values. Defaults to `CONSISTENT`."
       FUNCTION_PROPERTY_NULL_HANDLING:
         value: 0x010100
-        description: "Whether the function handles NULL inputs itself. Accepts the `FUNCTION_PROPERTY_NULL_HANDLING_*` values. Defaults to `DEFAULT` (NULL in, NULL out)."
+        description: "Whether the function handles NULL inputs itself. Accepts the `FUNCTION_PROPERTY_NULL_HANDLING_*` values.
+          Defaults to `DEFAULT` (NULL in, NULL out)."
       FUNCTION_PROPERTY_FALLIBILITY:
         value: 0x010200
-        description: "Whether the function can raise a runtime error. Accepts the `FUNCTION_PROPERTY_FALLIBILITY_*` values. Functions created through this API default to `FALLIBLE`, since their callbacks can report errors."
+        description: "Whether the function can raise a runtime error. Accepts the `FUNCTION_PROPERTY_FALLIBILITY_*` values.
+          Functions created through this API default to `FALLIBLE`, since their callbacks can report errors."
       FUNCTION_PROPERTY_COLLATION_HANDLING:
         value: 0x010300
-        description: "How the function interacts with collations on its arguments. Accepts the `FUNCTION_PROPERTY_COLLATION_HANDLING_*` values. Defaults to `PROPAGATE`."
+        description: "How the function interacts with collations on its arguments. Accepts the `FUNCTION_PROPERTY_COLLATION_HANDLING_*`
+          values. Defaults to `PROPAGATE`."
       # AGGREGATE group (0x03xxxx)
       FUNCTION_PROPERTY_AGG_ORDER_DEPENDENT:
         value: 0x030000
-        description: "Aggregate only. Whether the aggregate's result depends on the order in which rows are aggregated. Accepts the `FUNCTION_PROPERTY_AGG_ORDER_DEPENDENT_*` values. Defaults to `YES`."
+        description: "Aggregate only. Whether the aggregate's result depends on the order in which rows are aggregated. Accepts
+          the `FUNCTION_PROPERTY_AGG_ORDER_DEPENDENT_*` values. Defaults to `YES`."
       FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT:
         value: 0x030100
-        description: "Aggregate only. Whether the aggregate's result is affected by a DISTINCT modifier. Accepts the `FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_*` values. Defaults to `YES`."
+        description: "Aggregate only. Whether the aggregate's result is affected by a DISTINCT modifier. Accepts the `FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_*`
+          values. Defaults to `YES`."
       # TABLE group (0x05xxxx)
       FUNCTION_PROPERTY_TABLE_RETURN_TYPE:
         value: 0x050000
-        description: "Table only. How the rows of the function are named in a query. Accepts the `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_*` values. Defaults to `TABLE`."
+        description: "Table only. How the rows of the function are named in a query. Accepts the `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_*`
+          values. Defaults to `TABLE`."
   FUNCTION_PROPERTY_VALUE:
     description: |
-      A value for a `[[FUNCTION_PROPERTY_KEY]]`. Each key owns a 256-value block: a
-      value `V` is valid for key `K` iff `(V & 0xFFFF00) == K`, and shares the
-      key's function-type group (`V & 0xFF0000`) in its high byte. Passing a
-      value that does not match the key is rejected with an error. Boolean-like
-      properties are expressed as named values so that additional values can be
-      added later without breaking the ABI.
+      A value for a `[[FUNCTION_PROPERTY_KEY]]`. Each key owns a 256-value block: a value `V` is valid for key `K` iff
+      `(V & 0xFFFF00) == K`, and shares the key's function-type group (`V & 0xFF0000`) in its high byte. Passing a value
+      that does not match the key is rejected with an error. Boolean-like properties are expressed as named values so
+      that additional values can be added later without breaking the ABI.
     values:
       # FUNCTION_PROPERTY_STABILITY (0x010000)
       FUNCTION_PROPERTY_STABILITY_CONSISTENT:
@@ -74,21 +78,23 @@ enums:
         description: "The function always returns the same result given the same input."
       FUNCTION_PROPERTY_STABILITY_VOLATILE:
         value: 0x010001
-        description: "The result may differ per row (e.g. random())."
+        description: "The result may differ per row (e.g. `random()`)."
       FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY:
         value: 0x010002
-        description: "The result is stable within a single query/transaction but may change across queries (e.g. now())."
+        description: "The result is stable within a single query/transaction but may change across queries (e.g. `now()`)."
       # FUNCTION_PROPERTY_NULL_HANDLING (0x010100)
       FUNCTION_PROPERTY_NULL_HANDLING_DEFAULT:
         value: 0x010100
-        description: "Default NULL handling: if any argument is NULL the result is NULL and the function is not invoked for that row."
+        description: "Default NULL handling: if any argument is NULL the result is NULL and the function is not invoked for
+          that row."
       FUNCTION_PROPERTY_NULL_HANDLING_SPECIAL:
         value: 0x010101
         description: "The function handles NULL inputs itself and is invoked even when arguments are NULL."
       # FUNCTION_PROPERTY_FALLIBILITY (0x010200)
       FUNCTION_PROPERTY_FALLIBILITY_INFALLIBLE:
         value: 0x010200
-        description: "The function never raises a runtime error. Declaring this promises that the callbacks never report an error; an error reported anyway becomes an internal error."
+        description: "The function never raises a runtime error. Declaring this promises that the callbacks never report an
+          error; an error reported anyway becomes an internal error."
       FUNCTION_PROPERTY_FALLIBILITY_FALLIBLE:
         value: 0x010201
         description: "The function may raise a runtime error for some inputs."
@@ -122,15 +128,16 @@ enums:
         description: "The function returns a table: an alias names the table, as in `FROM f() t` (default)."
       FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET:
         value: 0x050001
-        description: "The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a single column names that column, so `FROM f() t` lets `t` refer to the value."
+        description: "The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function
+          with a single column names that column, so `FROM f() t` lets `t` refer to the value."
   FUNCTION_MONOTONICITY:
     description: |
-      How the result of a scalar function changes with one of its arguments while the other arguments stay the same.
-      The optimizer uses it, for example, to turn a filter on the result into a filter on the argument that can skip
-      row groups by their statistics, or to keep an order through the function. Declared per argument with
+      How the result of a scalar function changes with one of its arguments while the other arguments stay the same. The
+      optimizer uses it, for example, to turn a filter on the result into a filter on the argument that can skip row
+      groups by their statistics, or to keep an order through the function. Declared per argument with
       `[[scalar_function_set_argument_monotonicity]]`, and changed for one call with
-      `[[scalar_function_bind_set_argument_monotonicity]]`. Declaring a monotonicity the function does not have
-      produces wrong query results. A NULL argument or result is outside the claim.
+      `[[scalar_function_bind_set_argument_monotonicity]]`. Declaring a monotonicity the function does not have produces
+      wrong query results. A NULL argument or result is outside the claim.
     values:
       FUNCTION_MONOTONICITY_UNKNOWN:
         value: 0

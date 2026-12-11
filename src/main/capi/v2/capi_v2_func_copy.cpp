@@ -353,7 +353,11 @@ static auto CV2CopyToBatchSize(ClientContext &context, const FunctionData &bind_
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
-	if (args.out_target.IsValid() && args.out_target == 0) {
+	if (!args.out_target.IsValid()) {
+		// without a target a batch is a vector, which the batch copy only cuts when told so
+		return optional_idx(STANDARD_VECTOR_SIZE);
+	}
+	if (args.out_target == 0) {
 		throw InvalidInputException("The batch size callback must set a target greater than 0.");
 	}
 	return args.out_target;
@@ -519,8 +523,8 @@ static auto CV2CopyToGetWrittenStatistics(ClientContext &context, const Function
 //----------------------------------------------------------------------------------------------------------------------
 // COPY TO sink interface
 //----------------------------------------------------------------------------------------------------------------------
-// A COPY TO that keeps the insertion order drives the function through its batch interface. Otherwise, and for callers
-// that write a file through the copy function directly, chunks are sunk one at a time, each written as its own batch.
+// COPY TO itself drives the function through its batch interface. These hooks serve callers that write a file through
+// the copy function directly, sinking chunks into it one at a time - every chunk is written as a batch of its own.
 
 static auto CV2CopyToInitLocal(ExecutionContext &context, const FunctionData &bind_data)
     -> unique_ptr<LocalFunctionData> {
@@ -548,6 +552,15 @@ static auto CV2CopyToExecutionMode(bool preserve_insertion_order, bool supports_
 	}
 	if (supports_batch_index) {
 		return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
+	}
+	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
+}
+
+// Without a batch size the batch copy merges whole row groups into a batch, so only the other modes cut vectors
+static auto CV2CopyToUnsizedExecutionMode(bool preserve_insertion_order, bool supports_batch_index)
+    -> CopyFunctionExecutionMode {
+	if (!preserve_insertion_order) {
+		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
 	}
 	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
 }
@@ -664,9 +677,11 @@ public:
 			function.copy_to_initialize_local = CV2CopyToInitLocal;
 			function.copy_to_sink = CV2CopyToSink;
 			function.copy_to_combine = CV2CopyToCombine;
-			function.execution_mode = CV2CopyToExecutionMode;
 			if (function_info->to_batch_size_cb) {
+				function.execution_mode = CV2CopyToExecutionMode;
 				function.desired_batch_size = CV2CopyToBatchSize;
+			} else {
+				function.execution_mode = CV2CopyToUnsizedExecutionMode;
 			}
 			if (function_info->to_file_size_cb) {
 				function.file_size_bytes = CV2CopyToFileSize;

@@ -85,7 +85,8 @@ This project and everyone participating in it is governed by a [Code of Conduct]
 * When overriding a virtual method, avoid repeating virtual and always use `override` or `final`.
 * Use `[u]int(8|16|32|64)_t` instead of `int`, `long`, `uint` etc. Use `idx_t` instead of `size_t` for offsets/indices/counts of any kind.
 * Prefer using references over pointers as arguments.
-* Use `const` references for arguments of non-trivial objects (e.g. `std::vector`, ...).
+* Use `const` references to borrow non-trivial objects without modifying them. When taking ownership, accept a value and move it into its final member, preferably in the constructor's initializer list. Callers can pass an lvalue to copy or use `std::move` when they no longer need the value.
+* Transfer a completed vector as a whole, using an existing owning constructor where available. When transforming elements into a new vector, reserve known output capacity before appending. Do not move from borrowed data or from a value that will be read again.
 * Use C++11 for loops when possible: `for (const auto& item : items) {...}`
 * Use braces for indenting `if` statements and loops. Avoid single-line if statements and loops, especially nested ones.
 * **Class Layout:** Start out with a `public` block containing the constructor and public variables, followed by a `public` block containing public methods of the class. After that follow any private functions and private variables. For example:

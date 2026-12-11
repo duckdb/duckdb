@@ -108,6 +108,8 @@ public:
 	static idx_t CardinalityFromDouble(double cardinality);
 	static CardinalityValue EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
 	                                                    CardinalityValue input_cardinality);
+	//! Group direct input columns using structural aliases and available source/UNION bounds.
+	//! The snapshot and group indices use the input operator's output binding order.
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
 	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave

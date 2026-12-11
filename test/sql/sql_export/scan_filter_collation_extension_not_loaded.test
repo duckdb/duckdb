@@ -40,7 +40,7 @@ SET autoload_known_extensions={autoload};
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE nocase = 'a';
 ----
-sql	<REGEX>:(?s).*nocase\(r0\.column1\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
+sql	<REGEX>:(?s).*nocase\(r0\.column1 COLLATE nocase\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
 
 query I
 SELECT k FROM german WHERE d COLLATE nocase = 'a' ORDER BY k;
@@ -48,12 +48,11 @@ SELECT k FROM german WHERE d COLLATE nocase = 'a' ORDER BY k;
 1
 2
 
-# The reference to the column states de beside a constant that states C. Whether de pushes a key function is not
-# known to the session: the operands are stated as binary.
+# The explicit override permits a bytewise comparison without resolving the declared de collation.
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE "C" = 'A';
 ----
-sql	<REGEX>:(?s).*r0\.column1 COLLATE "binary" = CAST\('A' COLLATE "binary" AS VARCHAR\).*
+sql	<REGEX>:(?s).*r0\.column1 COLLATE C = CAST\('A' COLLATE C AS VARCHAR\).*
 
 query I
 SELECT k FROM german WHERE d COLLATE "C" = 'A';
@@ -69,14 +68,13 @@ SELECT k FROM german WHERE d COLLATE "C" IN ('A', 'b') ORDER BY k;
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
 ----
-sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE "binary", CAST\('A' COLLATE "binary" AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE C, CAST\('A' COLLATE C AS VARCHAR\)\).*
 
-# A function that propagates collations pushes no key function of de, and the generated statement would still
-# have to resolve de to state it on the constant: the arguments are stated as binary.
+# A function that propagates collations also retains the explicit C override.
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 1;
 ----
-sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE "binary", CAST\('x' COLLATE "binary" AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE C, CAST\('x' COLLATE C AS VARCHAR\)\).*
 
 endloop
 

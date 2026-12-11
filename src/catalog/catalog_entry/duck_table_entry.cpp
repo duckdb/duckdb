@@ -75,7 +75,7 @@ static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType 
 	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	if (TypeExpression::HasEmptyStructMemberName(old_type) || TypeExpression::HasEmptyStructMemberName(new_type)) {
+	if (TypeExpression::HasEmptyMemberName(old_type) || TypeExpression::HasEmptyMemberName(new_type)) {
 		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
 		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
 		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));
@@ -476,6 +476,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 		}
 		if (col.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), rename_idx)) {
 			RenameExpression(copy.GeneratedExpressionMutable(), info, name);
+			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -489,6 +490,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 			// CHECK constraint: need to rename column references that refer to the renamed column
 			auto &check = copy->Cast<CheckConstraint>();
 			RenameExpression(*check.expression, info, name);
+			CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
 			break;
 		}
 		case ConstraintType::UNIQUE: {
@@ -1363,6 +1365,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetColumnComment(ClientContext &context
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
+	SetAlterDependencies(context, *bound_create_info, info);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -1372,6 +1375,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddForeignKeyConstraint(AlterForeignKey
 	create_info->temporary = temporary;
 	create_info->comment = comment;
 	create_info->tags = tags;
+	// this path does not re-bind the table (it can run without a context during checkpoint load),
+	// so carry over the stored dependencies instead of re-collecting them
+	create_info->dependencies = dependencies;
 
 	create_info->columns = columns.Copy();
 	for (idx_t i = 0; i < constraints.size(); i++) {
@@ -1526,8 +1532,8 @@ void DuckTableEntry::SetAsRoot() {
 	storage->SetTableName(name);
 }
 
-void DuckTableEntry::CommitAlter(string &column_name, CommitDropState &drop_state) {
-	D_ASSERT(!column_name.empty());
+void DuckTableEntry::CommitAlter(const Identifier &column_name, CommitDropState &drop_state) {
+	D_ASSERT(column_name.IsSet());
 	optional_idx logical_column_idx;
 	idx_t column_position = 0;
 	for (auto &col : columns.Logical()) {

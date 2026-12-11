@@ -8,6 +8,7 @@ add_library_unity(
   column_binding_rewrite.cpp
   common_subplan.cpp
   common_subplan_nonserializable.cpp
+  composite_join_bloom.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
   filter_combiner.cpp
@@ -20,6 +21,7 @@ add_library_unity(
   join_order_enumeration.cpp
   join_order_linearized.cpp
   logical_plan_verification.cpp
+  multi_column_filter_pushdown.cpp
   multi_file_metadata.cpp
   multi_file_repeatability.cpp
   partition_filter_statistics.cpp
@@ -27,6 +29,7 @@ add_library_unity(
   relation_statistics.cpp
   remove_unused_columns.cpp
   runtime_filter_schedule.cpp
+  scan_filter_binding.cpp
   source_cardinality_bounds.cpp
   unchecked_cast.cpp
   union_alls.cpp)
