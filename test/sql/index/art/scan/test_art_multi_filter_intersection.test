@@ -280,6 +280,39 @@ RESET index_scan_max_count;
 statement ok
 RESET index_scan_percentage;
 
+# A range on the second ART is one interval, not two bounds multiplied.
+
+statement ok
+CREATE TABLE range_gate AS SELECT (i % 100)::INTEGER AS a, i::INTEGER AS b FROM range(10000) t(i);
+
+statement ok
+CREATE INDEX range_gate_a ON range_gate(a);
+
+statement ok
+CREATE INDEX range_gate_b ON range_gate(b);
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_range.json'
+
+query I
+SELECT count(*) FROM range_gate WHERE a = 0 AND b BETWEEN 4950 AND 5049
+----
+1
+
+statement ok
+RESET enable_profiling
+
+query I
+SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_range.json'
+----
+1
+
 # A NULL constant is not a bound the estimate can use, and the scan stays on the single-ART path.
 
 statement ok
