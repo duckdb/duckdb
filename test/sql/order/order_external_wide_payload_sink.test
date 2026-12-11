@@ -104,7 +104,7 @@ DROP TABLE clustered_64k;
 
 # 3. Uncompressed 15 KB strings (overflow block references in scan chunks) under tight 96MB limit.
 statement ok
-PRAGMA force_compression = 'uncompressed';
+SET force_compression = 'uncompressed';
 
 statement ok
 CREATE TABLE uncomp_15k AS
@@ -125,7 +125,7 @@ statement ok
 SET memory_limit = '512MB';
 
 statement ok
-PRAGMA force_compression = 'auto';
+RESET force_compression;
 
 query II
 SELECT count(*),
