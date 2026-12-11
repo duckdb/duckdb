@@ -483,7 +483,7 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 	if (root_info.HasNext() || vector_index >= root->string_heaps.size() || !root->string_heaps[vector_index]) {
 		return;
 	}
-	D_ASSERT(statistics_update_function == UpdateStringStatistics);
+	D_ASSERT(column_data.type.InternalType() == PhysicalType::VARCHAR);
 	auto data = root_info.GetData<string_t>();
 	for (idx_t i = 0; i < root_info.N; i++) {
 		if (!data[i].IsInlined()) {

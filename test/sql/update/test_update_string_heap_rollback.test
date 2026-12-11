@@ -2,8 +2,10 @@
 # description: Test that UpdateStringHeap memory is released when no non-inlined strings remain after rollback or cleanup
 # group: [update]
 
-# the memory bound below assumes the standard vector size
+# the memory bound below assumes the standard vector size and inlined short strings
 require vector_size 2048
+
+require strinline
 
 statement ok
 SET wal_autocheckpoint='1TB'
@@ -80,6 +82,12 @@ UPDATE t SET s = repeat('z', 1000) || i
 
 statement ok con1
 BEGIN
+
+# Pin con1's snapshot before con2 overwrites the strings
+query I con1
+SELECT COUNT(*) FROM t WHERE s = repeat('z', 1000) || i
+----
+20000
 
 statement ok con2
 UPDATE t SET s = 'inlined'
