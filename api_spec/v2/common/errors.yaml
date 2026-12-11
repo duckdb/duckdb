@@ -29,6 +29,9 @@ enums:
       ERROR_IO_HTTP:
         value: 1006
         description: "An HTTP request issued by the database failed."
+      ERROR_IO_FILE_EXISTS:
+        value: 1007
+        description: "The file already exists, where it was to be created exclusively."
       # Invalid Input: errors related to user-provided data or parameters
       ERROR_INPUT_INVALID:
         value: 2001

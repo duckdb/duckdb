@@ -88,7 +88,6 @@ add_library_unity(
   set_operation_aggregate.cpp
   projection_pullup.cpp
   projection_placement.cpp
-  remote_pushdown_optimizer.cpp
   disjunctive_join_rewriter.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer>
