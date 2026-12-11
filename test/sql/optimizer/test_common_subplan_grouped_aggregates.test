@@ -536,6 +536,18 @@ ORDER BY ALL;
 3	0	21	180.00
 4	2	29	290.00
 
+# A HAVING on one side with the keys compared through a cast: the join stays, with its filter.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k HAVING max(b) < 390) y ON x.k::BIGINT = y.k::BIGINT
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+
 # An aggregate in the seed of a recursive CTE whose scan a join filters, with a sibling outside the CTE.
 statement ok
 CREATE TABLE seed_facts AS SELECT (i // 10)::INTEGER AS root, i::INTEGER AS v FROM range(1000) t(i);

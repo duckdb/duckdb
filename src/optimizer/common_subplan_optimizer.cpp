@@ -124,6 +124,15 @@ static bool EqualityIsIdentity(const LogicalType &type) {
 	});
 }
 
+//! The expression as a plain reference to a column of the current scope, nullptr for anything else
+static optional_ptr<const BoundColumnRefExpression> AsColumnRef(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return nullptr;
+	}
+	auto &column_ref = expression.Cast<BoundColumnRefExpression>();
+	return column_ref.Depth() == 0 ? &column_ref : nullptr;
+}
+
 //! Whether Expression::Equals tells the expression from one that differs only in a constant
 static bool HasOnlyIdentityConstants(const Expression &expr) {
 	bool result = true;
@@ -1125,24 +1134,44 @@ private:
 
 	//! The operators between a join and the aggregate whose group its key is. A filter in between can drop groups,
 	//! so UNFILTERED reads through projections and sorts only. READER reads what SharedAggregateJoins stacks, the
-	//! projections and filters whose expressions neither vary nor throw.
+	//! projections and filters whose expressions neither vary nor throw, and only through plain column references.
 	enum class KeyPath { UNFILTERED, READER };
+
+	//! The column that a key or a projected expression on the path reads. A join filter passes casts and struct
+	//! fields (PushdownJoinFilterExpression), the reader merge (ReferenceColumn) does not.
+	static bool KeyColumn(const Expression &expression, KeyPath path, ColumnBinding &binding) {
+		if (path == KeyPath::READER) {
+			auto column_ref = AsColumnRef(expression);
+			if (!column_ref) {
+				return false;
+			}
+			binding = column_ref->Binding();
+			return true;
+		}
+		JoinFilterPushdownColumn column;
+		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expression, column)) {
+			return false;
+		}
+		binding = column.probe_column_index;
+		return true;
+	}
 
 	GroupKey FindGroupKey(unique_ptr<LogicalOperator> &op, const Expression &key, KeyPath path) {
 		GroupKey result;
-		JoinFilterPushdownColumn column;
-		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(key, column)) {
+		ColumnBinding binding;
+		if (!KeyColumn(key, path, binding)) {
 			return result;
 		}
 		reference<unique_ptr<LogicalOperator>> current = op;
 		while (true) {
-			const auto binding = column.probe_column_index;
 			switch (current.get()->type) {
 			case LogicalOperatorType::LOGICAL_PROJECTION: {
 				auto &projection = current.get()->Cast<LogicalProjection>();
-				column = JoinFilterPushdownColumn();
-				if (binding.table_index != projection.table_index ||
-				    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(projection.GetExpression(binding), column)) {
+				if (binding.table_index != projection.table_index) {
+					return result;
+				}
+				auto &expression = projection.GetExpression(binding);
+				if (!KeyColumn(expression, path, binding)) {
 					return result;
 				}
 				break;
@@ -2348,14 +2377,6 @@ private:
 		default:
 			return false;
 		}
-	}
-
-	static optional_ptr<const BoundColumnRefExpression> AsColumnRef(const Expression &expression) {
-		if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return nullptr;
-		}
-		auto &column_ref = expression.Cast<BoundColumnRefExpression>();
-		return column_ref.Depth() == 0 ? &column_ref : nullptr;
 	}
 
 	//! The column of the reader's reference that `expression` (over the outputs of the reader) passes through
