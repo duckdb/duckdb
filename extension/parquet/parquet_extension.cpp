@@ -15,6 +15,7 @@
 #include "parquet_writer.hpp"
 #include "parquet_shredding.hpp"
 #include "zstd_file_system.hpp"
+#include "parquet_compression.hpp"
 #include "writer/primitive_column_writer.hpp"
 #include "writer/variant_column_writer.hpp"
 #include "reader/variant_column_reader.hpp"
@@ -115,7 +116,7 @@ struct ParquetWriteBindData : public TableFunctionData {
 	bool write_page_index = false;
 	//! What false positive rate are we willing to accept for bloom filters
 	double bloom_filter_false_positive_ratio = 0.01;
-	idx_t bloom_filter_fallback_max_bytes = ParquetBloomFilterMemory::DEFAULT_LIMIT;
+	idx_t bloom_filter_fallback_size_threshold = ParquetBloomFilter::DEFAULT_FALLBACK_SIZE_THRESHOLD;
 
 	//! After how many row groups to rotate to a new file
 	optional_idx row_groups_per_file;
@@ -159,7 +160,7 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["bloom_filter_false_positive_ratio"] = CopyOption(LogicalType::DOUBLE, CopyOptionMode::WRITE_ONLY);
 	copy_options["debug_use_openssl"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
 	copy_options["write_bloom_filter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-	copy_options["bloom_filter_fallback_max_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["bloom_filter_fallback_size_threshold"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["write_page_index"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	copy_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
 	copy_options["parquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
@@ -328,8 +329,8 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			bind_data->data_page_size_limit = val;
 		} else if (option_name == "write_bloom_filter") {
 			bind_data->enable_bloom_filters = option_values[0].GetValue<bool>();
-		} else if (option_name == "bloom_filter_fallback_max_bytes") {
-			bind_data->bloom_filter_fallback_max_bytes =
+		} else if (option_name == "bloom_filter_fallback_size_threshold") {
+			bind_data->bloom_filter_fallback_size_threshold =
 			    ParseBytesArg(context.GetContext(), option_name, option_values[0]);
 		} else if (option_name == "write_page_index") {
 			bind_data->write_page_index = option_values[0].GetValue<bool>();
@@ -430,7 +431,7 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	options.enable_bloom_filters = parquet_bind.enable_bloom_filters,
 	options.write_page_index = parquet_bind.write_page_index;
 	options.bloom_filter_false_positive_ratio = parquet_bind.bloom_filter_false_positive_ratio;
-	options.bloom_filter_fallback_max_bytes = parquet_bind.bloom_filter_fallback_max_bytes;
+	options.bloom_filter_fallback_size_threshold = parquet_bind.bloom_filter_fallback_size_threshold;
 	options.compression_level = parquet_bind.compression_level;
 	options.parquet_version = parquet_bind.parquet_version,
 	options.geoparquet_version = parquet_bind.geoparquet_version;
@@ -838,9 +839,9 @@ static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bin
 	                                    default_value.write_page_index);
 	serializer.WritePropertyWithDefault(123, "enable_bloom_filters", bind_data.enable_bloom_filters,
 	                                    default_value.enable_bloom_filters);
-	serializer.WritePropertyWithDefault(124, "bloom_filter_fallback_max_bytes",
-	                                    bind_data.bloom_filter_fallback_max_bytes,
-	                                    default_value.bloom_filter_fallback_max_bytes);
+	serializer.WritePropertyWithDefault(124, "bloom_filter_fallback_size_threshold",
+	                                    bind_data.bloom_filter_fallback_size_threshold,
+	                                    default_value.bloom_filter_fallback_size_threshold);
 }
 
 static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserializer, CopyFunction &function) {
@@ -887,8 +888,8 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 	    deserializer.ReadPropertyWithExplicitDefault(122, "write_page_index", default_value.write_page_index);
 	data->enable_bloom_filters =
 	    deserializer.ReadPropertyWithExplicitDefault(123, "enable_bloom_filters", default_value.enable_bloom_filters);
-	data->bloom_filter_fallback_max_bytes = deserializer.ReadPropertyWithExplicitDefault(
-	    124, "bloom_filter_fallback_max_bytes", default_value.bloom_filter_fallback_max_bytes);
+	data->bloom_filter_fallback_size_threshold = deserializer.ReadPropertyWithExplicitDefault(
+	    124, "bloom_filter_fallback_size_threshold", default_value.bloom_filter_fallback_size_threshold);
 
 	return std::move(data);
 }
@@ -1087,6 +1088,7 @@ static unique_ptr<FunctionData> ParquetCopyFromBind(ClientContext &context, Copy
 static void LoadInternal(ExtensionLoader &loader) {
 	auto &db_instance = loader.GetDatabaseInstance();
 	VirtualFileSystem::Get(db_instance).RegisterCompressionFilesystem(make_uniq<ZStdFileSystem>());
+	RegisterParquetCompressionFunctions(loader);
 
 	auto scan_fun = MultiFileReader::CreateFunctionSet(ParquetScanFunction::GetMultiFileFunction("read_parquet"));
 	scan_fun.SetName("read_parquet");

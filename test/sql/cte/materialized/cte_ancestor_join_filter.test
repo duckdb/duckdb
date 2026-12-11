@@ -1,0 +1,113 @@
+# name: test/sql/cte/materialized/cte_ancestor_join_filter.test
+# description: A join above a materialized CTE may restrict its producer only if every reader admits the filter
+# group: [materialized]
+
+statement ok
+SET disabled_optimizers='cte_filter_pusher,build_side_probe_side';
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE stock AS SELECT i AS k FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE sales AS SELECT i%10000 AS k FROM range(20000) t(i);
+
+statement ok
+CREATE TABLE wanted(k BIGINT);
+
+statement ok
+INSERT INTO wanted VALUES (42),(99),(NULL);
+
+# Stock rows from the first branch and matching sales from the second must have a wanted key.
+statement ok
+PREPARE matches AS SELECT s.k,s.is_sale FROM (
+    WITH p AS MATERIALIZED (FROM stock)
+    SELECT k,0 AS is_sale FROM p
+    UNION ALL
+    SELECT sales.k,1 AS is_sale FROM sales SEMI JOIN p USING(k)
+) s SEMI JOIN wanted USING(k);
+
+query II rowsort
+EXECUTE matches;
+----
+42	0
+42	1
+42	1
+99	0
+99	1
+99	1
+
+# The join restriction reaches the producer through both readers. An optional runtime filter may admit extra rows.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE matches;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]stock"[^}]*"Dynamic Filters":[^}]*},\s*"intermediate_rows": [1-9][0-9]{0,3},.*
+
+statement ok
+DELETE FROM wanted;
+
+statement ok
+INSERT INTO wanted VALUES (5),(5),(NULL);
+
+query II rowsort
+EXECUTE matches;
+----
+5	0
+5	1
+5	1
+
+# One other reader needs every row, even though it is underneath the same outer join.
+query II
+SELECT s.k,s.total FROM (
+    WITH p AS MATERIALIZED (FROM stock)
+    SELECT p.k,(SELECT count(*) FROM p) AS total FROM sales SEMI JOIN p domain USING(k) JOIN p USING(k)
+) s SEMI JOIN wanted USING(k);
+----
+5	10000
+5	10000
+
+# A shared producer with a volatile expression must still evaluate it once for every input row.
+statement ok
+CREATE SEQUENCE stock_reads;
+
+query I
+SELECT count(*) FROM (
+    WITH p AS MATERIALIZED (SELECT k,nextval('stock_reads') AS tick FROM stock)
+    SELECT k,tick FROM p UNION ALL SELECT k,tick FROM p
+) s SEMI JOIN wanted USING(k) WHERE s.tick > 0;
+----
+2
+
+query I
+SELECT currval('stock_reads');
+----
+10000
+
+statement ok
+CREATE SEQUENCE intersect_probe;
+
+statement ok
+SET disabled_optimizers='cte_filter_pusher,build_side_probe_side,statistics_propagation';
+
+statement ok
+DELETE FROM wanted;
+
+statement ok
+INSERT INTO wanted VALUES (-1);
+
+# Emptying the INTERSECT build must not skip the sequence calls on its probe.
+query I
+SELECT count(*) FROM (
+    WITH p AS MATERIALIZED (FROM stock)
+    (SELECT nextval('intersect_probe') AS k FROM range(10) INTERSECT SELECT k FROM p)
+    UNION ALL SELECT k FROM p
+) s SEMI JOIN wanted USING(k);
+----
+0
+
+query I
+SELECT currval('intersect_probe');
+----
+10

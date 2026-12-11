@@ -31,6 +31,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "column_reader.hpp"
+#include "parquet_compression.hpp"
 #include "parquet_page_index.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -234,6 +235,8 @@ public:
 	idx_t group_offset;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
+	//! Decompresses the pages of the column readers
+	unique_ptr<ParquetPageDecompressor> page_decompressor;
 	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;
 
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
