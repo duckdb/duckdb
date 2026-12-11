@@ -878,3 +878,30 @@ TEST_CASE("Null-only scalar producers have physical storage", "[lazy_vector]") {
 	REQUIRE(chunk.data[0].GetValue(0).IsNull());
 	REQUIRE(chunk.data[0].GetValue(1).IsNull());
 }
+
+TEST_CASE("Null-buffer vectors and uninitialized empty chunks round-trip through serialization", "[lazy_vector]") {
+	duckdb::vector<LogicalType> types = {
+	    LogicalType::INTEGER,
+	    LogicalType::VARCHAR,
+	    LogicalType::LIST(LogicalType::INTEGER),
+	    LogicalType::STRUCT({{"a", LogicalType::INTEGER}, {"b", LogicalType::VARCHAR}}),
+	    LogicalType::ARRAY(LogicalType::INTEGER, 2),
+	};
+
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), types, duckdb::vector<bool>(types.size(), false));
+	REQUIRE(chunk.size() == 0);
+
+	MemoryStream stream(Allocator::DefaultAllocator());
+	BinarySerializer::Serialize(chunk, stream);
+
+	stream.Rewind();
+	BinaryDeserializer deserializer(stream);
+	DataChunk result;
+	deserializer.Begin();
+	result.Deserialize(deserializer);
+	deserializer.End();
+
+	REQUIRE(result.size() == 0);
+	REQUIRE(result.GetTypes() == types);
+}
