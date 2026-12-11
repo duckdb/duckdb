@@ -1,0 +1,246 @@
+# name: test/sql/copy/csv/test_compressed_file_rescan.test
+# description: A compressed CSV file is read from its start again when it is scanned a second time
+# group: [csv]
+
+# several threads, so that a scan that stops early leaves buffers behind
+statement ok
+SET threads=8
+
+# 4 MB of CSV
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000) t(i)) TO '{TEST_DIR}/rescan.csv.gz' (COMPRESSION gzip)
+
+# read_single_csv_file keeps the file open in its bind data, so a prepared statement scans the same buffers again.
+# The scan stops early, anywhere in the file, or reads it to its end
+foreach parallel true false
+
+# the default buffer holds the whole file, the small one a fraction of it
+foreach buffer_size 32000000 100000
+
+statement ok
+PREPARE limited AS
+SELECT count(*), min(i), max(i)
+FROM (SELECT i FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', parallel={parallel}, buffer_size={buffer_size})
+      LIMIT 5)
+
+statement ok
+PREPARE complete AS
+SELECT count(*), sum(i)
+FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', parallel={parallel}, buffer_size={buffer_size})
+
+loop i 0 3
+
+query III
+EXECUTE limited
+----
+5	0	4
+
+endloop
+
+loop i 0 3
+
+query II
+EXECUTE complete
+----
+100000	4999950000
+
+endloop
+
+query III
+EXECUTE limited
+----
+5	0	4
+
+query II
+EXECUTE complete
+----
+100000	4999950000
+
+endloop
+
+endloop
+
+# An ordered LIMIT is fed by one thread. Without insertion order several threads read the file when the LIMIT stops
+# them, and which rows it returns is not fixed
+statement ok
+SET preserve_insertion_order=false
+
+statement ok
+PREPARE unordered AS
+SELECT count(*)
+FROM (SELECT i FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', buffer_size=100000) LIMIT $1::BIGINT)
+
+loop i 0 3
+
+query I
+EXECUTE unordered(5::BIGINT)
+----
+5
+
+query I
+EXECUTE unordered(60000::BIGINT)
+----
+60000
+
+query I
+EXECUTE unordered(200000::BIGINT)
+----
+100000
+
+endloop
+
+statement ok
+RESET preserve_insertion_order
+
+# One prepared statement, so one bind data and one set of buffers: a scan that stopped several buffers into the file
+# is followed by scans that stop elsewhere or read the file to its end. 5000 rows are more than one 100000 byte buffer.
+# The argument has the type of the parameter, another type would bind the statement again
+foreach parallel true false
+
+statement ok
+PREPARE partial AS
+SELECT count(*), min(i), max(i), sum(i)
+FROM (SELECT i FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', parallel={parallel}, buffer_size=100000)
+      LIMIT $1)
+
+loop i 0 2
+
+query IIII
+EXECUTE partial(5000::BIGINT)
+----
+5000	0	4999	12497500
+
+query IIII
+EXECUTE partial(60000::BIGINT)
+----
+60000	0	59999	1799970000
+
+query IIII
+EXECUTE partial(5::BIGINT)
+----
+5	0	4	10
+
+query IIII
+EXECUTE partial(1000000::BIGINT)
+----
+100000	0	99999	4999950000
+
+query IIII
+EXECUTE partial(5000::BIGINT)
+----
+5000	0	4999	12497500
+
+endloop
+
+# The rows that are skipped fill several buffers, so the scan starts beyond the first buffer. The file is sniffed,
+# which keeps its buffers in the bind data
+statement ok
+PREPARE skipped AS
+SELECT count(*), min(i), max(i)
+FROM (SELECT i FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', parallel={parallel}, buffer_size=100000,
+                                         skip=10001, header=false, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+      LIMIT $1)
+
+loop i 0 2
+
+query III
+EXECUTE skipped(5000::BIGINT)
+----
+5000	10000	14999
+
+query III
+EXECUTE skipped(1000000::BIGINT)
+----
+90000	10000	99999
+
+endloop
+
+endloop
+
+# A recursive CTE scans the file once per iteration, with the buffers of the iteration before. Without caching
+# operators the scan is not materialized
+statement ok
+SET enable_caching_operators=false
+
+foreach parallel true false
+
+query II
+WITH RECURSIVE r(n, i) AS (
+	SELECT 0, 0::BIGINT
+	UNION ALL
+	SELECT r.n + 1, s.i
+	FROM r CROSS JOIN (
+		SELECT i FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', columns={'i': 'BIGINT', 'h': 'VARCHAR'},
+		                                   header=false, skip=10001, buffer_size=100000, parallel={parallel})
+		LIMIT 1
+	) s
+	WHERE r.n < 3
+)
+SELECT * FROM r ORDER BY n
+----
+0	0
+1	10000
+2	10000
+3	10000
+
+endloop
+
+statement ok
+RESET enable_caching_operators
+
+# a recursive CTE scans the files of a multi-file scan once per iteration, here with as many threads as files
+statement ok
+SET threads=2
+
+query I
+WITH RECURSIVE t(n, c) AS (
+	SELECT 1, 0::BIGINT
+	UNION ALL
+	SELECT n + 1, (SELECT count(*) FROM (FROM read_csv(['{TEST_DIR}/rescan.csv.gz', '{TEST_DIR}/rescan.csv.gz'],
+	                                                   buffer_size=100000) LIMIT 150000))
+	FROM t WHERE n < 4
+)
+SELECT string_agg(c::VARCHAR, ',' ORDER BY n) FROM t
+----
+0,150000,150000,150000
+
+# and with more threads than files
+statement ok
+SET threads=4
+
+query I
+WITH RECURSIVE t(n, c) AS (
+	SELECT 1, 0::BIGINT
+	UNION ALL
+	SELECT n + 1, (SELECT count(*) FROM (FROM read_csv(['{TEST_DIR}/rescan.csv.gz', '{TEST_DIR}/rescan.csv.gz'],
+	                                                   buffer_size=100000) LIMIT 150000))
+	FROM t WHERE n < 4
+)
+SELECT string_agg(c::VARCHAR, ',' ORDER BY n) FROM t
+----
+0,150000,150000,150000
+
+# A LIMIT stops a scan that one thread runs. An error stops one that several threads run, each with its own
+# scanner somewhere in the file
+foreach parallel true false
+
+statement ok
+PREPARE aborted AS
+SELECT count(*), sum(CASE WHEN i = $1::BIGINT THEN error('stop') ELSE i END)
+FROM read_single_csv_file('{TEST_DIR}/rescan.csv.gz', parallel={parallel}, buffer_size=100000)
+
+foreach row 70000 3 99999 40000
+
+statement error
+EXECUTE aborted({row}::BIGINT)
+----
+stop
+
+query II
+EXECUTE aborted(-1::BIGINT)
+----
+100000	4999950000
+
+endloop
+
+endloop
