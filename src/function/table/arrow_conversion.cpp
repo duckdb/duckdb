@@ -175,10 +175,14 @@ static ArrowListOffsetData ConvertArrowListOffsetsTemplated(Vector &vector, Arro
 	}
 
 	idx_t cur_offset = 0;
+	const auto child_length = NumericCast<idx_t>(array.children[0]->length);
 	ArrowAlignedBufferData<BUFFER_TYPE> offsets(array, 1, effective_offset, size + 1);
 	start_offset = offsets[0];
 	auto list_data = FlatVector::Writer<list_entry_t>(vector, size);
 	for (idx_t i = 0; i < size; i++) {
+		if (offsets[i + 1] < offsets[i] || offsets[i + 1] > child_length) {
+			throw ConversionException("Arrow list offsets must be non-decreasing and within the child array");
+		}
 		list_entry_t le;
 		le.offset = cur_offset;
 		le.length = offsets[i + 1] - offsets[i];
@@ -198,6 +202,7 @@ static ArrowListOffsetData ConvertArrowListViewOffsetsTemplated(Vector &vector, 
 	auto &list_size = result.list_size;
 
 	list_size = 0;
+	const auto child_length = NumericCast<idx_t>(array.children[0]->length);
 	ArrowAlignedBufferData<BUFFER_TYPE> offsets(array, 1, effective_offset, size);
 	ArrowAlignedBufferData<BUFFER_TYPE> sizes(array, 2, effective_offset, size);
 
@@ -207,21 +212,24 @@ static ArrowListOffsetData ConvertArrowListViewOffsetsTemplated(Vector &vector, 
 	// when we scan the child data
 
 	bool has_non_empty_entry = false;
-	BUFFER_TYPE lowest_offset = 0;
-	BUFFER_TYPE highest_offset = 0;
+	idx_t lowest_offset = 0;
+	idx_t highest_offset = 0;
 	auto list_data = FlatVector::GetDataMutable<list_entry_t>(vector);
 	for (idx_t i = 0; i < size; i++) {
 		auto &le = list_data[i];
+		if (offsets[i] > child_length || sizes[i] > child_length - offsets[i]) {
+			throw ConversionException("Arrow list view entries must lie within the child array");
+		}
 		le.offset = offsets[i];
 		le.length = sizes[i];
 		if (le.length != 0) {
-			auto end_offset = offsets[i] + sizes[i];
+			const auto end_offset = le.offset + le.length;
 			if (!has_non_empty_entry) {
-				lowest_offset = offsets[i];
+				lowest_offset = le.offset;
 				highest_offset = end_offset;
 				has_non_empty_entry = true;
 			} else {
-				lowest_offset = MinValue(lowest_offset, offsets[i]);
+				lowest_offset = MinValue(lowest_offset, le.offset);
 				highest_offset = MaxValue(highest_offset, end_offset);
 			}
 		}
