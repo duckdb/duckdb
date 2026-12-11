@@ -72,7 +72,6 @@ static const DefaultExtension internal_extensions[] = {
     {"tpcds", "Adds TPC-DS data generation and query support"},
     {"httpfs", "Adds support for reading and writing files over a HTTP(S) connection"},
     {"json", "Adds support for JSON operations"},
-    {"autocomplete", "Adds support for autocomplete in the shell"},
     {"motherduck", "Enables motherduck integration with the system"},
     {"mysql_scanner", "Adds support for connecting to a MySQL database"},
     {"odbc_scanner", "Adds support for connecting to remote databases over ODBC"},
@@ -374,6 +373,12 @@ void ExtensionHelper::ExecuteExtensionUpdate(ClientContext &context, const Pendi
 		result.tag = ExtensionUpdateResultTag::UPDATE_FAILED;
 		result.installed_version = result.prev_version;
 		result.error = error.Message();
+		return;
+	}
+	if (!install_result) {
+		// nothing was installed, e.g. for an extension that is now part of the core library
+		result.tag = ExtensionUpdateResultTag::STATICALLY_LOADED;
+		result.installed_version = result.prev_version;
 		return;
 	}
 

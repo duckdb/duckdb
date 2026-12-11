@@ -347,7 +347,7 @@ jobs:
     - name: Build DuckDB
       uses: duckdb/duckdb-ci/build-duckdb@main
       env:
-        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
         LINK_CORE_EXTENSIONS: 1
       with:
         build-type: relassert
@@ -1232,7 +1232,7 @@ jobs:
           EXPORT_DYNAMIC_SYMBOLS: 1
           REDUCE_SYMBOLS: 1
           EXTENSION_STATIC_BUILD: 0
-          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
           LINK_CORE_EXTENSIONS: 1
           DISABLE_STRING_INLINE: 1
           DESTROY_UNPINNED_BLOCKS: 1
@@ -1364,7 +1364,7 @@ jobs:
       env:
         BUILD_JEMALLOC: 1
         THREADSAN: 1
-        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
       with:
         build-type: reldebug
         build: python3 scripts/ci/retry.py -- make reldebug

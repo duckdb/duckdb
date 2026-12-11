@@ -312,7 +312,7 @@ class JobStagesTest(unittest.TestCase):
                     changed_extension_files=files,
                 )
                 entries = set(selection.extension_entries.split(","))
-                self.assertTrue({"autocomplete", "avro", "iceberg", "spatial", "mysql_scanner"} <= entries)
+                self.assertTrue({"avro", "iceberg", "spatial", "mysql_scanner"} <= entries)
                 self.assertTrue({"delta", "unity_catalog", "lance", "vortex"}.isdisjoint(entries))
                 if len(files) == 2:
                     self.assertEqual(list(selection.extension_groups), list(job_stages.EXTENSION_GROUP_CONFIGS))

@@ -68,9 +68,6 @@
 #include "shell_progress_bar.hpp"
 #include "shell_prompt.hpp"
 #include "highlighting.hpp"
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-#include "autocomplete_extension.hpp"
-#endif
 #include "shell_extension.hpp"
 #include <ctype.h>
 #include <algorithm>
@@ -1344,9 +1341,6 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 			// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
 			client_config.display_create_func = CreateAgentProgressBar;
 		}
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-		db->LoadStaticExtension<duckdb::AutocompleteExtension>();
-#endif
 		db->LoadStaticExtension<duckdb::ShellExtension>();
 		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
 		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active

@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -18,7 +17,7 @@ class ExtensionLinkageTest(unittest.TestCase):
             build = Path(directory)
             archives = build / "prebuilt"
             archives.mkdir()
-            names = ["core_functions", "icu", "json", "parquet", "autocomplete", "tpcds", "tpch"]
+            names = ["core_functions", "icu", "json", "parquet", "tpcds", "tpch"]
             core_archive = archives / ("duckdb_static.lib" if sys.platform == "win32" else "libduckdb_static.a")
             core_archive.touch()
             for name in names:
@@ -68,6 +67,32 @@ class ExtensionLinkageTest(unittest.TestCase):
                 ),
                 targets,
             )
+
+    def check_retired_extension_configures(self, flags, config=None):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            if config is not None:
+                config_file = build / "extensions.cmake"
+                config_file.write_text(config)
+                flags = [*flags, f"-DDUCKDB_EXTENSION_CONFIGS={config_file}"]
+            result = subprocess.run(
+                ["cmake", "-S", str(REPO_ROOT), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *flags],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            loaders = list(build.rglob("*_static_extension_loader.c"))
+            self.assertTrue(loaders)
+            for loader in loaders:
+                self.assertNotIn("autocomplete", loader.read_text(), loader)
+
+    def test_statically_linked_autocomplete_is_built_in(self):
+        self.check_retired_extension_configures(
+            ["-DBUILD_EXTENSIONS=autocomplete", "-DSTATICALLY_LINK_EXTENSIONS=autocomplete"]
+        )
+
+    def test_autocomplete_extension_config_is_built_in(self):
+        self.check_retired_extension_configures([], config="duckdb_extension_load(autocomplete)\n")
 
     def check_linkage(
         self,

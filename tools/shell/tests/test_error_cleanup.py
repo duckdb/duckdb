@@ -217,7 +217,7 @@ def test_configured_command_error_cleans_up_database(shell, tmp_path, mode):
 @pytest.mark.parametrize("mode", ["-format", "-format-file"])
 def test_format_failure_stops_following_commands(shell, tmp_path, mode):
     database = tmp_path / "format.duckdb"
-    # Fail binding the formatter query before function lookup, with or without autocomplete.
+    # Fail binding the formatter query before function lookup.
     setup = "CREATE TABLE saved AS SELECT 42 AS value; SET max_expression_depth=1;"
     arguments = ["-c", setup, mode]
     if mode == "-format-file":
