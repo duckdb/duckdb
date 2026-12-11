@@ -41,6 +41,7 @@ SET memory_limit = '256MB';
 query III
 SELECT count(*), sum(i),
        bool_and((prev_k IS NULL OR prev_k < k OR (prev_k = k AND prev_i < i)) AND
+                k = ((i * 6364136223846793005::UBIGINT + 1442695040888963407::UBIGINT) % 9223372036854775807::UBIGINT)::BIGINT AND
                 p = printf('%08d-%s', i, repeat('x', 240)))
 FROM (
     SELECT *, lag(k) OVER () AS prev_k, lag(i) OVER () AS prev_i
@@ -84,6 +85,9 @@ SELECT count(*), count(k), sum(i),
             OR (prev_k IS NULL AND k IS NULL AND prev_i < i)
             OR (prev_k IS NULL AND k IS NOT NULL)
             OR (prev_k IS NOT NULL AND k IS NOT NULL AND (prev_k < k OR (prev_k = k AND prev_i < i))))
+           AND k IS NOT DISTINCT FROM CASE WHEN i % 17 = 0 THEN NULL
+                                           ELSE repeat('k', 40) || lpad(((i * 9973) % 150000)::VARCHAR, 6, '0')
+                                      END
            AND p = printf('%06d-%s', i, repeat('p', 220))
        )
 FROM (
@@ -112,9 +116,11 @@ COPY (
 statement ok
 SET memory_limit = '256MB';
 
-query II
-SELECT count(*),
-       bool_and(prev_k IS NULL OR prev_k >= k)
+query IIIII
+SELECT count(*), count(DISTINCT k),
+       bool_and(prev_k IS NULL OR prev_k > k),
+       min(k) = repeat('s', 80) || '000000',
+       max(k) = repeat('s', 80) || '099999'
 FROM (
     SELECT k, lag(k) OVER () AS prev_k
     FROM read_csv('{TEST_DIR}/sorted_key_only.csv',
@@ -122,7 +128,7 @@ FROM (
                   header=false)
 );
 ----
-100000	true
+100000	100000	true	true	true
 
 # 4. verify_parallelism=true retains its default MaxThreads() and partition_size behavior.
 statement ok
@@ -153,6 +159,39 @@ PRAGMA disable_verify_parallelism;
 
 statement ok
 RESET debug_force_external;
+
+# 5. Wide variable-size keys (30k x 4KB) under 64MB and 4 threads:
+#    accounts for full key-chunk heap pins in EstimateRunPinBytes so multi-level merge avoids OOM.
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+SET threads = 4;
+
+statement ok
+COPY (
+    SELECT lpad(((i * 9973) % 30000)::VARCHAR, 6, '0') || repeat('k', 4096) AS k
+    FROM range(30000) t(i)
+    ORDER BY k
+) TO '{TEST_DIR}/sorted_wide_keys.csv' (HEADER false);
+
+statement ok
+SET memory_limit = '256MB';
+
+query IIIIIII
+SELECT count(*), count(DISTINCT k),
+       bool_and(prev_k IS NULL OR prev_k < k),
+       min(length(k)), max(length(k)),
+       min(k) = '000000' || repeat('k', 4096),
+       max(k) = '029999' || repeat('k', 4096)
+FROM (
+    SELECT k, lag(k) OVER () AS prev_k
+    FROM read_csv('{TEST_DIR}/sorted_wide_keys.csv',
+                  columns={'k': 'VARCHAR'},
+                  header=false)
+);
+----
+30000	30000	true	4102	4102	true	true
 
 statement ok
 RESET threads;
