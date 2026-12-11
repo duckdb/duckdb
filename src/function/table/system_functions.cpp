@@ -30,9 +30,11 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
 	DuckDBLogFun::RegisterFunction(*this);
 	DuckDBLogContextFun::RegisterFunction(*this);
+	DuckDBLogSinkTypesFun::RegisterFunction(*this);
 	DuckDBLogTypesFun::RegisterFunction(*this);
 	DuckDBIndexesFun::RegisterFunction(*this);
 	DuckDBIndexTypesFun::RegisterFunction(*this);
+	DuckDBReplacementScansFun::RegisterFunction(*this);
 	DuckDBSchemasFun::RegisterFunction(*this);
 	DuckDBDependenciesFun::RegisterFunction(*this);
 	DuckDBDialectsFun::RegisterFunction(*this);
@@ -59,6 +61,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBSecretTypeParametersFun::RegisterFunction(*this);
 	DuckDBSecretTypesFun::RegisterFunction(*this);
 	DuckDBSequencesFun::RegisterFunction(*this);
+	DuckDBStorageExtensionsFun::RegisterFunction(*this);
 	DuckDBTriggersFun::RegisterFunction(*this);
 	DuckDBSettingsFun::RegisterFunction(*this);
 	DuckDBTablesFun::RegisterFunction(*this);

@@ -33,12 +33,16 @@ static void ConstructPivots(PivotRef &ref, vector<PivotValueElement> &pivot_valu
 	bool last_pivot = pivot_idx + 1 == ref.pivots.size();
 	for (auto &entry : pivot.entries) {
 		PivotValueElement new_value = current_value;
-		string name = entry.alias.GetIdentifierName();
+		string name;
+		const bool has_alias = entry.alias.IsSet();
+		if (has_alias) {
+			name = entry.alias.GetIdentifierName();
+		}
 		D_ASSERT(entry.values.size() == pivot.pivot_expressions.size());
 		for (idx_t v = 0; v < entry.values.size(); v++) {
 			auto &value = entry.values[v];
 			new_value.values.push_back(value);
-			if (entry.alias.empty()) {
+			if (!has_alias) {
 				if (name.empty()) {
 					name = value.ToString();
 				} else {
@@ -46,13 +50,13 @@ static void ConstructPivots(PivotRef &ref, vector<PivotValueElement> &pivot_valu
 				}
 			}
 		}
-		if (!current_value.name.empty()) {
+		if (pivot_idx > 0) {
 			new_value.name = current_value.name + "_" + name;
 		} else {
 			new_value.name = std::move(name);
 		}
-		if (new_value.name.empty()) {
-			// the pivot value is an empty string - column names cannot be empty
+		if (new_value.name.empty() && !has_alias) {
+			// an unaliased empty string pivot value is named ''
 			new_value.name = "''";
 		}
 		if (last_pivot) {
@@ -205,12 +209,12 @@ static unique_ptr<SelectNode> PivotFilteredAggregate(ClientContext &context, Piv
 			} else {
 				aggr.FilterMutable() = filter->Copy();
 			}
-			auto &aggr_name = aggregate->GetAlias();
 			auto name = pivot_value.name;
-			if (ref.aggregates.size() > 1 || !aggr_name.empty()) {
+			if (aggregate->HasAlias()) {
+				name += "_" + aggregate->GetAlias().GetIdentifierName();
+			} else if (ref.aggregates.size() > 1) {
 				// if there are multiple aggregates specified we add the name of the aggregate as well
-				name += "_" +
-				        (aggr_name.empty() ? aggregate->GetName().GetIdentifierName() : aggr_name.GetIdentifierName());
+				name += "_" + aggregate->GetName().GetIdentifierName();
 			}
 			copied_aggr->SetAlias(Identifier(name));
 			subquery->select_list.push_back(std::move(copied_aggr));
@@ -234,7 +238,7 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 	idx_t group_count = 0;
 	for (auto &expr : subquery_stage1->select_list) {
 		bind_state.group_names.push_back(expr->GetName());
-		if (expr->GetAlias().empty()) {
+		if (!expr->HasAlias()) {
 			expr->SetAlias(Identifier("__internal_pivot_group" + std::to_string(++group_count)));
 		}
 		bind_state.internal_group_names.emplace_back(expr->GetAlias());
@@ -243,7 +247,7 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 	idx_t pivot_count = 0;
 	for (auto &pivot_column : ref.pivots) {
 		for (auto &pivot_expr : pivot_column.pivot_expressions) {
-			if (pivot_expr->GetAlias().empty()) {
+			if (!pivot_expr->HasAlias()) {
 				pivot_expr->SetAlias(Identifier("__internal_pivot_ref" + std::to_string(++pivot_count)));
 			}
 			auto pivot_alias = pivot_expr->GetAlias();
@@ -257,19 +261,19 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 	// finally add the aggregates
 	for (auto &aggregate : ref.aggregates) {
 		auto aggregate_alias = "__internal_pivot_aggregate" + std::to_string(++aggregate_count);
-		auto aggr_name = aggregate->GetAlias();
-		if (aggr_name.empty() && ref.aggregates.size() > 1) {
-			aggr_name = Identifier(aggregate->ToString());
-		}
-		if (!aggr_name.empty()) {
-			aggr_name = Identifier("_" + aggr_name);
+		// the name suffix of the aggregate columns: its alias, or its expression when there are several aggregates
+		string aggr_suffix;
+		if (aggregate->HasAlias()) {
+			aggr_suffix = "_" + aggregate->GetAlias().GetIdentifierName();
+		} else if (ref.aggregates.size() > 1) {
+			aggr_suffix = "_" + aggregate->ToString();
 		}
 
 		unique_ptr<ParsedExpression> aggregate_ref;
 		aggregate_ref = make_uniq<ColumnRefExpression>(Identifier(aggregate_alias));
 		ReplacePivotAggregateExpression(context, aggregate, aggregate_ref);
 
-		bind_state.aggregate_names.emplace_back(std::move(aggr_name));
+		bind_state.aggregate_names.emplace_back(std::move(aggr_suffix));
 		bind_state.internal_aggregate_names.push_back(Identifier(aggregate_alias));
 		aggregate_ref->SetAlias(Identifier(std::move(aggregate_alias)));
 		subquery_stage1->select_list.push_back(std::move(aggregate_ref));
@@ -294,16 +298,16 @@ unique_ptr<ParsedExpression> ConstructPivotExpression(unique_ptr<ParsedExpressio
 	strlen_children.push_back(cast->Copy());
 	auto length = make_uniq<CastExpression>(LogicalType::VARCHAR,
 	                                        make_uniq<FunctionExpression>("strlen", std::move(strlen_children)));
-	vector<unique_ptr<ParsedExpression>> prefix_children;
+	auto prefix_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	prefix_children.push_back(std::move(length));
 	prefix_children.push_back(ConstantExpression::String(":"));
 	auto prefix = make_uniq<FunctionExpression>("||", std::move(prefix_children));
-	vector<unique_ptr<ParsedExpression>> key_children;
+	auto key_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	key_children.push_back(std::move(prefix));
 	key_children.push_back(std::move(cast));
 	auto key = make_uniq<FunctionExpression>("||", std::move(key_children));
 
-	vector<unique_ptr<ParsedExpression>> coalesce_children;
+	auto coalesce_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	coalesce_children.push_back(std::move(key));
 	coalesce_children.push_back(ConstantExpression::String("N"));
 	auto coalesce = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(coalesce_children));
@@ -319,6 +323,9 @@ static unique_ptr<SelectNode> PivotListAggregate(PivotBindState &bind_state, Piv
 	auto subquery_ref = make_uniq<SubqueryRef>(std::move(subquery_select));
 
 	// add all of the groups
+	subquery_stage2->groups.group_expressions.reserve(bind_state.internal_group_names.size());
+	subquery_stage2->select_list.reserve(bind_state.internal_group_names.size() +
+	                                     bind_state.internal_aggregate_names.size() + 1);
 	for (idx_t gr = 0; gr < bind_state.internal_group_names.size(); gr++) {
 		subquery_stage2->groups.group_expressions.push_back(
 		    ConstantExpression::Integer(NumericCast<int64_t>(subquery_stage2->select_list.size() + 1)));
@@ -347,7 +354,7 @@ static unique_ptr<SelectNode> PivotListAggregate(PivotBindState &bind_state, Piv
 				expr = std::move(coalesce);
 			} else {
 				// string concat
-				vector<unique_ptr<ParsedExpression>> concat_children;
+				auto concat_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(3);
 				concat_children.push_back(std::move(expr));
 				concat_children.push_back(ConstantExpression::String("_"));
 				concat_children.push_back(std::move(coalesce));
@@ -489,7 +496,7 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 			name_to_position[Identifier(unique_names[i])] = i;
 		}
 
-		vector<unique_ptr<Expression>> expanded_aggs;
+		auto expanded_aggs = vector<unique_ptr<Expression>>::WithCapacity(ref.bound_aggregate_names.size());
 		for (auto &expected_name : ref.bound_aggregate_names) {
 			idx_t position = name_to_position[expected_name];
 			expanded_aggs.push_back(aggregates[position]->Copy());
@@ -507,8 +514,10 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 	vector<LogicalType> child_types;
 	result.child_binder->bind_context.GetTypesAndNames(child_names, child_types);
 
-	vector<Identifier> names;
-	vector<LogicalType> types;
+	auto pivot_column_count = ref.bound_pivot_values.size() * ref.bound_aggregate_names.size();
+	auto names = vector<Identifier>::WithCapacity(ref.bound_group_names.size() + pivot_column_count);
+	auto types = vector<LogicalType>::WithCapacity(ref.bound_group_names.size() + pivot_column_count);
+	result.bound_pivot.pivot_values.reserve(pivot_column_count);
 	// emit the groups
 	for (idx_t i = 0; i < ref.bound_group_names.size(); i++) {
 		names.push_back(ref.bound_group_names[i]);
@@ -534,10 +543,10 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 		}
 	}
 	result.bound_pivot.group_count = ref.bound_group_names.size();
-	result.bound_pivot.types = types;
+	result.bound_pivot.types = std::move(types);
 	Identifier subquery_alias = ref.alias.empty() ? Identifier("__unnamed_pivot") : ref.alias;
 	QueryResult::DeduplicateColumns(names);
-	bind_context.AddGenericBinding(result.bind_index, subquery_alias, names, types);
+	bind_context.AddGenericBinding(result.bind_index, subquery_alias, names, result.bound_pivot.types);
 
 	MoveCorrelatedExpressions(*result.child_binder);
 
@@ -555,7 +564,7 @@ static void BindPivotConstantInList(unique_ptr<ParsedExpression> &expr, vector<V
 		throw BinderException(expr->GetQueryLocation(), "PIVOT IN list must contain constant expressions");
 	}
 	auto folded_value = ExpressionExecutor::EvaluateScalar(binder.context, *bound_expr);
-	values.push_back(folded_value);
+	values.push_back(std::move(folded_value));
 }
 
 static bool TryExtractUnpivotList(ParsedExpression &expr, vector<Identifier> &column_names) {
@@ -692,7 +701,10 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 				auto enum_value = EnumType::GetValue(Value::ENUM(i, type));
 				PivotColumnEntry entry;
 				entry.values.emplace_back(enum_value);
-				entry.alias = Identifier(std::move(enum_value));
+				if (!enum_value.empty()) {
+					// an empty value keeps its '' name
+					entry.alias = Identifier(std::move(enum_value));
+				}
 				pivot.entries.push_back(std::move(entry));
 			}
 		}
@@ -801,12 +813,9 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	if (!entry.expr) {
 		// pivot entry without an expression - generate one
 		UnpivotEntry unpivot_entry;
-		unpivot_entry.alias = Identifier(entry.alias.GetIdentifierName());
+		unpivot_entry.alias = entry.alias;
 		for (auto &val : entry.values) {
 			auto column_name = val.ToString();
-			if (column_name.empty()) {
-				throw BinderException("UNPIVOT - empty column name not supported");
-			}
 			unpivot_entry.expressions.push_back(make_uniq<ColumnRefExpression>(Identifier(column_name)));
 		}
 		unpivot_entries.push_back(std::move(unpivot_entry));
@@ -816,11 +825,8 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	vector<Identifier> column_names;
 	if (TryExtractUnpivotList(*entry.expr, column_names)) {
 		UnpivotEntry unpivot_entry;
-		unpivot_entry.alias = Identifier(entry.alias.GetIdentifierName());
+		unpivot_entry.alias = entry.alias;
 		for (auto &column_name : column_names) {
-			if (column_name.empty()) {
-				throw BinderException("UNPIVOT - empty column name not supported");
-			}
 			unpivot_entry.expressions.push_back(make_uniq<ColumnRefExpression>(column_name));
 		}
 		unpivot_entries.push_back(std::move(unpivot_entry));
@@ -835,8 +841,8 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	for (auto &expr : star_columns) {
 		// create one pivot entry per result column
 		UnpivotEntry unpivot_entry;
-		if (!expr->GetAlias().empty()) {
-			unpivot_entry.alias = Identifier(expr->GetAlias().GetIdentifierName());
+		if (expr->HasAlias()) {
+			unpivot_entry.alias = expr->GetAlias();
 		}
 		unpivot_entry.expressions.push_back(std::move(expr));
 		unpivot_entries.push_back(std::move(unpivot_entry));
@@ -923,7 +929,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 			                      entry);
 		}
 	}
-	vector<Value> unpivot_names;
+	auto unpivot_names = vector<Value>::WithCapacity(unpivot_entries.size());
 	for (auto &entry : unpivot_entries) {
 		string generated_name;
 		D_ASSERT(entry.expressions.size() == entry.column_names.size());
@@ -932,14 +938,13 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 			if (name_entry == name_map.end()) {
 				throw InternalException("Unpivot - could not find column name in name map");
 			}
-			if (!generated_name.empty()) {
+			if (c > 0) {
 				generated_name += "_";
 			}
 			generated_name += name_entry->second;
 		}
-		unpivot_names.emplace_back(!entry.alias.empty() ? entry.alias : Identifier(generated_name));
+		unpivot_names.emplace_back(entry.alias.IsSet() ? entry.alias : Identifier(generated_name));
 	}
-	vector<vector<unique_ptr<ParsedExpression>>> unpivot_expressions;
 	for (idx_t v_idx = 1; v_idx < unpivot_entries.size(); v_idx++) {
 		if (unpivot_entries[v_idx].expressions.size() != unpivot_entries[0].expressions.size()) {
 			throw BinderException(
@@ -949,6 +954,8 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 		}
 	}
 
+	auto unpivot_expressions =
+	    vector<vector<unique_ptr<ParsedExpression>>>::WithCapacity(unpivot_entries[0].expressions.size());
 	for (idx_t v_idx = 0; v_idx < unpivot_entries[0].expressions.size(); v_idx++) {
 		vector<unique_ptr<ParsedExpression>> expressions;
 		expressions.reserve(unpivot_entries.size());

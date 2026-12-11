@@ -4,6 +4,7 @@ endif()
 
 add_subdirectory(allocator)
 add_subdirectory(arrow)
+add_subdirectory(compression)
 add_subdirectory(crypto)
 add_subdirectory(enums)
 add_subdirectory(exception)
@@ -40,6 +41,7 @@ add_library_unity(
   compressed_file_system.cpp
   constants.cpp
   checksum.cpp
+  crc.cpp
   encryption_functions.cpp
   encryption_key_manager.cpp
   encryption_state.cpp

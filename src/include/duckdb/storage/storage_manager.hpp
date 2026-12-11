@@ -20,7 +20,9 @@ namespace duckdb {
 struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
+class Binder;
 class QueryNode;
+struct CreateViewInfo;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -165,12 +167,23 @@ public:
 	static constexpr StorageVersion EMPTY_MEMBER_NAMES_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Whether a type holds a STRUCT with only empty member names
 	static bool ContainsAllEmptyNamesStruct(const LogicalType &type);
-	//! Throws when a type written to the catalog holds a STRUCT with only empty member names this version cannot store
-	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject) const;
-	//! Throws when a stored expression holds an empty member or argument name this version cannot store
-	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
-	//! The same check over every expression of a stored query (a view or a table macro)
-	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! Throws when a type written to the catalog holds a STRUCT this version cannot store: one with only empty member
+	//! names, an unbound type with an empty member name, or any empty member name in a type read back as a cast
+	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
+	                                       bool read_as_cast = false) const;
+	//! Throws when a stored expression holds an empty alias, column, member or argument name this version cannot store,
+	//! or (for expressions that are never bound) a union_extract or struct_extract with an empty literal key
+	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
+	                                                 bool check_extract_keys = false) const;
+	//! The same check over every expression and column alias list of a stored query (a view or a table macro)
+	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys = false) const;
+	//! The same check over a view's column aliases and query
+	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info, bool check_extract_keys = false) const;
+	//! Throws when the stored definition the binder bound extracts a STRUCT or UNION member by an empty name, which
+	//! older engines reject when binding it
+	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
+	//! Throws the error for an empty name in a stored expression this version cannot store
+	void ThrowEmptyMemberNamesNotSupported() const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

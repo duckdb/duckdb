@@ -266,6 +266,8 @@ public:
 	}
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
+	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
+	static idx_t ExactBitmapSize(uhugeint_t span);
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 private:

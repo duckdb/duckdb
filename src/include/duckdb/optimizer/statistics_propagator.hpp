@@ -23,6 +23,7 @@
 
 namespace duckdb {
 
+class CTEDefinitionScope;
 class ExpressionFilter;
 
 class Optimizer;
@@ -164,7 +165,7 @@ private:
 	//! Run a comparison between the statistics and the table filter; returns the prune result
 	FilterPropagateResult PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
 	                                           array_ptr<const ProjectionIndex> columns,
-	                                           unique_ptr<Expression> &replacement);
+	                                           unique_ptr<ExpressionFilter> &replacement);
 	//! Narrow scan inputs using conjuncts without changing the installed predicate's evaluation guards.
 	void UpdateScanFilterStatistics(const Expression &condition);
 	//! Derive value ranges only when evaluating the original expression is safe on the current input domain.
@@ -173,7 +174,7 @@ private:
 	struct ScanFilterAnalysis {
 		bool can_skip_evaluation = true;
 		FilterPropagateResult truth = FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		unique_ptr<Expression> specialization;
+		unique_ptr<ExpressionFilter> specialization;
 	};
 	ScanFilterAnalysis PropagateWholeScanPredicate(LogicalGet &get, const ExpressionFilter &filter,
 	                                               array_ptr<const ProjectionIndex> columns,
@@ -239,6 +240,8 @@ private:
 	};
 	//! The map of CTE index -> statistics of its definition
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
+	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
 	//! Node stats for the current node
