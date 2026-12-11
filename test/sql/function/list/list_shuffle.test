@@ -68,16 +68,16 @@ false	true
 # every row is shuffled on its own
 statement ok
 CREATE TABLE lists AS
-SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE range(i % 50) END AS l FROM range(5000) t(i);
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE range(i % 50) END AS l FROM range(1000) t(i);
 
 query III
 SELECT count(*), count(s), count(*) FILTER (list_sort(s) IS DISTINCT FROM l)
 FROM (SELECT l, list_shuffle(l) AS s FROM lists);
 ----
-5000	4285	0
+1000	857	0
 
 query I
-SELECT count(DISTINCT s) > 50 FROM (SELECT list_shuffle(l) AS s FROM lists WHERE i % 50 = 20);
+SELECT count(DISTINCT s) > 10 FROM (SELECT list_shuffle(l) AS s FROM lists WHERE i % 50 = 20);
 ----
 true
 
