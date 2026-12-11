@@ -1,8 +1,11 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+
+#include <cmath>
 
 namespace duckdb {
 
@@ -37,6 +40,52 @@ string BoundConstantExpression::ToString() const {
 //! only not distinct after normalization (e.g. INTERVAL 1 MONTH vs INTERVAL 30 DAY) can have different effects in
 //! expressions - DATE '2008-05-17' + INTERVAL 1 MONTH is 2008-06-17, but + INTERVAL 30 DAY is 2008-06-16 - so
 //! they compare by their raw (months, days, micros) fields, not by normalized equality.
+//! Floating point 0.0 and -0.0 are equal too, but signbit and 1 / x tell them apart, so they also need the sign.
+template <class T>
+static bool SameFloat(T left, T right) {
+	if (Value::IsNan(left) || Value::IsNan(right)) {
+		return Value::IsNan(left) == Value::IsNan(right);
+	}
+	return left == right && std::signbit(left) == std::signbit(right);
+}
+
+static bool SameFloatRepresentation(const Value &left, const Value &right) {
+	if (left.IsNull() || right.IsNull()) {
+		return left.IsNull() == right.IsNull();
+	}
+	const vector<Value> *left_children;
+	const vector<Value> *right_children;
+	switch (left.type().InternalType()) {
+	case PhysicalType::FLOAT:
+		return SameFloat(left.GetValueUnsafe<float>(), right.GetValueUnsafe<float>());
+	case PhysicalType::DOUBLE:
+		return SameFloat(left.GetValueUnsafe<double>(), right.GetValueUnsafe<double>());
+	case PhysicalType::LIST:
+		left_children = &ListValue::GetChildren(left);
+		right_children = &ListValue::GetChildren(right);
+		break;
+	case PhysicalType::ARRAY:
+		left_children = &ArrayValue::GetChildren(left);
+		right_children = &ArrayValue::GetChildren(right);
+		break;
+	case PhysicalType::STRUCT:
+		left_children = &StructValue::GetChildren(left);
+		right_children = &StructValue::GetChildren(right);
+		break;
+	default:
+		return !ValueOperations::DistinctFrom(left, right);
+	}
+	if (left_children->size() != right_children->size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left_children->size(); i++) {
+		if (!SameFloatRepresentation((*left_children)[i], (*right_children)[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool SameRepresentation(const Value &left, const Value &right) {
 	if (left.type().id() == LogicalTypeId::INTERVAL) {
 		if (left.IsNull() || right.IsNull()) {
@@ -44,7 +93,13 @@ static bool SameRepresentation(const Value &left, const Value &right) {
 		}
 		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
 	}
-	if (!TypeVisitor::Contains(left.type(), LogicalTypeId::VARIANT)) {
+	const bool has_variant = TypeVisitor::Contains(left.type(), LogicalTypeId::VARIANT);
+	if (!has_variant && TypeVisitor::Contains(left.type(), [](const LogicalType &type) {
+		    return type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE;
+	    })) {
+		return SameFloatRepresentation(left, right);
+	}
+	if (!has_variant) {
 		return !ValueOperations::DistinctFrom(left, right);
 	}
 	Vector left_vector(left, count_t(1));
