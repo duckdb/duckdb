@@ -26,7 +26,7 @@ public:
 	HashedSort(ClientContext &context, const vector<unique_ptr<Expression>> &partition_bys,
 	           const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
 	           const vector<unique_ptr<BaseStatistics>> &partitions_stats, idx_t estimated_cardinality,
-	           bool require_payload = false);
+	           bool require_payload = false, optional_idx partition_limit = optional_idx());
 
 public:
 	//===--------------------------------------------------------------------===//
