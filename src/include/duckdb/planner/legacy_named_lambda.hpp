@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "duckdb/common/string.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
@@ -20,6 +21,7 @@ class ParsedExpression;
 class ScalarFunctionSet;
 
 struct LegacyNamedLambda {
+	static string ExpressionToSQL(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
 	static void Check(ClientContext &context, Catalog &catalog, CreateInfo &info);
 	static void Check(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
 	static void RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info);

@@ -375,6 +375,17 @@ private:
 
 } // namespace
 
+string LegacyNamedLambda::ExpressionToSQL(ClientContext &context, CatalogEntry &entry,
+                                          const ParsedExpression &expression) {
+	if (entry.internal) {
+		return expression.ToString();
+	}
+	auto copy = expression.Copy();
+	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), entry.ParentSchema().GetSchemaPath());
+	rewrite.VisitExpression(*copy);
+	return copy->ToString();
+}
+
 void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info) {
 	if (entry.internal) {
 		return;

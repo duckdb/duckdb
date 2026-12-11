@@ -11,6 +11,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/main/query_result.hpp"
 
 #include <set>
@@ -129,7 +130,7 @@ public:
 
 class TableColumnHelper : public ColumnHelper {
 public:
-	explicit TableColumnHelper(TableCatalogEntry &entry) : entry(entry) {
+	TableColumnHelper(ClientContext &context, TableCatalogEntry &entry) : context(context), entry(entry) {
 		for (auto &constraint : entry.GetConstraints()) {
 			if (constraint->type == ConstraintType::NOT_NULL) {
 				auto &not_null = constraint->Cast<NotNullConstraint>();
@@ -153,9 +154,9 @@ public:
 	const Value ColumnDefault(idx_t col) override {
 		auto &column = entry.GetColumn(LogicalIndex(col));
 		if (column.Generated()) {
-			return Value(column.GeneratedExpression().ToString());
+			return GenerationExpression(col);
 		} else if (column.HasDefaultValue()) {
-			return Value(column.DefaultValue().ToString());
+			return Value(LegacyNamedLambda::ExpressionToSQL(context, entry, column.DefaultValue()));
 		}
 		return Value();
 	}
@@ -176,10 +177,11 @@ public:
 		if (!column.Generated()) {
 			return Value();
 		}
-		return Value(column.GeneratedExpression().ToString());
+		return Value(LegacyNamedLambda::ExpressionToSQL(context, entry, column.GeneratedExpression()));
 	}
 
 private:
+	ClientContext &context;
 	TableCatalogEntry &entry;
 	std::set<idx_t> not_null_cols;
 };
@@ -249,7 +251,7 @@ private:
 unique_ptr<ColumnHelper> ColumnHelper::Create(ClientContext &context, CatalogEntry &entry) {
 	switch (entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		return make_uniq<TableColumnHelper>(entry.Cast<TableCatalogEntry>());
+		return make_uniq<TableColumnHelper>(context, entry.Cast<TableCatalogEntry>());
 	case CatalogType::VIEW_ENTRY:
 		return make_uniq<ViewColumnHelper>(context, entry.Cast<ViewCatalogEntry>());
 	default:
