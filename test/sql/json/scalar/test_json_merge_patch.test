@@ -46,6 +46,15 @@ SELECT JSON_MERGE_PATCH('[1, 2]', '{"id": 47}');
 ----
 {"id":47}
 
+# RFC 7396 treats a non-object original as an empty object
+query TTTT
+SELECT json_merge_patch('1', '{"a":null,"b":2}'),
+       json_merge_patch('"s"', '{"a":{"b":null}}'),
+       json_merge_patch('{}', '{"a":null,"b":2}'),
+       json_merge_patch('{"a":[1]}', '{"a":{"b":null}}');
+----
+{"b":2}	{"a":{}}	{"b":2}	{"a":{}}
+
 query T
 SELECT JSON_MERGE_PATCH('{ "a": 1, "b":2 }','{ "a": 3, "c":4 }');
 ----
