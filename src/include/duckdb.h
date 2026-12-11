@@ -9853,6 +9853,10 @@ DUCKDB_C_API char *duckdb_value_varchar(duckdb_result *result, idx_t col, idx_t 
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
  *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
+ *
  * history:
  * - stable: v0.6.0
  * - deprecated: v1.0.0
@@ -9884,6 +9888,10 @@ DUCKDB_C_API char *duckdb_value_varchar_internal(duckdb_result *result, idx_t co
 #if DUCKDB_API_VERSION_AT_LEAST(0, 6, 0) && (DUCKDB_API_VERSION_BELOW(1, 0, 0) || DUCKDB_API_ALLOW_DEPRECATED)
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+ *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
  *
  * history:
  * - stable: v0.6.0
