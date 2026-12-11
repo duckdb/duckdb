@@ -162,6 +162,10 @@ public:
 	//! Construct a query that appends data from, typically, a column data collection.
 	static string ConstructQuery(TableDescription &description_p, const Identifier &table_name,
 	                             const vector<Identifier> &expected_names);
+	//! Build an INSERT over the buffered rows for either table append path.
+	static unique_ptr<SQLStatement> CreateInsertStatement(TableDescription &description,
+	                                                      ColumnDataCollection &collection,
+	                                                      vector<Identifier> expected_names = {});
 
 private:
 	//! A shared pointer to the context of this appender.
