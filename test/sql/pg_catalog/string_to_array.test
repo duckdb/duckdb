@@ -1,0 +1,235 @@
+# name: test/sql/pg_catalog/string_to_array.test
+# description: PostgreSQL-compatible pg_catalog.string_to_array (scalar & table) and string_to_table
+# group: [pg_catalog]
+
+# scalar pg_catalog.string_to_array
+
+query I
+SELECT pg_catalog.string_to_array('x.y.z', '.')
+----
+[x, y, z]
+
+query I
+SELECT pg_catalog.string_to_array(NULL, '.')
+----
+NULL
+
+query I
+SELECT pg_catalog.string_to_array('a.b', NULL)
+----
+[a, ., b]
+
+query I
+SELECT pg_catalog.string_to_array('abc', '')
+----
+[abc]
+
+query I
+SELECT pg_catalog.string_to_array('', '.')
+----
+[]
+
+query I
+SELECT pg_catalog.string_to_array('', NULL)
+----
+[]
+
+query I
+SELECT pg_catalog.string_to_array('', '')
+----
+[]
+
+query I
+SELECT pg_catalog.string_to_array('a..b', '.')
+----
+[a, '', b]
+
+query I
+SELECT pg_catalog.string_to_array('a.b.', '.')
+----
+[a, b, '']
+
+query I
+SELECT pg_catalog.string_to_array('a.b.c', '.', 'b')
+----
+[a, NULL, c]
+
+query I
+SELECT pg_catalog.string_to_array('a..b', '.', '')
+----
+[a, NULL, b]
+
+query I
+SELECT pg_catalog.string_to_array('abc', '', 'abc')
+----
+[NULL]
+
+# table string_to_array (returns one row of type VARCHAR[])
+
+query I
+SELECT * FROM string_to_array('x.y.z', '.')
+----
+[x, y, z]
+
+query I
+SELECT * FROM string_to_array(NULL, '.')
+----
+NULL
+
+query I
+SELECT * FROM string_to_array('a.b', NULL)
+----
+[a, ., b]
+
+query I
+SELECT * FROM string_to_array('abc', '')
+----
+[abc]
+
+query I
+SELECT * FROM string_to_array('', '.')
+----
+[]
+
+query I
+SELECT * FROM string_to_array('a..b', '.')
+----
+[a, '', b]
+
+query I
+SELECT * FROM string_to_array('a.b.c', '.', 'b')
+----
+[a, NULL, c]
+
+# table pg_catalog.string_to_array
+
+query I
+SELECT * FROM pg_catalog.string_to_array('x.y.z', '.')
+----
+[x, y, z]
+
+query I
+SELECT * FROM pg_catalog.string_to_array(NULL, '.')
+----
+NULL
+
+query I
+SELECT * FROM pg_catalog.string_to_array('a.b', NULL)
+----
+[a, ., b]
+
+query I
+SELECT * FROM pg_catalog.string_to_array('abc', '')
+----
+[abc]
+
+query I
+SELECT * FROM pg_catalog.string_to_array('', '.')
+----
+[]
+
+query I
+SELECT * FROM pg_catalog.string_to_array('a.b.c', '.', 'b')
+----
+[a, NULL, c]
+
+# table string_to_table (one row per piece; empty/NULL input returns no rows)
+
+query I
+SELECT * FROM string_to_table('x.y.z', '.')
+----
+x
+y
+z
+
+query I
+SELECT * FROM string_to_table(NULL, '.')
+----
+
+query I
+SELECT * FROM string_to_table('a.b', NULL)
+----
+a
+.
+b
+
+query I
+SELECT * FROM string_to_table('abc', '')
+----
+abc
+
+query I
+SELECT * FROM string_to_table('', '.')
+----
+
+query I
+SELECT * FROM string_to_table('', NULL)
+----
+
+query I
+SELECT * FROM string_to_table('', '')
+----
+
+query I
+SELECT * FROM string_to_table('a..b', '.')
+----
+a
+(empty)
+b
+
+query I
+SELECT * FROM string_to_table('a.b.', '.')
+----
+a
+b
+(empty)
+
+query I
+SELECT * FROM string_to_table('a.b.c', '.', 'b')
+----
+a
+NULL
+c
+
+query I
+SELECT * FROM string_to_table('a..b', '.', '')
+----
+a
+NULL
+b
+
+# table pg_catalog.string_to_table
+
+query I
+SELECT * FROM pg_catalog.string_to_table('x.y.z', '.')
+----
+x
+y
+z
+
+query I
+SELECT * FROM pg_catalog.string_to_table(NULL, '.')
+----
+
+query I
+SELECT * FROM pg_catalog.string_to_table('a.b', NULL)
+----
+a
+.
+b
+
+query I
+SELECT * FROM pg_catalog.string_to_table('abc', '')
+----
+abc
+
+query I
+SELECT * FROM pg_catalog.string_to_table('', '.')
+----
+
+query I
+SELECT * FROM pg_catalog.string_to_table('a.b.c', '.', 'b')
+----
+a
+NULL
+c
