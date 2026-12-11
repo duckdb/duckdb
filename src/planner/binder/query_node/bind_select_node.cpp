@@ -479,21 +479,29 @@ void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
 	}
 }
 
-void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
+void Binder::NormalizeFilterStarExpression(ParsedExpression &expr, bool in_filter) {
+	optional_ptr<unique_ptr<ParsedExpression>> filter;
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expr.Cast<FunctionExpression>();
-		if (function.Filter()) {
-			BindWhereStarExpression(function.FilterMutable());
-		}
+		filter = &expr.Cast<FunctionExpression>().FilterMutable();
 	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
-		auto &window = expr.Cast<WindowExpression>();
-		if (window.Filter()) {
-			BindWhereStarExpression(window.FilterMutable());
-		}
+		filter = &expr.Cast<WindowExpression>().FilterMutable();
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
+	// recurse first so a nested FILTER expands its own COLUMNS(*) before an enclosing one does
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<ParsedExpression> &child) {
+		if (filter && &child == filter.get()) {
+			// the binder rejects a third FILTER level, so it expands together with the second instead of on its own
+			if (!in_filter) {
+				NormalizeFilterStarExpression(*child, true);
+			}
+			return;
+		}
+		NormalizeFilterStarExpression(*child, in_filter);
+	});
+
+	if (filter && *filter) {
+		BindWhereStarExpression(*filter);
+	}
 }
 
 void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
