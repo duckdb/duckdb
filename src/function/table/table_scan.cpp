@@ -1150,21 +1150,6 @@ static bool IsEligibleIndexScan(const IndexEntry &entry, VisibilityBound visibil
 	       entry.AddedBefore(visibility_bound);
 }
 
-static ExpressionType FlipComparison(ExpressionType type) {
-	switch (type) {
-	case ExpressionType::COMPARE_LESSTHAN:
-		return ExpressionType::COMPARE_GREATERTHAN;
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-	case ExpressionType::COMPARE_GREATERTHAN:
-		return ExpressionType::COMPARE_LESSTHAN;
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	default:
-		return type;
-	}
-}
-
 // Column bounds collected from the comparisons of one filter.
 struct NumericBounds {
 	bool has_lower = false;
@@ -1191,12 +1176,6 @@ static bool IsIntegerType(const LogicalType &type) {
 	}
 }
 
-// A physical table scan references its columns positionally.
-static bool IsColumnReference(const Expression &expr) {
-	auto expression_class = expr.GetExpressionClass();
-	return expression_class == ExpressionClass::BOUND_COLUMN_REF || expression_class == ExpressionClass::BOUND_REF;
-}
-
 // Collect the bounds the filter places on the column. A range that arrives as two comparisons on the
 // same column is one interval, so the bounds intersect instead of multiplying.
 static bool CollectBounds(const Expression &expr, NumericBounds &bounds) {
@@ -1213,18 +1192,12 @@ static bool CollectBounds(const Expression &expr, NumericBounds &bounds) {
 		return false;
 	}
 	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	auto comparison_type = expr.GetExpressionType();
-	const Value *constant;
-	if (IsColumnReference(left) && right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		constant = &right.Cast<BoundConstantExpression>().GetValue();
-	} else if (IsColumnReference(right) && left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		constant = &left.Cast<BoundConstantExpression>().GetValue();
-		comparison_type = FlipComparison(comparison_type);
-	} else {
+	ExpressionType comparison_type;
+	auto constant_expr = ExpressionFilter::TryGetColumnConstantComparison(comparison, comparison_type);
+	if (!constant_expr) {
 		return false;
 	}
+	const auto *constant = &constant_expr->GetValue();
 	// A NULL constant is not a bound this estimate can use.
 	if (constant->IsNull() || !IsIntegerType(constant->type())) {
 		return false;
@@ -1367,8 +1340,8 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 	// row IDs than a single ART scan.
 	idx_t row_id_budget = max_count;
 
-	// GetStatistics reads transaction-local statistics under the table storage lock, and a concurrent first
-	// append takes that lock while holding the index-list lock this loop holds. Read it before the loop.
+	// GetStatistics reads transaction-local statistics under the table storage lock. A concurrent first
+	// append holds that lock while it takes the index-list lock this loop holds. Read it before the loop.
 	vector<unique_ptr<BaseStatistics>> column_stats(input.column_indexes.size());
 	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
 		if (!filter_set.TryGetFilterByColumnIndex(ProjectionIndex(i))) {
