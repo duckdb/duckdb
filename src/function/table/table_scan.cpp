@@ -329,7 +329,7 @@ public:
 				Vector local_vector(LogicalType::ROW_TYPE, row_id_data, scan_count);
 				auto &filters = l_state.scan_state.GetFilterInfo();
 				optional_ptr<ScanFilterInfo> pruning_filters;
-				if (filters.GetFilterList().size() > 1) {
+				if (filters.GetFilterList().size() > 1 || !filters.GetPruningFilters().empty()) {
 					pruning_filters = filters;
 				}
 

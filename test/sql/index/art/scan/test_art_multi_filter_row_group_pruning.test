@@ -115,6 +115,13 @@ foreach mode SYNCHRONOUS TASK_EXECUTOR
 statement ok
 SET debug_physical_table_scan_execution_strategy = '{mode}'
 
+# The only remaining filter compares two columns, including the index key.
+query I
+SELECT id FROM pruning.sparse WHERE id IN (2, 10, 100, 4096, 6144) AND id < lookup_key ORDER BY id
+----
+2
+10
+
 query I rowsort
 SELECT id FROM pruning.sparse
 WHERE id IN (0, 2, 4096, 4098, 6144, 6146) AND (event_time < 2048 OR event_time >= 6144)
