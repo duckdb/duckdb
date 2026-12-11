@@ -16,8 +16,10 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -410,27 +412,23 @@ void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<Joi
 	if (!get.function.filter_pushdown || get.ordinality_idx.IsValid() || get.extra_info.sample_options) {
 		return;
 	}
-	const auto bindings = get.GetColumnBindings();
+	const unordered_set<ProjectionIndex> projected(get.projection_ids.begin(), get.projection_ids.end());
 	vector<JoinFilterPushdownColumn> accepted_columns;
 	filter_column_set_t seen;
 	for (auto &input_filter : columns) {
-		if (input_filter.probe_column_index.table_index != get.table_index) {
+		const auto &binding = input_filter.probe_column_index;
+		if (binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size() ||
+		    (!projected.empty() && !projected.count(binding.column_index))) {
 			continue;
 		}
-		if (get.function.supports_pushdown_type) {
-			auto column_id = get.GetColumnIndex(input_filter.probe_column_index).GetPrimaryIndex();
-			if (!get.function.supports_pushdown_type(*get.bind_data, column_id)) {
-				continue;
-			}
+		const auto &column_id = get.GetColumnIndex(binding);
+		if (get.function.supports_pushdown_type &&
+		    !get.function.supports_pushdown_type(*get.bind_data, column_id.GetPrimaryIndex())) {
+			continue;
 		}
 		auto filter = input_filter.Copy();
-		for (idx_t i = 0; i < bindings.size(); i++) {
-			if (filter.probe_column_index.column_index == bindings[i].column_index) {
-				filter.storage_type = get.GetColumnType(get.GetColumnIndex(bindings[i]));
-				break;
-			}
-		}
-		D_ASSERT(filter.storage_type != LogicalType::INVALID);
+		filter.storage_type = get.GetColumnType(column_id);
 		if (filter.input_expression && !RuntimeFilterInputMatchesType(*filter.input_expression, filter.storage_type)) {
 			continue;
 		}
@@ -1132,6 +1130,113 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 	}
 }
 
+// These operators preserve the origin of each row, so the ordinary column targets also describe the tuple.
+static bool CanPushCompositeFilterTo(const LogicalOperator &op, const LogicalGet &get) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		break;
+	default:
+		return false;
+	}
+	bool can_reorder = true;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		can_reorder &= !(*expression)->CanThrow() && !ExpressionBarrier::Contains(**expression);
+	});
+	if (!can_reorder) {
+		return false;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		return &op == &get;
+	}
+	return CanPushCompositeFilterTo(*op.children[0], get);
+}
+
+static idx_t GetCompositeFilterKeyCount(const LogicalComparisonJoin &join,
+                                        const vector<JoinFilterPushdownColumn> &columns,
+                                        const JoinFilterPushdownInfo &pushdown) {
+	idx_t key_count = 0;
+	for (idx_t i = 0; i < join.conditions.size(); i++) {
+		const auto &condition = join.conditions[i];
+		if (!condition.IsComparison()) {
+			return 0;
+		}
+		// Probe expressions run before the hash lookup, including those for inequalities.
+		const auto &probe_key = condition.GetLHS();
+		if (probe_key.CanThrow() || probe_key.IsVolatile() || ExpressionBarrier::Contains(probe_key)) {
+			return 0;
+		}
+		if (condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			return 0;
+		}
+		if (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
+			// Equality conditions come first. Every one must have reached this scan in join-key order.
+			if (key_count == columns.size() || pushdown.join_condition[columns[key_count].join_filter_idx] != i) {
+				return 0;
+			}
+			key_count++;
+		}
+	}
+	return key_count;
+}
+
+static unique_ptr<ExpressionFilter> CreateCompositeFilter(ClientContext &context, LogicalGet &get,
+                                                          const vector<JoinFilterPushdownColumn> &columns,
+                                                          const LogicalComparisonJoin &join,
+                                                          const JoinFilterPushdownInfo &pushdown) {
+	if (columns.size() < 2 || !CanPushCompositeFilterTo(*join.children[0], get)) {
+		return nullptr;
+	}
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.CanReorderFilters()) {
+		return nullptr;
+	}
+	const auto key_count = GetCompositeFilterKeyCount(join, columns, pushdown);
+	if (key_count < 2) {
+		return nullptr;
+	}
+	vector<LogicalType> key_types;
+	vector<unique_ptr<Expression>> keys;
+	key_types.reserve(key_count);
+	keys.reserve(key_count);
+	for (idx_t i = 0; i < key_count; i++) {
+		const auto &column = columns[i];
+		if (column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION) {
+			return nullptr;
+		}
+		bool preserves_cast_errors = false;
+		auto input = RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, column, preserves_cast_errors);
+		const auto &condition = join.conditions[pushdown.join_condition[column.join_filter_idx]];
+		if (preserves_cast_errors || input->CanThrow() ||
+		    input->GetReturnType() != condition.GetLHS().GetReturnType()) {
+			return nullptr;
+		}
+		BoundColumnRefExpression reference(column.storage_type, column.probe_column_index);
+		ExpressionFilter::ReplaceExpressionRecursive(input, reference);
+		key_types.push_back(input->GetReturnType());
+		keys.push_back(std::move(input));
+	}
+	float threshold;
+	idx_t vectors;
+	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::BF, threshold, vectors);
+	auto bloom = BoundScalarFunction(BloomFilterScalarFun::GetFunction(key_types));
+	auto data = make_uniq<BloomFilterFunctionData>(nullptr, false, "tuple", LogicalType::HASH, threshold, vectors);
+	BoundFunctionExpression expression(std::move(bloom), std::move(keys), std::move(data));
+	auto filter = get.BindPushdownExpression(context, expression);
+	// The build hashes keys in join order. A reader rewrite must preserve that same tuple.
+	if (!filter) {
+		return nullptr;
+	}
+	const auto &indexes = filter->GetColumnIndexes();
+	if (!expression.Equals(
+	        *filter->ToExpression(get, array_ptr<const ProjectionIndex>(indexes.data(), indexes.size())))) {
+		return nullptr;
+	}
+	return filter;
+}
+
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
 	const auto can_pushdown = CanGenerateJoinFilters(join);
 	const auto can_collect_probe_bounds =
@@ -1190,6 +1295,11 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 	}
 	for (auto &target : pushdown_filter_targets.targets) {
 		auto &get = target.op.Cast<LogicalGet>();
+		JoinFilterPushdownFilter get_filter;
+		if (pushdown_filter_targets.targets.size() == 1) {
+			get_filter.composite_filter =
+			    CreateCompositeFilter(optimizer.GetContext(), get, target.columns, join, *pushdown_info);
+		}
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
 			const auto comparison =
@@ -1212,7 +1322,6 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
 		}
 
-		JoinFilterPushdownFilter get_filter;
 		get_filter.dynamic_filters = get.dynamic_filters;
 		get_filter.columns = std::move(get_columns);
 		get_filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
