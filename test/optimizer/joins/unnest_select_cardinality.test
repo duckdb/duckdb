@@ -37,6 +37,14 @@ EXPLAIN (FORMAT JSON) SELECT unnest(varying) FROM unnest_stored WHERE i = 1;
 ----
 logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(varying\)",\s*"Estimated Cardinality":\s*"2".*
 
+# Stored list lengths survive a window that supplies a result column.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT rn, unnest(xs)
+FROM (SELECT xs, row_number() OVER (ORDER BY xs[1] DESC) AS rn FROM unnest_stored);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"name":\s*"WINDOW".*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"6".*
+
 # Side-by-side lists use the largest per-row width.
 query II
 EXPLAIN (FORMAT JSON) SELECT unnest([1, 2]), unnest([4, 5, 6]) FROM range(3);
