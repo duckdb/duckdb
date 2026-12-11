@@ -1,0 +1,58 @@
+# name: test/parquet/variant/variant_shredding_multiple_files.test
+# description: SHREDDING on one VARIANT column while another is shredded by analysis, written to several files
+# group: [variant]
+
+require parquet
+
+statement ok
+CREATE TABLE tbl AS
+SELECT range AS id, range % 2 AS part, range::VARIANT AS explicit, ('duck' || range)::VARIANT AS analyzed
+FROM range(4096);
+
+# A new file per row group
+statement ok
+COPY tbl TO '{TEST_DIR}/variant_shredding_rotate'
+(FORMAT parquet, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1, SHREDDING {explicit: 'BIGINT'});
+
+# A new file per row group, written in order
+statement ok
+COPY (SELECT * FROM tbl ORDER BY id) TO '{TEST_DIR}/variant_shredding_ordered'
+(FORMAT parquet, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1, SHREDDING {explicit: 'BIGINT'});
+
+# A file per partition
+statement ok
+COPY tbl TO '{TEST_DIR}/variant_shredding_partition' (FORMAT parquet, PARTITION_BY (part), SHREDDING {explicit: 'BIGINT'});
+
+# The statistics of RETURN_STATS are kept per leaf column
+query IIIII
+WITH stats AS (
+    COPY tbl TO '{TEST_DIR}/variant_shredding_stats'
+    (FORMAT parquet, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1, SHREDDING {explicit: 'BIGINT'}, RETURN_STATS)
+)
+SELECT column_statistics['"explicit"."metadata"']['variant_type'],
+       column_statistics['"explicit"."typed_value"']['num_values'],
+       column_statistics['"explicit"."typed_value"']['null_count'],
+       column_statistics['"analyzed"."typed_value"']['num_values'],
+       column_statistics['"analyzed"."typed_value"']['null_count']
+FROM stats;
+----
+STRUCT(metadata BLOB, "value" BLOB, typed_value BIGINT)	2048	0	2048	0
+STRUCT(metadata BLOB, "value" BLOB, typed_value BIGINT)	2048	0	2048	0
+
+foreach dir variant_shredding_rotate variant_shredding_ordered variant_shredding_partition variant_shredding_stats
+
+# Both columns are shredded in both files
+query II
+SELECT type, count(*) FROM parquet_schema('{TEST_DIR}/{dir}/**/*.parquet') WHERE name = 'typed_value' GROUP BY ALL ORDER BY ALL;
+----
+BYTE_ARRAY	2
+INT64	2
+
+# Every row reads back with its own values
+query II
+SELECT count(*), count(*) FILTER (WHERE explicit::BIGINT = id AND analyzed::VARCHAR = 'duck' || id)
+FROM read_parquet('{TEST_DIR}/{dir}/**/*.parquet');
+----
+4096	4096
+
+endloop
