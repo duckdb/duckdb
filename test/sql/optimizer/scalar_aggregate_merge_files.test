@@ -94,13 +94,13 @@ SELECT (SELECT count(*) FROM read_json('{TEST_DIR}/sam_sales.json') WHERE q < 10
 ----
 450	4999	6
 
-# a CSV scan that drops the rows it fails to parse returns a row when every column it reads parses: the count over x
-# alone sees every row, the sum over y only the rows whose y is a number
+# a CSV scan that drops the rows it fails to parse drops them for every projection: both branches
+# see only the rows whose every column parses, whichever columns they read
 query II
 SELECT (SELECT count(*) FROM read_csv('{TEST_DIR}/sam_bad.csv', ignore_errors = true, columns = {'x': 'INTEGER', 'y': 'INTEGER'}) WHERE x > 0) AS a,
        (SELECT sum(y) FROM read_csv('{TEST_DIR}/sam_bad.csv', ignore_errors = true, columns = {'x': 'INTEGER', 'y': 'INTEGER'}) WHERE x > 10) AS b
 ----
-30	347
+26	347
 
 # the same columns read by both branches: one scan returns the same rows to both
 query II
