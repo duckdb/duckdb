@@ -1,0 +1,38 @@
+# name: test/sql/storage/wal/wal_alter_type_using_search_path.test
+# description: Replay ALTER TYPE with a USING expression that was resolved through the search path
+# group: [wal]
+
+require skip_reload
+
+load {TEST_DIR}/wal_alter_type_using_search_path.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.plus_one(x) AS x + 1;
+
+statement ok
+CREATE TABLE s.t(i INTEGER);
+
+statement ok
+INSERT INTO s.t VALUES (1);
+
+statement ok
+SET search_path = 's';
+
+statement ok
+ALTER TABLE t ALTER i TYPE BIGINT USING plus_one(i);
+
+restart
+
+query I
+SELECT * FROM s.t;
+----
+2
