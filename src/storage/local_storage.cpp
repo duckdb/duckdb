@@ -806,6 +806,10 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	// after this, the local storage is no longer required and can be cleared
 	auto table_storage = table_manager.MoveEntries();
 	for (auto &entry : table_storage) {
+		// release transaction-local append indexes before flushing into the global indexes
+		entry.second->GetAppendIndexes().Clear();
+	}
+	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
