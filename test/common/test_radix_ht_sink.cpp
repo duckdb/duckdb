@@ -1429,8 +1429,9 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 		const auto old_materialized = local.ht->GetMaterializedCount();
 		REQUIRE(retained_size >= 1048576 * sizeof(ht_entry_t));
 		fixture.Global().config.SetRadixBitsToExternal();
-		local.ht->Abandon();
 		if (fail_shrink) {
+			// Forced eviction allocates while unpinning, so unpin before arming the failure.
+			local.ht->Abandon();
 			failure.FailAfter(*fixture.con.context, fixture.Global().config.sink_capacity * sizeof(ht_entry_t), 0);
 		}
 		local.PrepareForSpill(fixture.Global());

@@ -394,6 +394,9 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 			REQUIRE(selected.get_index(i) == expected[i]);
 		}
 		REQUIRE(second_filters.SelectRows(input, full, expected.size()) == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			REQUIRE(full.get_index(i) == expected[i]);
+		}
 		REQUIRE(second_filters.SelectRows(input, rejected, rejected_count) == 0);
 		REQUIRE(input.size() == count);
 		for (idx_t i = 0; i < count; i++) {
@@ -404,6 +407,26 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 	first.Initialize(columns);
 	REQUIRE_FALSE(first_filters.HasMultiColumnRowFilters());
 	REQUIRE_FALSE(lifetime.expired());
+	// The second reader still runs the shared program after the first released it.
+	const auto select_pair = [&](idx_t first_row, idx_t second_row, idx_t expected_count) {
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		for (const auto row : {first_row, second_row}) {
+			input.data[0].Append(left[row]);
+			input.data[1].Append(Value::INTEGER(99));
+			input.data[2].Append(right[row]);
+		}
+		SelectionVector descending(2);
+		descending.set_index(0, 1);
+		descending.set_index(1, 0);
+		REQUIRE(second_filters.SelectRows(input, descending, 2) == expected_count);
+		if (expected_count == 2) {
+			REQUIRE(descending.get_index(0) == 1);
+			REQUIRE(descending.get_index(1) == 0);
+		}
+	};
+	select_pair(0, 2, 2);
+	select_pair(1, 4, 0);
 	second.Initialize(columns);
 	REQUIRE_FALSE(second_filters.HasMultiColumnRowFilters());
 	REQUIRE(lifetime.expired());

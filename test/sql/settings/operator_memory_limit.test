@@ -44,8 +44,7 @@ SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'operator_mem
 ----
 operator_memory_limit	NULL	VARCHAR
 
-# A low operator budget triggers external processing; the zero temp quota prevents offload.
-# A small global cap keeps the out-of-memory cases quick.
+# A small global cap and zero temporary quota reject these blocking operations.
 statement ok
 SET threads=1
 
@@ -105,7 +104,6 @@ SELECT SUM(i) FROM range(1000) t(i)
 499500
 
 # small GROUP BY - hash table fits in budget
-# Exercise both sink strategies; the slow test covers more budgets and worker counts.
 foreach threads 1 4
 
 statement ok
@@ -124,24 +122,6 @@ SELECT i % 10 as g, COUNT(*) FROM range(1000) t(i) GROUP BY 1 ORDER BY 1
 7	100
 8	100
 9	100
-
-endloop
-
-statement ok
-RESET max_temp_directory_size
-
-foreach threads 1 4
-
-statement ok
-SET threads={threads}
-
-# Preserve the minimum working set after the table fills and starts spilling.
-# Keep tuple metadata below the memory limit with small vectors.
-query III
-SELECT COUNT(*), MIN(n), MAX(n)
-FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(40000) t(i) GROUP BY g)
-----
-20000	2	2
 
 endloop
 
@@ -171,3 +151,22 @@ query I
 SELECT COUNT(*) FROM range(10) a, range(10) b
 ----
 100
+
+statement ok
+RESET max_temp_directory_size
+
+# Exercise both radix sink strategies with a low operator budget.
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+# Preserve the minimum working set after the table fills and starts spilling.
+# Keep tuple metadata below the memory limit with small vectors.
+query III
+SELECT COUNT(*), MIN(n), MAX(n)
+FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(100000) t(i) GROUP BY g)
+----
+20000	5	5
+
+endloop

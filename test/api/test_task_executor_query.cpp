@@ -3,6 +3,7 @@
 #include "result_wait_helpers.hpp"
 
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -162,6 +163,12 @@ TEST_CASE("A stream with a blocked result collector drains while task executors 
 	     {string("SELECT te_work(i) FROM t"), "SELECT te_work(i) FROM range(" + std::to_string(row_count) + ") t(i)"}) {
 		auto stream = OpenStream(con, query);
 		DrainWatchdog watchdog(con);
+		// A producer parks on the full buffer before the consumer starts.
+		Deadline deadline;
+		while (!stream->GetBufferedData().HasBlockedSink() && !deadline.Passed()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		REQUIRE(stream->GetBufferedData().HasBlockedSink());
 		int64_t expected = 0;
 		idx_t chunks = 0;
 		while (auto chunk = stream->Fetch()) {
