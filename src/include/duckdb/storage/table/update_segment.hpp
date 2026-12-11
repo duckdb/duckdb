@@ -101,6 +101,7 @@ private:
 	void InitializeUpdateInfo(idx_t vector_idx);
 	void ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t update_count, idx_t vector_index);
 	void CompactStringHeapIfNeeded(UpdateInfo &root_info, idx_t vector_index, idx_t new_size);
+	void ReleaseStringHeapIfUnused(const StorageLockKey &lock, UpdateInfo &root_info, idx_t vector_index);
 	void AddStringHeapReference(const StorageLockKey &lock, idx_t vector_index, Vector &result) const;
 };
 

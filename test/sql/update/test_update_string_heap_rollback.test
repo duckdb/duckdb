@@ -1,0 +1,126 @@
+# name: test/sql/update/test_update_string_heap_rollback.test
+# description: Test that UpdateStringHeap memory is released when no non-inlined strings remain after rollback or cleanup
+# group: [update]
+
+# the memory bound below assumes the standard vector size and inlined short strings
+require vector_size 2048
+
+require strinline
+
+statement ok
+SET wal_autocheckpoint='1TB'
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE t AS SELECT i, 'base' || i AS s FROM range(20000) tbl(i);
+
+statement ok
+CREATE TABLE mem_before AS SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ALLOCATOR'
+
+# 1. Full rollback releases the update string heaps (including across repeated cycles)
+loop round 0 3
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE t SET s = repeat('x', 1000) || i
+
+statement ok
+ROLLBACK
+
+endloop
+
+query I
+SELECT COUNT(*) FROM t WHERE s = 'base' || i
+----
+20000
+
+query I
+SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 4 * 1024 * 1024
+            THEN 'ok'
+            ELSE error(concat('expected < 4MB after full rollback, got ', m.memory_usage_bytes - b.bytes))
+       END
+FROM duckdb_memory() m, mem_before b
+WHERE m.tag = 'ALLOCATOR'
+----
+ok
+
+# 2. Partial rollback where root retains only inlined strings still releases the string heaps
+statement ok
+UPDATE t SET s = 'short' WHERE i % 2048 = 0
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE t SET s = repeat('y', 1000) || i
+
+statement ok
+ROLLBACK
+
+query II
+SELECT COUNT(*) FILTER (WHERE s = 'short'), COUNT(*) FILTER (WHERE s = 'base' || i) FROM t
+----
+10	19990
+
+query I
+SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 4 * 1024 * 1024
+            THEN 'ok'
+            ELSE error(concat('expected < 4MB after partial rollback, got ', m.memory_usage_bytes - b.bytes))
+       END
+FROM duckdb_memory() m, mem_before b
+WHERE m.tag = 'ALLOCATOR'
+----
+ok
+
+# 3. Overwriting non-inlined strings with inlined strings releases the heaps once old snapshots finish
+statement ok con2
+UPDATE t SET s = repeat('z', 1000) || i
+
+statement ok con1
+BEGIN
+
+# Pin con1's snapshot before con2 overwrites the strings
+query I con1
+SELECT COUNT(*) FROM t WHERE s = repeat('z', 1000) || i
+----
+20000
+
+statement ok con2
+UPDATE t SET s = 'inlined'
+
+# con1 still sees the non-inlined strings via the update chain
+query I con1
+SELECT COUNT(*) FROM t WHERE s = repeat('z', 1000) || i
+----
+20000
+
+statement ok con1
+COMMIT
+
+query I
+SELECT COUNT(*) FROM t WHERE s = 'inlined'
+----
+20000
+
+query I
+SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 4 * 1024 * 1024
+            THEN 'ok'
+            ELSE error(concat('expected < 4MB after cleanup, got ', m.memory_usage_bytes - b.bytes))
+       END
+FROM duckdb_memory() m, mem_before b
+WHERE m.tag = 'ALLOCATOR'
+----
+ok
+
+# 4. Subsequent non-inlined updates work seamlessly after the string heaps were released
+statement ok
+UPDATE t SET s = repeat('after', 200) || i
+
+query I
+SELECT COUNT(*) FROM t WHERE s = repeat('after', 200) || i
+----
+20000
