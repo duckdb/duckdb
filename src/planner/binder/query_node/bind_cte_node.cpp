@@ -151,6 +151,12 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	types = query.types;
 	// names are picked from the LHS, unless aliases are explicitly specified
 	names = query.names;
+	auto mode = parent_binder.GetBindingMode();
+	bool extracting_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	if (!extracting_names && aliases.size() > names.size()) {
+		throw BinderException("WITH query %s has %lld columns available but %lld columns specified", binding.GetAlias(),
+		                      names.size(), aliases.size());
+	}
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
 		names[i] = aliases[i];
 	}
