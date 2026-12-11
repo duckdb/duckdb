@@ -530,6 +530,14 @@ bool StructColumnData::HasInexactStatistics() const {
 	return false;
 }
 
+void StructColumnData::CheckpointReuse() {
+	ColumnData::CheckpointReuse();
+	validity->CheckpointReuse();
+	for (auto &sub_column : sub_columns) {
+		sub_column->CheckpointReuse();
+	}
+}
+
 bool StructColumnData::HasAnyUpdates() const {
 	if (validity->HasAnyUpdates()) {
 		return true;

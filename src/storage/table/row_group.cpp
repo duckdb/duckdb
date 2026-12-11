@@ -1904,6 +1904,11 @@ bool RowGroup::HasUnchangedColumns() const {
 RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	bool can_reuse_metadata = CanReuseMetadata(writer);
 	if (can_reuse_metadata && !HasChanges(writer.GetCheckpointOptions().visibility_bound)) {
+		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
+			if (ColumnIsLoaded(column_idx)) {
+				columns[column_idx]->CheckpointReuse();
+			}
+		}
 		RowGroupWriteData result;
 		result.write_action = RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA;
 		if (GetCollection().SupportsPerColumnWrites()) {
@@ -1995,6 +2000,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 				result.statistics.push_back(BaseStatistics::CreateEmpty(GetCollection().GetTypes()[column_idx]));
 			} else {
 				// carry forward existing column data and statistics
+				columns[column_idx]->CheckpointReuse();
 				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
 				result_row_group->columns[column_idx] = columns[column_idx];
 				auto col_stats = columns[column_idx]->GetStatistics();

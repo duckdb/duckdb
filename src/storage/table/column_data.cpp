@@ -163,6 +163,10 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 		if (&target == this && updates.use_count() == 1) {
 			segment->ClearIfUnused(visibility_bound);
 		}
+		if (segment->HasUpdates()) {
+			// a later checkpoint clears what is left, also when the WAL is empty
+			GetStorageManager().MarkInexactStatistics();
+		}
 		return;
 	}
 	// older transactions still read values from the segment, so the target's statistics must cover them
@@ -212,6 +216,23 @@ bool ColumnData::HasAnyChanges() const {
 bool ColumnData::HasInexactStatistics() const {
 	// updates still in the segment may have widened the statistics as well
 	return stats_inexact || HasUpdates();
+}
+
+void ColumnData::CheckpointReuse() {
+	auto update_segment = GetUpdates();
+	if (update_segment) {
+		unique_lock<mutex> guard(updates->lock);
+		// while an older column shares the segment, that column clears it when it goes away
+		bool sole_holder = updates.use_count() == 1;
+		guard.unlock();
+		if (sole_holder) {
+			update_segment->ClearIfUnused(base_bound);
+		}
+	}
+	if (stats_inexact || HasUpdates()) {
+		// a later checkpoint rewrites the column or clears the segment, also when the WAL is empty
+		GetStorageManager().MarkInexactStatistics();
+	}
 }
 
 bool ColumnData::HasAnyUpdates() const {

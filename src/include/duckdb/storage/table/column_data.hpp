@@ -148,6 +148,8 @@ public:
 	virtual bool HasAnyChanges() const;
 	//! Whether updates may have widened the statistics of this column or of a column nested in it
 	virtual bool HasInexactStatistics() const;
+	//! A checkpoint reuses this column: clear the updates no transaction reads, or request another checkpoint
+	virtual void CheckpointReuse();
 	//! Whether or not the column has ANY updates, including in child columns
 	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector

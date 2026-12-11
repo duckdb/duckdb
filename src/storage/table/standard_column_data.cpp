@@ -335,6 +335,11 @@ bool StandardColumnData::HasInexactStatistics() const {
 	return ColumnData::HasInexactStatistics() || validity->HasInexactStatistics();
 }
 
+void StandardColumnData::CheckpointReuse() {
+	ColumnData::CheckpointReuse();
+	validity->CheckpointReuse();
+}
+
 bool StandardColumnData::HasAnyUpdates() const {
 	return ColumnData::HasAnyUpdates() || validity->HasAnyUpdates();
 }
