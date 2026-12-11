@@ -24,7 +24,7 @@ class JobStagesTest(unittest.TestCase):
     UNITTEST_TOKEN_RE = re.compile(r"(?:\./)?[\w./-]*unittest(?:\.exe)?$")
 
     def setUp(self):
-        # CI's overrides replace the whole job selection, so clear them. Pop, don't set "": "" selects only prepare.
+        # Unset the CI overrides, since even an empty OVERRIDE_JOBS selects only prepare
         patcher = mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
