@@ -117,7 +117,7 @@ static void ReplaceNames(vector<Identifier> &detected_names, CSVStateMachine &st
 			return;
 		}
 		if (options.name_list.size() > dialect_options.num_cols) {
-			if (options.null_padding) {
+			if (options.null_padding.GetValue()) {
 				// we increase our types
 				idx_t col = 0;
 				for (idx_t i = dialect_options.num_cols; i < options.name_list.size(); i++) {
@@ -240,7 +240,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 	// check if header row is all null and/or consistent with detected column data types
 	// If null-padding is not allowed and there is a mismatch between our header candidate and the number of columns
 	// We can't detect the dialect/type options properly
-	if (!options.null_padding && best_sql_types_candidates_per_column_idx.size() != best_header_row.size()) {
+	if (!options.null_padding.GetValue() && best_sql_types_candidates_per_column_idx.size() != best_header_row.size()) {
 		if (options.ignore_errors.GetValue()) {
 			dialect_options.header = false;
 			for (idx_t col = 0; col < dialect_options.num_cols; col++) {
@@ -294,7 +294,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 	// update parser info, and read, generate & set col_names based on previous findings
 	if (has_header) {
 		dialect_options.header = true;
-		if (options.null_padding && !options.dialect_options.skip_rows.IsSetByUser()) {
+		if (options.null_padding.GetValue() && !options.dialect_options.skip_rows.IsSetByUser()) {
 			if (dialect_options.skip_rows.GetValue() > 0) {
 				dialect_options.skip_rows = dialect_options.skip_rows.GetValue() - 1;
 			}
@@ -325,7 +325,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			detected_names.emplace_back(col_name);
 			name_collision_count[col_name] = 0;
 		}
-		if (best_header_row.size() < dialect_options.num_cols && options.null_padding) {
+		if (best_header_row.size() < dialect_options.num_cols && options.null_padding.GetValue()) {
 			for (idx_t col = best_header_row.size(); col < dialect_options.num_cols; col++) {
 				detected_names.emplace_back(GenerateColumnName(dialect_options.num_cols, col));
 			}

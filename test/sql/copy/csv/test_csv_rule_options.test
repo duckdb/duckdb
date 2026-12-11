@@ -1,0 +1,1059 @@
+# name: test/sql/copy/csv/test_csv_rule_options.test
+# description: The individual parsing rule options behind the CSV dialects
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('1,a\,7'), ('2,a\x,8'), ('3,c\')) t(line)) TO '{TEST_DIR}/rule_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+# escape_mode anywhere keeps a plain quote as data when it escapes the delimiter
+statement ok
+COPY (SELECT '1,a\,b"c' AS line) TO '{TEST_DIR}/rule_escape_quote.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT b FROM read_csv('{TEST_DIR}/rule_escape_quote.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='anywhere');
+----
+a,b"c
+
+# an escape leading NULL string matches literally when the escape only works inside quotes
+statement ok
+COPY (SELECT * FROM (VALUES ('1,\N'), ('2,x')) t(line)) TO '{TEST_DIR}/rule_nullstr_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/rule_nullstr_escape.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', nullstr='\N') ORDER BY a;
+----
+1	true
+2	false
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_nullstr_escape.csv', new_line=NULL::VARCHAR[]);
+----
+This is not accepted as a newline
+
+# where the escape works outside quotes the NULL string matches a plain field of the escape and its character
+foreach escape_mode anywhere quotes_only
+
+query IT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/rule_nullstr_escape.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', nullstr='\N') ORDER BY a;
+----
+1	true
+2	false
+
+endloop
+
+# under quotes_only only a plain field of just the escape and the character matches, at any buffer size
+statement ok
+COPY (SELECT * FROM (VALUES ('1,x'), ('22,\N'), ('3,"\N"'), ('4,N'), ('5,\Nx'), ('66,N\'), ('7,\\N')) t(line)) TO '{TEST_DIR}/rule_nullstr_quotes_only.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+foreach buffer_size 8 2000000
+
+foreach parallel true false
+
+query ITT
+SELECT a, b, b IS NULL FROM read_csv('{TEST_DIR}/rule_nullstr_quotes_only.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', buffer_size={buffer_size}, parallel={parallel}) ORDER BY a;
+----
+1	x	false
+3	N	false
+4	N	false
+5	Nx	false
+7	N	false
+22	NULL	true
+66	N	false
+
+# a plain NULL string matches what these fields read as
+query IT
+SELECT a, b IS NULL FROM read_csv('{TEST_DIR}/rule_nullstr_quotes_only.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', nullstr='N', new_line='\n', buffer_size={buffer_size}, parallel={parallel}) ORDER BY a;
+----
+1	false
+3	true
+4	true
+5	false
+7	true
+22	true
+66	true
+
+endloop
+
+endloop
+
+# escape_mode anywhere lets the escape work outside quoted values, escaping any character after it
+query TTT
+SELECT a, replace(b, chr(10), '<nl>'), c FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY a;
+----
+1	a,7	NULL
+2	ax	8
+3	c<nl>	NULL
+
+# escape_mode quotes_only keeps the delimiter and line break active, as the escape only escapes specials
+query TTT
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', escape_mode='quotes_only') ORDER BY a;
+----
+1	a	7
+2	ax	8
+3	c	NULL
+
+# escape_mode quoted reads the escape as data outside quotes, the default
+query TTT
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', escape_mode='quoted') ORDER BY a;
+----
+1	a\	7
+2	a\x	8
+3	c\	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', quote='"', escape='"', escape_mode='quotes_only');
+----
+ESCAPE_MODE 'quotes_only' requires an ESCAPE character other than the QUOTE character
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', escape_mode='sometimes');
+----
+ESCAPE_MODE must be quoted, anywhere or quotes_only
+
+# unterminated_quote null_at_line_end ends the record on a line break even inside quotes
+statement ok
+COPY (SELECT * FROM (VALUES ('1,"x'), ('y",2'), ('3,ok,4')) t(line)) TO '{TEST_DIR}/rule_lines.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lines.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY a;
+----
+1	NULL	NULL
+3	ok	4
+y"	2	NULL
+
+# the field left open counts toward the column check
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_lines.csv', columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, unterminated_quote='null_at_line_end');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+# embedded_quotes doubled collapses a doubled quote with an unrelated escape, in and outside quoted values
+statement ok
+COPY (SELECT * FROM (VALUES ('1,"a""b"'), ('2,p""q')) t(line)) TO '{TEST_DIR}/rule_doubled.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, embedded_quotes='doubled') ORDER BY a;
+----
+1	a"b
+2	p"q
+
+# an escape that does not work in a plain field stays data when a quote sends the field through unescaping
+statement ok
+COPY (SELECT * FROM (VALUES ('1,a\b""c'), ('2,ab\c"'), ('3,"a\"b""c"'), ('4,a\""b')) t(line)) TO '{TEST_DIR}/rule_doubled_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+foreach buffer_size 12 13 2000000
+
+foreach parallel true false
+
+query IT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_escape.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='doubled', new_line='\n', buffer_size={buffer_size}, parallel={parallel}) ORDER BY a;
+----
+1	a\b"c
+2	ab\c"
+3	a"b"c
+4	a\"b
+
+endloop
+
+endloop
+
+query IT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_escape.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='doubled', unterminated_quote='null_at_line_end') WHERE a = 2;
+----
+2	ab\c"
+
+# where the escape works outside quotes it is consumed there
+foreach escape_mode anywhere quotes_only
+
+query IT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_escape.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', embedded_quotes='doubled') WHERE a < 4 ORDER BY a;
+----
+1	ab"c
+2	abc"
+3	a"b"c
+
+endloop
+
+# without an escape character a NUL byte in a field with a doubled quote is data
+statement ok
+COPY (SELECT 'a' || chr(0) || 'b""c' AS line) TO '{TEST_DIR}/rule_doubled_nul.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT length(v), v = 'a' || chr(0) || 'b"c' FROM read_csv('{TEST_DIR}/rule_doubled_nul.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+5	true
+
+# a lone quote under doubled stays data, also when a line rule reads open quotes as NULL
+statement ok
+COPY (SELECT * FROM (VALUES ('1,ab"'), ('2,c')) t(line)) TO '{TEST_DIR}/rule_doubled_lone.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_lone.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='doubled', unterminated_quote='null_at_line_end') ORDER BY a;
+----
+1	ab"
+2	c
+
+query IT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_lone.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='doubled') ORDER BY a;
+----
+1	ab"
+2	c
+
+query TT
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', embedded_quotes='doubled') ORDER BY a;
+----
+1	a"b
+2	p"q
+
+# without an escape character a doubled quote collapses too, wherever a buffer boundary falls in its field
+statement ok
+COPY (SELECT * FROM (VALUES ('p'), ('q'), ('abcd""e'), ('z')) t(line)) TO '{TEST_DIR}/rule_doubled_boundary.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+foreach buffer_size 8 64
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_boundary.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size={buffer_size}, parallel=false);
+----
+p
+q
+abcd"e
+z
+
+endloop
+
+loop prefix 1 8
+
+statement ok
+COPY (SELECT encode(repeat('p', {prefix}) || chr(10) || 'ab""c' || chr(10) || 'z' || chr(10))) TO '{TEST_DIR}/rule_doubled_buffers.csv' (FORMAT BLOB);
+
+foreach embedded_quotes doubled toggle doubled_toggle
+
+foreach parallel true false
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_buffers.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='{embedded_quotes}', new_line='\n', buffer_size=8, parallel={parallel}) WHERE v NOT LIKE 'p%';
+----
+ab"c
+z
+
+endloop
+
+endloop
+
+endloop
+
+# a doubled quote inside a quoted value collapses without an escape character
+statement ok
+COPY (SELECT '"a""b"' AS line) TO '{TEST_DIR}/rule_doubled_quoted.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TI
+SELECT v, length(v) FROM read_csv('{TEST_DIR}/rule_doubled_quoted.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+a"b	3
+
+# the reopened section reads delimiters and quotes as a quoted value does
+statement ok
+COPY (SELECT encode('"a"",b"' || chr(10))) TO '{TEST_DIR}/rule_doubled_delim.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_delim.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+a",b
+
+statement ok
+COPY (SELECT encode('"a"""' || chr(10))) TO '{TEST_DIR}/rule_doubled_close.csv' (FORMAT BLOB);
+
+query TI
+SELECT v, length(v) FROM read_csv('{TEST_DIR}/rule_doubled_close.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+a"	2
+
+# an unclosed reopened section is an unterminated quote
+statement ok
+COPY (SELECT encode('"a""' || chr(10))) TO '{TEST_DIR}/rule_doubled_open.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_open.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled');
+----
+<REGEX>:.*(unterminated|UNTERMINATED).*
+
+# parallel and sequential reads agree on the escape-less doubled quote
+statement ok
+COPY (SELECT encode(repeat('p' || chr(10), 1023) || '"a""b"' || chr(10) || 'z' || chr(10))) TO '{TEST_DIR}/rule_doubled_range.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT v FROM read_csv('{TEST_DIR}/rule_doubled_range.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled', buffer_size=8192, max_line_size=2048, parallel={parallel}) WHERE v <> 'p';
+----
+a"b
+z
+
+endloop
+
+# the sniffer prompt treats a user-set terminator list as a user-set new_line
+statement ok
+COPY (SELECT encode('1' || chr(10) || '2' || chr(10))) TO '{TEST_DIR}/rule_sniff_list.csv' (FORMAT BLOB);
+
+query I
+SELECT (length(Prompt) - length(replace(Prompt, 'new_line', ''))) / length('new_line') FROM sniff_csv('{TEST_DIR}/rule_sniff_list.csv', header=false, new_line=['\n']);
+----
+1
+
+# field flags do not leak into the next field through column selection
+statement ok
+COPY (SELECT encode('"a""b",\N' || chr(10))) TO '{TEST_DIR}/rule_projected_null.csv' (FORMAT BLOB);
+
+query T
+SELECT b FROM read_csv('{TEST_DIR}/rule_projected_null.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', embedded_quotes='doubled_toggle', new_line='\n', nullstr='\N');
+----
+NULL
+
+# also when the value spans buffers
+loop prefix 1 8
+
+statement ok
+COPY (SELECT encode(repeat('p', {prefix}) || chr(10) || '"ab""c"' || chr(10) || 'z' || chr(10))) TO '{TEST_DIR}/rule_doubled_quoted_buffers.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_doubled_quoted_buffers.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size=9, parallel={parallel}) WHERE v NOT LIKE 'p%';
+----
+ab"c
+z
+
+endloop
+
+endloop
+
+# a line break excluded from new_line stays data inside quotes under null_at_line_end
+statement ok
+COPY (SELECT '"a' || chr(13) || 'b"' || chr(10) || 'c' AS line) TO '{TEST_DIR}/rule_excluded_quoted.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_excluded_quoted.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='null_at_line_end');
+----
+a<CR>b
+c
+
+# and stays invalid in a plain field after an embedded quote
+statement ok
+COPY (SELECT 'ab"' || chr(13) || 'x' AS line) TO '{TEST_DIR}/rule_excluded_field.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_field.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', embedded_quotes='doubled');
+----
+<REGEX>:.*(invalid state|not accepted as a newline).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_field.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n');
+----
+<REGEX>:.*(invalid state|not accepted as a newline).*
+
+# a listed break right after an excluded in-quote break still ends the record
+statement ok
+COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b' || chr(10) || 'c' || chr(10))) TO '{TEST_DIR}/rule_excluded_then_listed.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_then_listed.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='null_at_line_end');
+----
+NULL
+b
+c
+
+# an open quote with a trailing excluded break at the end of the file reads NULL
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"a' || chr(13))) TO '{TEST_DIR}/rule_excluded_eof.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_excluded_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='null_at_line_end');
+----
+x
+NULL
+
+# a lone carriage return inside quotes is data when only the pair is listed
+statement ok
+COPY (SELECT encode('"a' || chr(13) || 'b"' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_pair.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_pending_pair.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+a<CR>b
+c
+
+statement ok
+COPY (SELECT encode('"a' || chr(13) || '"' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_close.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_pending_close.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+a<CR>
+c
+
+# the pending pair completes and ends the record inside quotes
+statement ok
+COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_completes.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_pending_completes.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+NULL
+b
+
+# a parallel read splits the pair of an open quote across a buffer boundary
+statement ok
+COPY (SELECT encode(repeat('pp' || chr(13) || chr(10), 255) || '"ab' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_split.csv' (FORMAT BLOB);
+
+foreach buffer_size 1024 1025 2048
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_pending_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size={buffer_size});
+----
+258
+
+endloop
+
+# an unquoted split pair is the boundary too, without duplicating the row behind it
+statement ok
+COPY (SELECT encode(repeat('pp' || chr(13) || chr(10), 255) || 'abc' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_split_plain.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v = 'b') FROM read_csv('{TEST_DIR}/rule_split_plain.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size=1024);
+----
+258	1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_pending_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line=['\r', '\r\n'], unterminated_quote='null_at_line_end', buffer_size=1024);
+----
+258
+
+# the line feed completing a pending escaped return ends the value before the return
+statement ok
+COPY (SELECT encode('a\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_pair.csv' (FORMAT BLOB);
+
+foreach escape_mode quotes_only anywhere
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_pair.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+61
+62
+
+endloop
+
+# also when the pair splits across buffers
+statement ok
+COPY (SELECT encode('pppp' || chr(13) || chr(10) || 'a\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_split.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_split.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line='\r\n', unterminated_quote='null_at_line_end', buffer_size=10, parallel={parallel});
+----
+70707070
+61
+62
+
+endloop
+
+# an escaped lone return stays data
+statement ok
+COPY (SELECT encode('a\' || chr(13) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_lone.csv' (FORMAT BLOB);
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_lone.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+610D62
+
+# the line size spans from the previous line feed, also for a file of one row
+statement ok
+COPY (SELECT encode('123456789')) TO '{TEST_DIR}/rule_single_row.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_single_row.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, max_line_size=8);
+----
+<REGEX>:.*Maximum line size.*
+
+statement ok
+COPY (SELECT encode(repeat('1234567' || chr(10), 4) || '123456789')) TO '{TEST_DIR}/rule_buffer_start_row.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*), max(length(v)) FROM read_csv('{TEST_DIR}/rule_buffer_start_row.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=32, max_line_size=8);
+----
+<REGEX>:.*Maximum line size.*
+
+# compressed reads record the buffer ends the rules with escapes outside quotes read on from
+statement ok
+COPY (SELECT (i % 100)::VARCHAR AS a, 'v' || i AS b FROM range(10000) t(i)) TO '{TEST_DIR}/rule_compressed.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
+
+foreach escape_mode anywhere quotes_only
+
+query II
+SELECT count(*), sum(length(b)) > 0 FROM read_csv('{TEST_DIR}/rule_compressed.csv.gz', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='{escape_mode}', buffer_size=8192);
+----
+10000	true
+
+endloop
+
+# padding reads stay parallel when a listed break ends a record inside quotes
+statement ok
+COPY (SELECT encode('"a' || chr(13) || chr(10) || 'b,c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_pad.csv' (FORMAT BLOB);
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_pending_pad.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', unterminated_quote='null_at_line_end', column_count_mismatch='pad');
+----
+NULL	NULL
+b	c
+
+# an escaped carriage return pends like an in-quote one
+statement ok
+COPY (SELECT encode('"a\' || chr(13) || 'b"' || chr(13) || chr(10) || 'c' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pending_escape.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_pending_escape.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='null_at_line_end');
+----
+a<CR>b
+c
+
+# the final row of a file is read against max_line_size without a terminator it does not have
+statement ok
+COPY (SELECT encode('1234567' || chr(10) || 'abcdefghijk')) TO '{TEST_DIR}/rule_eof_size.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_size.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=16, max_line_size=8, parallel=false);
+----
+<REGEX>:.*Maximum line size.*
+
+statement ok
+COPY (SELECT encode('1234567' || chr(10) || 'abcdefgh')) TO '{TEST_DIR}/rule_eof_fits.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_fits.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=16, max_line_size=8, parallel=false) ORDER BY ALL;
+----
+<REGEX>:.*Maximum line size.*
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_eof_fits.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, buffer_size=18, max_line_size=9, parallel=false) ORDER BY ALL;
+----
+1234567
+abcdefgh
+
+# comments stay comments after a closing quote and a literal pair under the toggle rules
+statement ok
+COPY (SELECT encode('"a"#x' || chr(10))) TO '{TEST_DIR}/rule_toggle_comment.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_comment.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', comment='#', embedded_quotes='{embedded_quotes}');
+----
+a
+
+endloop
+
+statement ok
+COPY (SELECT encode('ab""#x' || chr(10))) TO '{TEST_DIR}/rule_pair_comment.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_pair_comment.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', comment='#', embedded_quotes='doubled_toggle');
+----
+ab"
+
+# under the toggle alone a doubled quote is two toggles, each kept by the position rule
+statement ok
+COPY (SELECT '1,a""b,2' AS line) TO '{TEST_DIR}/rule_two_toggles.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/rule_two_toggles.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, embedded_quotes='toggle', unterminated_quote='null_at_line_end', null_padding=true);
+----
+1	a""b	2
+
+# embedded_quotes doubled_toggle applies opencsv's embedded quote rule
+statement ok
+COPY (SELECT '1,a"b"c,2' AS line) TO '{TEST_DIR}/rule_embedded.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', embedded_quotes='doubled_toggle');
+----
+1	a"b"c	2
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', quote='"', escape='"', embedded_quotes='toggle');
+----
+EMBEDDED_QUOTES requires a QUOTE character other than the ESCAPE character
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', embedded_quotes='twice');
+----
+EMBEDDED_QUOTES must be none, doubled, toggle or doubled_toggle
+
+# the toggle reads escapes inside its quotes under every escape rule
+statement ok
+COPY (SELECT 'xx,a"\"b",z' AS line) TO '{TEST_DIR}/rule_toggle_quoted_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_quoted_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle');
+----
+xx	a""b	z
+
+# the toggle leaves the escape alone under the default escape rule
+statement ok
+COPY (SELECT * FROM (VALUES ('xx,a\b"c"d,z'), ('xx,a\b,z')) t(line)) TO '{TEST_DIR}/rule_toggle_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT b FROM read_csv('{TEST_DIR}/rule_toggle_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle') ORDER BY ALL;
+----
+a\b
+a\b"c"d
+
+# a toggled quote reads across line breaks unless the line rule is on
+statement ok
+COPY (SELECT * FROM (VALUES ('1,a"'), ('b"'), ('2,c')) t(line)) TO '{TEST_DIR}/rule_toggle_nl.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT x, replace(y, chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_toggle_nl.csv', columns={'x': 'VARCHAR', 'y': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', null_padding=true, embedded_quotes='toggle', parallel=false) ORDER BY x;
+----
+1	a"<LF>b
+2	c
+
+# a toggle section left open at the end of the file is an unterminated quote, with or without a final line break
+statement ok
+COPY (SELECT encode('x' || chr(10) || 'a"')) TO '{TEST_DIR}/rule_toggle_eof.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('x' || chr(10) || 'a"' || chr(10))) TO '{TEST_DIR}/rule_toggle_eof_nl.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+foreach file rule_toggle_eof.csv rule_toggle_eof_nl.csv
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/{file}', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='{embedded_quotes}');
+----
+Value with unterminated quote found
+
+foreach parallel true false
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/{file}', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='{embedded_quotes}', ignore_errors=true, parallel={parallel});
+----
+x
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/{file}', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='{embedded_quotes}', unterminated_quote='null_at_line_end', parallel={parallel});
+----
+x
+NULL
+
+endloop
+
+endloop
+
+# read as a value the field left open keeps its text
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+a
+
+endloop
+
+# the same when the field left open is read over the last two buffers
+statement ok
+COPY (SELECT encode('xxxxxx' || chr(10) || 'ab"')) TO '{TEST_DIR}/rule_toggle_eof_buffers.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_eof_buffers.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle', buffer_size=8, parallel={parallel});
+----
+Value with unterminated quote found
+
+endloop
+
+# the space delimiter keeps its meaning under the field quote rules
+statement ok
+COPY (SELECT 'a  b' AS line) TO '{TEST_DIR}/rule_space_delim.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TTT
+FROM read_csv('{TEST_DIR}/rule_space_delim.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, delim=' ', quote='"', escape='\', null_padding=true, embedded_quotes='doubled');
+----
+a	NULL	b
+
+# an overlong encoding is invalid utf8 rather than whitespace in the toggle pass
+statement error
+FROM read_csv('data/csv/overlong_space.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle');
+----
+<REGEX>:.*(Invalid unicode|not utf-8).*
+
+# a new_line list reads every listed line break as a record boundary
+statement ok
+COPY (SELECT 'a,b' || chr(13) || chr(10) || '1,2' || chr(10) || '3,4' || chr(13) || '5,6' || chr(13) || chr(10) AS line) TO '{TEST_DIR}/rule_mixed.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_mixed.csv', header=true, new_line=['\n', '\r', '\r\n'], columns={'a': 'INTEGER', 'b': 'INTEGER'}, auto_detect=false);
+----
+3
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', header=true, new_line='\r\n', columns={'a': 'INTEGER', 'b': 'INTEGER'}, auto_detect=false);
+----
+<REGEX>:.*invalid state.*
+
+# a line break outside the list stays an invalid state
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', header=true, new_line=['\n', '\r\n'], columns={'a': 'INTEGER', 'b': 'INTEGER'}, auto_detect=false);
+----
+<REGEX>:.*invalid state.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', header=true, new_line=['\r\n'], columns={'a': 'INTEGER', 'b': 'INTEGER'}, auto_detect=false);
+----
+<REGEX>:.*invalid state.*
+
+# a one element list reads as the plain option
+statement ok
+COPY (SELECT 7 a, 8 b) TO '{TEST_DIR}/rule_single_rn.csv' (FORMAT csv, HEADER false, NEW_LINE '\r\n');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/rule_single_rn.csv', columns={'a': 'INTEGER', 'b': 'INTEGER'}, header=false, auto_detect=false, new_line=['\r\n']);
+----
+7	8
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', new_line=['\n', '\t']);
+----
+This is not accepted as a newline: \t
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', new_line=[]);
+----
+NEW_LINE requires at least one line break in its list
+
+# column_count_mismatch truncate reads fields beyond the last column as ignored
+statement ok
+COPY (SELECT '1,x,extra' AS line) TO '{TEST_DIR}/rule_extra.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='truncate');
+----
+1	x
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false);
+----
+<REGEX>:.*Expected Number of Columns.*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='error');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+# column_count_mismatch pad reads missing fields as NULL
+statement ok
+COPY (SELECT '1' AS line) TO '{TEST_DIR}/rule_missing.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad');
+----
+1	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='truncate');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+# pad truncates nothing and truncate pads nothing
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad_and_truncate');
+----
+1	NULL
+
+# null_padding spells the padding half and must agree with column_count_mismatch
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=true, column_count_mismatch='pad');
+----
+1	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=true, column_count_mismatch='truncate');
+----
+NULL_PADDING = true contradicts COLUMN_COUNT_MISMATCH 'truncate'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=false, column_count_mismatch='pad');
+----
+NULL_PADDING = false contradicts COLUMN_COUNT_MISMATCH 'pad'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', column_count_mismatch='maybe');
+----
+COLUMN_COUNT_MISMATCH must be error, pad, truncate or pad_and_truncate
+
+# unescaped_quote ignore reads content after a closing quote as in unstrict parsing
+statement ok
+COPY (SELECT '1,"a"x,2' AS line) TO '{TEST_DIR}/rule_unescaped.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false, unescaped_quote='ignore');
+----
+1	a	2
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false);
+----
+<REGEX>:.*(invalid state|unterminated quote).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false, unescaped_quote='error');
+----
+<REGEX>:.*(invalid state|unterminated quote).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', unescaped_quote='maybe');
+----
+UNESCAPED_QUOTE must be error or ignore
+
+# unterminated_quote value reads a quote that never closes as a value
+statement ok
+COPY (SELECT '1,"abc' AS line) TO '{TEST_DIR}/rule_unterminated.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_unterminated.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, unterminated_quote='value', parallel=false);
+----
+1	abc
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unterminated.csv', unterminated_quote='maybe');
+----
+UNTERMINATED_QUOTE must be error, value or null_at_line_end
+
+# COPY FROM reads the rule options, the writer refuses them
+statement ok
+CREATE TABLE rule_rows (a VARCHAR, b VARCHAR, c VARCHAR);
+
+statement ok
+COPY rule_rows FROM '{TEST_DIR}/rule_escape.csv' (DELIM ',', QUOTE '"', ESCAPE '\', HEADER false, NEW_LINE ['\n', '\r', '\r\n'], COLUMN_COUNT_MISMATCH 'pad_and_truncate', UNESCAPED_QUOTE 'ignore', UNTERMINATED_QUOTE 'value', AUTO_DETECT false, ESCAPE_MODE 'quotes_only');
+
+query I
+SELECT count(*) FROM rule_rows;
+----
+3
+
+statement error
+COPY rule_rows TO '{TEST_DIR}/rule_out.csv' (ESCAPE_MODE 'quotes_only');
+----
+<REGEX>:.*not supported for writing.*
+
+# the writer takes a single line break only
+statement error
+COPY rule_rows TO '{TEST_DIR}/rule_out.csv' (NEW_LINE ['\n', '\r']);
+----
+<REGEX>:.*single argument.*
+
+# an empty line whose line break starts a buffer does not shift the embedded quote position of the next row
+statement ok
+COPY (FROM (VALUES (repeat('x', 31)), (''), ('ab"c"d')) t(a)) TO '{TEST_DIR}/rule_empty_line_buffer_start.csv' (HEADER false, QUOTE '', ESCAPE '', NEW_LINE '\r\n');
+
+foreach buffer_size 32 2000000
+
+query T
+SELECT a FROM read_csv('{TEST_DIR}/rule_empty_line_buffer_start.csv', columns={'a': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle', new_line='\r\n', buffer_size={buffer_size}, parallel=false);
+----
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+NULL
+abc"d
+
+endloop
+
+# an escape that is the last byte of the file leaves its quotes open, the toggle's and a plain quoted value's
+statement ok
+COPY (SELECT encode('x' || chr(10) || 'a"\')) TO '{TEST_DIR}/rule_toggle_escape_eof.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"a\')) TO '{TEST_DIR}/rule_quoted_escape_eof.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_toggle_escape_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', embedded_quotes='toggle', new_line='\n', parallel={parallel});
+----
+Value with unterminated quote found
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_quoted_escape_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', parallel={parallel});
+----
+Value with unterminated quote found
+
+endloop
+
+# the escape and a character that spell a NULL string read as NULL in a typed column as well
+statement ok
+COPY (SELECT * FROM (VALUES ('123456'), ('\N'), ('2')) t(line)) TO '{TEST_DIR}/rule_typed_null.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+foreach escape_mode quotes_only anywhere
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/rule_typed_null.csv', columns={'v': 'INTEGER'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', nullstr='\N');
+----
+123456
+NULL
+2
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/rule_typed_null.csv', columns={'v': 'INTEGER'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', nullstr='\N', buffer_size=8, max_line_size=7, parallel=false);
+----
+123456
+NULL
+2
+
+endloop
+
+# any other escaped value of a typed column is still an error
+statement ok
+COPY (SELECT * FROM (VALUES ('7'), ('\5')) t(line)) TO '{TEST_DIR}/rule_typed_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_typed_escape.csv', columns={'v': 'INTEGER'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='anywhere', nullstr='\N');
+----
+Could not convert string
+
+# the sniffer accepts a quote the user set that never closes when it reads as a value
+statement ok
+COPY (SELECT encode('x' || chr(10) || 'a"b')) TO '{TEST_DIR}/rule_sniff_open_quote.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_sniff_open_quote.csv', header=false, all_varchar=true, delim=',', quote='"', escape='\', embedded_quotes='toggle', unterminated_quote='value', new_line='\n');
+----
+x
+ab
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_sniff_open_quote.csv', header=false, all_varchar=true, delim=',', quote='"', escape='\', embedded_quotes='toggle', new_line='\n');
+----
+<REGEX>:.*(unterminated quote|not possible to automatically detect).*
+
+# read as a value, a quoted value the end of the file leaves open keeps its last character
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"abc')) TO '{TEST_DIR}/rule_open_eof.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof.csv', header=false, all_varchar=true, delim=',', quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+x
+abc
+
+# wherever the end of the file lies in the buffers
+loop i 1 8
+
+statement ok
+COPY (SELECT encode(repeat('x', {i}) || chr(10) || '"abc')) TO '{TEST_DIR}/rule_open_eof_{i}.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT ltrim(v, 'x') FROM read_csv('{TEST_DIR}/rule_open_eof_{i}.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value', buffer_size=8, parallel={parallel});
+----
+(empty)
+abc
+
+endloop
+
+endloop
+
+# behind another column and in a typed column, whose type the sniffer detects from the whole value
+statement ok
+COPY (SELECT encode('1,"2')) TO '{TEST_DIR}/rule_open_eof_typed.csv' (FORMAT BLOB);
+
+query IIT
+SELECT column0, column1, typeof(column1) FROM read_csv('{TEST_DIR}/rule_open_eof_typed.csv', header=false, quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+1	2	BIGINT
+
+foreach parallel true false
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof_typed.csv', columns={'a': 'INTEGER', 'b': 'INTEGER'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value', parallel={parallel});
+----
+1	2
+
+# without the rule the open quote is still an error
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', parallel={parallel});
+----
+Value with unterminated quote found
+
+endloop
+
+# a doubled quote at its end is one quote and its trailing spaces stay, in one buffer and over two
+statement ok
+COPY (SELECT encode('xy' || chr(10) || '"abc""  ')) TO '{TEST_DIR}/rule_open_eof_doubled.csv' (FORMAT BLOB);
+
+foreach buffer_size 9 2000000
+
+query T
+SELECT '[' || v || ']' FROM read_csv('{TEST_DIR}/rule_open_eof_doubled.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='"', new_line='\n', unterminated_quote='value', buffer_size={buffer_size});
+----
+[xy]
+[abc"  ]
+
+endloop
+
+# an escape that ends the file drops and an empty value left open is NULL
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"abc\')) TO '{TEST_DIR}/rule_open_eof_escape.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof_escape.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+x
+abc
+
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"')) TO '{TEST_DIR}/rule_open_eof_empty.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof_empty.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+x
+NULL
+
+# a line break that ends the file is not part of the value
+foreach line_break 10 13
+
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"abc' || chr({line_break}))) TO '{TEST_DIR}/rule_open_eof_break_{line_break}.csv' (FORMAT BLOB);
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof_break_{line_break}.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line=['\n', '\r', '\r\n'], unterminated_quote='value');
+----
+x
+abc
+
+endloop
+
+# a carriage return before a final line feed is data when the line feed alone ends a record
+statement ok
+COPY (SELECT encode('x' || chr(10) || '"abc' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_open_eof_crlf.csv' (FORMAT BLOB);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_crlf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+x
+abc<CR>
+
+# the embedded quote toggle reads the open value whole as well
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/rule_open_eof.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc
+
+endloop

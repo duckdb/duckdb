@@ -123,14 +123,27 @@ struct CSVReaderOptions {
 	//! Decimal separator when reading as numeric
 	string decimal_separator = ".";
 	//! Whether  to pad rows that do not have enough columns with NULL values
-	bool null_padding = false;
+	CSVOption<bool> null_padding = false;
 	//! If we should attempt to run parallel scanning over one file
 	bool parallel = true;
 
 	//! By default, our encoding is always UTF-8
 	string encoding = "utf-8";
+	//! What a row whose field count differs from the column count means
+	CSVOption<CSVColumnCountMismatch> column_count_mismatch = CSVColumnCountMismatch::THROW;
 	//! User defined parameters
 	identifier_tree_t<string> user_defined_parameters;
+
+	//! Whether fields beyond the last column are ignored rather than an error
+	bool IgnoreExtraColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::TRUNCATE || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
+	//! Whether the column count rule pads missing fields with NULL
+	bool PadsMissingColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::PAD || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
 
 	//! Returns a list of user-defined parameters in string format
 	string GetUserDefinedParameters() const;
@@ -170,8 +183,7 @@ struct CSVReaderOptions {
 	bool IgnoreErrors() const;
 
 	void SetNewline(const string &input);
-
-	void SetRFC4180(bool rfc4180);
+	void SetNewlineTerminators(const vector<string> &terminators);
 
 	CSVOption<char> GetSingleByteDelimiter() const;
 	CSVOption<string> GetMultiByteDelimiter() const;
