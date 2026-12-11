@@ -153,6 +153,9 @@ public:
 			result->types.emplace_back(LogicalType::BOOLEAN);
 			result->names.emplace_back("empty");
 			result->columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(result->names, result->types);
+			// the "column_statistics" option describes the columns of the files, and there are none: nothing of it
+			// is bound, an entry that happens to name this column included. Its keys are still column paths
+			result->file_options.VerifyColumnStatisticsKeys();
 			return_types = result->types;
 			names = result->names;
 			return std::move(result);
@@ -162,7 +165,8 @@ public:
 		// list that is built lazily (e.g. Iceberg's) is not ready to be expanded before its reader has bound
 		if (!return_types.empty() && result->file_list->IsEmpty()) {
 			// restoring a serialized plan whose files were all pruned away by filter pushdown - there is no file
-			// left to bind the readers on, but the schema is already known so we can use it as-is
+			// left to bind the readers on, but the schema is already known so we can use it as-is. The
+			// "column_statistics" option was bound and checked when the plan was made, and is not bound again
 			result->types = return_types;
 			result->names = names;
 			result->columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(result->names, result->types);
@@ -249,7 +253,10 @@ public:
 			result->table_columns = IdentifiersToStrings(names);
 		}
 		result->columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(result->names, result->types);
-		result->file_options.VerifyColumnStatistics(context.GetContext(), result->names, result->types);
+		result->bound_column_statistics =
+		    result->file_options.BindColumnStatistics(context.GetContext(), result->names, result->types);
+		D_ASSERT(result->bound_column_statistics.empty() ||
+		         result->bound_column_statistics.size() == result->names.size());
 		return std::move(result);
 	}
 
@@ -1197,7 +1204,9 @@ public:
 		if (!column_index.IsVirtualColumn() && !column_index.IsPushdownExtract() &&
 		    result->GetType() != bind_data.types[column_index.GetPrimaryIndex()]) {
 			// the column is read as a type other than the one the file stores it as - the statistics of the file
-			// describe the stored type, so they say nothing about the column the scan produces
+			// describe the stored type, so they say nothing about the column the scan produces. The same goes for
+			// the statistics of the "column_statistics" option, bound for the type the column had at bind, once an
+			// expression pushed into the scan (ProjectionExpressionPushdown) has changed that type
 			return nullptr;
 		}
 		return result;
@@ -1239,12 +1248,12 @@ public:
 
 		// statistics the caller gave for the column (the "column_statistics" option) stand in for the files' -
 		// they describe the scan as a whole, which is what the optimizer asks about, where a file's describe one file
-		if (!bind_data.file_options.column_statistics.IsNull()) {
-			auto explicit_stats = bind_data.file_options.GetColumnStatistics(context.GetContext(), col_name,
-			                                                                 bind_data.types[primary_index]);
+		if (!bind_data.bound_column_statistics.empty()) {
+			D_ASSERT(bind_data.bound_column_statistics.size() == bind_data.names.size());
+			auto &explicit_stats = bind_data.bound_column_statistics[primary_index];
 			if (explicit_stats) {
 				if (!column_index.IsPushdownExtract()) {
-					return explicit_stats;
+					return explicit_stats->ToUnique();
 				}
 				auto storage_index = StorageIndex::FromColumnIndex(column_index);
 				return explicit_stats->PushdownExtract(storage_index.GetChildIndexes()[0]);
