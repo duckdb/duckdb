@@ -22,7 +22,7 @@ class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
 struct AggregatePartition;
 
-enum class RadixHTSharedPressure : uint8_t { NONE, DENY_GROWTH, COMPACT };
+enum class RadixHTSharedPressure { NONE, DENY_GROWTH, COMPACT };
 
 //! Counts and charges local hash tables, including those retained by parked tasks.
 struct RadixHTLiveMemory {
