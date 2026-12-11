@@ -1,4 +1,5 @@
 #include "duckdb/common/exact_division.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"

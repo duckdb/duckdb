@@ -12,7 +12,9 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/uint128_arithmetic.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace duckdb {
 
@@ -91,8 +93,19 @@ inline double DivideHugeintToDouble(hugeint_t numerator, uint64_t count, uint32_
 			return negative ? -result : result;
 		}
 	}
-	return static_cast<double>(Hugeint::Cast<long double>(numerator) /
-	                           (static_cast<long double>(count) * std::pow(10.0L, static_cast<long double>(scale))));
+	const auto divisor = std::pow(10.0L, static_cast<long double>(scale));
+	const auto max_divisor = std::numeric_limits<long double>::max() / static_cast<long double>(count);
+	if (std::isfinite(divisor) && divisor <= max_divisor) {
+		return static_cast<double>(Hugeint::Cast<long double>(numerator) / (static_cast<long double>(count) * divisor));
+	}
+	auto quotient = Hugeint::Cast<long double>(numerator) / static_cast<long double>(count);
+	// 10^scale overflows long double (it is a 64-bit double on MSVC): divide by powers of ten that fit, one at a time
+	for (auto remaining = scale; remaining > 0;) {
+		const auto step = std::min<uint32_t>(remaining, 300);
+		quotient /= std::pow(10.0L, static_cast<long double>(step));
+		remaining -= step;
+	}
+	return static_cast<double>(quotient);
 }
 
 } // namespace duckdb
