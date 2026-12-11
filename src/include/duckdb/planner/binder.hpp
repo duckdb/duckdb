@@ -92,6 +92,7 @@ struct CopyOption;
 struct BoundSetOpChild;
 struct BoundCTEData;
 enum class CopyToType : uint8_t;
+enum class OnAmbiguousQualifier : uint8_t { THROW_EXCEPTION, RETURN_UNRESOLVED };
 template <class T, class INDEX_TYPE>
 class IndexVector;
 
@@ -737,10 +738,13 @@ private:
 
 	//! If only a schema name is provided (e.g. "a.b") then figure out if "a" is a schema or a catalog name
 	void BindSchemaOrCatalog(Identifier &catalog_name, Identifier &schema_name);
-	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema);
+	static bool BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema,
+	                                OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 	//! Resolve the (optional) schema/catalog of a qualified name in-place, overwriting it with the resolved name
-	void BindSchemaOrCatalog(QualifiedName &qualified_name);
-	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name);
+	bool BindSchemaOrCatalog(QualifiedName &qualified_name,
+	                         OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
+	static bool BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name,
+	                                OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 	Identifier BindCatalog(const Identifier &catalog_name);
 	SchemaCatalogEntry &BindCreateSchema(CreateInfo &info);
 

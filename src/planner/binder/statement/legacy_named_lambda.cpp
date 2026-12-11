@@ -310,7 +310,8 @@ private:
 		}
 		LambdaArgumentScope scope {optional_idx(), true};
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			auto resolved = qualifier->ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
+			auto resolved = qualifier->ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS,
+			                                           OnAmbiguousQualifier::RETURN_UNRESOLVED);
 			if (resolved.entry && resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
 				scope = RewriteScalarCall(function, resolved);
 			} else {

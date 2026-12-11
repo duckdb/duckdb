@@ -301,7 +301,8 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 }
 
 FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                    ColumnBindType receiver_bind_type) {
+                                                    ColumnBindType receiver_bind_type,
+                                                    OnAmbiguousQualifier on_ambiguous) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -323,7 +324,9 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
 	// dot-call on a column named "db" by the rewrite below
-	binder.BindSchemaOrCatalog(name);
+	if (!binder.BindSchemaOrCatalog(name, on_ambiguous)) {
+		return {nullptr, std::move(name), nullptr};
+	}
 
 	// resolve the qualification: this decides whether a leading component (e.g. "s1" in "s1.s2.my_macro()") is a
 	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call

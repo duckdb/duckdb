@@ -1,0 +1,50 @@
+# name: test/sql/function/list/lambdas/lambda_named_render_ambiguous.test
+# description: Stored lambda SQL remains visible when a qualifier becomes ambiguous
+# group: [lambdas]
+
+statement ok
+CREATE VIEW v AS SELECT s.list_transform(lambda x: x + 1) AS r FROM (VALUES ([1])) t(s);
+
+statement ok
+CREATE MACRO m(s) AS s.list_transform(lambda x: x + 1);
+
+statement ok
+CREATE MACRO tm(s) AS TABLE SELECT s.list_transform(lambda x: x + 1) AS r;
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+ATTACH ':memory:' AS s;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name = 'v' AND contains(sql, 's.list_transform');
+----
+1
+
+query I
+SELECT count(*) FROM sqlite_master WHERE name = 'v' AND contains(sql, 's.list_transform');
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE function_name IN ('m', 'tm') AND contains(macro_definition, 's.list_transform');
+----
+2
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_named_render_ambiguous';
+
+statement error
+SELECT r FROM v;
+----
+Ambiguous reference to catalog or schema "s"
+
+statement ok
+DETACH s;
+
+query T
+SELECT r FROM v;
+----
+[2]

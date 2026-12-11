@@ -61,7 +61,8 @@ public:
 	                        const bool within_function_expression = false);
 
 	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
-	FunctionResolution ResolveFunction(const FunctionExpression &function, ColumnBindType receiver_bind_type);
+	FunctionResolution ResolveFunction(const FunctionExpression &function, ColumnBindType receiver_bind_type,
+	                                   OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 
 	//! Classify lambda arguments of an already resolved call, including its receiver.
 	static LambdaArgumentScope GetLambdaArgumentScope(FunctionExpression &function, optional_ptr<CatalogEntry> entry);
