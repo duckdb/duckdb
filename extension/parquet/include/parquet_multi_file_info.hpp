@@ -60,6 +60,8 @@ struct ParquetReadGlobalState : public GlobalTableFunctionState {
 	optional_ptr<const PhysicalOperator> op;
 	//! Row groups read but not yet reported to the profiler
 	atomic<idx_t> row_groups_scanned_unreported {0};
+	//! Rows read from them, before the reader's filters, not yet reported to the profiler
+	atomic<idx_t> rows_scanned_unreported {0};
 	//! Compressed size of their column chunks
 	atomic<idx_t> bytes_scanned_unreported {0};
 	//! Total considered, across all scan states

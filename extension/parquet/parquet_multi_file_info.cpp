@@ -671,8 +671,10 @@ AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState
 	auto &local_state = local_state_p.Cast<ParquetReadLocalState>();
 	// a row group's bytes are counted when its scan starts, in Process
 	auto bytes_before = local_state.scan_state.bytes_scanned;
+	auto rows_before = local_state.scan_state.rows_scanned;
 	auto result = Process(context, local_state.scan_state, chunk);
 	gstate.bytes_scanned_unreported += local_state.scan_state.bytes_scanned - bytes_before;
+	gstate.rows_scanned_unreported += local_state.scan_state.rows_scanned - rows_before;
 	return result;
 }
 

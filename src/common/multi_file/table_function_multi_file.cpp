@@ -36,6 +36,8 @@ public:
 	idx_t collected_scanned = 0;
 	idx_t collected_total = 0;
 	idx_t collected_bytes_scanned = 0;
+	//! The rows the wrapped function read before filtering them, handed over like "scanned"
+	idx_t collected_rows_scanned = 0;
 };
 
 class TableFunctionMultiFileLocalState : public LocalTableFunctionState {
@@ -250,6 +252,7 @@ void TableFunctionFileReader::CollectMetrics(ClientContext &context, GlobalTable
 	function.get_metrics(input);
 	gstate.collected_scanned += file_metrics.row_groups_scanned;
 	gstate.collected_bytes_scanned += file_metrics.bytes_scanned;
+	gstate.collected_rows_scanned += file_metrics.rows_scanned;
 	// the function reports the size of its file as a whole - only add what it has grown by since we last asked
 	gstate.collected_total += file_metrics.total_row_groups_to_scan - collected_file_total;
 	collected_file_total = file_metrics.total_row_groups_to_scan;
@@ -914,7 +917,14 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopyWith(
 //! Report the metrics of the scan: the shared multi-file ones, plus those the wrapped function keeps for each of
 //! the files that have been opened
 static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input) {
+	// a function that counts the rows it reads reports those instead of the rows the scan returned
+	auto reports_rows_scanned =
+	    input.bind_data && input.bind_data->Cast<MultiFileBindData>().interface->ReportsRowsScanned();
+	auto rows_scanned_before = input.operator_metrics.rows_scanned;
 	TableFunctionMultiFileFunction::MultiFileGetMetrics(input);
+	if (reports_rows_scanned) {
+		input.operator_metrics.rows_scanned = rows_scanned_before;
+	}
 	if (!input.global_state) {
 		return;
 	}
@@ -947,6 +957,10 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 	scan_state.collected_scanned = 0;
 	input.operator_metrics.bytes_scanned += scan_state.collected_bytes_scanned;
 	scan_state.collected_bytes_scanned = 0;
+	if (reports_rows_scanned) {
+		input.operator_metrics.rows_scanned += scan_state.collected_rows_scanned;
+		scan_state.collected_rows_scanned = 0;
+	}
 	// the size of the scan is reported as-is - it is not summed across the threads that report it
 	input.operator_metrics.total_row_groups_to_scan = scan_state.collected_total;
 }
