@@ -772,6 +772,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	create_trigger_info.SetQualifiedName(table.schema.GetQualifiedName(create_trigger_info.GetQualifiedName().Name()));
 	// ... and its temporariness, so that a trigger on a temporary table lands in the temp catalog
 	create_trigger_info.temporary = table.temporary;
+	// the base table is always in the trigger's own catalog - drop the qualifier, as for references in the body below
+	auto base_table_name = table.schema.GetQualifiedName(table.name);
+	base_table_name.StripCatalog();
+	create_trigger_info.base_table->SetQualifiedName(std::move(base_table_name));
 
 	auto &schema = BindCreateSchema(create_trigger_info);
 	LegacyCase::Normalize(schema.ParentCatalog(), create_trigger_info);
@@ -854,10 +858,17 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		    "Mixing FOR EACH STATEMENT and FOR EACH ROW triggers on the same table is not yet supported");
 	}
 
+	// references to the table's own catalog are resolved through the body's search path anyway - drop the qualifier
+	// so the trigger keeps working when the database is attached under a different alias
+	if (!create_trigger_info.temporary) {
+		RemotePushdownOptimizer::StripCatalogName(*create_trigger_info.trigger_action, catalog.GetName());
+	}
+
 	// Validate the trigger body using an isolated binder (own GlobalBinderState).
 	// Set up trigger_expanded_tables to match runtime behavior.
 	// Set up trigger_creation_table to detect recursive triggers during the validation.
 	auto validation_binder = Binder::CreateBinder(context);
+	validation_binder->SetTriggerBodySearchPath(table);
 	validation_binder->global_binder_state->trigger_expanded_tables.insert(table);
 	validation_binder->global_binder_state->trigger_creation_table = &table;
 	validation_binder->global_binder_state->trigger_creation_name = create_trigger_info.GetTriggerName();
