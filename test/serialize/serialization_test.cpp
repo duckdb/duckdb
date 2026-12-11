@@ -111,15 +111,18 @@ TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
 	auto &create = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();
 	auto &macro = *create.macros[0];
 
-	MemoryStream stream;
-	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
-	BinarySerializer::Serialize(macro, stream, options);
-	MemoryStream input(stream.GetData(), stream.GetPosition());
-	auto copy = BinaryDeserializer::Deserialize<MacroFunction>(input);
-
-	// The released reader substitutes the arguments before deriving the projection name.
-	REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
+	for (const auto property_version : {StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		CAPTURE(property_version);
+		MemoryStream stream;
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
+		// Adding newer optional fields must preserve the query form required by the target reader.
+		options.storage_compatibility.storage_version = property_version;
+		BinarySerializer::Serialize(macro, stream, options);
+		MemoryStream input(stream.GetData(), stream.GetPosition());
+		auto copy = BinaryDeserializer::Deserialize<MacroFunction>(input);
+		REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
+	}
 }
 
 TEST_CASE("COLUMNS replacement with a parameter keeps its name in the v2.0 body", "[serialization]") {

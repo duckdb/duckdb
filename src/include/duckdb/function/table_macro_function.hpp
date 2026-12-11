@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optionally_owned_ptr.hpp"
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/function/function.hpp"
@@ -36,7 +37,7 @@ public:
 	bool UseLegacySerialization() const;
 
 private:
-	void LegacySerialize(Serializer &serializer) const;
+	optionally_owned_ptr<const QueryNode> QueryForSerialization(Serializer &serializer) const;
 };
 
 } // namespace duckdb

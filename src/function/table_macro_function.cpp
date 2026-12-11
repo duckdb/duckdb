@@ -46,12 +46,15 @@ bool TableMacroFunction::UseLegacySerialization() const {
 	return SelectNode::NeedsQuantifiedMacroNames(*query_node, parameter_names);
 }
 
-void TableMacroFunction::LegacySerialize(Serializer &serializer) const {
+optionally_owned_ptr<const QueryNode> TableMacroFunction::QueryForSerialization(Serializer &serializer) const {
+	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() || !UseLegacySerialization()) {
+		return query_node.get();
+	}
 	// Older readers derive projection names after substituting the macro arguments.
 	auto legacy_query = query_node->Copy();
 	SelectNode::LowerListQuantifiersForLegacyNames(*legacy_query);
-	MacroFunction::Serialize(serializer);
-	serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(200, "query_node", legacy_query);
+	unique_ptr<const QueryNode> result(std::move(legacy_query));
+	return result;
 }
 
 } // namespace duckdb
