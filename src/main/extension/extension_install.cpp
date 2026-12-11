@@ -232,6 +232,17 @@ bool ExtensionHelper::CreateSuggestions(const string &extension_name, string &me
 	return false;
 }
 
+//! Whether installing the extension is a no-op: user-provided repositories are installed from as usual
+static bool IsBuiltInInstall(const string &extension, const ExtensionInstallOptions &options) {
+	if (!options.repository) {
+		return ExtensionHelper::IsBuiltInExtension(extension);
+	}
+	if (options.repository->type == ExtensionRepositoryType::USER_PROVIDED) {
+		return false;
+	}
+	return ExtensionHelper::IsBuiltInExtension(extension, options.repository->path);
+}
+
 unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInstance &db, FileSystem &fs,
                                                                    const string &extension,
                                                                    ExtensionInstallOptions &options) {
@@ -239,7 +250,7 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInsta
 	// Install is currently a no-op
 	return nullptr;
 #endif
-	if (IsBuiltInExtension(extension, options.repository ? options.repository->path : string())) {
+	if (IsBuiltInInstall(extension, options)) {
 		return nullptr;
 	}
 	string local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
@@ -252,7 +263,7 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(ClientContext
 	// Install is currently a no-op
 	return nullptr;
 #endif
-	if (IsBuiltInExtension(extension, options.repository ? options.repository->path : string())) {
+	if (IsBuiltInInstall(extension, options)) {
 		return nullptr;
 	}
 	auto &db = DatabaseInstance::GetDatabase(context);

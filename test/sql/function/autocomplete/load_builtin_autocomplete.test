@@ -29,6 +29,21 @@ INSTALL AND LOAD autocomplete FROM local_build_release;
 statement ok
 FORCE INSTALL autocomplete FROM core;
 
+# a user-provided repository is installed from as usual, even when its prefix is a core repository url
+statement ok
+SET extension_repository_directory='{TEST_DIR}/autocomplete_repositories'
+
+statement ok
+CREATE EXTENSION REPOSITORY probe_core WITH PREFIX 'http://extensions.duckdb.org' USING PUBLIC KEY 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt9+KeDkWJa7SiBb7AMdXAPV2qpRunztoC2c7DtRmN9+Lq2YQm4rMQmmAQcwyxTxcK8vwPKOiE4mLMwmQMvTty9tL+buREfvg5KJ+FY3Bv05cZYsf7VuYgUDcw41zSEE5W1thh5PiafcrMn7CPF0jN0oFfVvAHB/fAM0yaZGPKs3WYqnHAHa6v/cVMeiWZ/lQORCBqqL2hii1fEiuIqw6AOEoZVsN0/lqm7GfnD899zrzLOPRuP4YFg46drL1UyNdg+4TquJ2OV9kR4CAfdGRexqHFWLmoxkTfnUxJ4yL+gkV57K1H+smEdKrDhDX68pEFM/34E2eVKZoRU/0paxDZQIDAQAB'
+
+statement ok
+SET allow_extension_repositories = 'forbidden';
+
+statement error
+INSTALL autocomplete FROM probe_core;
+----
+Permission Error
+
 query I
 SELECT trim(suggestion) FROM sql_auto_complete('SEL') LIMIT 1;
 ----
