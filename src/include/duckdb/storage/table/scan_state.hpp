@@ -317,6 +317,27 @@ enum class VectorPrepareState : uint8_t {
 	IO_REGISTERED
 };
 
+//! Worker-owned scratch and the ordered scan columns exposed by a projected persistent scan.
+class ProjectedScanColumns {
+public:
+	ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types, const vector<idx_t> &column_ids);
+
+	DataChunk scratch;
+	const vector<idx_t> &column_ids;
+
+public:
+	bool ReturnsColumn(idx_t scan_index) const {
+		return returned[scan_index];
+	}
+	bool NeedsFullValidation() const {
+		return needs_full_validation;
+	}
+
+private:
+	vector<bool> returned;
+	bool needs_full_validation = false;
+};
+
 //! Eligibility state of one vector, computed by RowGroup::PrepareScan and consumed by ProcessPreparedScan
 struct PreparedScanVector {
 	PreparedScanVector();
@@ -442,7 +463,8 @@ public:
 	//! Collects assignment block handles and optionally prepares prefetch tasks.
 	void PrepareAssignmentBlocks(PrefetchState &blocks, vector<unique_ptr<AsyncTask>> &tasks, bool prefetch);
 	//! Processes the vector prepared by PrepareScanIO
-	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result);
+	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 	//! Drops the prepared row group and returns false when the current filters prune it
 	bool RecheckPreparedRowGroup();
 	//! Releases the row group and the blocks the column scans pin, the next assignment initializes them again
