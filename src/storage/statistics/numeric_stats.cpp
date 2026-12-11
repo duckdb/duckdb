@@ -81,36 +81,6 @@ const NumericStatsData &NumericStats::GetDataUnsafe(const BaseStatistics &stats)
 	return stats.stats_union.numeric_data;
 }
 
-void NumericStats::Merge(BaseStatistics &stats, const BaseStatistics &other) {
-	if (other.GetType().id() == LogicalTypeId::VALIDITY) {
-		return;
-	}
-	D_ASSERT(stats.GetType() == other.GetType());
-	// If the min and max of the stats are not valid, we need to merge the min and max of the other stats.
-	if (NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
-	    NumericStats::Min(stats) > NumericStats::Max(stats)) {
-		NumericStats::SetMin(stats, NumericStats::HasMin(other) ? NumericStats::Min(other) : Value());
-		NumericStats::SetMax(stats, NumericStats::HasMax(other) ? NumericStats::Max(other) : Value());
-		return;
-	}
-	if (NumericStats::HasMin(other) && NumericStats::HasMin(stats)) {
-		auto other_min = NumericStats::Min(other);
-		if (other_min < NumericStats::Min(stats)) {
-			NumericStats::SetMin(stats, other_min);
-		}
-	} else {
-		NumericStats::SetMin(stats, Value());
-	}
-	if (NumericStats::HasMax(other) && NumericStats::HasMax(stats)) {
-		auto other_max = NumericStats::Max(other);
-		if (other_max > NumericStats::Max(stats)) {
-			NumericStats::SetMax(stats, other_max);
-		}
-	} else {
-		NumericStats::SetMax(stats, Value());
-	}
-}
-
 struct GetNumericValueUnion {
 	template <class T>
 	static T Operation(const NumericValueUnion &v);
@@ -194,6 +164,111 @@ T NumericStats::GetMinUnsafe(const BaseStatistics &stats) {
 template <class T>
 T NumericStats::GetMaxUnsafe(const BaseStatistics &stats) {
 	return GetNumericValueUnion::Operation<T>(NumericStats::GetDataUnsafe(stats).max);
+}
+
+template <class T>
+struct NumericTypeTag {
+	using type = T;
+};
+
+template <class FN>
+static auto DispatchNumericType(PhysicalType type, FN &&fn) {
+	switch (type) {
+	case PhysicalType::BOOL:
+		return fn(NumericTypeTag<bool>());
+	case PhysicalType::INT8:
+		return fn(NumericTypeTag<int8_t>());
+	case PhysicalType::INT16:
+		return fn(NumericTypeTag<int16_t>());
+	case PhysicalType::INT32:
+		return fn(NumericTypeTag<int32_t>());
+	case PhysicalType::INT64:
+		return fn(NumericTypeTag<int64_t>());
+	case PhysicalType::UINT8:
+		return fn(NumericTypeTag<uint8_t>());
+	case PhysicalType::UINT16:
+		return fn(NumericTypeTag<uint16_t>());
+	case PhysicalType::UINT32:
+		return fn(NumericTypeTag<uint32_t>());
+	case PhysicalType::UINT64:
+		return fn(NumericTypeTag<uint64_t>());
+	case PhysicalType::INT128:
+		return fn(NumericTypeTag<hugeint_t>());
+	case PhysicalType::UINT128:
+		return fn(NumericTypeTag<uhugeint_t>());
+	case PhysicalType::FLOAT:
+		return fn(NumericTypeTag<float>());
+	case PhysicalType::DOUBLE:
+		return fn(NumericTypeTag<double>());
+	case PhysicalType::INTERVAL:
+		return fn(NumericTypeTag<interval_t>());
+	default:
+		throw InternalException("Unsupported type for NumericStats");
+	}
+}
+
+template <class T>
+static void MergeTemplated(BaseStatistics &stats, const BaseStatistics &other, NumericStatsData &data,
+                           const NumericStatsData &other_data) {
+	if (data.has_min && data.has_max &&
+	    GreaterThan::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats))) {
+		data.has_min = other_data.has_min;
+		if (other_data.has_min) {
+			data.min.GetReferenceUnsafe<T>() = NumericStats::GetMinUnsafe<T>(other);
+		}
+		data.has_max = other_data.has_max;
+		if (other_data.has_max) {
+			data.max.GetReferenceUnsafe<T>() = NumericStats::GetMaxUnsafe<T>(other);
+		}
+		return;
+	}
+	if (other_data.has_min && data.has_min) {
+		const auto other_min = NumericStats::GetMinUnsafe<T>(other);
+		const auto cur_min = NumericStats::GetMinUnsafe<T>(stats);
+		if (LessThan::Operation(other_min, cur_min)) {
+			data.min.GetReferenceUnsafe<T>() = other_min;
+		} else if constexpr (std::is_floating_point_v<T>) {
+			if (other_min == T(0) && cur_min == T(0) && std::signbit(other_min)) {
+				data.min.GetReferenceUnsafe<T>() = other_min;
+			}
+		}
+	} else {
+		data.has_min = false;
+	}
+	if (other_data.has_max && data.has_max) {
+		const auto other_max = NumericStats::GetMaxUnsafe<T>(other);
+		const auto cur_max = NumericStats::GetMaxUnsafe<T>(stats);
+		if (GreaterThan::Operation(other_max, cur_max)) {
+			data.max.GetReferenceUnsafe<T>() = other_max;
+		} else if constexpr (std::is_floating_point_v<T>) {
+			if (other_max == T(0) && cur_max == T(0) && !std::signbit(other_max)) {
+				data.max.GetReferenceUnsafe<T>() = other_max;
+			}
+		}
+	} else {
+		data.has_max = false;
+	}
+}
+
+void NumericStats::Merge(BaseStatistics &stats, const BaseStatistics &other) {
+	if (other.GetType().id() == LogicalTypeId::VALIDITY) {
+		return;
+	}
+	D_ASSERT(stats.GetType() == other.GetType());
+	auto &data = NumericStats::GetDataUnsafe(stats);
+	auto &other_data = NumericStats::GetDataUnsafe(other);
+	if (!data.has_min && !data.has_max) {
+		return;
+	}
+	if (!other_data.has_min && !other_data.has_max) {
+		data.has_min = false;
+		data.has_max = false;
+		return;
+	}
+	DispatchNumericType(stats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
+		using T = typename decltype(tag)::type;
+		MergeTemplated<T>(stats, other, data, other_data);
+	});
 }
 
 template <class T>
@@ -336,6 +411,85 @@ FilterPropagateResult NumericStats::CheckZonemap(const BaseStatistics &stats, Ex
 	}
 }
 
+template <class T>
+static FilterPropagateResult PropagateComparisonTemplated(const BaseStatistics &lstats, const BaseStatistics &rstats,
+                                                          ExpressionType comparison, bool has_null) {
+	const auto lmin = NumericStats::GetMinUnsafe<T>(lstats);
+	const auto lmax = NumericStats::GetMaxUnsafe<T>(lstats);
+	const auto rmin = NumericStats::GetMinUnsafe<T>(rstats);
+	const auto rmax = NumericStats::GetMaxUnsafe<T>(rstats);
+	if (!LessThanEquals::Operation(lmin, lmax) || !LessThanEquals::Operation(rmin, rmax)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	const auto always_true =
+	    has_null ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	const auto always_false =
+	    has_null ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	switch (comparison) {
+	case ExpressionType::COMPARE_EQUAL:
+		if (GreaterThan::Operation(lmin, rmax) || GreaterThan::Operation(rmin, lmax)) {
+			return always_false;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	case ExpressionType::COMPARE_NOTEQUAL:
+		if (Equals::Operation(lmin, lmax) && Equals::Operation(rmin, rmax) && Equals::Operation(lmin, rmin)) {
+			return always_false;
+		}
+		if (GreaterThan::Operation(lmin, rmax) || GreaterThan::Operation(rmin, lmax)) {
+			return always_true;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		if (GreaterThan::Operation(lmin, rmax)) {
+			return always_true;
+		}
+		if (GreaterThanEquals::Operation(rmin, lmax)) {
+			return always_false;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		if (GreaterThanEquals::Operation(lmin, rmax)) {
+			return always_true;
+		}
+		if (GreaterThan::Operation(rmin, lmax)) {
+			return always_false;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	case ExpressionType::COMPARE_LESSTHAN:
+		if (LessThan::Operation(lmax, rmin)) {
+			return always_true;
+		}
+		if (GreaterThanEquals::Operation(lmin, rmax)) {
+			return always_false;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		if (LessThanEquals::Operation(lmax, rmin)) {
+			return always_true;
+		}
+		if (GreaterThan::Operation(lmin, rmax)) {
+			return always_false;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	default:
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+}
+
+FilterPropagateResult NumericStats::PropagateComparison(const BaseStatistics &lstats, const BaseStatistics &rstats,
+                                                        ExpressionType comparison, bool has_null) {
+	D_ASSERT(lstats.GetType() == rstats.GetType());
+	auto &ldata = NumericStats::GetDataUnsafe(lstats);
+	auto &rdata = NumericStats::GetDataUnsafe(rstats);
+	if (!ldata.has_min || !ldata.has_max || !rdata.has_min || !rdata.has_max) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return DispatchNumericType(lstats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
+		using T = typename decltype(tag)::type;
+		return PropagateComparisonTemplated<T>(lstats, rstats, comparison, has_null);
+	});
+}
+
 bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<const Value> constants) {
 	auto &type = stats.GetType();
 	// values are compared as hugeint_t, which cannot hold large UINT128 values
@@ -373,31 +527,32 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 }
 
 template <class T>
-static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
-	auto min = NumericStats::GetMinUnsafe<T>(stats);
-	auto max = NumericStats::GetMaxUnsafe<T>(stats);
-	if (Value::IsNan(max)) {
-		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
-		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+static bool BoundsAreConstant(const BaseStatistics &stats) {
+	const auto min = NumericStats::GetMinUnsafe<T>(stats);
+	const auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	if (GreaterThan::Operation(max, min)) {
 		return false;
 	}
-	return min != T(0) || std::signbit(min) == std::signbit(max);
+	if constexpr (std::is_floating_point_v<T>) {
+		if (Value::IsNan(max)) {
+			// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+			// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+			return false;
+		}
+		// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+		return min != T(0) || std::signbit(min) == std::signbit(max);
+	}
+	return true;
 }
 
 bool NumericStats::IsConstant(const BaseStatistics &stats) {
-	if (NumericStats::Max(stats) > NumericStats::Min(stats)) {
+	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
 		return false;
 	}
-	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
-	// NaN == NaN for every sign and payload, so a NaN range is never constant
-	switch (stats.GetType().InternalType()) {
-	case PhysicalType::FLOAT:
-		return FloatBoundsAreConstant<float>(stats);
-	case PhysicalType::DOUBLE:
-		return FloatBoundsAreConstant<double>(stats);
-	default:
-		return true;
-	}
+	return DispatchNumericType(stats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
+		using T = typename decltype(tag)::type;
+		return BoundsAreConstant<T>(stats);
+	});
 }
 
 void SetNumericValueInternal(const Value &input, const LogicalType &type, NumericValueUnion &val, bool &has_val) {
@@ -506,47 +661,14 @@ Value NumericValueUnionToValue(const LogicalType &type, const NumericValueUnion 
 	return NumericValueUnionToValueInternal(type, val).WithType(type);
 }
 
-template <class T>
-static bool MinIsAtMostMax(const BaseStatistics &stats) {
-	return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
-}
-
 bool NumericStats::HasMinMax(const BaseStatistics &stats) {
 	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
 		return false;
 	}
-	switch (stats.GetType().InternalType()) {
-	case PhysicalType::BOOL:
-		return MinIsAtMostMax<bool>(stats);
-	case PhysicalType::INT8:
-		return MinIsAtMostMax<int8_t>(stats);
-	case PhysicalType::INT16:
-		return MinIsAtMostMax<int16_t>(stats);
-	case PhysicalType::INT32:
-		return MinIsAtMostMax<int32_t>(stats);
-	case PhysicalType::INT64:
-		return MinIsAtMostMax<int64_t>(stats);
-	case PhysicalType::UINT8:
-		return MinIsAtMostMax<uint8_t>(stats);
-	case PhysicalType::UINT16:
-		return MinIsAtMostMax<uint16_t>(stats);
-	case PhysicalType::UINT32:
-		return MinIsAtMostMax<uint32_t>(stats);
-	case PhysicalType::UINT64:
-		return MinIsAtMostMax<uint64_t>(stats);
-	case PhysicalType::INT128:
-		return MinIsAtMostMax<hugeint_t>(stats);
-	case PhysicalType::UINT128:
-		return MinIsAtMostMax<uhugeint_t>(stats);
-	case PhysicalType::FLOAT:
-		return MinIsAtMostMax<float>(stats);
-	case PhysicalType::DOUBLE:
-		return MinIsAtMostMax<double>(stats);
-	case PhysicalType::INTERVAL:
-		return MinIsAtMostMax<interval_t>(stats);
-	default:
-		throw InternalException("Unsupported type for NumericStats::HasMinMax");
-	}
+	return DispatchNumericType(stats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
+		using T = typename decltype(tag)::type;
+		return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
+	});
 }
 
 bool NumericStats::HasMin(const BaseStatistics &stats) {
