@@ -65,8 +65,6 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 
@@ -128,19 +126,6 @@ static void ClearProjectionMaps(LogicalOperator &op) {
 			projection_map->clear();
 		}
 		ClearProjectionMaps(*op.children[child_index]);
-	}
-}
-
-void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
-	if (!Settings::Get<EnableOptimizerSetting>(context)) {
-		return;
-	}
-	if (DatabaseManager::Get(context).GetRemoteCatalogCount() > 0) {
-		// if we have any remote catalogs attached then pushdown into remote
-		RunOptimizer(OptimizerType::REMOTE_PUSHDOWN, [&]() {
-			RemotePushdownOptimizer optimizer(binder);
-			optimizer.Rewrite(statement);
-		});
 	}
 }
 

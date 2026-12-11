@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
 #include "duckdb/main/settings.hpp"
@@ -264,15 +265,9 @@ TEST_CASE("Reject a checkpoint marker that is not at the end of the WAL", "[stor
 	}
 	auto wal_contents = ReadFile(fs, wal_path);
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(ErrorData(ex).Type() == ExceptionType::DATA_CORRUPTION);
-		REQUIRE(StringUtil::Contains(ex.what(), "WAL checkpoint marker must be at the end of the WAL"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_MATCHES(DuckDB(database_path, config.get()), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION,
+	                                        Catch::Contains("WAL checkpoint marker must be at the end of the WAL")));
 
 	REQUIRE(ReadFile(fs, wal_path) == wal_contents);
 	REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
@@ -392,14 +387,7 @@ TEST_CASE("Reject a mismatched WAL generation before truncating its checkpoint m
 	}
 	WriteFile(fs, TestServicesContext(), wal_path, old_wal_contents);
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(StringUtil::Contains(ex.what(), "older version"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_WITH(DuckDB(database_path, config.get()), Catch::Contains("older version"));
 
 	REQUIRE(ReadFile(fs, wal_path) == old_wal_contents);
 	REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
@@ -437,15 +425,9 @@ TEST_CASE("Reject multiple checkpoint markers before changing WAL files", "[stor
 		checkpoint_handle->Sync();
 	}
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(ErrorData(ex).Type() == ExceptionType::DATA_CORRUPTION);
-		REQUIRE(StringUtil::Contains(ex.what(), "WAL cannot contain more than one checkpoint marker"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_MATCHES(DuckDB(database_path, config.get()), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION,
+	                                        Catch::Contains("WAL cannot contain more than one checkpoint marker")));
 
 	REQUIRE(ReadFile(fs, wal_path) == main_wal_contents);
 	REQUIRE(fs.FileExists(checkpoint_wal_path));
