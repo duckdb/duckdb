@@ -85,7 +85,10 @@ unique_ptr<BaseStatistics> ListShuffleStats(ClientContext &context, FunctionStat
 	if (list_stats.GetStatsType() != StatisticsType::LIST_STATS || list_stats.GetType() != input.expr.GetReturnType()) {
 		return nullptr;
 	}
-	return list_stats.ToUnique();
+	auto result = list_stats.ToUnique();
+	// equal input lists shuffle into different lists
+	result->SetDistinctCount(0);
+	return result;
 }
 
 } // namespace
@@ -95,6 +98,7 @@ ScalarFunction ListShuffleFun::GetFunction() {
 	                   ListShuffleStats, ListShuffleInitLocalState);
 	fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetStability(FunctionStability::VOLATILE);
+	fun.SetFallible();
 	return fun;
 }
 

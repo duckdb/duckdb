@@ -61,7 +61,7 @@ SELECT list_sort(list_shuffle([3, 1, 2]::INTEGER[3]), 'ASC', 'NULLS FIRST');
 
 # a large list does not stay in order
 query II
-SELECT l = range(10000), list_sort(l) = range(10000) FROM (SELECT list_shuffle(range(10000)) AS l);
+SELECT l = range(n), list_sort(l) = range(n) FROM (SELECT n, list_shuffle(range(n)) AS l FROM range(10000, 10001) t(n));
 ----
 false	true
 
@@ -86,6 +86,12 @@ query I
 SELECT count(DISTINCT list_shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])) > 1 FROM range(100);
 ----
 true
+
+# every order of a short list is reachable
+query I
+SELECT count(DISTINCT list_shuffle([1, 2, 3])) FROM range(1000);
+----
+6
 
 query I
 SELECT count(*) FROM (
