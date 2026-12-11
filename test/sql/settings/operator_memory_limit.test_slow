@@ -44,8 +44,8 @@ SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'operator_mem
 ----
 operator_memory_limit	NULL	VARCHAR
 
-# A low operator budget triggers external processing; the zero temp quota prevents offload.
-# Keep a separate hard memory cap for the remaining allocations.
+# Blocking operations exceed the global cap or require temporary storage.
+# A single-worker GROUP BY also checks the operator budget independently.
 statement ok
 SET memory_limit='100MB'
 
@@ -64,11 +64,30 @@ SELECT * FROM range(10000000) ORDER BY random();
 ----
 Out of Memory
 
-# GROUP BY with many groups - builds hash table
+# GROUP BY requires external processing with the low operator budget.
+statement ok
+SET threads=1
+
 statement error
 SELECT i % 1000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
 ----
 Out of Memory
+
+statement ok
+RESET operator_memory_limit
+
+# The same grouping fits in the global cap without the operator budget.
+query III
+SELECT COUNT(*), MIN(n), MAX(n)
+FROM (SELECT i % 1000000 AS g, COUNT(*) AS n FROM range(10000000) t(i) GROUP BY g)
+----
+1000000	10	10
+
+statement ok
+SET operator_memory_limit='1MB'
+
+statement ok
+RESET threads
 
 # DISTINCT with many values - builds hash table
 statement error
@@ -103,7 +122,6 @@ SELECT SUM(i) FROM range(1000000) t(i)
 499999500000
 
 # small GROUP BY - hash table fits in budget
-# Exercise both sink strategies and the initial partition counts.
 foreach operator_limit 1MB 6MB
 
 statement ok
@@ -127,31 +145,6 @@ SELECT i % 10 as g, COUNT(*) FROM range(1000000) t(i) GROUP BY 1 ORDER BY 1
 7	100000
 8	100000
 9	100000
-
-endloop
-
-endloop
-
-statement ok
-RESET max_temp_directory_size
-
-foreach operator_limit 1MB 6MB
-
-statement ok
-SET operator_memory_limit='{operator_limit}'
-
-foreach threads 1 2 3 4 8
-
-statement ok
-SET threads={threads}
-
-# Preserve the minimum working set after the table fills and starts spilling.
-# Keep tuple metadata below the memory limit with small vectors.
-query III
-SELECT COUNT(*), MIN(n), MAX(n)
-FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(100000) t(i) GROUP BY g)
-----
-20000	5	5
 
 endloop
 
@@ -186,3 +179,29 @@ query I
 SELECT COUNT(*) FROM range(100) a, range(100) b
 ----
 10000
+
+statement ok
+RESET max_temp_directory_size
+
+# Exercise both radix sink strategies and the initial partition counts.
+foreach operator_limit 1MB 6MB
+
+statement ok
+SET operator_memory_limit='{operator_limit}'
+
+foreach threads 1 2 3 4 8
+
+statement ok
+SET threads={threads}
+
+# Preserve the minimum working set after the table fills and starts spilling.
+# Keep tuple metadata below the memory limit with small vectors.
+query III
+SELECT COUNT(*), MIN(n), MAX(n)
+FROM (SELECT i % 20000 AS g, COUNT(*) AS n FROM range(100000) t(i) GROUP BY g)
+----
+20000	5	5
+
+endloop
+
+endloop
