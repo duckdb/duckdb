@@ -14,17 +14,6 @@ namespace duckdb {
 static constexpr idx_t TYPED_VALUE_INDEX = 0;
 static constexpr idx_t UNTYPED_VALUE_INDEX = 1;
 
-//! Child indices into the unshredded layout (see UnshreddedVariantLayout)
-static constexpr idx_t KEYS_INDEX = 0;
-static constexpr idx_t CHILDREN_INDEX = 1;
-static constexpr idx_t VALUES_INDEX = 2;
-static constexpr idx_t DATA_INDEX = 3;
-//! Child indices within the children / values structs
-static constexpr idx_t KEY_ID_INDEX = 0;
-static constexpr idx_t VALUE_ID_INDEX = 1;
-static constexpr idx_t TYPE_ID_INDEX = 0;
-static constexpr idx_t BYTE_OFFSET_INDEX = 1;
-
 namespace {
 
 //! Decode the (length-prefixed) string payload of a value at the given byte offset in the blob
@@ -176,26 +165,6 @@ const string_t &UnshreddedVariantIterator::GetBlob(idx_t row) const {
 	return data[row].GetChildValue<DATA_INDEX>().GetValueUnsafe();
 }
 
-string_t UnshreddedVariantIterator::GetKey(idx_t row, idx_t key_index) const {
-	return data[row].GetChildValue<KEYS_INDEX>().GetChildValue(key_index).GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetKeysIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<KEY_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetValuesIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<VALUE_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
 //===--------------------------------------------------------------------===//
 // Root / row validity
 //===--------------------------------------------------------------------===//
@@ -240,15 +209,6 @@ VariantNode VariantNode::MakeMissing(const VariantIterator &state) {
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::MISSING;
-	return result;
-}
-
-VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx_t row, uint32_t value_index) {
-	VariantNode result;
-	result.state = &state;
-	result.kind = Kind::UNSHREDDED;
-	result.row = row;
-	result.value_index = value_index;
 	return result;
 }
 
@@ -540,15 +500,6 @@ VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
 	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
 	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
 	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-}
-
-string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
-	if (shredded && raw_pos < typed_field_count) {
-		return content->field_names[raw_pos];
-	}
-	auto &unshredded = state.get().unshredded;
-	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
-	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx));
 }
 
 VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
