@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -62,14 +63,10 @@ static void TestReplayRepeatedDelete(const string &name, idx_t row_count, idx_t 
 	// the WAL is corrupt, not torn: the error does not depend on debug_abort_on_wal_failure
 	for (auto abort_on_wal_failure : {true, false}) {
 		config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(abort_on_wal_failure));
-		try {
-			DuckDB db(storage_database, config.get());
-			FAIL("Expected the WAL replay to fail");
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			REQUIRE(error.Type() == ExceptionType::DATA_CORRUPTION);
-			REQUIRE(StringUtil::Contains(error.Message(), "Corrupt WAL: delete of a row that is already deleted"));
-		}
+		REQUIRE_THROWS_MATCHES(
+		    DuckDB(storage_database, config.get()), std::exception,
+		    ExceptionMatches(ExceptionType::DATA_CORRUPTION,
+		                     Catch::Contains("Corrupt WAL: delete of a row that is already deleted")));
 	}
 	DeleteDatabase(storage_database);
 }

@@ -128,6 +128,7 @@ struct QueryExpressionIterator {
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
+	const std::function<void(QueryNode &)> &node_callback;
 	optional_ptr<const named_select_callback_t> named_select_callback = nullptr;
 
 	void Visit(TableRef &ref);
@@ -429,6 +430,7 @@ void QueryExpressionIterator::Visit(QueryNode &node, bool output_names_used, idx
 			Visit(*kv.second->query_node, true, kv.second->aliases.size());
 		}
 	}
+	node_callback(node);
 }
 
 } // namespace
@@ -436,18 +438,24 @@ void QueryExpressionIterator::Visit(QueryNode &node, bool output_names_used, idx
 void ParsedExpressionIterator::EnumerateTableRefChildren(
     TableRef &ref, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
     const std::function<void(TableRef &ref)> &ref_callback) {
-	QueryExpressionIterator {expr_callback, ref_callback, false}.Visit(ref);
+	QueryExpressionIterator {expr_callback, ref_callback, false, DefaultNodeCallback}.Visit(ref);
 }
 
 void ParsedExpressionIterator::EnumerateQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
     const std::function<void(TableRef &ref)> &ref_callback) {
-	QueryExpressionIterator {expr_callback, ref_callback, false}.Visit(node);
+	QueryExpressionIterator {expr_callback, ref_callback, false, DefaultNodeCallback}.Visit(node);
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, DefaultNodeCallback}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+    const std::function<void(TableRef &ref)> &ref_callback, const std::function<void(QueryNode &node)> &node_callback) {
+	QueryExpressionIterator {expr_callback, ref_callback, true, node_callback}.Visit(node);
 }
 
 static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::named_select_callback_t &callback,
@@ -473,7 +481,9 @@ static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::na
 	    };
 	const std::function<void(TableRef &)> visit_ref = [](TableRef &) {
 	};
-	QueryExpressionIterator {visit_expression, visit_ref, true, callback}.Visit(node, output_names_used);
+	const std::function<void(QueryNode &)> visit_node = [](QueryNode &) {
+	};
+	QueryExpressionIterator {visit_expression, visit_ref, true, visit_node, callback}.Visit(node, output_names_used);
 }
 
 void ParsedExpressionIterator::EnumerateNamedSelects(

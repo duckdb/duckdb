@@ -44,6 +44,12 @@ SELECT * FROM t0 WHERE id = 9
 ----
 is out of range for an ENUM type with 3 values
 
+# A multi-column predicate rejects every row, including the row with the invalid ENUM.
+statement error
+SELECT s FROM t0 WHERE rowid % 7 <> id % 7
+----
+Data Corruption Error: ENUM value 86 is out of range for an ENUM type with 3 values
+
 # a row that is fetched through the index
 statement error
 SELECT m FROM t2 WHERE id = 5
