@@ -1,0 +1,20 @@
+# name: benchmark/micro/compression/bitpacking_hugeint/bitpacking_hugeint_read_for_narrow.benchmark
+# description: Scanning hugeints with FOR residuals of about 11 bits compressed with the FOR bitpacking mode
+# group: [bitpacking_hugeint]
+
+name Bitpacking Scan For Mode Hugeint (narrow)
+group bitpacking
+storage persistent
+
+load
+DROP TABLE IF EXISTS integers;
+PRAGMA force_compression='bitpacking';
+PRAGMA force_bitpacking_mode='for';
+CREATE TABLE integers AS SELECT (i%4000000)::HUGEINT AS i FROM range(0, 250000000) tbl(i);
+checkpoint;
+
+run
+SELECT sum(i) FROM integers;
+
+result I
+497999875000000
