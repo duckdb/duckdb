@@ -18,7 +18,6 @@
 namespace duckdb {
 class Binder;
 class FilterStatisticsOptimizer;
-class SQLStatement;
 struct MetricsTimer;
 
 class Optimizer {
@@ -34,9 +33,6 @@ public:
 	//! Whether the specific optimizer is disabled
 	bool OptimizerDisabled(OptimizerType type);
 	static bool OptimizerDisabled(ClientContext &context, OptimizerType type);
-
-	//! Pre-binder statement-level optimization pass
-	void OptimizeStatement(unique_ptr<SQLStatement> &statement);
 
 public:
 	ClientContext &context;

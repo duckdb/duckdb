@@ -8,6 +8,7 @@
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
+#include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -28,6 +29,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -280,6 +282,11 @@ public:
 	    : mode(mode), equality_propagation(equality_propagation), cross_secure_views(cross_secure_views), cache(cache) {
 	}
 
+	explicit FilterTargetFinder(reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns_p)
+	    : FilterTargetFinder(FilterTargetMode::SCANS, EqualityPropagation::ENABLED, true) {
+		invariant_columns = invariant_columns_p;
+	}
+
 	void Find(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns, FilterTargets &targets) {
 		FindTargets(op, FilterColumns(columns), targets);
 	}
@@ -331,6 +338,7 @@ private:
 	const EqualityPropagation equality_propagation;
 	const bool cross_secure_views;
 	optional_ptr<FilterTargetCacheState> cache;
+	optional_ptr<reference_map_t<LogicalRecursiveCTE, vector<bool>>> invariant_columns;
 	reference_map_t<const LogicalOperator, bool> skippable_subtrees;
 	reference_map_t<const LogicalOperator, shared_ptr<filter_equality_graph_t>> equality_graphs;
 	unordered_set<TableIndex> skippable_ctes;
@@ -791,6 +799,32 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		FindWindowFilterTargets(op.Cast<LogicalWindow>(), columns, targets);
 		break;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		if (!invariant_columns) {
+			break;
+		}
+		auto &cte = op.Cast<LogicalRecursiveCTE>();
+		auto entry = invariant_columns->find(cte);
+		if (entry == invariant_columns->end()) {
+			entry = invariant_columns->emplace(cte, CTEFilterInfo::GetInvariantRecursiveColumns(cte)).first;
+		}
+		auto &invariant = entry->second;
+		if (invariant.empty()) {
+			break;
+		}
+		auto seed_bindings = cte.children[0]->GetColumnBindings();
+		vector<JoinFilterPushdownColumn> seed_columns;
+		for (auto &column : columns) {
+			auto binding = column.probe_column_index;
+			if (binding.table_index == cte.table_index && invariant[binding.column_index]) {
+				auto candidate = column.Copy();
+				candidate.probe_column_index = seed_bindings[binding.column_index];
+				seed_columns.push_back(std::move(candidate));
+			}
+		}
+		FindTargets(*cte.children[0], FilterColumns(seed_columns), targets);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		if (CanSkipSubtree(*op.children[0])) {
 			if (mode == FilterTargetMode::CTE_REFERENCES) {
@@ -1149,12 +1183,13 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		return;
 	}
 	// recurse the query tree to find the LogicalGets in which we can push the filter info
-	vector<PushdownFilterTarget> pushdown_filter_targets;
+	FilterTargets pushdown_filter_targets(true);
 	if (!pushdown_columns.empty()) {
-		GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets,
-		                         EqualityPropagation::ENABLED, true);
+		FilterTargetFinder finder(invariant_columns);
+		finder.Find(*join.children[0], pushdown_columns, pushdown_filter_targets);
 	}
-	for (auto &target : pushdown_filter_targets) {
+	for (auto &target : pushdown_filter_targets.targets) {
+		auto &get = target.op.Cast<LogicalGet>();
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
 			const auto comparison =
@@ -1164,7 +1199,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 				continue;
 			}
 			if (use_scan_statistics) {
-				ProveValuePreservingInput(optimizer.GetContext(), target.get, column);
+				ProveValuePreservingInput(optimizer.GetContext(), get, column);
 			}
 			SimplifyJoinFilterCastChain(optimizer.GetContext(), column, comparison);
 			get_columns.push_back(std::move(column));
@@ -1172,7 +1207,6 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		if (get_columns.empty()) {
 			continue;
 		}
-		auto &get = target.get;
 		// pushdown info can be applied to this LogicalGet - push the dynamic table filter set
 		if (!get.dynamic_filters) {
 			get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();

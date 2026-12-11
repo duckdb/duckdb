@@ -99,7 +99,7 @@ void ValidityMask::Resize(idx_t new_size) {
 		auto new_size_count = EntryCount(new_size);
 		auto old_size_count = EntryCount(old_size);
 		auto new_validity_data = make_buffer<ValidityBuffer>(new_size);
-		auto new_owned_data = new_validity_data->owned_data.get();
+		auto new_owned_data = new_validity_data->GetData();
 		for (idx_t entry_idx = 0; entry_idx < old_size_count; entry_idx++) {
 			new_owned_data[entry_idx] = validity_mask[entry_idx];
 		}
@@ -107,7 +107,7 @@ void ValidityMask::Resize(idx_t new_size) {
 			new_owned_data[entry_idx] = ValidityData::MAX_ENTRY;
 		}
 		validity_data = std::move(new_validity_data);
-		validity_mask = validity_data->owned_data.get();
+		validity_mask = validity_data->GetData();
 	}
 }
 
