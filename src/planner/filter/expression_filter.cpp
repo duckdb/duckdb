@@ -1,6 +1,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/arg_properties.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -1351,6 +1352,16 @@ string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
 		                                               reference.GetReturnType(), reference.Index());
 	    });
+	if (named->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		const auto &function = named->Cast<BoundFunctionExpression>();
+		const auto &children = function.GetChildren();
+		if (function.Function().GetName() == BloomFilterScalarFun::NAME && children.size() > 1) {
+			const auto &data = function.BindInfo()->Cast<BloomFilterFunctionData>();
+			auto keys = StringUtil::Join(children, children.size(), ", ",
+			                             [](const unique_ptr<Expression> &child) { return child->ToString(); });
+			return BloomFilterScalarFun::ToString("(" + keys + ")", data.key_column_name);
+		}
+	}
 	return named->ToString();
 }
 
@@ -1377,9 +1388,14 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) 
 
 unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
                                                           array_ptr<const ProjectionIndex> columns) {
-	for (auto column : columns) {
+	unordered_map<ProjectionIndex, idx_t> additional_slots;
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto column = columns[i];
 		if (!column.IsValid() || column.GetIndex() >= get.GetColumnIds().size()) {
 			throw InternalException("Table filter column index out of range");
+		}
+		if (column != columns[0]) {
+			additional_slots.emplace(column, i);
 		}
 	}
 	return ExpressionIterator::PreorderReplace(
@@ -1394,21 +1410,24 @@ unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression>
 		    if (reference.Depth() != 0 || reference.Binding().table_index != get.table_index) {
 			    throw InternalException("Table filter reference belongs to another scan");
 		    }
-		    for (idx_t i = 0; i < columns.size(); i++) {
-			    if (columns[i] != reference.Binding().column_index) {
-				    continue;
+		    auto projection = reference.Binding().column_index;
+		    idx_t slot = 0;
+		    if (columns.empty() || columns[0] != projection) {
+			    auto entry = additional_slots.find(projection);
+			    if (entry == additional_slots.end()) {
+				    throw InternalException("Table filter reference is missing from its declared scan inputs");
 			    }
-			    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(columns[i]))) {
-				    throw InternalException("Table filter reference type does not match its scan input");
-			    }
-			    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), i);
-			    result->SetQueryLocation(child.GetQueryLocation());
-			    if (child.GetVerificationStats()) {
-				    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
-			    }
-			    return std::move(result);
+			    slot = entry->second;
 		    }
-		    throw InternalException("Table filter reference is missing from its declared scan inputs");
+		    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(projection))) {
+			    throw InternalException("Table filter reference type does not match its scan input");
+		    }
+		    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), slot);
+		    result->SetQueryLocation(child.GetQueryLocation());
+		    if (child.GetVerificationStats()) {
+			    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
+		    }
+		    return std::move(result);
 	    });
 }
 

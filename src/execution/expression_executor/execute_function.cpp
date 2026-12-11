@@ -346,7 +346,7 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 		return SelectBooleanResult(result, sel, count, true_sel, false_sel);
 	}
 	if (expr.Function().HasFunctionCallback()) {
-		Vector result(LogicalType::BOOLEAN);
+		Vector result(LogicalType::BOOLEAN, nullptr);
 		auto dictionary_executed =
 		    execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
 		if (dictionary_executed) {

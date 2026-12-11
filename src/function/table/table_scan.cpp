@@ -108,9 +108,8 @@ struct TableScanLocalState : public LocalTableFunctionState {
 	}
 	//! The current position in the scan.
 	TableScanState scan_state;
-	//! The DataChunk containing all read columns.
-	//! This includes filter columns, which are immediately removed.
-	DataChunk all_columns;
+	//! Reusable decode scratch when the caller projects away filter columns.
+	unique_ptr<ProjectedScanColumns> projection;
 	//! The read-ahead job currently being decoded
 	unique_ptr<TableScanJob> job;
 	//! Rows scanned by finished read-ahead jobs, folded in when their scan state is recycled
@@ -506,7 +505,7 @@ public:
 			ClaimAssignment(context.client, *l_state);
 		}
 		if (input.CanRemoveFilterColumns()) {
-			l_state->all_columns.Initialize(context.client, scanned_types);
+			l_state->projection = make_uniq<ProjectedScanColumns>(context.client, scanned_types, projection_ids);
 		}
 		return std::move(l_state);
 	}
@@ -590,16 +589,15 @@ public:
 	//! How TableScanFunc's loop proceeds after a persistent scan iteration
 	enum class PersistentScanResult { YIELD, NEXT_VECTOR, EXHAUSTED };
 
-	//! Emits a scanned chunk into the output, scanning into all_columns first when filter columns are removed
-	template <class FUNC>
-	void EmitChunk(TableScanLocalState &l_state, DataChunk &output, FUNC &&scan) {
-		if (!CanRemoveFilterColumns()) {
-			scan(output);
+	void ScanLocalStorage(TableScanLocalState &l_state, TableScanState &scan_state, DataChunk &output) {
+		if (!l_state.projection) {
+			storage.Scan(tx, output, scan_state);
 			return;
 		}
-		l_state.all_columns.Reset();
-		scan(l_state.all_columns);
-		output.ReferenceColumns(l_state.all_columns, projection_ids);
+		auto &scratch = l_state.projection->scratch;
+		scratch.Reset();
+		storage.Scan(tx, scratch, scan_state);
+		output.ReferenceColumns(scratch, projection_ids);
 	}
 
 	//! Prepares the next vector, schedules its I/O and decodes it, draining local storage when exhausted
@@ -611,7 +609,7 @@ public:
 		vector<unique_ptr<AsyncTask>> io_tasks;
 		if (!table_state.PrepareScanIO(tx, io_tasks)) {
 			// we are done, scan drains any claimed local storage rows
-			EmitChunk(l_state, output, [&](DataChunk &chunk) { storage.Scan(tx, chunk, scan_state); });
+			ScanLocalStorage(l_state, scan_state, output);
 			return PersistentScanResult::EXHAUSTED;
 		}
 		auto io_result = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
@@ -619,7 +617,7 @@ public:
 		if (io_result.GetResultType() == AsyncResultType::BLOCKED && data_p.HandleBlocked(context, io_result)) {
 			return PersistentScanResult::YIELD;
 		}
-		EmitChunk(l_state, output, [&](DataChunk &chunk) { table_state.ProcessPreparedScan(tx, chunk); });
+		table_state.ProcessPreparedScan(tx, output, l_state.projection.get());
 		if (output.size() > 0) {
 			return PersistentScanResult::YIELD;
 		}

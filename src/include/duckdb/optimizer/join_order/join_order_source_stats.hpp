@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
 
@@ -16,6 +17,7 @@ namespace duckdb {
 class ClientContext;
 class LogicalGet;
 class LogicalOperator;
+struct JoinRelationSet;
 
 struct JoinColumnSource {
 	ColumnBinding binding;
@@ -34,6 +36,14 @@ struct JoinColumnSources {
 };
 
 using join_column_sources_t = column_binding_map_t<JoinColumnSources>;
+
+//! Joint distinct counts for complete grouped keys shared by two region inputs.
+struct SharedGroupDomain {
+	vector<idx_t> columns;
+	vector<idx_t> predicates;
+	CardinalityValue distinct_count;
+};
+using shared_group_domains_t = reference_map_t<JoinRelationSet, SharedGroupDomain>;
 
 //! Immutable source evidence captured before any join-order subtree is optimized.
 class JoinOrderSourceStats {
