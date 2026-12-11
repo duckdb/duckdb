@@ -319,8 +319,7 @@ static duckdb_ext_api_v1 CreateAPIv1Wrapper() {
 	return CreateAPIv1();
 }
 
-void DatabaseInstance::Initialize(const char *database_path, DBConfig *user_config) {
-	InitializeInstance(database_path, user_config);
+void DatabaseInstance::AttachMainDatabase() {
 	if (!db_manager->HasAttachedDatabase()) {
 		CreateMainDatabase();
 	}
@@ -335,7 +334,6 @@ void DatabaseInstance::Initialize(const char *database_path, DBConfig *user_conf
 		}
 	}
 	db_manager->SetDefaultDatabase(main_database->GetName());
-	StartScheduler();
 }
 
 void DatabaseInstance::InitializeEmpty(DBConfig *user_config) {
@@ -418,10 +416,13 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 }
 
 DuckDB::DuckDB(const char *path, DBConfig *new_config) : instance(make_shared_ptr<DatabaseInstance>()) {
-	instance->Initialize(path, new_config);
+	instance->InitializeInstance(path, new_config);
+	// linked extensions come before the main database: replaying its WAL can need their casts
 	if (instance->config.options.load_extensions) {
 		ExtensionHelper::LoadAllExtensions(*this);
 	}
+	instance->AttachMainDatabase();
+	instance->StartScheduler();
 	instance->db_manager->FinalizeStartup();
 }
 
