@@ -21,20 +21,24 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 	auto &allocator = Allocator::Get(context);
 	// simple expression scan (i.e. no subqueries to evaluate and no prepared statement parameters)
 	// we can evaluate all the expressions right now and turn this into a chunk collection scan
-	auto &chunk_scan = Make<PhysicalColumnDataScan>(op.types, PhysicalOperatorType::COLUMN_DATA_SCAN,
-	                                                cast_expr_scan.expressions.size(),
+	const idx_t expr_count = cast_expr_scan.expressions.size();
+	auto &chunk_scan = Make<PhysicalColumnDataScan>(op.types, PhysicalOperatorType::COLUMN_DATA_SCAN, expr_count,
 	                                                make_uniq<ColumnDataCollection>(context, op.types));
 	auto &cast_chunk_scan = chunk_scan.Cast<PhysicalColumnDataScan>();
+	if (expr_count == 0) {
+		return chunk_scan;
+	}
 
+	const idx_t chunk_capacity = MinValue<idx_t>(expr_count, STANDARD_VECTOR_SIZE);
 	DataChunk chunk;
-	chunk.Initialize(allocator, op.types);
+	chunk.Initialize(allocator, op.types, chunk_capacity);
 	DataChunk temp_chunk;
-	temp_chunk.Initialize(allocator, op.types);
+	temp_chunk.Initialize(allocator, op.types, 1);
 
 	ColumnDataAppendState append_state;
 	cast_chunk_scan.collection->InitializeAppend(append_state);
-	for (idx_t expression_idx = 0; expression_idx < cast_expr_scan.expressions.size(); expression_idx++) {
-		if (chunk.size() == STANDARD_VECTOR_SIZE) {
+	for (idx_t expression_idx = 0; expression_idx < expr_count; expression_idx++) {
+		if (chunk.size() == chunk_capacity) {
 			cast_chunk_scan.collection->Append(append_state, chunk);
 			chunk.Reset();
 		}
