@@ -127,6 +127,7 @@ auto TryGetExceptionTypeFromErrorCode(DUCKDB_V2_ERROR code) -> optional<Exceptio
 		return ExceptionType::OBJECT_SIZE;
 	// IO
 	case DUCKDB_V2_ERROR_IO_GENERAL:
+	case DUCKDB_V2_ERROR_IO_FILE_EXISTS:
 	case DUCKDB_V2_ERROR_IO_READ_FAILURE:
 	case DUCKDB_V2_ERROR_IO_EOF:
 		return ExceptionType::IO;
@@ -277,11 +278,14 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 			ErrorData error_data(ex);
 			code = GetErrorCodeFromExceptionType(error_data.Type());
 			if (code == DUCKDB_V2_ERROR_IO_GENERAL) {
-				// The local file system reports a missing path as a general IO error carrying ENOENT, on Windows too.
+				// The local file system reports a missing path as a general IO error carrying ENOENT, on Windows too,
+				// and an existing one as a general IO error carrying EEXIST.
 				auto &extra_info = error_data.ExtraInfo();
 				auto entry = extra_info.find("errno");
 				if (entry != extra_info.end() && entry->second == std::to_string(ENOENT)) {
 					code = DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND;
+				} else if (entry != extra_info.end() && entry->second == std::to_string(EEXIST)) {
+					code = DUCKDB_V2_ERROR_IO_FILE_EXISTS;
 				}
 			}
 			text = error_data.Message();
