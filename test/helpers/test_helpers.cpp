@@ -212,6 +212,19 @@ void TestChangeDirectory(string path) {
 	FileSystem::SetWorkingDirectory(path);
 }
 
+TestWorkingDirectoryScope::TestWorkingDirectoryScope(const string &path)
+    : original_directory(TestGetCurrentDirectory()) {
+	TestChangeDirectory(path);
+}
+
+TestWorkingDirectoryScope::~TestWorkingDirectoryScope() {
+	try {
+		TestChangeDirectory(original_directory);
+	} catch (std::exception &ex) {
+		std::fprintf(stderr, "Failed to restore the working directory: %s\n", ex.what());
+	}
+}
+
 string TestGetCurrentDirectory() {
 	return FileSystem::GetWorkingDirectory();
 }

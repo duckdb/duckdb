@@ -22,6 +22,7 @@
 #include <unistd.h>
 #else
 #include "duckdb/common/windows.hpp"
+#include "duckdb/common/windows_util.hpp"
 #endif
 
 #include <atomic>
@@ -921,6 +922,30 @@ TEST_CASE("Test path canonicalization", "[file_system]") {
 	CanonicalizationTest::Test(test_cases);
 }
 
+#ifdef _WIN32
+TEST_CASE("Canonicalizing a path that does not exist keeps its drive and resolves file URIs", "[file_system]") {
+	LocalFileSystem fs;
+	auto dir = FileSystem::GetWorkingDirectory();
+	// a drive root would make the drive's current directory and its root the same
+	if (dir.size() <= 3) {
+		return;
+	}
+	const string file_name = "canonicalize_missing.duckdb";
+	auto drive = StringUtil::Upper(dir.substr(0, 2));
+	// a lower-case drive letter names the root of that drive, not its current directory
+	auto at_root = fs.CanonicalizePathWithHome(drive + "\\" + file_name, "");
+	REQUIRE(StringUtil::EndsWith(at_root, drive + "\\" + file_name));
+	REQUIRE(fs.CanonicalizePathWithHome(StringUtil::Lower(drive) + "\\" + file_name, "") == at_root);
+	// a file URI canonicalizes like the plain path, including the upper-cased drive
+	auto uri = "file:///" + StringUtil::Replace(StringUtil::Upper(dir), "\\", "/") + "/" + file_name;
+	auto expected = fs.CanonicalizePathWithHome(dir + "\\" + file_name, "");
+	REQUIRE(StringUtil::Replace(fs.CanonicalizePathWithHome(uri, ""), "/", "\\") == expected);
+	// a file URI joins the missing part with the separator of the plain path
+	auto uri_with_parent = "file:///" + StringUtil::Replace(dir, "\\", "/") + "/sub/../" + file_name;
+	REQUIRE(fs.CanonicalizePathWithHome(uri_with_parent, "") == expected);
+}
+#endif
+
 void TestCreateSymlink(const string &source, const string &target, bool directory_link) {
 #ifdef TEST_HAVE_SYMLINK
 	if (symlink(target.c_str(), source.c_str()) != 0) {
@@ -1645,6 +1670,46 @@ TEST_CASE("Check path canonicalization on Windows", "[file_system]") {
 	auto canonical_work_dir = fs.CanonicalizePath(FileSystem::GetWorkingDirectory());
 	// check that long path prefix "\\?\" or "\\?\UNC\" is not present
 	REQUIRE(!StringUtil::StartsWith(canonical_work_dir, "\\\\"));
+}
+
+TEST_CASE("Test drive-relative paths use the current directory of their drive", "[file_system]") {
+	LocalFileSystem fs;
+	// Windows only uses a drive's remembered directory if it exists, so map a free drive letter onto a test directory
+	auto used_drives = GetLogicalDrives();
+	wchar_t drive = 0;
+	for (wchar_t letter = L'Z'; letter >= L'D'; letter--) {
+		if (!(used_drives & (1u << (letter - L'A')))) {
+			drive = letter;
+			break;
+		}
+	}
+	REQUIRE(drive != 0);
+	auto target =
+	    fs.ConvertSeparators(TestMakeAbsolute(TestCreatePath("drive_relative"), FileSystem::GetWorkingDirectory()));
+	TestLocalFileSystem().CreateDirectoriesRecursive(fs.JoinPath(target, "sub"));
+	const std::wstring device = std::wstring(1, drive) + L":";
+	const std::wstring target_unicode = WindowsUtil::UTF8ToUnicode(target.c_str());
+	REQUIRE(DefineDosDeviceW(0, device.c_str(), target_unicode.c_str()));
+
+	// Windows remembers the current directory of another drive in the "=X:" environment variable
+	const std::wstring variable = L"=" + device;
+	const std::wstring drive_directory = device + L"\\sub";
+	wchar_t previous[MAX_PATH];
+	auto previous_length = GetEnvironmentVariableW(variable.c_str(), previous, MAX_PATH);
+	auto set_variable = SetEnvironmentVariableW(variable.c_str(), drive_directory.c_str());
+
+	const std::wstring input = device + L"extensions\\x.duckdb_extension";
+	wchar_t native[MAX_PATH];
+	auto native_length = GetFullPathNameW(input.c_str(), MAX_PATH, native, nullptr);
+	auto result = fs.MakePathAbsolute(WindowsUtil::UnicodeToUTF8(input.c_str()), "");
+
+	SetEnvironmentVariableW(variable.c_str(), previous_length > 0 ? previous : nullptr);
+	DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, device.c_str(), target_unicode.c_str());
+	REQUIRE(set_variable);
+	REQUIRE(native_length > 0);
+	auto expected = WindowsUtil::UnicodeToUTF8(native);
+	REQUIRE(expected == WindowsUtil::UnicodeToUTF8(drive_directory.c_str()) + "\\extensions\\x.duckdb_extension");
+	REQUIRE(result == expected);
 }
 
 char GenChar(idx_t i) {

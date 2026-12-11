@@ -9,6 +9,11 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "test_helpers.hpp"
 
+#ifndef _WIN32
+#include <stdlib.h>
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 static constexpr const char *TEST_PUBLIC_KEY =
@@ -743,6 +748,107 @@ static void CopyExtensionFile(FileSystem &fs, const string &source, const string
 	auto buffer = make_unsafe_uniq_array<data_t>(size);
 	handle->Read(buffer.get(), size, 0);
 	WriteExtensionFile(fs, target, buffer.get(), size);
+}
+
+#ifndef _WIN32
+TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	auto other = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo_double.duckdb_extension");
+	if (!fs.FileExists(demo) || !fs.FileExists(other)) {
+		return;
+	}
+	demo = LocalFileSystem().MakePathAbsolute(demo, "");
+	other = LocalFileSystem().MakePathAbsolute(other, "");
+	auto base = LocalFileSystem().MakePathAbsolute(TestJoinPath(LocalTestDirectoryPath(), "dotdot_link"), "");
+	fs.CreateDirectoriesRecursive(base);
+	// the load path is relative to this working directory
+	TestWorkingDirectoryScope working_directory_scope(base);
+	// the symlink target is outside the working directory
+	auto temp_root = string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+	string target_template = fs.JoinPath(temp_root, "duckdb_dotdot_XXXXXX");
+	REQUIRE(mkdtemp(&target_template[0]));
+	auto target = target_template;
+	const string file_name = "loadable_extension_demo.duckdb_extension";
+	auto link = fs.JoinPath(base, "link");
+	// a run that stopped early may have left its link behind
+	unlink(link.c_str());
+
+	// removes the link before its target, since a dangling link stops the removal of its directory
+	struct SymlinkCleanup {
+		FileSystem &fs;
+		string link;
+		string target;
+		~SymlinkCleanup() {
+			unlink(link.c_str());
+			try {
+				fs.RemoveDirectory(target);
+			} catch (...) {
+			}
+		}
+	} cleanup {fs, link, target};
+
+	// base/link points at target/sub, so base/link/.. is target, not base
+	fs.CreateDirectory(fs.JoinPath(target, "sub"));
+	CopyExtensionFile(fs, demo, fs.JoinPath(target, file_name));
+	REQUIRE(symlink(fs.JoinPath(target, "sub").c_str(), link.c_str()) == 0);
+	// the lexically collapsed path holds a file that does not load as this extension
+	CopyExtensionFile(fs, other, fs.JoinPath(base, file_name));
+
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto result = con.Query("LOAD './link/../" + file_name + "'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(
+	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'loadable_extension_demo'"), 0,
+	    {true}));
+}
+#endif
+
+TEST_CASE("Test relative extension directories", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto extension = fs.JoinPath(TestBuildDirectory(), "test/extension/explicit_extension_schema.duckdb_extension");
+	if (!fs.FileExists(extension)) {
+		return;
+	}
+	extension = LocalFileSystem().MakePathAbsolute(extension, "");
+	auto test_directory = LocalFileSystem().MakePathAbsolute(TestCreatePath("rel_dirs"), "");
+	fs.CreateDirectoriesRecursive(test_directory);
+	// the relative extension directories resolve against this working directory
+	TestWorkingDirectoryScope working_directory_scope(test_directory);
+	auto working_directory = FileSystem::GetWorkingDirectory();
+
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = './rel_install'"));
+	REQUIRE_NO_FAIL(con.Query("INSTALL '" + extension + "'"));
+	REQUIRE(fs.DirectoryExists(fs.JoinPath(working_directory, "rel_install")));
+	REQUIRE_NO_FAIL(con.Query("SET extension_directory = ''"));
+
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./rel_missing', './rel_install']"));
+	REQUIRE_NO_FAIL(con.Query("LOAD explicit_extension_schema"));
+	REQUIRE(CHECK_COLUMN(
+	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'"), 0,
+	    {true}));
+
+	// the error names the absolute path of the first directory
+	auto missing = con.Query("LOAD loadable_extension_demo_missing");
+	REQUIRE(missing->HasError());
+	auto &error = missing->GetError();
+	const string prefix = "Extension \"";
+	auto start = error.find(prefix);
+	REQUIRE(start != string::npos);
+	start += prefix.size();
+	auto missing_path = error.substr(start, error.find('"', start) - start);
+	INFO(error);
+	REQUIRE(fs.IsPathAbsolute(missing_path));
+	REQUIRE(StringUtil::StartsWith(missing_path, working_directory));
+	REQUIRE(StringUtil::Contains(missing_path, "rel_missing"));
 }
 
 // One "extension|repository|result|previous version|current version|error" string per row
