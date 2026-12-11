@@ -8,7 +8,7 @@ namespace duckdb {
 BindResult ExpressionBinder::BindExpression(ConjunctionExpression &expr, idx_t depth) {
 	// first try to bind the children of the case expression
 	ErrorData error;
-	vector<unique_ptr<Expression>> children;
+	auto children = vector<unique_ptr<Expression>>::WithCapacity(expr.GetChildren().size());
 	for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
 		children.push_back(BindChild(expr.GetChildrenMutable()[i], depth, error));
 	}
@@ -19,6 +19,7 @@ BindResult ExpressionBinder::BindExpression(ConjunctionExpression &expr, idx_t d
 	// cast the input types to boolean (if necessary)
 	// and construct the bound conjunction expression
 	auto result = make_uniq<BoundConjunctionExpression>(expr.GetExpressionType());
+	result->GetChildrenMutable().reserve(children.size());
 	for (auto &child : children) {
 		result->GetChildrenMutable().push_back(
 		    BoundCastExpression::AddCastToType(context, std::move(child), LogicalType::BOOLEAN));

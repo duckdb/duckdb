@@ -29,6 +29,11 @@ public:
 
 	DUCKDB_API unique_ptr<Constraint> Copy() const override;
 
+	//! The columns the CHECK reads, named as the CHECK binder resolves them
+	DUCKDB_API vector<Identifier> GetReferencedColumns(const Identifier &table_name) const;
+	//! Whether the CHECK has a lambda, which the CHECK binder refuses to read columns in
+	DUCKDB_API bool HasLambda() const;
+
 	DUCKDB_API void Serialize(Serializer &serializer) const override;
 	DUCKDB_API static unique_ptr<Constraint> Deserialize(Deserializer &deserializer);
 };

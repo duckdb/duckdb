@@ -185,13 +185,12 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 //! operand that the session cannot resolve.
 class ScanFilterCollation {
 public:
-	ScanFilterCollation(ClientContext &context_p, const LogicalType &column_type) : context(context_p) {
-		if (column_type.id() == LogicalTypeId::VARCHAR && !column_type.HasAlias()) {
-			column_collation = StringType::GetCollation(column_type);
-		}
+	ScanFilterCollation(ClientContext &context_p, const BoundExpressionSQLExportContext &bindings_p)
+	    : context(context_p), bindings(bindings_p) {
 	}
 
 	void Restate(Expression &expr) {
+		RestateColumnReference(expr);
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { Restate(child); });
 		const auto combination = GetOperandCollations(expr);
 		if (combination == OperandCollations::IGNORED) {
@@ -201,11 +200,16 @@ public:
 		const auto pushed = combination == OperandCollations::PUSHED_COMBINABLE ? CollationType::COMBINABLE_COLLATIONS
 		                                                                        : CollationType::ALL_COLLATIONS;
 		StatedCollations stated;
-		bool combines_column = false;
+		StatedCollations columns;
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
 			if (Combines(child, propagates)) {
 				stated.Add(child.GetReturnType());
-				combines_column |= child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+				if (child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					auto resolved = bindings.resolve_binding(child.Cast<BoundColumnRefExpression>().Binding());
+					if (resolved && resolved->type.id() == LogicalTypeId::VARCHAR && !resolved->type.HasAlias()) {
+						columns.Add(resolved->type);
+					}
+				}
 			}
 		});
 		if (stated.collation.empty() && !stated.has_default) {
@@ -239,9 +243,9 @@ public:
 		// is what planning the generated statement types from the column again. A collation that is propagated pushes
 		// nothing, and the generated statement still has to resolve it.
 		const bool keeps_column_collation =
-		    combines_column && !column_collation.empty() &&
-		    (propagates ? IsResolvable(column_collation) : !PushesKeyFunctions(column_collation, pushed));
-		const string collation = keeps_column_collation ? column_collation : "binary";
+		    !columns.differ && !columns.collation.empty() &&
+		    (propagates ? IsResolvable(columns.collation) : !PushesKeyFunctions(columns.collation, pushed));
+		const string collation = keeps_column_collation ? columns.collation : "binary";
 		StatedCollations nested;
 		if (StateOperands(expr, propagates, collation, pushes_default(), nested)) {
 			return;
@@ -258,6 +262,20 @@ public:
 	}
 
 private:
+	void RestateColumnReference(Expression &expr) const {
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    expr.GetReturnType().id() != LogicalTypeId::VARCHAR || expr.GetReturnType().HasAlias() ||
+		    !StringType::GetCollation(expr.GetReturnType()).empty()) {
+			return;
+		}
+		auto resolved = bindings.resolve_binding(expr.Cast<BoundColumnRefExpression>().Binding());
+		if (resolved && resolved->type.id() == LogicalTypeId::VARCHAR && !resolved->type.HasAlias() &&
+		    !StringType::GetCollation(resolved->type).empty()) {
+			// A raw stored reference reads bytes. Spell that explicitly when its SQL column declares a collation.
+			expr.SetReturnType(LogicalType::VARCHAR_COLLATION("binary"));
+		}
+	}
+
 	//! Whether the collation of the operand is combined: only those of VARCHAR arguments are propagated
 	static bool Combines(const Expression &operand, bool propagates) {
 		auto &type = operand.GetReturnType();
@@ -344,8 +362,7 @@ private:
 	}
 
 	ClientContext &context;
-	//! The collation the column of the filter declares
-	string column_collation;
+	const BoundExpressionSQLExportContext &bindings;
 };
 
 LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportContext &export_context,
@@ -450,10 +467,8 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "LogicalGet::ToSQL");
 		if (!ExpressionFilter::IsOptionalFilter(entry)) {
-			D_ASSERT(columns.size() == 1);
 			predicates.push_back(filter.ToExpression(get, columns));
-			auto &field = source.relation.fields[columns[0].GetIndex()];
-			ScanFilterCollation(export_context.GetClientContext(), field.type).Restate(*predicates.back());
+			ScanFilterCollation(export_context.GetClientContext(), binding_context).Restate(*predicates.back());
 		}
 	});
 	auto conjunction = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
