@@ -8,35 +8,35 @@
 foreach type HUGEINT BIGINT DECIMAL(18,0) DECIMAL(38,0)
 
 query I
-SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::${type}), (1), (0)) t(x)
+SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::{type}), (1), (0)) t(x)
 ----
 true
 
 query I
-SELECT avg(x) = -3002399751580331 FROM (VALUES (-9007199254740992::${type}), (-1), (0)) t(x)
+SELECT avg(x) = -3002399751580331 FROM (VALUES (-9007199254740992::{type}), (-1), (0)) t(x)
 ----
 true
 
 # the quotient is rounded once: 5 / 3
 query I
-SELECT avg(x) = 5 / 3 FROM (VALUES (5::${type}), (0), (0)) t(x)
+SELECT avg(x) = 5 / 3 FROM (VALUES (5::{type}), (0), (0)) t(x)
 ----
 true
 
 # 2^53 + 1.5 rounds to 2^53 + 2 (the sum 2^54 + 3 rounds to 2^54 + 4 as well, so the base agrees here)
 query I
-SELECT avg(x) = 9007199254740994 FROM (VALUES (9007199254740993::${type}), (9007199254740994)) t(x)
+SELECT avg(x) = 9007199254740994 FROM (VALUES (9007199254740993::{type}), (9007199254740994)) t(x)
 ----
 true
 
 # sharing the SUM or the COUNT with the AVG must not change the result
 query II
-SELECT avg(x) = 3002399751580331, sum(x) FROM (VALUES (9007199254740992::${type}), (1), (0)) t(x)
+SELECT avg(x) = 3002399751580331, sum(x) FROM (VALUES (9007199254740992::{type}), (1), (0)) t(x)
 ----
 true	9007199254740993
 
 query II
-SELECT g, avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::${type}, 1), (1, 1), (0, 1), (5, 2)) t(x, g)
+SELECT g, avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::{type}, 1), (1, 1), (0, 1), (5, 2)) t(x, g)
 GROUP BY g ORDER BY g
 ----
 1	true
