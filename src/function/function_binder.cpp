@@ -1234,12 +1234,21 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const ScalarFunctionCa
                                                           ErrorData &error, bool is_operator,
                                                           optional_ptr<Binder> binder, Identifier alias,
                                                           QueryLocation query_location) {
+	return BindScalarFunction(func.functions, std::move(arguments), error, is_operator, binder, std::move(alias),
+	                          query_location);
+}
+
+unique_ptr<Expression> FunctionBinder::BindScalarFunction(const ScalarFunctionSet &functions,
+                                                          vector<pair<Identifier, unique_ptr<Expression>>> arguments,
+                                                          ErrorData &error, bool is_operator,
+                                                          optional_ptr<Binder> binder, Identifier alias,
+                                                          QueryLocation query_location) {
 	// select the best matching overload (this may name positional arguments by their alias for functions that opt
 	// into implicit argument naming, e.g. struct_pack/row)
 	vector<unique_ptr<Expression>> regular_args;
 	vector<pair<Identifier, unique_ptr<Expression>>> keyword_args;
 	auto best_function =
-	    SelectFunctionFromArguments(func.functions, std::move(arguments), regular_args, keyword_args, error);
+	    SelectFunctionFromArguments(functions, std::move(arguments), regular_args, keyword_args, error);
 	if (!best_function) {
 		return nullptr;
 	}

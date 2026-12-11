@@ -805,17 +805,28 @@ TEST_CASE("Test Scalar Functions - Error Reporting", "[capi]") {
 }
 
 TEST_CASE("Keyword lambdas select lambda overloads over ordinary scalar functions", "[capi]") {
-	for (const auto parameter_id : {DUCKDB_TYPE_INTEGER, DUCKDB_TYPE_ANY}) {
-		CAPTURE(parameter_id);
+	const struct {
+		const char *name;
+		duckdb_type first_type;
+		duckdb_type second_type;
+		const char *lambda_query;
+	} cases[] = {
+	    {"list_transform", DUCKDB_TYPE_INTEGER, DUCKDB_TYPE_INTEGER, "SELECT list_transform([4], lambda x: x + 1)[1]"},
+	    {"list_transform", DUCKDB_TYPE_ANY, DUCKDB_TYPE_ANY, "SELECT list_transform([4], lambda x: x + 1)[1]"},
+	    {"invoke", DUCKDB_TYPE_ANY, DUCKDB_TYPE_INTEGER, "SELECT invoke(lambda x: x + 1, 4::INTEGER)"},
+	};
+	for (const auto &test : cases) {
+		CAPTURE(test.name, test.first_type, test.second_type);
 		CAPITester tester;
 		REQUIRE(tester.OpenDatabase(nullptr));
 
 		auto function = duckdb_create_scalar_function();
-		duckdb_scalar_function_set_name(function, "list_transform");
-		auto parameter_type = duckdb_create_logical_type(parameter_id);
-		duckdb_scalar_function_add_parameter(function, parameter_type);
-		duckdb_scalar_function_add_parameter(function, parameter_type);
-		duckdb_destroy_logical_type(&parameter_type);
+		duckdb_scalar_function_set_name(function, test.name);
+		for (auto parameter_id : {test.first_type, test.second_type}) {
+			auto parameter_type = duckdb_create_logical_type(parameter_id);
+			duckdb_scalar_function_add_parameter(function, parameter_type);
+			duckdb_destroy_logical_type(&parameter_type);
+		}
 		auto result_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
 		duckdb_scalar_function_set_return_type(function, result_type);
 		duckdb_destroy_logical_type(&result_type);
@@ -828,11 +839,11 @@ TEST_CASE("Keyword lambdas select lambda overloads over ordinary scalar function
 		duckdb_destroy_scalar_function(&function);
 		REQUIRE(status == DuckDBSuccess);
 
-		auto result = tester.Query("SELECT list_transform(1, 2)");
+		auto result = tester.Query(StringUtil::Format("SELECT %s(1, 2::INTEGER)", test.name));
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->Fetch<int32_t>(0, 0) == 7);
 
-		result = tester.Query("SELECT list_transform([4], lambda x: x + 1)[1]");
+		result = tester.Query(test.lambda_query);
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->Fetch<int32_t>(0, 0) == 5);
 	}

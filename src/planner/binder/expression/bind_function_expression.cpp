@@ -497,6 +497,7 @@ struct LambdaCallBinding {
 	bool use_argument_names;
 	//! In signature order. An invalid call index represents an omitted argument with a default.
 	vector<LambdaCallbackArgument> callback_arguments;
+	vector<idx_t> overload_indices;
 };
 
 optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
@@ -553,7 +554,7 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 			parameter_arguments[(*mapping)[arg_idx]].push_back(arg_idx);
 		}
 		LambdaCallBinding candidate {
-		    DConstants::INVALID_INDEX, DConstants::INVALID_INDEX, callback, use_argument_names, {}};
+		    DConstants::INVALID_INDEX, DConstants::INVALID_INDEX, callback, use_argument_names, {}, {}};
 		for (idx_t param_idx = 0; param_idx < signature.GetParameterCount(); param_idx++) {
 			auto &parameter = signature.GetParameter(param_idx);
 			auto &supplied = parameter_arguments[param_idx];
@@ -585,7 +586,10 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 			error = BinderException(function, "Matching scalar overloads disagree on the lambda binding");
 			return nullopt;
 		}
-		result = std::move(candidate);
+		if (!result) {
+			result = std::move(candidate);
+		}
+		result->overload_indices.push_back(i);
 	}
 	if (matched_without_lambda) {
 		error = BinderException(function, result ? "Matching scalar overloads disagree on the lambda binding"
@@ -879,8 +883,12 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		                       std::move(bound_children[i]));
 	}
 	FunctionBinder function_binder(binder);
-	unique_ptr<Expression> result =
-	    function_binder.BindScalarFunction(func, std::move(arguments), error, function.IsOperator(), &binder);
+	ScalarFunctionSet lambda_functions(func.functions.GetName());
+	for (auto overload_index : binding->overload_indices) {
+		lambda_functions.AddFunction(func.functions.GetFunctionByOffset(overload_index));
+	}
+	auto result = function_binder.BindScalarFunction(lambda_functions, std::move(arguments), error,
+	                                                 function.IsOperator(), &binder);
 	if (!result) {
 		error.AddQueryLocation(function);
 		error.Throw();

@@ -481,6 +481,13 @@ public:
 	                                                     Identifier alias = Identifier(),
 	                                                     QueryLocation query_location = QueryLocation());
 
+	//! Bind against a subset of a scalar function's catalog overloads.
+	unique_ptr<Expression> BindScalarFunction(const ScalarFunctionSet &functions,
+	                                          vector<pair<Identifier, unique_ptr<Expression>>> arguments,
+	                                          ErrorData &error, bool is_operator, optional_ptr<Binder> binder,
+	                                          Identifier alias = Identifier(),
+	                                          QueryLocation query_location = QueryLocation());
+
 	DUCKDB_API unique_ptr<Expression>
 	BindScalarFunction(const shared_ptr<const ScalarFunction> &function, vector<unique_ptr<Expression>> children,
 	                   vector<pair<Identifier, unique_ptr<Expression>>> keyword_args, bool is_operator = false,
