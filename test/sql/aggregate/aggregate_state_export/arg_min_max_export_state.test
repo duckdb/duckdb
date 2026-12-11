@@ -200,3 +200,61 @@ query T
 SELECT finalize(combine_aggr(st)) FROM saved;
 ----
 a
+
+statement ok
+CREATE TABLE saved_nocase AS SELECT arg_max(v, k) EXPORT_STATE st, arg_max(v, {'k': k}) EXPORT_STATE st_struct FROM (VALUES (2, 'A')) t(v, k);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TABLE saved_binary AS SELECT arg_max(v, k) EXPORT_STATE st, arg_max(v, {'k': k}) EXPORT_STATE st_struct FROM (VALUES (1, 'Z')) t(v, k);
+
+statement error
+SELECT finalize(combine(saved_binary.st, saved_nocase.st)) FROM saved_binary, saved_nocase;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+statement error
+SELECT finalize(combine(saved_binary.st_struct, saved_nocase.st_struct)) FROM saved_binary, saved_nocase;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+# the state records the collation of the key before it is pushed, also for JSON keys and ICU sort keys
+require json
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE json_nocase AS SELECT arg_max(v, k::JSON) EXPORT_STATE st FROM (VALUES (1, '"A"')) t(v, k);
+
+statement ok
+SET default_collation = 'noaccent';
+
+statement ok
+CREATE TEMP TABLE json_noaccent AS SELECT arg_max(v, k::JSON) EXPORT_STATE st FROM (VALUES (2, '"Z"')) t(v, k);
+
+statement error
+SELECT finalize(combine(json_nocase.st, json_noaccent.st)) FROM json_nocase, json_noaccent;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+require icu
+
+statement ok
+SET default_collation = 'de';
+
+statement ok
+CREATE TEMP TABLE icu_de AS SELECT arg_max(v, k) EXPORT_STATE st FROM (VALUES (1, 'ä')) t(v, k);
+
+statement ok
+SET default_collation = 'sv';
+
+statement ok
+CREATE TEMP TABLE icu_sv AS SELECT arg_max(v, k) EXPORT_STATE st FROM (VALUES (2, 'z')) t(v, k);
+
+statement error
+SELECT finalize(combine(icu_de.st, icu_sv.st)) FROM icu_de, icu_sv;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*

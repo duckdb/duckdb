@@ -6,6 +6,8 @@
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
@@ -336,6 +338,23 @@ BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
     : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
                         binder_p, decimal_width_limit_p),
       bound_function(bound_function_p), arguments_collated(arguments_collated_p) {
+}
+
+bool BindAggregateFunctionInput::PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index) {
+	RecordKeyCollation(key->GetReturnType(), argument_index);
+	return ExpressionBinder::PushCollation(GetClientContext(), key, key->GetReturnType(), GetCollationType());
+}
+
+void BindAggregateFunctionInput::RecordKeyCollation(const LogicalType &key_type, idx_t argument_index) {
+	bound_function.SetKeyCollation(argument_index,
+	                               CollationBinding::GetCollatedType(GetClientContext(), key_type, GetCollationType()));
+}
+
+void BoundAggregateFunction::SetKeyCollation(idx_t input_index, LogicalType collated_type) {
+	if (key_collations.size() <= input_index) {
+		key_collations.resize(input_index + 1);
+	}
+	key_collations[input_index] = std::move(collated_type);
 }
 
 } // namespace duckdb

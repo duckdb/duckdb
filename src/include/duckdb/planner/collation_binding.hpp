@@ -79,6 +79,9 @@ public:
 	DUCKDB_API void RegisterCollation(CollationCallback callback);
 	DUCKDB_API bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                              CollationType type) const;
+	//! The type with the collation that PushCollation applies to each of its VARCHAR fields
+	DUCKDB_API static LogicalType GetCollatedType(ClientContext &context, const LogicalType &sql_type,
+	                                              CollationType type);
 
 private:
 	vector<CollationCallback> collations;

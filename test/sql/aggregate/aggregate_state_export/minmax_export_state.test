@@ -236,6 +236,113 @@ SELECT finalize(combine_aggr(st)) FROM saved_n;
 ----
 [c, a]
 
+statement ok
+CREATE TEMP TABLE saved_a AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('A')) t(s);
+
+statement ok
+SET default_collation = 'noaccent';
+
+statement ok
+CREATE TEMP TABLE saved_z AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('Z')) t(s);
+
+statement error
+SELECT finalize(combine(saved_a.st, saved_z.st)) FROM saved_a, saved_z;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+statement error
+SELECT finalize(combine(saved_a.st_n, saved_z.st_n)) FROM saved_a, saved_z;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of .* that were created with different collations.*
+
+# states built under the default collation combine with states built with the same explicit COLLATE
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_default AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('A'), ('b')) t(s);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP TABLE saved_explicit AS SELECT max(s COLLATE nocase) EXPORT_STATE st, max(s COLLATE nocase, 2) EXPORT_STATE st_n FROM (VALUES ('c'), ('D')) t(s);
+
+query I
+SELECT finalize(combine(a.st, b.st)) FROM saved_default a, saved_explicit b;
+----
+D
+
+query I
+SELECT finalize(combine(a.st_n, b.st_n)) FROM saved_default a, saved_explicit b;
+----
+[D, c]
+
+# mixed default and explicit states finalize to the collated type in either order
+query II
+SELECT finalize(combine(a.st, b.st)) = 'd', finalize(combine(b.st, a.st)) = 'd' FROM saved_default a, saved_explicit b;
+----
+true	true
+
+query I
+SELECT finalize(st) = 'B' FROM (SELECT st FROM saved_default UNION ALL SELECT st FROM saved_explicit) ORDER BY ALL;
+----
+false
+true
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_struct AS SELECT max({'a': s, 'b': s}) EXPORT_STATE st, max({'a': s COLLATE nocase, 'b': s}) EXPORT_STATE st_explicit FROM (VALUES ('A')) t(s);
+
+statement ok
+RESET default_collation;
+
+# the combined state has the collations of both states, like a UNION ALL of their results
+query II
+SELECT finalize(combine(st, st_explicit)) = {'a': 'a', 'b': 'A'}, finalize(combine(st_explicit, st)) = {'a': 'a', 'b': 'A'} FROM saved_struct;
+----
+true	true
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_q AS SELECT max({'a': s, 'b': s COLLATE nocase}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
+
+statement ok
+CREATE TEMP TABLE saved_r AS SELECT max({'a': s, 'b': s}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
+
+statement ok
+CREATE TEMP TABLE saved_w AS SELECT max({'a': s COLLATE nocase, 'b': s COLLATE nocase}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
+
+statement ok
+RESET default_collation;
+
+# three states combine through UNION ALL whichever comes first
+query II
+SELECT
+ (SELECT finalize(combine_aggr(x)) = {'a': 'B', 'b': 'B'} FROM (SELECT x FROM saved_q UNION ALL SELECT x FROM saved_r UNION ALL SELECT x FROM saved_w)),
+ (SELECT finalize(combine_aggr(x)) = {'a': 'B', 'b': 'B'} FROM (SELECT x FROM saved_r UNION ALL SELECT x FROM saved_q UNION ALL SELECT x FROM saved_w));
+----
+true	true
+
+# finalize of a state built under the default collation keeps the result type of the direct aggregate
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE saved_result AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n, max(s COLLATE nocase) EXPORT_STATE st_explicit FROM (VALUES ('A')) t(s);
+
+statement ok
+RESET default_collation;
+
+query III
+SELECT finalize(st) = 'a', finalize(st_n)[1] = 'a', finalize(st_explicit) = 'a' FROM saved_result;
+----
+false	false	true
+
 require icu
 
 statement ok

@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -277,6 +278,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// Bind any sort columns, unless the aggregate is order-insensitive
 	unique_ptr<BoundOrderModifier> order_bys;
+	vector<LogicalType> order_collations;
 	if (!aggr.OrderBy()->orders.empty()) {
 		order_bys = make_uniq<BoundOrderModifier>();
 		order_bys->orders.reserve(aggr.OrderBy()->orders.size());
@@ -284,6 +286,8 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		for (idx_t order_idx = 0; order_idx < aggr.OrderByMutable()->orders.size(); order_idx++) {
 			auto &order = aggr.OrderByMutable()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
+			order_collations.push_back(
+			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS));
 			PushCollation(context, order_expr, order_expr->GetReturnType());
 			const auto sense = config.ResolveOrder(context, order.type);
 			const auto null_order = config.ResolveNullOrder(context, sense, order.null_order);
@@ -339,6 +343,10 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// attach the ORDER BY before the state export: an ordered aggregate's exported type depends on the ORDER BY keys
 	aggregate->GetOrderBysMutable() = std::move(order_bys);
+	for (idx_t order_idx = 0; order_idx < order_collations.size(); order_idx++) {
+		aggregate->FunctionMutable().SetKeyCollation(aggregate->GetChildren().size() + order_idx,
+		                                             std::move(order_collations[order_idx]));
+	}
 	if (aggr.ExportState()) {
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}

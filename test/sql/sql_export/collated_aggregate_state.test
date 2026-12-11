@@ -151,3 +151,31 @@ reset label ordered_collated_constant
 
 statement ok
 RESET debug_verify_statement;
+
+# a state written as SQL keeps the default collation it was built with
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+SET VARIABLE default_states = (SELECT {'m': max(s) EXPORT_STATE, 'f': first(g ORDER BY s) EXPORT_STATE, 'a': arg_max(g, [s]::VARCHAR[1]) EXPORT_STATE} FROM collated_state_input);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP MACRO saved_default_states(x := getvariable('default_states')) AS x;
+
+query TII
+SELECT finalize(combine(saved_default_states().m, getvariable('default_states').m)), finalize(combine(saved_default_states().f, getvariable('default_states').f)), finalize(combine(saved_default_states().a, getvariable('default_states').a));
+----
+Z	0	0
+
+statement error
+SELECT combine(saved_default_states().m, arg_max(s, s) EXPORT_STATE) FROM collated_state_input;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+statement error
+SELECT combine(saved_default_states().f, first(g ORDER BY s) EXPORT_STATE) FROM collated_state_input;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "first" that were created with different collations.*
