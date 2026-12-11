@@ -221,6 +221,8 @@ struct TableFunctionMultiFileSettings {
 	bool supports_cast_map = false;
 	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
 	bool reports_bytes_scanned = false;
+	//! Whether the function counts the rows it reads, before its filters, reported as operator.rows_scanned of the scan
+	bool reports_rows_scanned = false;
 	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
 	bool supports_deletion_filter = false;
 };
@@ -415,6 +417,9 @@ public:
 	void InitializeFileOptions(MultiFileOptions &file_options) override;
 	bool ReportsBytesScanned() const override {
 		return settings.reports_bytes_scanned;
+	}
+	bool ReportsRowsScanned() const override {
+		return settings.reports_rows_scanned;
 	}
 	unique_ptr<BaseFileReaderOptions> InitializeOptions(ClientContext &context,
 	                                                    optional_ptr<TableFunctionInfo> info) override;

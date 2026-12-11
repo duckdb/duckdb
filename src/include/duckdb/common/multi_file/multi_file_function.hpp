@@ -36,6 +36,10 @@ struct MultiFileReaderInterface {
 	virtual bool ReportsBytesScanned() const {
 		return false;
 	}
+	//! Whether the scans of this reader count operator.rows_scanned themselves, instead of the rows they return
+	virtual bool ReportsRowsScanned() const {
+		return false;
+	}
 
 	virtual void InitializeInterface(ClientContext &context, MultiFileReader &reader, MultiFileList &file_list);
 	//! Set the default multi-file options of this reader - called before any option is parsed
