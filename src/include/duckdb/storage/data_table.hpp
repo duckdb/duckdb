@@ -333,7 +333,9 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Verify constraints with a chunk from the Delete containing all columns of the table
+	//! Initialize the verification chunk and column IDs for delete constraint checking on first use
+	void InitializeDeleteVerifyChunk(TableDeleteState &state, ClientContext &context);
+	//! Verify constraints with a chunk from the Delete containing the columns in state.col_ids
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
 
@@ -347,13 +349,14 @@ private:
 
 	void VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                DataChunk &chunk, VerifyExistenceType type);
+	                                DataChunk &chunk, VerifyExistenceType type,
+	                                optional_ptr<const vector<StorageIndex>> col_ids);
 	void VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
 	                                      DataChunk &chunk);
 	void VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                      DataChunk &chunk);
+	                                      DataChunk &chunk, const vector<StorageIndex> &col_ids);
 
 private:
 	//! The table info

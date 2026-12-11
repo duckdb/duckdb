@@ -1,0 +1,287 @@
+# name: test/sql/constraints/foreignkey/test_fk_delete_projection.test
+# description: Test lazy and projected FK column verification during DELETE
+# group: [foreignkey]
+
+# 1. Reversed-order composite FK on non-leading columns + multiple child tables + 0-row delete
+statement ok
+CREATE TABLE parent (
+	pad0 VARCHAR,
+	k2 VARCHAR,
+	pad1 INT[],
+	k1 INT,
+	pad2 STRUCT(a INT, b VARCHAR),
+	k3 INT UNIQUE,
+	UNIQUE (k1, k2)
+);
+
+statement ok
+CREATE TABLE child_comp (
+	fk1 INT,
+	fk2 VARCHAR,
+	FOREIGN KEY (fk1, fk2) REFERENCES parent (k1, k2)
+);
+
+statement ok
+CREATE TABLE child_k3 (
+	fk3 INT REFERENCES parent (k3)
+);
+
+statement ok
+INSERT INTO parent VALUES
+	('p0', 'alpha', [1, 2], 10, {'a': 1, 'b': 'x'}, 100),
+	('p1', 'beta', [3], 20, {'a': 2, 'b': 'y'}, 200),
+	('p2', 'gamma', [], 30, {'a': 3, 'b': 'z'}, 300);
+
+statement ok
+INSERT INTO child_comp VALUES (10, 'alpha');
+
+statement ok
+INSERT INTO child_k3 VALUES (200);
+
+# 0-row delete (never initializes verify_chunk)
+statement ok
+DELETE FROM parent WHERE k1 = -1;
+
+# Deleting rows referenced by either child table must fail
+statement error
+DELETE FROM parent WHERE k1 = 10;
+----
+Violates foreign key constraint
+
+statement error
+DELETE FROM parent WHERE k3 = 200;
+----
+Violates foreign key constraint
+
+# Deleting unreferenced row succeeds
+statement ok
+DELETE FROM parent WHERE k1 = 30;
+
+query I
+SELECT count(*) FROM parent;
+----
+2
+
+# 2. Parent table with generated columns preceding the FK key
+statement ok
+CREATE TABLE gen_parent (
+	g INT GENERATED ALWAYS AS (pad + 1) VIRTUAL,
+	pad INT,
+	id VARCHAR PRIMARY KEY,
+	extra VARCHAR
+);
+
+statement ok
+CREATE TABLE gen_child (
+	pid VARCHAR REFERENCES gen_parent (id)
+);
+
+statement ok
+INSERT INTO gen_parent (pad, id, extra) VALUES (1, 'a', 'x'), (2, 'b', 'y');
+
+statement ok
+INSERT INTO gen_child VALUES ('a');
+
+statement error
+DELETE FROM gen_parent WHERE id = 'a';
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM gen_parent WHERE id = 'b';
+
+query I
+SELECT count(*) FROM gen_parent;
+----
+1
+
+# 3. Multi-chunk (> 2048 rows) + mixed committed and transaction-local delete with VARCHAR PK
+statement ok
+CREATE TABLE mc_parent (
+	pad VARCHAR,
+	id VARCHAR PRIMARY KEY
+);
+
+statement ok
+CREATE TABLE mc_child (
+	pid VARCHAR REFERENCES mc_parent (id)
+);
+
+statement ok
+INSERT INTO mc_parent SELECT 'payload_' || i, 'k_' || i FROM range(3000) t(i);
+
+statement ok
+INSERT INTO mc_child VALUES ('k_2999');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO mc_parent SELECT 'local_payload_' || i, 'local_' || i FROM range(100) t(i);
+
+statement ok
+INSERT INTO mc_child VALUES ('local_50');
+
+statement error
+DELETE FROM mc_parent WHERE id = 'local_50';
+----
+Violates foreign key constraint
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO mc_parent SELECT 'local_payload_' || i, 'local_' || i FROM range(100) t(i);
+
+statement ok
+INSERT INTO mc_child VALUES ('local_50');
+
+statement ok
+DELETE FROM mc_parent WHERE id NOT IN ('k_2999', 'local_50');
+
+query I
+SELECT count(*) FROM mc_parent;
+----
+2
+
+statement ok
+COMMIT;
+
+statement error
+DELETE FROM mc_parent WHERE id = 'k_2999';
+----
+Violates foreign key constraint
+
+query T
+SELECT id FROM mc_parent ORDER BY id;
+----
+k_2999
+local_50
+
+# 4. Self-referencing FK with non-key padding columns
+statement ok
+CREATE TABLE self_ref (
+	pad0 VARCHAR,
+	id INT PRIMARY KEY,
+	pad1 INT,
+	parent_id INT REFERENCES self_ref (id)
+);
+
+statement ok
+INSERT INTO self_ref VALUES ('a', 1, 10, NULL);
+
+statement ok
+INSERT INTO self_ref VALUES ('b', 2, 20, 1);
+
+statement error
+DELETE FROM self_ref WHERE id = 1;
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM self_ref WHERE id = 2;
+
+statement ok
+DELETE FROM self_ref WHERE id = 1;
+
+query I
+SELECT count(*) FROM self_ref;
+----
+0
+
+# 5. Nullable UNIQUE column referenced by FK with multi-chunk mixed NULL and non-NULL deletes
+statement ok
+CREATE TABLE null_parent (
+	pad VARCHAR,
+	u INT UNIQUE
+);
+
+statement ok
+CREATE TABLE null_child (
+	fk INT REFERENCES null_parent (u)
+);
+
+statement ok
+INSERT INTO null_parent
+SELECT 'p_' || i, CASE WHEN i % 2 = 0 THEN NULL ELSE i END
+FROM range(3000) t(i);
+
+statement ok
+INSERT INTO null_child VALUES (2999);
+
+statement error
+DELETE FROM null_parent WHERE u = 2999;
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM null_parent WHERE u IS NULL OR u <> 2999;
+
+query I
+SELECT u FROM null_parent;
+----
+2999
+
+# 6. Duplicate row_ids across chunks via DELETE ... USING (exercises empty fetched chunk path)
+statement ok
+CREATE TABLE dup_parent (
+	pad VARCHAR,
+	id INT PRIMARY KEY
+);
+
+statement ok
+CREATE TABLE dup_child (
+	pid INT REFERENCES dup_parent (id)
+);
+
+statement ok
+INSERT INTO dup_parent VALUES ('a', 1), ('b', 2);
+
+statement ok
+INSERT INTO dup_child VALUES (1);
+
+statement ok
+CREATE TABLE dup_keys AS SELECT 2 AS k FROM range(5000);
+
+statement ok
+DELETE FROM dup_parent USING dup_keys WHERE dup_parent.id = dup_keys.k;
+
+query I
+SELECT id FROM dup_parent;
+----
+1
+
+# 7. UPDATE on referenced PK column (exercises PhysicalUpdate -> TableDeleteState)
+statement ok
+CREATE TABLE upd_parent (
+	pad VARCHAR,
+	id INT PRIMARY KEY
+);
+
+statement ok
+CREATE TABLE upd_child (
+	pid INT REFERENCES upd_parent (id)
+);
+
+statement ok
+INSERT INTO upd_parent VALUES ('a', 1), ('b', 2);
+
+statement ok
+INSERT INTO upd_child VALUES (1);
+
+statement error
+UPDATE upd_parent SET id = 10 WHERE id = 1;
+----
+Violates foreign key constraint
+
+statement ok
+UPDATE upd_parent SET id = 20 WHERE id = 2;
+
+query IT
+SELECT id, pad FROM upd_parent ORDER BY id;
+----
+1	a
+20	b
