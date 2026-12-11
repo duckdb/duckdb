@@ -61,17 +61,18 @@ SELECT AVG(STRLEN(s)), MIN(STRLEN(S)), MAX(STRLEN(S)), SUM(STRLEN(S)), MIN(S[1])
 statement ok
 CHECKPOINT;
 
-# Ensure that the total blocks don't exceed the total blocks by more than 1.2.
+# Ensure that the total blocks don't exceed the total blocks by more than 1.2, plus a small
+# allowance for relocated metadata, whose block count alternates between checkpoints.
 
 query I
 SELECT
 	CASE WHEN {i} < 10
 		THEN True::test_result
-	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.2
+	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.2 + 6
 		THEN True::test_result
 	ELSE {
 			'old': total_blocks_tbl.total_blocks,
-			'allowed_max': total_blocks_tbl.total_blocks * 1.2,
+			'allowed_max': total_blocks_tbl.total_blocks * 1.2 + 6,
 			'actual': current.total_blocks
 		}::test_result
 	END
