@@ -131,26 +131,33 @@ logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Filters":\s*"",\s*"Estimated Cardinal
 
 statement ok
 CREATE TABLE unnest_lateral_stored AS
-SELECT range(1000) AS fixed, range(i + 1000) AS varying FROM range(100) t(i);
+SELECT range(20) AS fixed, range(i + 20) AS varying FROM range(20) t(i);
+
+query II
+SELECT count(*), sum(n)
+FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest(fixed) WITH ORDINALITY u(v, n)) u
+JOIN range(100) r(k) ON r.k = u.v;
+----
+400	4200
+
+query II
+SELECT count(*), sum(n)
+FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest(varying) WITH ORDINALITY u(v, n)) u
+JOIN range(100) r(k) ON r.k = u.v;
+----
+590	9330
 
 statement ok
 SET explain_output='physical_only';
 
 foreach list_col fixed varying
 
-query II
-SELECT count(*), sum(n)
-FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest({list_col}) WITH ORDINALITY u(v, n)) u
-JOIN range(1000) r(k) ON r.k = u.v;
-----
-100000	50050000
-
 # The outer hash join probes the expanded lists and builds on the range.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT count(*), sum(n)
 FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest({list_col}) WITH ORDINALITY u(v, n)) u
-JOIN range(1000) r(k) ON r.k = u.v;
+JOIN range(100) r(k) ON r.k = u.v;
 ----
 physical_plan	<REGEX>:.*"name":\s*"HASH_JOIN".*"name":\s*"INOUT_FUNCTION".*"name":\s*"RANGE".*
 
