@@ -28,4 +28,4 @@ with cte as (select 42 AS a) (DESCRIBE TABLE cte)
 statement error
 (DESCRIBE TABLE cte) ORDER BY 1
 ----
-<REGEX>:(.*Parser Error: exprLocation NOT IMPLEMENTED.*|.*Parser Error.*DESCRIBE with ORDER BY not allowed - wrap the statement in a subquery instead.*)
+<REGEX>:(.*Parser Error: exprLocation NOT IMPLEMENTED.*|.*Parser Error.*DESCRIBE does not support ORDER BY, LIMIT, OFFSET, or FETCH directly - wrap the statement in a subquery instead.*)

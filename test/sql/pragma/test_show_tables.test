@@ -93,6 +93,16 @@ t2
 tbl
 v1
 
+statement error
+SHOW TABLES LIMIT 1
+----
+SHOW_SPECIAL does not support ORDER BY, LIMIT, OFFSET, or FETCH directly - wrap the statement in a subquery instead
+
+query T
+SELECT name FROM (SHOW TABLES) ORDER BY name LIMIT 1
+----
+integers
+
 # column_name | column_type | null | key | default | extra
 query TTTITI
 SHOW integers

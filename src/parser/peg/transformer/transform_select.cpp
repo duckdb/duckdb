@@ -115,7 +115,8 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 			if (!select_statement->node->modifiers.empty()) {
-				throw ParserException("%s with ORDER BY not allowed - wrap the statement in a subquery instead",
+				throw ParserException("%s does not support ORDER BY, LIMIT, OFFSET, or FETCH directly - "
+				                      "wrap the statement in a subquery instead",
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 		}
