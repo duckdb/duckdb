@@ -1,0 +1,41 @@
+# name: test/optimizer/full_join_distinct_not_in.test
+# description: SELECT DISTINCT over a FULL JOIN with a null-rejecting filter on one side and NOT IN on the other (issue #27226)
+# group: [optimizer]
+
+statement ok
+CREATE TABLE a1 AS SELECT range AS i, range % 3 AS k, range::VARCHAR AS s FROM range(8);
+
+statement ok
+CREATE TABLE b1 AS SELECT range AS i, range % 2 AS k FROM range(4);
+
+statement ok
+CREATE TABLE c1 AS SELECT range AS i FROM range(2);
+
+# the null-rejecting filter narrows the FULL join to LEFT; the MARK join for NOT IN must keep seeing the RHS binding
+query I
+SELECT DISTINCT a1.s FROM a1 FULL JOIN b1 ON a1.k = b1.k WHERE a1.i IS NOT NULL AND b1.i NOT IN (SELECT i FROM c1) ORDER BY 1;
+----
+0
+1
+3
+4
+6
+7
+
+query I
+SELECT DISTINCT a1.s FROM a1 FULL JOIN b1 ON a1.k IS NOT DISTINCT FROM b1.k WHERE a1.i > 2 AND b1.i <> ALL (SELECT i FROM c1) ORDER BY 1;
+----
+3
+4
+6
+7
+
+query I
+SELECT DISTINCT a1.i FROM a1 FULL JOIN b1 ON a1.k = b1.k WHERE a1.k IS NOT NULL AND b1.i NOT IN (VALUES (1), (2)) ORDER BY 1;
+----
+0
+1
+3
+4
+6
+7
