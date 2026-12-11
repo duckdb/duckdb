@@ -1365,6 +1365,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetColumnComment(ClientContext &context
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
+	// A comment changes no expression or type, so keep the stored dependencies next to the ones the bind collected.
+	for (auto &dependency : dependencies.Set()) {
+		bound_create_info->Base().dependencies.AddDependency(dependency);
+	}
 	SetAlterDependencies(context, *bound_create_info, info);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
