@@ -65,13 +65,12 @@ struct WriteBlobGlobalState final : public GlobalFunctionData {
 	mutex lock;
 };
 
-unique_ptr<GlobalFunctionData> WriteBlobInitializeGlobal(ClientContext &context, const FunctionData &bind_data,
-                                                         const string &file_path) {
-	auto &bdata = bind_data.Cast<WriteBlobBindData>();
-	auto &fs = FileSystem::GetFileSystem(context);
+unique_ptr<GlobalFunctionData> WriteBlobInitializeGlobal(CopyToInitializeGlobalInput &input) {
+	auto &bdata = input.bind_data.Cast<WriteBlobBindData>();
+	auto &fs = FileSystem::GetFileSystem(input.context);
 
 	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | bdata.compression_type;
-	auto handle = fs.OpenFile(file_path, flags);
+	auto handle = fs.OpenFile(input.file_path, flags);
 
 	auto result = make_uniq<WriteBlobGlobalState>();
 	result->handle = std::move(handle);

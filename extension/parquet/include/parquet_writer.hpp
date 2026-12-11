@@ -170,6 +170,17 @@ public:
 	unique_ptr<ParquetWriteTransformData> transform_data;
 };
 
+//! A column that the rows of a written Parquet file are declared to be sorted by - written to the
+//! sorting_columns metadata of every row group of the file
+struct ParquetSortingColumn {
+	//! The index of the column among the columns that are written
+	idx_t column_index = 0;
+	//! Whether the column is sorted in descending order
+	bool descending = false;
+	//! Whether NULL values are sorted before all other values
+	bool nulls_first = false;
+};
+
 struct ParquetWriterOptions {
 	//! The file path to use for the written parquet file
 	string file_name;
@@ -213,6 +224,9 @@ struct ParquetWriterOptions {
 	TimeStampIsAdjustedToUTC timestamp_is_adjusted_to_utc;
 	//! Which columns should be marked as 'required' in the written parquet file
 	vector<bool> not_null_columns;
+	//! The columns the rows of the written file are declared to be sorted by, written to the sorting_columns
+	//! metadata of every row group
+	vector<ParquetSortingColumn> sorting_columns;
 };
 
 class ParquetWriter {
@@ -335,11 +349,11 @@ private:
 	void InitializeColumnWriters();
 	idx_t InitializeColumnWriterSchemaIndices();
 	PreparedParquetLayout ExportPreparedLayout(ArenaAllocator &arena) const;
+	//! Turn the sorting columns into the leaf column ordinals that the sorting_columns metadata refers to
+	void ResolveSortingColumns();
 
 	void VerifyPreparedRowGroup(const PreparedRowGroup &prepared) const;
-#ifdef DEBUG
 	idx_t LeafColumnWriterCounts() const;
-#endif
 
 private:
 	ClientContext &context;
@@ -354,6 +368,11 @@ private:
 	std::mutex lock;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
+
+	//! The sorting_columns metadata stamped onto every row group, with the column names resolved
+	vector<SortingColumn> resolved_sorting_columns;
+	//! Whether the sorting columns have been resolved against the column writers
+	bool sorting_columns_resolved = false;
 
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;
 	vector<ParquetBloomFilterEntry> bloom_filters;

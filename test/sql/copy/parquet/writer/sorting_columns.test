@@ -1,0 +1,395 @@
+# name: test/sql/copy/parquet/writer/sorting_columns.test
+# description: Parquet writer derives the sorting_columns metadata from the ORDER_BY option of COPY
+# group: [writer]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE quotes(symbol VARCHAR, ts TIMESTAMP, bid BIGINT)
+
+statement ok
+INSERT INTO quotes VALUES
+	('AAPL', '2024-01-01 09:00:00', 100),
+	('MSFT', '2024-01-01 09:00:01', 200),
+	('AAPL', '2024-01-01 09:00:02', 101),
+	('MSFT', '2024-01-01 09:00:03', 201),
+	('AAPL', '2024-01-01 09:00:04', 102)
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_none.parquet' (FORMAT parquet)
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_none.parquet')
+----
+true
+
+# a query-level ORDER BY is not declared
+statement ok
+COPY (SELECT * FROM quotes ORDER BY ts) TO '{TEST_DIR}/sorting_columns_query_order.parquet' (FORMAT parquet)
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_query_order.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_basic' (FORMAT parquet, ORDER_BY (symbol, ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+	{'column_ordinal': 0, 'path': 'symbol', 'descending': false, 'nulls_first': false},
+	{'column_ordinal': 1, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_basic/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_desc' (FORMAT parquet, ORDER_BY (ts DESC NULLS FIRST))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 1, 'path': 'ts', 'descending': true, 'nulls_first': true}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_desc/*.parquet')
+----
+true
+
+# modifiers that are not specified are resolved through the session defaults
+statement ok
+SET default_order = 'DESCENDING'
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_default_order' (FORMAT parquet, ORDER_BY (ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 1, 'path': 'ts', 'descending': true, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_default_order/*.parquet')
+----
+true
+
+statement ok
+RESET default_order
+
+statement ok
+SET default_null_order = 'NULLS_FIRST'
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_default_nulls' (FORMAT parquet, ORDER_BY (ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 1, 'path': 'ts', 'descending': false, 'nulls_first': true}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_default_nulls/*.parquet')
+----
+true
+
+statement ok
+RESET default_null_order
+
+# column names resolve case-insensitively
+statement ok
+CREATE TABLE mixed(TS TIMESTAMP, symbol VARCHAR)
+
+statement ok
+INSERT INTO mixed VALUES ('2024-01-01 09:00:00', 'AAPL'), ('2024-01-01 09:00:01', 'MSFT')
+
+statement ok
+COPY (SELECT * FROM mixed) TO '{TEST_DIR}/sorting_columns_case' (FORMAT parquet, ORDER_BY (ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'TS', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_case/*.parquet')
+----
+true
+
+# only the leading keys that are plain references to columns can be declared
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_prefix' (FORMAT parquet, ORDER_BY (ts, bid + 1, symbol))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 1, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_prefix/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_expression' (FORMAT parquet, ORDER_BY (lower(symbol), ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_expression/*.parquet')
+----
+true
+
+# a string compared with a non-default collation is not declared
+statement ok
+SET default_collation = 'nocase'
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_collation' (FORMAT parquet, ORDER_BY (symbol))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_collation/*.parquet')
+----
+true
+
+statement ok
+RESET default_collation
+
+# ENUM is not declared
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')
+
+statement ok
+CREATE TABLE moods AS SELECT (['sad', 'ok', 'happy'])[1 + (i % 3)]::mood AS m FROM range(9) t(i)
+
+statement ok
+COPY (SELECT m FROM moods) TO '{TEST_DIR}/sorting_columns_enum' (FORMAT parquet, ORDER_BY (m))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_enum/*.parquet')
+----
+true
+
+# TIMETZ is not declared
+statement ok
+CREATE TABLE times(t TIMETZ)
+
+statement ok
+INSERT INTO times VALUES ('01:00:00+02'), ('01:00:00+00')
+
+statement ok
+COPY (SELECT t FROM times) TO '{TEST_DIR}/sorting_columns_timetz' (FORMAT parquet, ORDER_BY (t))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_timetz/*.parquet')
+----
+true
+
+# INTERVAL is not declared
+statement ok
+CREATE TABLE periods(p INTERVAL)
+
+statement ok
+INSERT INTO periods VALUES (INTERVAL 1 DAY), (INTERVAL 2 MONTH), (INTERVAL 3 HOUR)
+
+statement ok
+COPY (SELECT p FROM periods) TO '{TEST_DIR}/sorting_columns_interval' (FORMAT parquet, ORDER_BY (p))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_interval/*.parquet')
+----
+true
+
+# TIMESTAMP columns are not declared when written as INT96
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_int96' (FORMAT parquet, ORDER_BY (ts), WRITE_TIMESTAMP_AS_INT96 true)
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_int96/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_int96_other_keys' (FORMAT parquet, ORDER_BY (bid), WRITE_TIMESTAMP_AS_INT96 true)
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 2, 'path': 'bid', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_int96_other_keys/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_int96_prefix' (FORMAT parquet, ORDER_BY (symbol, ts), WRITE_TIMESTAMP_AS_INT96 true)
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'symbol', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_int96_prefix/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM (VALUES (-1::HUGEINT, 17::UHUGEINT), (1::HUGEINT, 4::UHUGEINT)) v(h, u)) TO '{TEST_DIR}/sorting_columns_hugeint' (FORMAT parquet, ORDER_BY (h, u))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+	{'column_ordinal': 0, 'path': 'h', 'descending': false, 'nulls_first': false},
+	{'column_ordinal': 1, 'path': 'u', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_hugeint/*.parquet')
+----
+true
+
+statement ok
+COPY (
+	SELECT u FROM (VALUES
+		(UUID '80000000-0000-0000-0000-000000000000'),
+		(UUID '7fffffff-ffff-ffff-ffff-ffffffffffff'),
+		(UUID 'ffffffff-ffff-ffff-ffff-ffffffffffff'),
+		(UUID '00000000-0000-0000-0000-000000000000')
+	) v(u)
+) TO '{TEST_DIR}/sorting_columns_uuid' (FORMAT parquet, ORDER_BY (u))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'u', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_uuid/*.parquet')
+----
+true
+
+# FLOAT and DOUBLE are not declared
+statement ok
+COPY (SELECT * FROM (VALUES (0.0::DOUBLE), ('nan'::DOUBLE), (-0.0::DOUBLE), (NULL::DOUBLE)) v(d)) TO '{TEST_DIR}/sorting_columns_double' (FORMAT parquet, ORDER_BY (d))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_double/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 0.5::DOUBLE), (2, 1.5::DOUBLE)) v(i, d)) TO '{TEST_DIR}/sorting_columns_double_prefix' (FORMAT parquet, ORDER_BY (i, d))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'i', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_double_prefix/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM (VALUES (0.5::FLOAT, 1), (1.5::FLOAT, 2)) v(f, i)) TO '{TEST_DIR}/sorting_columns_float_first' (FORMAT parquet, ORDER_BY (f, i))
+
+query I
+SELECT DISTINCT sorting_columns IS NULL
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_float_first/*.parquet')
+----
+true
+
+statement ok
+CREATE TABLE nested(s STRUCT(a INTEGER, b INTEGER), ts TIMESTAMP)
+
+statement ok
+INSERT INTO nested VALUES ({'a': 1, 'b': 2}, '2024-01-01 09:00:00')
+
+statement ok
+COPY (SELECT * FROM nested) TO '{TEST_DIR}/sorting_columns_after_nested' (FORMAT parquet, ORDER_BY (ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 2, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_after_nested/*.parquet')
+----
+true
+
+# a shredded VARIANT column is written as several column chunks: like a nested column
+statement ok
+COPY (SELECT {'x': i, 'y': 'a' || i}::VARIANT AS v, map([i], [i * 2]) AS m, 100 - i AS k FROM range(100) t(i)) TO '{TEST_DIR}/sorting_columns_after_variant' (FORMAT parquet, ORDER_BY (k))
+
+query II
+SELECT column_id > 2, list_transform(sorting_columns, lambda s: s.column_ordinal) = [column_id]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_after_variant/*.parquet')
+WHERE path_in_schema = 'k'
+----
+true	true
+
+statement ok
+COPY (SELECT 1 AS "x ASC NULLS LAST, y") TO '{TEST_DIR}/sorting_columns_ambiguous_one' (FORMAT parquet, ORDER_BY ("x ASC NULLS LAST, y"))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'x ASC NULLS LAST, y', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_ambiguous_one/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT 1 AS x, 2 AS y) TO '{TEST_DIR}/sorting_columns_ambiguous_two' (FORMAT parquet, ORDER_BY (x, y))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+	{'column_ordinal': 0, 'path': 'x', 'descending': false, 'nulls_first': false},
+	{'column_ordinal': 1, 'path': 'y', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_ambiguous_two/*.parquet')
+----
+true
+
+# several row groups: every row group is stamped with the same declaration
+statement ok
+CREATE TABLE many AS SELECT i AS i, (i * 13) % 7 AS k FROM range(5000) t(i)
+
+statement ok
+COPY (SELECT * FROM many) TO '{TEST_DIR}/sorting_columns_many' (FORMAT parquet, ORDER_BY (i), ROW_GROUP_SIZE 2048)
+
+query I
+SELECT count(*) > 1 FROM (SELECT DISTINCT file_name, row_group_id FROM parquet_metadata('{TEST_DIR}/sorting_columns_many/*.parquet'))
+----
+true
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'i', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_many/*.parquet')
+----
+true
+
+query I
+WITH per_file AS (
+	SELECT file_row_number, i, lag(i) OVER (PARTITION BY filename ORDER BY file_row_number) AS prev_i
+	FROM read_parquet('{TEST_DIR}/sorting_columns_many/*.parquet', filename = true, file_row_number = true)
+)
+SELECT count(*) FROM per_file WHERE file_row_number > 0 AND prev_i > i
+----
+0
+
+statement ok
+COPY (SELECT * FROM many) TO '{TEST_DIR}/sorting_columns_multi_key' (FORMAT parquet, ORDER_BY (k, i))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+	{'column_ordinal': 1, 'path': 'k', 'descending': false, 'nulls_first': false},
+	{'column_ordinal': 0, 'path': 'i', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_multi_key/*.parquet')
+----
+true
+
+query I
+WITH per_file AS (
+	SELECT
+		file_row_number, k, i,
+		lag(k) OVER (PARTITION BY filename ORDER BY file_row_number) AS prev_k,
+		lag(i) OVER (PARTITION BY filename ORDER BY file_row_number) AS prev_i
+	FROM read_parquet('{TEST_DIR}/sorting_columns_multi_key/*.parquet', filename = true, file_row_number = true)
+)
+SELECT count(*) FROM per_file WHERE file_row_number > 0 AND (prev_k > k OR (prev_k = k AND prev_i > i))
+----
+0

@@ -1,0 +1,24 @@
+diff --git a/src/storage/ducklake_delete.cpp b/src/storage/ducklake_delete.cpp
+index 4668edd1..56919475 100644
+--- a/src/storage/ducklake_delete.cpp
++++ b/src/storage/ducklake_delete.cpp
+@@ -15,6 +15,7 @@
+ #include "storage/ducklake_scan.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/planner/expression/bound_reference_expression.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/planner/operator/logical_copy_to_file.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+ #include "duckdb/planner/operator/logical_set_operation.hpp"
+@@ -81,7 +82,10 @@ static DuckLakeDeleteFile WriteDeleteFileInternal(ClientContext &context, InputT
+ 	}
+ 	CopyToPropagateStatsInput stats_input {input.context, function_data, column_stats};
+ 	copy_fun.function.copy_to_propagate_statistics(stats_input);
+-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
++	// the delete file is never ordered, so no order columns are declared
++	const vector<BoundOrderByNode> no_order_columns;
++	CopyToInitializeGlobalInput global_input {context, *function_data, delete_file_path, no_order_columns};
++	auto copy_global_state = copy_fun.function.copy_to_initialize_global(global_input);
+ 
+ 	// set up stats to get them from function
+ 	CopyFunctionFileStatistics stats;

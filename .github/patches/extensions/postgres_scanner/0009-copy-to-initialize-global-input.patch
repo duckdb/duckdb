@@ -1,0 +1,33 @@
+diff --git a/src/include/postgres_binary_copy.hpp b/src/include/postgres_binary_copy.hpp
+index abf5114..02cd12d 100644
+--- a/src/include/postgres_binary_copy.hpp
++++ b/src/include/postgres_binary_copy.hpp
+@@ -24,7 +24,7 @@ public:
+ 	                                                        const vector<LogicalType> &sql_types);
+ 
+ 	static unique_ptr<GlobalFunctionData>
+-	PostgresBinaryWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_data, const string &file_path);
++	PostgresBinaryWriteInitializeGlobal(CopyToInitializeGlobalInput &input);
+ 	static unique_ptr<LocalFunctionData> PostgresBinaryWriteInitializeLocal(ExecutionContext &context,
+ 	                                                                        const FunctionData &bind_data_p);
+ 	static void PostgresBinaryWriteSink(ExecutionContext &context, const FunctionData &bind_data_p,
+diff --git a/src/postgres_binary_copy.cpp b/src/postgres_binary_copy.cpp
+index 7a3b0cf..6c57626 100644
+--- a/src/postgres_binary_copy.cpp
++++ b/src/postgres_binary_copy.cpp
+@@ -63,11 +63,10 @@ unique_ptr<FunctionData> PostgresBinaryCopyFunction::PostgresBinaryWriteBind(Cli
+ }
+ 
+ unique_ptr<GlobalFunctionData>
+-PostgresBinaryCopyFunction::PostgresBinaryWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_data,
+-                                                                const string &file_path) {
+-	auto result = make_uniq<PostgresBinaryCopyGlobalState>(context);
+-	auto &fs = FileSystem::GetFileSystem(context);
+-	result->file_writer = make_uniq<BufferedFileWriter>(fs, context, file_path);
++PostgresBinaryCopyFunction::PostgresBinaryWriteInitializeGlobal(CopyToInitializeGlobalInput &input) {
++	auto result = make_uniq<PostgresBinaryCopyGlobalState>(input.context);
++	auto &fs = FileSystem::GetFileSystem(input.context);
++	result->file_writer = make_uniq<BufferedFileWriter>(fs, input.context, input.file_path);
+ 	// write the header
+ 	result->WriteHeader();
+ 	return std::move(result);

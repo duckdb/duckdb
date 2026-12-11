@@ -320,11 +320,10 @@ static unique_ptr<LocalFunctionData> WriteCSVInitializeLocal(ExecutionContext &c
 	return std::move(local_data);
 }
 
-static unique_ptr<GlobalFunctionData> WriteCSVInitializeGlobal(ClientContext &context, const FunctionData &bind_data,
-                                                               const string &file_path) {
-	auto &csv_data = bind_data.Cast<WriteCSVData>();
+static unique_ptr<GlobalFunctionData> WriteCSVInitializeGlobal(CopyToInitializeGlobalInput &input) {
+	auto &csv_data = input.bind_data.Cast<WriteCSVData>();
 	auto &options = csv_data.options;
-	auto global_data = make_uniq<GlobalWriteCSVData>(options, context, file_path, options.compression);
+	auto global_data = make_uniq<GlobalWriteCSVData>(options, input.context, input.file_path, options.compression);
 
 	global_data->GetWriter().Initialize();
 

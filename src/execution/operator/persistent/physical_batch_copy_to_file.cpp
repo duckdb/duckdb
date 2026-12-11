@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_batch_copy_to_file.hpp"
+#include "duckdb/planner/bound_result_modifier.hpp"
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -142,7 +143,10 @@ public:
 			path = op.filename_pattern.CreateFilename(fs, op.file_path, op.file_extension, file_count);
 		}
 		output_lifecycle.RegisterFile(path);
-		auto new_global_state = op.function.copy_to_initialize_global(context, *op.bind_data, path);
+		// a batch copy is never ordered
+		const vector<BoundOrderByNode> no_order_columns;
+		CopyToInitializeGlobalInput global_input {context, *op.bind_data, path, no_order_columns};
+		auto new_global_state = op.function.copy_to_initialize_global(global_input);
 		if (op.function.initialize_operator) {
 			op.function.initialize_operator(*new_global_state, op);
 		}

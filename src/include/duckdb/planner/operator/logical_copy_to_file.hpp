@@ -79,6 +79,9 @@ public:
 	                                                     const vector<idx_t> &part_cols, bool write_part_cols);
 	static vector<Identifier> GetNamesWithoutPartitions(const vector<Identifier> &col_names,
 	                                                    const vector<column_t> &part_cols, bool write_part_cols);
+	static vector<BoundOrderByNode> GetOrderColumnsWithoutPartitions(const vector<BoundOrderByNode> &order_columns,
+	                                                                 const vector<idx_t> &part_cols,
+	                                                                 bool write_part_cols);
 	vector<TableIndex> GetTableIndex() const override;
 
 protected:

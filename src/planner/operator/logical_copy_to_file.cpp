@@ -5,6 +5,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/function_serialization.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 
@@ -37,6 +38,39 @@ vector<Identifier> LogicalCopyToFile::GetNamesWithoutPartitions(const vector<Ide
 		}
 	}
 	return names;
+}
+
+vector<BoundOrderByNode>
+LogicalCopyToFile::GetOrderColumnsWithoutPartitions(const vector<BoundOrderByNode> &order_columns,
+                                                    const vector<idx_t> &part_cols, bool write_part_cols) {
+	vector<BoundOrderByNode> result;
+	set part_col_set(part_cols.begin(), part_cols.end());
+	for (const auto &order_column : order_columns) {
+		if (order_column.expression->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			// not a plain reference to a column: end the list.
+			break;
+		}
+		auto &reference = order_column.expression->Cast<BoundReferenceExpression>();
+		if (!write_part_cols && part_col_set.find(reference.Index()) != part_col_set.end()) {
+			// a reference to a partition column that is not written: the value is constant within
+			// each written file, so each file is sorted as if the key was not there - drop it
+			continue;
+		}
+		if (write_part_cols || part_cols.empty()) {
+			// the written schema is the full output: the key carries over unchanged
+			result.push_back(order_column.Copy());
+			continue;
+		}
+		// remap the reference to the index of the column among the columns that are written
+		idx_t written_index = reference.Index();
+		for (const auto &part_col : part_cols) {
+			if (part_col < reference.Index()) {
+				written_index--;
+			}
+		}
+		result.emplace_back(order_column.type, order_column.null_order, reference.WithIndex(written_index));
+	}
+	return result;
 }
 
 void LogicalCopyToFile::Serialize(Serializer &serializer) const {

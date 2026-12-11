@@ -30,6 +30,7 @@
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/file_compression_type.hpp"
+#include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -77,6 +78,8 @@
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/parser/tableref.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "parquet_field_id.hpp"
@@ -179,6 +182,93 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["row_group_size_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["row_groups_per_file"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
 	copy_options["dictionary_compression_ratio_threshold"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+}
+
+//===--------------------------------------------------------------------===//
+// Sorting Columns
+//===--------------------------------------------------------------------===//
+//! Whether comparing the values of the type as they are written to the Parquet file agrees with DuckDB's
+//! comparison of the type. The sorting_columns metadata can only be written for columns where it does.
+//! Excluded are, among others:
+//! - ENUM: DuckDB orders by the position in the enum, Parquet stores the strings and orders by UTF8 bytes
+//! - TIME_TZ: written as UTC-normalized microseconds, which changes the order of the local times
+//! - INTERVAL, GEOMETRY and GEOGRAPHY: no defined order in Parquet
+//! - FLOAT and DOUBLE: DuckDB's comparison treats -0.0 and 0.0 as equal and places NaN after +inf, while a
+//!   reader of the file may assume the IEEE 754 total order (where -0.0 sorts before 0.0 and NaN is unordered).
+//!   The two orderings disagree on those values, so a declaration that is true under DuckDB's comparison
+//!   would not be true under a reader's
+//! - nested columns and VARIANT: not written as a single column of the file
+//! - columns with a non-default collation: the collation is bound into the ORDER BY expression, so such
+//!   keys are not plain column references and are never declared
+//! Included, besides the types with a straightforward encoding:
+//! - HUGEINT and UHUGEINT: written as sign-/zero-extended big-endian DECIMAL(39,0) byte arrays, which
+//!   compare in the order of the values they encode
+//! - UUID: written through BaseUUID::ToBlob, which flips the sign bit back and stores the bytes
+//!   big-endian, so the file's unsigned byte-wise comparison agrees with DuckDB's comparison
+static bool OrderPreservedByParquet(const LogicalType &type, bool write_timestamp_as_int96) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+		// the encoding of these types compares in the order of the values it encodes
+		return true;
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		// when written as INT96, the 12 bytes are little-endian nanoseconds of the day followed by
+		// the julian day: comparing them as bytes does not agree with comparing the timestamps
+		return !write_timestamp_as_int96;
+	default:
+		return false;
+	}
+}
+
+//! Derive the sorting_columns metadata from the ORDER BY of the COPY statement, whose keys reference the
+//! columns that are written (see LogicalCopyToFile::GetOrderColumnsWithoutPartitions).
+static vector<ParquetSortingColumn> DeriveSortingColumns(const vector<BoundOrderByNode> &order_columns,
+                                                         const vector<LogicalType> &sql_types,
+                                                         bool write_timestamp_as_int96) {
+	vector<ParquetSortingColumn> result;
+	for (const auto &order_column : order_columns) {
+		if (order_column.expression->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			// not a plain reference to a column of the output
+			break;
+		}
+		auto &reference = order_column.expression->Cast<BoundReferenceExpression>();
+		D_ASSERT(reference.Index() < sql_types.size());
+		if (reference.GetReturnType() != sql_types[reference.Index()]) {
+			// the key orders by a type that is not the type of the written column
+			break;
+		}
+		if (!OrderPreservedByParquet(sql_types[reference.Index()], write_timestamp_as_int96)) {
+			// the comparison order of the type does not survive the Parquet encoding
+			break;
+		}
+		ParquetSortingColumn sorting_column;
+		sorting_column.column_index = reference.Index();
+		sorting_column.descending = order_column.type == OrderType::DESCENDING;
+		sorting_column.nulls_first = order_column.null_order == OrderByNullType::NULLS_FIRST;
+		result.push_back(std::move(sorting_column));
+	}
+	return result;
 }
 
 static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFunctionBindInput &input,
@@ -405,15 +495,14 @@ static void ParquetCopyToPropagateStatistics(CopyToPropagateStatsInput &input) {
 	}
 }
 
-static unique_ptr<GlobalFunctionData>
-ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_data, const string &file_path) {
+static unique_ptr<GlobalFunctionData> ParquetWriteInitializeGlobal(CopyToInitializeGlobalInput &input) {
 	auto global_state = make_uniq<ParquetWriteGlobalState>();
-	auto &parquet_bind = bind_data.Cast<ParquetWriteBindData>();
+	auto &parquet_bind = input.bind_data.Cast<ParquetWriteBindData>();
 
-	auto &fs = FileSystem::GetFileSystem(context);
+	auto &fs = FileSystem::GetFileSystem(input.context);
 
 	ParquetWriterOptions options;
-	options.file_name = file_path;
+	options.file_name = input.file_path;
 	options.sql_types = parquet_bind.sql_types;
 	options.column_names = parquet_bind.column_names;
 	options.codec = parquet_bind.codec, options.field_ids = parquet_bind.field_ids.Copy();
@@ -438,14 +527,17 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	options.write_timestamp_as_int96 = parquet_bind.write_timestamp_as_int96,
 	options.timestamp_is_adjusted_to_utc = parquet_bind.timestamp_is_adjusted_to_utc;
 	options.not_null_columns = parquet_bind.not_null_columns;
+	// derive the sorting_columns metadata from the ORDER BY of the statement
+	options.sorting_columns =
+	    DeriveSortingColumns(input.order_columns, parquet_bind.sql_types, parquet_bind.write_timestamp_as_int96);
 
 	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	// checking a remote path costs a request, so a remote output is opened like one that may exist
-	if (!fs.IsRemoteFile(file_path) && !fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
+	if (!fs.IsRemoteFile(input.file_path) && !fs.FileExists(input.file_path) && !fs.IsPipe(input.file_path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
 	}
 	options.open_flags = flags;
-	global_state->writer = make_uniq<ParquetWriter>(context, fs, std::move(options), parquet_bind.kv_metadata);
+	global_state->writer = make_uniq<ParquetWriter>(input.context, fs, std::move(options), parquet_bind.kv_metadata);
 	return std::move(global_state);
 }
 

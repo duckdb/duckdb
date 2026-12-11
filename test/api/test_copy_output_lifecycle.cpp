@@ -201,12 +201,11 @@ unique_ptr<LocalFunctionData> LifecycleCopyInitializeLocal(ExecutionContext &, c
 	return make_uniq<LifecycleCopyLocalData>();
 }
 
-unique_ptr<GlobalFunctionData> LifecycleCopyInitializeGlobal(ClientContext &context, const FunctionData &bind_data,
-                                                             const string &path) {
-	auto state = make_uniq<LifecycleCopyGlobalData>(context, path);
-	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+unique_ptr<GlobalFunctionData> LifecycleCopyInitializeGlobal(CopyToInitializeGlobalInput &input) {
+	auto state = make_uniq<LifecycleCopyGlobalData>(input.context, input.file_path);
+	auto &info = input.bind_data.Cast<LifecycleCopyBindData>().GetInfo();
 	lock_guard<mutex> guard(info.lock);
-	info.initialized_paths.push_back(path);
+	info.initialized_paths.push_back(input.file_path);
 	return std::move(state);
 }
 
