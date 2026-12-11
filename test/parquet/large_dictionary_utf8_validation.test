@@ -1,0 +1,61 @@
+# name: test/parquet/large_dictionary_utf8_validation.test
+# description: Validate string dictionaries independently across row groups
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads = 1;
+
+# Small dictionaries are decoded in one call too. Only the second row group contains a non-ASCII string.
+statement ok
+COPY (
+    SELECT CASE WHEN i >= 4096 AND i % 128 = 127 THEN 'é'
+                ELSE lpad((i % 128)::VARCHAR, 4, '0') END AS s
+    FROM range(8192) t(i)
+) TO '{TEMP_DIR}/small_string_dict.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v1, ROW_GROUP_SIZE 4096, DICTIONARY_SIZE_LIMIT 1024);
+
+query II
+SELECT count(*), bool_and(contains(encodings, 'DICTIONARY'))
+FROM parquet_metadata('{TEMP_DIR}/small_string_dict.parquet');
+----
+2	true
+
+query II
+SELECT sum(length(s)), count(*) FILTER (WHERE s = 'é') FROM '{TEMP_DIR}/small_string_dict.parquet';
+----
+32672	32
+
+# Each row group has 4096 dictionary entries. The first is all ASCII.
+# The last entry of the second dictionary contains a malformed UTF-8 byte.
+statement ok
+COPY (
+    SELECT CASE WHEN i >= 32768 AND i % 4096 = 4095 THEN from_hex('FF')
+                ELSE encode(lpad((i % 4096)::VARCHAR, 4, '0')) END AS s
+    FROM range(65536) t(i)
+) TO '{TEMP_DIR}/large_dict.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v1, ROW_GROUP_SIZE 32768, DICTIONARY_SIZE_LIMIT 8192);
+
+query II
+SELECT count(*), bool_and(contains(encodings, 'DICTIONARY'))
+FROM parquet_metadata('{TEMP_DIR}/large_dict.parquet');
+----
+2	true
+
+statement error
+SELECT sum(length(s)) FROM read_parquet('{TEMP_DIR}/large_dict.parquet', binary_as_string=true);
+----
+is not valid UTF8
+
+query II
+SELECT sum(length(s)), count(*) FILTER (WHERE s = '?')
+FROM read_parquet('{TEMP_DIR}/large_dict.parquet', binary_as_string=true, utf8_validation='replace');
+----
+262120	8
+
+query II
+SELECT sum(length(s)), count(*) FILTER (WHERE s = '')
+FROM read_parquet('{TEMP_DIR}/large_dict.parquet', binary_as_string=true, utf8_validation='ignore');
+----
+262112	8

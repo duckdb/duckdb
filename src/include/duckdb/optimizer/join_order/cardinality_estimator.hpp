@@ -8,7 +8,7 @@
 #pragma once
 
 #include "duckdb/common/reference_map.hpp"
-#include "duckdb/optimizer/join_order/cardinality_value.hpp"
+#include "duckdb/optimizer/relation_statistics/cardinality_value.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
 #include "duckdb/optimizer/join_order/join_order_source_stats.hpp"
@@ -18,11 +18,21 @@ namespace duckdb {
 
 class FilterInfo;
 class JoinPredicateModel;
-struct CardinalityEstimatorState;
-struct CompositeJoinPairStats;
-struct SelectivityState;
-struct FilterInfoWithTotalDomains;
-struct SelectivitySubgraph;
+class CardinalityEstimation;
+
+//! The selected plan owns predicate placement; an evaluation owns the resulting numerical evidence.
+struct CardinalityStage {
+public:
+	bool Empty() const {
+		return deferred_filters.empty() && predicate_scopes.empty();
+	}
+
+public:
+	//! Predicates evaluated above the operator being annotated.
+	unordered_set<idx_t> deferred_filters;
+	//! Retained plans can evaluate unscoped predicates and barriers below the canonical region root.
+	unordered_map<idx_t, vector<reference<JoinRelationSet>>> predicate_scopes;
+};
 
 class CardinalityEstimator {
 public:
@@ -31,58 +41,27 @@ public:
 
 public:
 	//! Initialize immutable logical statistics before estimating any relation set.
-	void Initialize(const vector<RelationStats> &relations, const vector<unique_ptr<JoinOrderOperator>> &operators = {},
+	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators = {},
 	                const join_column_sources_t &sources = {});
 	//! All equivalent plans in a memo group share this estimate.
 	CardinalityValue EstimateCardinality(JoinRelationSet &set);
+	//! Cost adaptation never changes the memoized raw point.
+	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
+	//! Project immutable region statistics, independently of the selected physical split.
+	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
 
-private:
-	void InitEquivalentRelations();
-	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
-	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
+	//! Estimate one selected stage from original inputs and its predicate placement.
+	//! Expressions and original operator conditions must remain alive for this call.
+	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
+	                                          const CardinalityStage &stage, const vector<RelationStats> &relations,
+	                                          const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                                          const join_column_sources_t &sources);
+
 	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
-	CardinalityValue GetNumerator(JoinRelationSet &set);
-	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
-	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
-	CardinalityValue GetSelectivity(JoinRelationSet &set);
-	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
-	                            SelectivityState &state);
-	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
-	                               JoinRelationSet &edge_right_set, SelectivityState &state);
-	void ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
-	                               JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
-	                               bool can_increment_existing_join, SelectivityState &state);
-	void MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections, FilterInfoWithTotalDomains &edge,
-	                               SelectivityState &state);
-	void MergeDisconnectedSelectivitySubgraphs(SelectivityState &state);
-	bool SingleColumnFilter(const FilterInfo &filter_info);
-
-	//! Selectivity calculation
-	CardinalityValue CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
-	                                               FilterInfoWithTotalDomains &filter);
-	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
-	bool ApplyJoinIncrement(CardinalityValue &target_selectivity, FilterInfoWithTotalDomains &edge,
-	                        reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                        reference_set_t<JoinRelationSet> &capped_join_pairs, JoinRelationSet &scope,
-	                        optional_ptr<JoinRelationSet> join_pair = nullptr);
-	bool ApplyJoinPairCap(CardinalityValue &target_selectivity, JoinRelationSet &join_pair,
-	                      reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                      reference_set_t<JoinRelationSet> &capped_join_pairs);
-	bool ApplyCompositeJoinPairCaps(CardinalityValue &target_selectivity, JoinRelationSet &scope,
-	                                reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                                reference_set_t<JoinRelationSet> &capped_join_pairs);
-	double GetJoinPairCap(JoinRelationSet &join_pair);
-	//! The number of key combinations of a join pair whose equalities cover a unique key of one of its relations,
-	//! or 0 if they cover neither relation's key.
-	double GetUniqueJoinPairDomain(JoinRelationSet &join_pair);
-
-	void AddRelationStats(const FilterInfo &filter_info);
-	bool EmptyFilter(const FilterInfo &filter_info);
 
 private:
-	unique_ptr<CardinalityEstimatorState> state;
-	JoinRelationSetManager &set_manager;
-	const JoinPredicateModel &predicate_model;
+	//! The canonical, fully conditioned evaluation used by enumeration and statistics projection.
+	unique_ptr<CardinalityEstimation> estimation;
 };
 
 } // namespace duckdb

@@ -1,0 +1,133 @@
+# name: test/sql/cte/recursive_cte_join_filter_pushdown.test
+# description: Runtime join filters restrict recursive seeds only on invariant keys
+# group: [cte]
+
+statement ok
+CREATE TABLE seeds AS SELECT i AS root FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE wanted AS SELECT i AS root, i = 7 AS keep FROM range(1000) t(i);
+
+statement ok
+CREATE VIEW walk AS WITH RECURSIVE w(root, depth) AS (
+    SELECT root, 0 FROM seeds UNION ALL SELECT root, depth + 1 FROM w WHERE depth < 2
+) SELECT * FROM w;
+
+statement ok
+PREPARE selected AS SELECT count(*), sum(w.root) FROM walk w JOIN wanted b ON w.root = b.root WHERE b.keep;
+
+query II
+EXECUTE selected;
+----
+3	21
+
+statement ok
+UPDATE wanted SET keep = root = 8;
+
+query II
+EXECUTE selected;
+----
+3	24
+
+# A descendant of a different seed can match a changing key.
+query II
+WITH RECURSIVE w(k, depth) AS (
+    SELECT root, 0 FROM seeds UNION ALL SELECT k + 1, depth + 1 FROM w WHERE depth < 2
+) SELECT count(*), sum(depth) FROM w JOIN wanted b ON w.k = b.root WHERE b.keep;
+----
+3	3
+
+# Seeds 6, 7 and 8 all reach k = 8 while retaining their original root.
+query III
+WITH RECURSIVE w(root, k, depth) AS (
+    SELECT root, root, 0 FROM seeds UNION ALL
+    SELECT root, k + 1, depth + 1 FROM w WHERE depth < 2
+) SELECT count(*), sum(w.root), sum(depth) FROM w JOIN wanted b ON w.k = b.root WHERE b.keep;
+----
+3	21	3
+
+# The second reader needs seed 9 to produce a descendant of seed 8.
+query II
+WITH RECURSIVE w(k, depth) AS (
+    SELECT root, 0 FROM seeds UNION ALL
+    SELECT a.k, a.depth + 1 FROM w a JOIN w b ON a.k + 1 = b.k WHERE a.depth = 0 AND b.depth = 0
+) SELECT count(*), sum(depth) FROM w JOIN wanted b ON w.k = b.root WHERE b.keep;
+----
+2	1
+
+statement ok
+UPDATE wanted SET keep = false;
+
+query II
+EXECUTE selected;
+----
+0	NULL
+
+statement ok
+INSERT INTO seeds VALUES (NULL), (NULL);
+
+statement ok
+INSERT INTO wanted VALUES (NULL, true);
+
+query II
+SELECT count(*), sum(depth) FROM walk w JOIN wanted b ON w.root IS NOT DISTINCT FROM b.root WHERE b.keep;
+----
+6	6
+
+statement ok
+UPDATE wanted SET keep = (root IS NOT NULL AND root = 7);
+
+statement ok
+SET enable_optimizer = true;
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+# The seed must see the build key before it reads the table.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk JOIN wanted USING (root) WHERE wanted.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seeds"[^}]*},\s*"intermediate_rows": 1,.*
+
+endloop
+
+statement ok
+CREATE TABLE pairs AS SELECT i // 10 AS a, i % 10 AS b FROM range(1000) t(i);
+
+# Each join alone admits several seeds. Their intersection admits one.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) WITH RECURSIVE w(a, b, depth) AS (
+    SELECT a, b, 0 FROM pairs UNION ALL SELECT a, b, depth + 1 FROM w WHERE depth < 2
+) SELECT count(*) FROM w JOIN wanted x ON w.a = x.root JOIN wanted y ON w.b = y.root WHERE x.keep AND y.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]pairs"[^}]*},\s*"intermediate_rows": 1,.*
+
+statement ok
+UPDATE wanted SET keep = root IS NULL OR root = 7;
+
+query II
+SELECT count(*), sum(depth) FROM walk w JOIN wanted b ON w.root IS NOT DISTINCT FROM b.root WHERE b.keep;
+----
+9	9
+
+# The NULL-safe filter retains both NULL seeds and seed 7.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk w JOIN wanted b ON w.root IS NOT DISTINCT FROM b.root WHERE b.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seeds"[^}]*},\s*"intermediate_rows": 3,.*
+
+statement ok
+UPDATE wanted SET keep = root IN (3, 500, 997);
+
+query II
+EXECUTE selected;
+----
+9	4500
+
+# The scan admits only the three build keys, even though their range spans almost every seed.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk JOIN wanted USING (root) WHERE wanted.keep;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]seeds"[^}]*},\s*"intermediate_rows": 3,.*

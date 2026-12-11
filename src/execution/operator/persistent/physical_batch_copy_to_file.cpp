@@ -6,12 +6,10 @@
 #include "duckdb/common/types/batched_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/persistent/batch_memory_manager.hpp"
-#include "duckdb/execution/operator/persistent/batch_task_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
-#include "duckdb/parallel/base_pipeline_event.hpp"
-#include "duckdb/parallel/executor_task.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -57,14 +55,6 @@ OperatorPartitionInfo PhysicalBatchCopyToFile::RequiredPartitionInfo() const {
 //===--------------------------------------------------------------------===//
 // States
 //===--------------------------------------------------------------------===//
-class BatchCopyTask {
-public:
-	virtual ~BatchCopyTask() {
-	}
-
-	virtual void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) = 0;
-};
-
 struct FixedRawBatchData {
 	FixedRawBatchData(idx_t memory_usage_p, unique_ptr<ColumnDataCollection> collection_p)
 	    : memory_usage(memory_usage_p), collection(std::move(collection_p)) {
@@ -88,16 +78,17 @@ public:
 public:
 	explicit FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread)
 	    : output_lifecycle(context_p), memory_manager(context_p, minimum_memory_per_thread), rows_copied(0),
-	      scheduled_batch_index(0), flushed_batch_index(0), any_flushing(false), any_finished(false),
+	      scheduled_batch_index(0), flushed_batch_index(0), any_flushing(false),
 	      minimum_memory_per_thread(minimum_memory_per_thread) {
 	}
 
 	//! Destroy after global_state so its handle closes before cleanup.
 	CopyOutputLifecycle output_lifecycle;
 	BatchMemoryManager memory_manager;
-	BatchTaskManager<BatchCopyTask> task_manager;
-	mutex lock;
-	mutex flush_lock;
+	annotated_mutex lock;
+	//! Serializes batch assembly without holding the state lock while copying or preparing.
+	annotated_mutex repartition_lock;
+	annotated_mutex flush_lock;
 	atomic<bool> initialized {false};
 	//! The total number of rows copied to the file
 	atomic<idx_t> rows_copied;
@@ -116,17 +107,15 @@ public:
 	//! Files a rotating copy has written, in order (for RETURN_FILES and RETURN_STATS)
 	vector<unique_ptr<CopyToFileInfo>> rotated_files;
 	//! Unpartitioned batches
-	map<idx_t, unique_ptr<FixedRawBatchData>> raw_batches;
+	map<idx_t, unique_ptr<FixedRawBatchData>> raw_batches DUCKDB_GUARDED_BY(lock);
 	//! The prepared batch data by batch index - ready to flush
-	map<idx_t, unique_ptr<FixedPreparedBatchData>> batch_data;
+	map<idx_t, unique_ptr<FixedPreparedBatchData>> batch_data DUCKDB_GUARDED_BY(lock);
 	//! The index of the latest batch index that has been scheduled
 	atomic<idx_t> scheduled_batch_index;
 	//! The index of the latest batch index that has been flushed
 	atomic<idx_t> flushed_batch_index;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
-	//! Whether or not any threads are finished
-	atomic<bool> any_finished;
 	//! Minimum memory per thread
 	idx_t minimum_memory_per_thread;
 	//! Written file info (for RETURN_STATS)
@@ -136,7 +125,7 @@ public:
 		if (initialized.load(std::memory_order_acquire)) {
 			return;
 		}
-		lock_guard<mutex> guard(lock);
+		annotated_lock_guard<annotated_mutex> guard(lock);
 		if (initialized.load(std::memory_order_relaxed)) {
 			return;
 		}
@@ -181,7 +170,7 @@ public:
 	void AddBatchData(idx_t batch_index, unique_ptr<PreparedBatchData> new_batch, idx_t memory_usage,
 	                  const CopyFunctionBatchAnalyzer &batch_analyzer) {
 		// move the batch data to the set of prepared batch data
-		lock_guard<mutex> l(lock);
+		annotated_lock_guard<annotated_mutex> l(lock);
 		auto prepared_data = unique_ptr<FixedPreparedBatchData>(
 		    new FixedPreparedBatchData {memory_usage, std::move(new_batch), batch_analyzer});
 		auto entry = batch_data.insert(make_pair(batch_index, std::move(prepared_data)));
@@ -197,8 +186,6 @@ public:
 		return MinValue<idx_t>(source_max_threads, memory_manager.AvailableMemory() / minimum_memory_per_thread + 1);
 	}
 };
-
-enum class FixedBatchCopyState : uint8_t { SINKING_DATA = 1, PROCESSING_TASKS = 2 };
 
 class FixedBatchCopyLocalState : public LocalSinkState {
 public:
@@ -218,8 +205,6 @@ public:
 	idx_t local_memory_usage;
 	//! The current batch index
 	optional_idx batch_index;
-	//! Current task
-	FixedBatchCopyState current_task = FixedBatchCopyState::SINKING_DATA;
 
 	void InitializeCollection(ClientContext &context, const PhysicalOperator &op) {
 		collection = make_uniq<ColumnDataCollection>(context, op.children[0].get().GetTypes());
@@ -238,29 +223,18 @@ SinkResultType PhysicalBatchCopyToFile::Sink(ExecutionContext &context, DataChun
 	auto &gstate = input.global_state.Cast<FixedBatchCopyGlobalState>();
 	auto &memory_manager = gstate.memory_manager;
 	auto batch_index = state.partition_info.batch_index.GetIndex();
-	if (state.current_task == FixedBatchCopyState::PROCESSING_TASKS) {
-		ExecuteTasks(context.client, gstate);
-		FlushBatchData(context.client, gstate);
-
-		if (!memory_manager.IsMinimumBatchIndex(batch_index) && memory_manager.OutOfMemory(batch_index)) {
-			annotated_lock_guard<annotated_mutex> guard(memory_manager.lock);
-			if (!memory_manager.IsMinimumBatchIndex(batch_index)) {
-				// no tasks to process, we are not the minimum batch index and we have no memory available to buffer
-				// block the task for now
-				return memory_manager.BlockSink(input.interrupt_state);
-			}
-		}
-		state.current_task = FixedBatchCopyState::SINKING_DATA;
+	memory_manager.UpdateMinBatchIndex(state.partition_info.min_batch_index.GetIndex());
+	if (memory_manager.IsMinimumBatchIndex(batch_index) &&
+	    memory_manager.GetUnflushedMemory() >= memory_manager.AvailableMemory()) {
+		// Let an active assembler free memory before the minimum producer buffers more.
+		annotated_lock_guard<annotated_mutex> guard(gstate.repartition_lock);
 	}
-	if (!memory_manager.IsMinimumBatchIndex(batch_index)) {
-		memory_manager.UpdateMinBatchIndex(state.partition_info.min_batch_index.GetIndex());
-
-		// we are not processing the current min batch index
-		// check if we have exceeded the maximum number of unflushed rows
-		if (memory_manager.OutOfMemory(batch_index)) {
-			// out-of-memory - stop sinking chunks and instead assist in processing tasks for the minimum batch index
-			state.current_task = FixedBatchCopyState::PROCESSING_TASKS;
-			return Sink(context, chunk, input);
+	if (!memory_manager.IsMinimumBatchIndex(batch_index) && memory_manager.OutOfMemory(batch_index)) {
+		RepartitionBatches(context.client, gstate);
+		annotated_lock_guard<annotated_mutex> guard(memory_manager.lock);
+		if (!memory_manager.IsMinimumBatchIndex(batch_index) &&
+		    memory_manager.GetUnflushedMemory() >= memory_manager.AvailableMemory()) {
+			return memory_manager.BlockSink(input.interrupt_state);
 		}
 	}
 	if (!write_empty_file) {
@@ -294,81 +268,17 @@ SinkCombineResultType PhysicalBatchCopyToFile::Combine(ExecutionContext &context
 	// add any final remaining local batches
 	AddLocalBatch(context.client, gstate, state);
 
-	if (!gstate.any_finished) {
-		// signal that this thread is finished processing batches and that we should move on to Finalize
-		lock_guard<mutex> l(gstate.lock);
-		gstate.any_finished = true;
-	}
 	memory_manager.UpdateMinBatchIndex(state.partition_info.min_batch_index.GetIndex());
-	ExecuteTasks(context.client, gstate);
+	RepartitionBatches(context.client, gstate);
 
 	return SinkCombineResultType::FINISHED;
 }
 
 //===--------------------------------------------------------------------===//
-// ProcessRemainingBatchesEvent
-//===--------------------------------------------------------------------===//
-class ProcessRemainingBatchesTask : public ExecutorTask {
-public:
-	ProcessRemainingBatchesTask(Executor &executor, shared_ptr<Event> event_p, FixedBatchCopyGlobalState &state_p,
-	                            ClientContext &context, const PhysicalBatchCopyToFile &op)
-	    : ExecutorTask(executor, std::move(event_p)), op(op), gstate(state_p), context(context) {
-	}
-
-	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		while (op.ExecuteTask(context, gstate)) {
-			op.FlushBatchData(context, gstate);
-		}
-		event->FinishTask();
-		return TaskExecutionResult::TASK_FINISHED;
-	}
-
-	string TaskType() const override {
-		return "ProcessRemainingBatchesTask";
-	}
-
-private:
-	const PhysicalBatchCopyToFile &op;
-	FixedBatchCopyGlobalState &gstate;
-	ClientContext &context;
-};
-
-class ProcessRemainingBatchesEvent : public BasePipelineEvent {
-public:
-	ProcessRemainingBatchesEvent(const PhysicalBatchCopyToFile &op_p, FixedBatchCopyGlobalState &gstate_p,
-	                             Pipeline &pipeline_p, ClientContext &context)
-	    : BasePipelineEvent(pipeline_p), op(op_p), gstate(gstate_p), context(context) {
-	}
-	const PhysicalBatchCopyToFile &op;
-	FixedBatchCopyGlobalState &gstate;
-	ClientContext &context;
-
-public:
-	void Schedule() override {
-		vector<shared_ptr<Task>> tasks;
-		for (idx_t i = 0; i < TaskScheduler::GetScheduler(context).NumberOfThreads(); i++) {
-			auto process_task =
-			    make_uniq<ProcessRemainingBatchesTask>(pipeline->executor, shared_from_this(), gstate, context, op);
-			tasks.push_back(std::move(process_task));
-		}
-		D_ASSERT(!tasks.empty());
-		SetTasks(std::move(tasks));
-	}
-
-	void FinishEvent() override {
-		//! Now that all batches are processed we finish flushing the file to disk
-		op.FinalFlush(context, gstate);
-	}
-};
-//===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
 SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
-	if (gstate.task_manager.TaskCount() != 0) {
-		throw InternalException("Unexecuted tasks are remaining in PhysicalFixedBatchCopy::FinalFlush!?");
-	}
-
 	FlushBatchData(context, gstate_p);
 	if (gstate.scheduled_batch_index != gstate.flushed_batch_index) {
 		throw InternalException("Not all batches were flushed to disk - incomplete file?");
@@ -394,57 +304,41 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 
 SinkFinalizeType PhysicalBatchCopyToFile::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                                    OperatorSinkFinalizeInput &input) const {
-	auto &gstate = input.global_state.Cast<FixedBatchCopyGlobalState>();
-	auto min_batch_index = idx_t(NumericLimits<int64_t>::Maximum());
-	// repartition any remaining batches
-	RepartitionBatches(context, input.global_state, min_batch_index, true);
-	// check if we have multiple tasks to execute
-	if (gstate.task_manager.TaskCount() <= 1) {
-		// we don't - just execute the remaining task and finish flushing to disk
-		ExecuteTasks(context, input.global_state);
-		FinalFlush(context, input.global_state);
-	} else {
-		// we have multiple tasks remaining - launch an event to execute the tasks in parallel
-		auto new_event = make_shared_ptr<ProcessRemainingBatchesEvent>(*this, gstate, pipeline, context);
-		event.InsertEvent(std::move(new_event));
-	}
-	return SinkFinalizeType::READY;
+	RepartitionBatches(context, input.global_state, true);
+	return FinalFlush(context, input.global_state);
 }
 
 //===--------------------------------------------------------------------===//
 // Tasks
 //===--------------------------------------------------------------------===//
-class RepartitionedFlushTask : public BatchCopyTask {
+class PrepareBatchTask : public BaseExecutorTask {
 public:
-	RepartitionedFlushTask() {
+	PrepareBatchTask(TaskExecutor &executor, const PhysicalBatchCopyToFile &op, ClientContext &context,
+	                 FixedBatchCopyGlobalState &gstate, idx_t batch_index, unique_ptr<FixedRawBatchData> batch_data)
+	    : BaseExecutorTask(executor), op(op), context(context), gstate(gstate), batch_index(batch_index),
+	      batch_data(std::move(batch_data)) {
 	}
 
-	void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) override {
-		op.FlushBatchData(context, gstate_p);
-	}
-};
-
-class PrepareBatchTask : public BatchCopyTask {
-public:
-	PrepareBatchTask(idx_t batch_index, unique_ptr<FixedRawBatchData> batch_data_p)
-	    : batch_index(batch_index), batch_data(std::move(batch_data_p)) {
-	}
-
-	idx_t batch_index;
-	unique_ptr<FixedRawBatchData> batch_data;
-
-	void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) override {
-		auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
+	void ExecuteTask() override {
 		auto memory_usage = batch_data->memory_usage;
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
 		auto prepared_batch =
 		    op.function.prepare_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
 		                              std::move(batch_data->collection));
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
-		if (batch_index == gstate.flushed_batch_index) {
-			gstate.task_manager.AddTask(make_uniq<RepartitionedFlushTask>());
-		}
+		op.FlushBatchData(context, gstate);
 	}
+
+	string TaskType() const override {
+		return "PrepareBatchTask";
+	}
+
+private:
+	const PhysicalBatchCopyToFile &op;
+	ClientContext &context;
+	FixedBatchCopyGlobalState &gstate;
+	idx_t batch_index;
+	unique_ptr<FixedRawBatchData> batch_data;
 };
 
 //===--------------------------------------------------------------------===//
@@ -455,156 +349,136 @@ void PhysicalBatchCopyToFile::AddRawBatchData(ClientContext &context, GlobalSink
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 
 	// add the batch index to the set of raw batches
-	lock_guard<mutex> l(gstate.lock);
+	annotated_lock_guard<annotated_mutex> l(gstate.lock);
 	auto entry = gstate.raw_batches.insert(make_pair(batch_index, std::move(raw_batch)));
 	if (!entry.second) {
 		throw InternalException("Duplicate batch index %llu encountered in PhysicalFixedBatchCopy", batch_index);
 	}
 }
 
-static bool CorrectSizeForBatch(const ColumnDataCollection &batch, const optional_idx &batch_size,
-                                const optional_idx &batch_size_bytes) {
-	if (!batch_size.IsValid()) {
-		// no row target (only ROW_GROUP_SIZE_BYTES): the byte target alone decides
-		return CopyFunctionBatchAnalyzer(batch, batch_size, batch_size_bytes).IsAcceptable();
-	}
-	if (batch_size.GetIndex() == 0) {
-		// a batch size of 0 indicates we are happy with any batch size
-		return true;
-	}
-
-	const auto size_vector_diff =
-	    NumericCast<int64_t>(batch.Count()) - NumericCast<int64_t>(batch_size.GetIndex()) / STANDARD_VECTOR_SIZE;
-
-	int64_t size_bytes_vector_diff = 0;
-	if (batch_size_bytes.IsValid()) {
-		const auto size_bytes_overshoot =
-		    NumericCast<int64_t>(batch.SizeInBytes()) - NumericCast<int64_t>(batch_size_bytes.GetIndex());
-		const auto bytes_per_tuple = NumericCast<int64_t>(batch.SizeInBytes() / batch.Count()) + 1;
-		size_bytes_vector_diff = size_bytes_overshoot / bytes_per_tuple / STANDARD_VECTOR_SIZE;
-	}
-
-	if (size_vector_diff == 0) {
-		// The row count diff is within one vector, OK if byte size overshot 2 vectors or less
-		return size_bytes_vector_diff <= 2;
-	}
-
-	if (size_bytes_vector_diff == 0) {
-		// The byte size diff is within two vectors, OK if row count is low
-		return size_vector_diff <= 0;
-	}
-
-	return false;
-}
-
-void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalSinkState &gstate_p, idx_t min_index,
-                                                 bool final) const {
+void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalSinkState &gstate_p, bool final) const {
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
-	auto &task_manager = gstate.task_manager;
-
-	// repartition batches until the min index is reached
-	lock_guard<mutex> l(gstate.lock);
-	if (gstate.raw_batches.empty()) {
+	annotated_unique_lock<annotated_mutex> guard(gstate.lock);
+	annotated_unique_lock<annotated_mutex> repartition_guard(gstate.repartition_lock, std::try_to_lock);
+	if (!repartition_guard.owns_lock()) {
+		// The current assembler will pick up newly ready batches before releasing the state lock.
+		D_ASSERT(!final);
 		return;
 	}
-	if (!final) {
-		if (gstate.any_finished) {
-			// we only repartition in ::NextBatch if all threads are still busy processing batches
-			// otherwise we might end up repartitioning a lot of data with only a few threads remaining
-			// which causes erratic performance
+	TaskExecutor executor(context);
+	const auto max_tasks =
+	    MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(),
+	                    gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
+	idx_t pending_tasks = 0;
+	auto schedule_batch = [&](unique_ptr<FixedRawBatchData> batch) {
+		executor.ScheduleTask(make_uniq<PrepareBatchTask>(executor, *this, context, gstate,
+		                                                  gstate.scheduled_batch_index++, std::move(batch)));
+		if (++pending_tasks >= max_tasks) {
+			executor.WorkOnTasks();
+			FlushBatchData(context, gstate);
+			pending_tasks = 0;
+		}
+	};
+	while (true) {
+		auto min_index =
+		    final ? idx_t(NumericLimits<int64_t>::Maximum()) : gstate.memory_manager.GetMinimumBatchIndex();
+		if (gstate.raw_batches.empty() || gstate.raw_batches.begin()->first >= min_index) {
 			return;
 		}
-		// if this is not the final flush we first check if we have enough data to merge past the batch threshold
-		idx_t candidate_rows = 0;
-		idx_t candidate_size_bytes = 0;
-		for (auto entry = gstate.raw_batches.begin(); entry != gstate.raw_batches.end(); entry++) {
+		if (!final) {
+			idx_t candidate_rows = 0;
+			idx_t candidate_size_bytes = 0;
+			for (auto &entry : gstate.raw_batches) {
+				if (entry.first >= min_index) {
+					break;
+				}
+				candidate_rows += entry.second->collection->Count();
+				candidate_size_bytes += entry.second->collection->SizeInBytes();
+			}
+			if (!CopyFunctionBatchAnalyzer(candidate_rows, candidate_size_bytes, batch_size, batch_size_bytes)
+			         .MeetsFlushCriteria()) {
+				return;
+			}
+		}
+		// gather all collections we can repartition
+		idx_t max_batch_index = 0;
+		vector<unique_ptr<FixedRawBatchData>> raw_batches;
+		for (auto entry = gstate.raw_batches.begin(); entry != gstate.raw_batches.end();) {
 			if (entry->first >= min_index) {
-				// we have exceeded the minimum batch
 				break;
 			}
-			candidate_rows += entry->second->collection->Count();
-			candidate_size_bytes += entry->second->collection->SizeInBytes();
+			max_batch_index = entry->first;
+			raw_batches.push_back(std::move(entry->second));
+			entry = gstate.raw_batches.erase(entry);
 		}
-		const CopyFunctionBatchAnalyzer batch_analyzer(candidate_rows, candidate_size_bytes, batch_size,
-		                                               batch_size_bytes);
-		if (!batch_analyzer.MeetsFlushCriteria()) {
-			// not enough rows/bytes - cancel!
-			return;
-		}
-	}
-	// gather all collections we can repartition
-	idx_t max_batch_index = 0;
-	vector<unique_ptr<FixedRawBatchData>> raw_batches;
-	for (auto entry = gstate.raw_batches.begin(); entry != gstate.raw_batches.end();) {
-		if (entry->first >= min_index) {
-			break;
-		}
-		max_batch_index = entry->first;
-		raw_batches.push_back(std::move(entry->second));
-		entry = gstate.raw_batches.erase(entry);
-	}
-	unique_ptr<FixedRawBatchData> append_batch;
-	ColumnDataAppendState append_state;
-	CopyBatchSlicer batch_slicer(children[0].get().GetTypes(), batch_size_bytes);
-	// now perform the actual repartitioning
-	for (auto &current_batch : raw_batches) {
-		if (!append_batch) {
-			const CopyFunctionBatchAnalyzer batch_analyzer(*current_batch->collection, batch_size, batch_size_bytes);
-			if (batch_analyzer.IsAcceptable()) {
-				// the collection is ~approximately equal to the batch size (off by at most one vector)
-				// use it directly
-				task_manager.AddTask(
-				    make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(current_batch)));
-				current_batch.reset();
-			} else if (!batch_analyzer.MeetsFlushCriteria()) {
-				// the collection is smaller than the batch size - use it as a starting point
-				append_batch = std::move(current_batch);
-				current_batch.reset();
-			} else {
-				// the collection is too large for a batch - we need to repartition
-				// create an empty collection
-				auto new_collection = make_uniq<ColumnDataCollection>(context, children[0].get().GetTypes());
-				new_collection->SetPartitionIndex(0); // Makes the buffer manager less likely to spill this data
-				append_batch = make_uniq<FixedRawBatchData>(0U, std::move(new_collection));
-			}
-			if (append_batch) {
-				append_batch->collection->InitializeAppend(append_state);
-			}
-		}
-		if (!current_batch) {
-			// we have consumed the collection already - no need to append
-			continue;
-		}
-		auto &current_collection = *current_batch->collection;
-		append_batch->memory_usage += current_batch->memory_usage;
-		// iterate the collection while appending
-		for (auto &chunk : current_collection.Chunks()) {
-			idx_t offset = 0;
-			while (offset < chunk.size()) {
-				auto &slice = batch_slicer.Slice(chunk, offset, *append_batch->collection);
-				append_batch->collection->Append(append_state, slice);
-				const CopyFunctionBatchAnalyzer batch_analyzer(*append_batch->collection, batch_size, batch_size_bytes);
-				if (!batch_analyzer.MeetsFlushCriteria()) {
-					continue; // the collection is still under the desired batch size
+		unique_ptr<FixedRawBatchData> append_batch;
+		ColumnDataAppendState append_state;
+		CopyBatchSlicer batch_slicer(children[0].get().GetTypes(), batch_size_bytes);
+		guard.unlock();
+		// now perform the actual repartitioning
+		for (auto &current_batch : raw_batches) {
+			if (!append_batch) {
+				const CopyFunctionBatchAnalyzer batch_analyzer(*current_batch->collection, batch_size,
+				                                               batch_size_bytes);
+				if (batch_analyzer.MeetsFlushCriteria() && batch_analyzer.IsAcceptable()) {
+					// the collection is ~approximately equal to the batch size (off by at most one vector)
+					// use it directly
+					schedule_batch(std::move(current_batch));
+					current_batch.reset();
+				} else if (!batch_analyzer.MeetsFlushCriteria()) {
+					// the collection is smaller than the batch size - use it as a starting point
+					append_batch = std::move(current_batch);
+					current_batch.reset();
 				}
-				// the collection is full - move it to the result and create a new one
-				task_manager.AddTask(
-				    make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(append_batch)));
-
-				auto new_collection = make_uniq<ColumnDataCollection>(context, children[0].get().GetTypes());
-				new_collection->SetPartitionIndex(0); // Makes the buffer manager less likely to spill this data
-				append_batch = make_uniq<FixedRawBatchData>(0U, std::move(new_collection));
-				append_batch->collection->InitializeAppend(append_state);
+				if (append_batch) {
+					append_batch->collection->InitializeAppend(append_state);
+				}
 			}
+			if (!current_batch) {
+				// we have consumed the collection already - no need to append
+				continue;
+			}
+			auto &current_collection = *current_batch->collection;
+			// iterate the collection while appending
+			for (auto &chunk : current_collection.Chunks()) {
+				idx_t offset = 0;
+				while (offset < chunk.size()) {
+					if (!append_batch) {
+						auto new_collection = make_uniq<ColumnDataCollection>(context, children[0].get().GetTypes());
+						new_collection->SetPartitionIndex(0); // Makes the buffer manager less likely to spill this data
+						append_batch = make_uniq<FixedRawBatchData>(0U, std::move(new_collection));
+						append_batch->collection->InitializeAppend(append_state);
+					}
+					auto &slice = batch_slicer.Slice(chunk, offset, *append_batch->collection);
+					append_batch->collection->Append(append_state, slice);
+					auto allocation_size = append_batch->collection->AllocationSize();
+					gstate.memory_manager.IncreaseUnflushedMemory(allocation_size - append_batch->memory_usage);
+					append_batch->memory_usage = allocation_size;
+					const CopyFunctionBatchAnalyzer batch_analyzer(*append_batch->collection, batch_size,
+					                                               batch_size_bytes);
+					if (!batch_analyzer.MeetsFlushCriteria()) {
+						continue; // the collection is still under the desired batch size
+					}
+					// the collection is full - move it to the result
+					append_state.current_chunk_state.handles.clear();
+					schedule_batch(std::move(append_batch));
+					append_batch.reset();
+				}
+			}
+			auto memory_usage = current_batch->memory_usage;
+			current_batch.reset();
+			gstate.memory_manager.ReduceUnflushedMemory(memory_usage);
 		}
-	}
-	if (append_batch && append_batch->collection->Count() > 0) {
-		// if there are any remaining batches that are not filled up to the batch size
-		// AND this is not the final collection
-		// re-add it to the set of raw (to-be-merged) batches
-		if (final || CorrectSizeForBatch(*append_batch->collection, batch_size, batch_size_bytes)) {
-			task_manager.AddTask(make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(append_batch)));
-		} else {
+		if (final && append_batch && append_batch->collection->Count() > 0) {
+			append_state.current_chunk_state.handles.clear();
+			schedule_batch(std::move(append_batch));
+			append_batch.reset();
+		}
+		executor.WorkOnTasks();
+		FlushBatchData(context, gstate);
+		pending_tasks = 0;
+		guard.lock();
+		if (append_batch && append_batch->collection->Count() > 0) {
 			gstate.raw_batches[max_batch_index] = std::move(append_batch);
 		}
 	}
@@ -618,7 +492,7 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 	// grab the flush lock - we can only call flush_batch with this lock
 	// otherwise the data might end up in the wrong order
 	{
-		lock_guard<mutex> l(gstate.flush_lock);
+		annotated_lock_guard<annotated_mutex> l(gstate.flush_lock);
 		if (gstate.any_flushing) {
 			return;
 		}
@@ -628,7 +502,7 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 	while (true) {
 		unique_ptr<FixedPreparedBatchData> batch_data;
 		{
-			lock_guard<mutex> l(gstate.lock);
+			annotated_lock_guard<annotated_mutex> l(gstate.lock);
 			if (gstate.batch_data.empty()) {
 				// no batch data left to flush
 				break;
@@ -655,6 +529,8 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 		batch_data->prepared_data.reset();
 		memory_manager.ReduceUnflushedMemory(batch_data->memory_usage);
 		gstate.flushed_batch_index++;
+		annotated_lock_guard<annotated_mutex> guard(memory_manager.lock);
+		memory_manager.UnblockTasks();
 	}
 }
 
@@ -685,24 +561,6 @@ void PhysicalBatchCopyToFile::RotateFile(ClientContext &context, GlobalSinkState
 }
 
 //===--------------------------------------------------------------------===//
-// Tasks
-//===--------------------------------------------------------------------===//
-bool PhysicalBatchCopyToFile::ExecuteTask(ClientContext &context, GlobalSinkState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
-	auto task = gstate.task_manager.GetTask();
-	if (!task) {
-		return false;
-	}
-	task->Execute(*this, context, gstate_p);
-	return true;
-}
-
-void PhysicalBatchCopyToFile::ExecuteTasks(ClientContext &context, GlobalSinkState &gstate_p) const {
-	while (ExecuteTask(context, gstate_p)) {
-	}
-}
-
-//===--------------------------------------------------------------------===//
 // Next Batch
 //===--------------------------------------------------------------------===//
 void PhysicalBatchCopyToFile::AddLocalBatch(ClientContext &context, GlobalSinkState &gstate_p,
@@ -715,26 +573,13 @@ void PhysicalBatchCopyToFile::AddLocalBatch(ClientContext &context, GlobalSinkSt
 	}
 	// we finished processing this batch
 	// start flushing data
-	auto min_batch_index = state.partition_info.min_batch_index.GetIndex();
 	// push the raw batch data into the set of unprocessed batches
 	auto raw_batch = make_uniq<FixedRawBatchData>(state.local_memory_usage, std::move(state.collection));
+	state.append_state.current_chunk_state.handles.clear();
 	AddRawBatchData(context, gstate, state.batch_index.GetIndex(), std::move(raw_batch));
 	// attempt to repartition to our desired batch size
-	RepartitionBatches(context, gstate, min_batch_index);
-	// unblock tasks so they can help process batches (if any are blocked)
-	bool any_unblocked;
-	{
-		annotated_lock_guard<annotated_mutex> guard(memory_manager.lock);
-		any_unblocked = memory_manager.UnblockTasks();
-	}
-	// if any threads were unblocked they can pick up execution of the tasks
-	// otherwise we will execute a task and flush here
-	if (!any_unblocked) {
-		//! Execute a single repartition task
-		ExecuteTask(context, gstate);
-		//! Flush batch data to disk (if any is ready)
-		FlushBatchData(context, gstate);
-	}
+	memory_manager.UpdateMinBatchIndex(state.partition_info.min_batch_index.GetIndex());
+	RepartitionBatches(context, gstate);
 }
 
 SinkNextBatchType PhysicalBatchCopyToFile::NextBatch(ExecutionContext &context,
@@ -755,10 +600,11 @@ SinkNextBatchType PhysicalBatchCopyToFile::NextBatch(ExecutionContext &context,
 	return SinkNextBatchType::READY;
 }
 
-SinkNextBatchType PhysicalBatchCopyToFile::UpdateMinBatchIndex(ExecutionContext &,
+SinkNextBatchType PhysicalBatchCopyToFile::UpdateMinBatchIndex(ExecutionContext &context,
                                                                OperatorSinkNextBatchInput &input) const {
 	auto &gstate = input.global_state.Cast<FixedBatchCopyGlobalState>();
 	gstate.memory_manager.UpdateMinBatchIndex(input.local_state.partition_info.min_batch_index.GetIndex());
+	RepartitionBatches(context.client, gstate);
 	return SinkNextBatchType::READY;
 }
 

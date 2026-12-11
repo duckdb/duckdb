@@ -6,13 +6,13 @@
 namespace duckdb {
 
 WindowIndexTree::WindowIndexTree(ClientContext &context, const vector<BoundOrderByNode> &orders,
-                                 const vector<column_t> &sort_idx, const idx_t count)
-    : WindowMergeSortTree(context, orders, sort_idx, count) {
+                                 const vector<column_t> &sort_idx, const idx_t count, bool unique)
+    : WindowMergeSortTree(context, orders, sort_idx, count, unique) {
 }
 
 WindowIndexTree::WindowIndexTree(ClientContext &context, const BoundOrderModifier &order_bys,
-                                 const vector<column_t> &sort_idx, const idx_t count)
-    : WindowIndexTree(context, order_bys.orders, sort_idx, count) {
+                                 const vector<column_t> &sort_idx, const idx_t count, bool unique)
+    : WindowIndexTree(context, order_bys.orders, sort_idx, count, unique) {
 }
 
 unique_ptr<LocalSinkState> WindowIndexTree::GetLocalState(ExecutionContext &context) {

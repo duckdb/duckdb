@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
 
+#include "duckdb/function/window_function.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -9,7 +10,7 @@
 namespace duckdb {
 
 void ApplyFunctionalDependencies::VisitLogicalOrder(LogicalOrder &order) {
-	result = distinctness.GetUniqueSets(*order.children[0]);
+	result = properties.GetUniqueSets(*order.children[0]);
 	VisitOrderBys(order.orders);
 }
 
@@ -123,7 +124,12 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 
 void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) const {
 	//	Equivalence 1: Reduce partitioning to minimal functional dependency
+	const auto partition_count = wexpr.Partitions().size();
 	VisitPartitioning(wexpr.PartitionsMutable());
+	if (wexpr.Partitions().size() != partition_count) {
+		//	The statistics are stored by position and no longer line up with the remaining keys
+		wexpr.PartitionsStatsMutable().clear();
+	}
 
 	//	Equivalence 2: Truncate ordering at minimal functional dependency
 	VisitOrderBys(wexpr.OrderByMutable());
@@ -138,6 +144,11 @@ void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &w
 		return boundary == WindowBoundary::EXPR_PRECEDING_RANGE || boundary == WindowBoundary::EXPR_FOLLOWING_RANGE;
 	};
 	if (range_offset(wexpr.WindowStart()) || range_offset(wexpr.WindowEnd())) {
+		return;
+	}
+	//	Some functions read the ORDER BY values, unless they have an argument ordering of their own.
+	auto &window_function = wexpr.WindowFunction();
+	if (window_function && window_function->GetDefinition()->RequiresOrdering() && wexpr.ArgOrders().empty()) {
 		return;
 	}
 	if (!partition_bys.empty() && order_bys.size() == 1) {
@@ -168,7 +179,7 @@ void ApplyFunctionalDependencies::VisitOperator(LogicalOperator &op) {
 		VisitLogicalOrder(op.Cast<LogicalOrder>());
 		break;
 	case LogicalOperatorType::LOGICAL_WINDOW:
-		result = distinctness.GetUniqueSets(*op.children[0]);
+		result = properties.GetUniqueSets(*op.children[0]);
 		VisitOperatorExpressions(op);
 		break;
 	default:

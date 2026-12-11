@@ -4,6 +4,8 @@
 #include "debug_file_system.hpp"
 
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -12,8 +14,8 @@
 
 namespace duckdb {
 
-DebugFileHandle::DebugFileHandle(DebugFileSystem &fs, unique_ptr<FileHandle> inner_p)
-    : FileHandle(fs, inner_p->path, inner_p->flags), inner(std::move(inner_p)) {
+DebugFileHandle::DebugFileHandle(DebugFileSystem &fs, string path, unique_ptr<FileHandle> inner_p)
+    : FileHandle(fs, std::move(path), inner_p->flags), inner(std::move(inner_p)) {
 }
 
 void DebugFileHandle::Close() {
@@ -32,8 +34,28 @@ FileCompressionType DebugFileHandle::GetFileCompressionType() {
 	return inner->GetFileCompressionType();
 }
 
-DebugFileSystem::DebugFileSystem(unique_ptr<FileSystem> inner_fs, DatabaseInstance &db)
-    : inner_fs(std::move(inner_fs)), db(db) {
+DebugFileSystem::DebugFileSystem(DatabaseInstance &db) : inner_fs(make_uniq<LocalFileSystem>()), db(db) {
+}
+
+bool DebugFileSystem::CanHandleFile(const string &fpath) {
+	return StringUtil::StartsWith(fpath, PATH_PREFIX);
+}
+
+string DebugFileSystem::ToInner(const string &path) {
+	if (!StringUtil::StartsWith(path, PATH_PREFIX)) {
+		throw InvalidInputException("DebugFileSystem: path \"%s\" does not start with %s", path, string(PATH_PREFIX));
+	}
+	return path.substr(PATH_PREFIX.size());
+}
+
+OpenFileInfo DebugFileSystem::ToInner(const OpenFileInfo &file) {
+	OpenFileInfo result(file);
+	result.path = ToInner(file.path);
+	return result;
+}
+
+string DebugFileSystem::FromInner(const string &path) {
+	return string(PATH_PREFIX) + path;
 }
 
 void DebugFileSystem::SetDelayMeanMs(double v) {
@@ -103,14 +125,14 @@ void DebugFileSystem::ApplyDelay() {
 #endif
 }
 
-unique_ptr<FileHandle> DebugFileSystem::OpenFileExtended(const OpenFileInfo &file, FileOpenFlags flags,
-                                                         optional_ptr<FileOpener> opener) {
+unique_ptr<FileHandle> DebugFileSystem::OpenFileExtended(Context &context, const OpenFileInfo &file,
+                                                         FileOpenFlags flags) {
 	ApplyDelay();
-	auto inner_handle = inner_fs->OpenFile(file, flags, opener);
+	auto inner_handle = inner_fs->OpenFile(context, ToInner(file), flags);
 	if (!inner_handle) {
 		return nullptr;
 	}
-	return make_uniq<DebugFileHandle>(*this, std::move(inner_handle));
+	return make_uniq<DebugFileHandle>(*this, file.path, std::move(inner_handle));
 }
 
 void DebugFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
@@ -138,7 +160,7 @@ int64_t DebugFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_byte
 }
 
 string DebugFileSystem::GetName() const {
-	return inner_fs->GetName();
+	return "DebugFileSystem";
 }
 
 bool DebugFileSystem::IsLocalFileSystem() const {
@@ -170,8 +192,8 @@ FileMetadata DebugFileSystem::Stats(FileHandle &handle) {
 	return inner.file_system.Stats(inner);
 }
 
-optional<FileMetadata> DebugFileSystem::GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) {
-	return inner_fs->GetStatsIfExists(file, opener);
+optional<FileMetadata> DebugFileSystem::GetStatsIfExists(Context &context, const OpenFileInfo &file) {
+	return inner_fs->GetStatsIfExists(context, ToInner(file));
 }
 
 void DebugFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -223,106 +245,80 @@ bool DebugFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThrough
 	return inner.file_system.TryGetNetworkThroughput(inner, result);
 }
 
-unique_ptr<FileHandle> DebugFileSystem::OpenCompressedFile(QueryContext context, unique_ptr<FileHandle> handle,
+unique_ptr<FileHandle> DebugFileSystem::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
                                                            bool write) {
 	auto &debug_handle = handle->Cast<DebugFileHandle>();
 	auto &inner_fs_ref = debug_handle.inner->file_system;
+	auto path = debug_handle.path;
 	auto compressed = inner_fs_ref.OpenCompressedFile(context, std::move(debug_handle.inner), write);
-	return make_uniq<DebugFileHandle>(*this, std::move(compressed));
+	return make_uniq<DebugFileHandle>(*this, std::move(path), std::move(compressed));
 }
 
-bool DebugFileSystem::DirectoryExists(const string &directory, optional_ptr<FileOpener> opener) {
-	return inner_fs->DirectoryExists(directory, opener);
+bool DebugFileSystem::DirectoryExists(Context &context, const string &directory) {
+	return inner_fs->DirectoryExists(context, ToInner(directory));
 }
 
-void DebugFileSystem::CreateDirectory(const string &directory, optional_ptr<FileOpener> opener) {
-	CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE}, opener);
+void DebugFileSystem::CreateDirectory(Context &context, const string &directory) {
+	CreateDirectoryExtended(context, directory, {CreateDirectoryMode::SINGLE});
 }
 
-bool DebugFileSystem::CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options,
-                                              optional_ptr<FileOpener> opener) {
-	return inner_fs->CreateDirectoryExtended(directory, options, opener);
+bool DebugFileSystem::CreateDirectoryExtended(Context &context, const string &directory,
+                                              const CreateDirectoryOptions &options) {
+	return inner_fs->CreateDirectoryExtended(context, ToInner(directory), options);
 }
 
-void DebugFileSystem::CreateDirectoriesRecursive(const string &path, optional_ptr<FileOpener> opener) {
-	CreateDirectoryExtended(path, {CreateDirectoryMode::RECURSIVE}, opener);
+void DebugFileSystem::CreateDirectoriesRecursive(Context &context, const string &path) {
+	CreateDirectoryExtended(context, path, {CreateDirectoryMode::RECURSIVE});
 }
 
-void DebugFileSystem::RemoveDirectory(const string &directory, optional_ptr<FileOpener> opener) {
-	RemoveDirectoryExtended(directory, {RemoveDirectoryMode::RECURSIVE}, opener);
+void DebugFileSystem::RemoveDirectory(Context &context, const string &directory) {
+	RemoveDirectoryExtended(context, directory, {RemoveDirectoryMode::RECURSIVE});
 }
 
-bool DebugFileSystem::RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options,
-                                              optional_ptr<FileOpener> opener) {
-	return inner_fs->RemoveDirectoryExtended(directory, options, opener);
+bool DebugFileSystem::RemoveDirectoryExtended(Context &context, const string &directory,
+                                              const RemoveDirectoryOptions &options) {
+	return inner_fs->RemoveDirectoryExtended(context, ToInner(directory), options);
 }
 
-void DebugFileSystem::MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) {
-	inner_fs->MoveFile(source, target, opener);
+void DebugFileSystem::MoveFile(Context &context, const string &source, const string &target) {
+	inner_fs->MoveFile(context, ToInner(source), ToInner(target));
 }
 
-bool DebugFileSystem::FileExists(const string &filename, optional_ptr<FileOpener> opener) {
-	return inner_fs->FileExists(filename, opener);
+bool DebugFileSystem::FileExists(Context &context, const string &filename) {
+	return inner_fs->FileExists(context, ToInner(filename));
 }
 
-bool DebugFileSystem::IsPipe(const string &filename, optional_ptr<FileOpener> opener) {
-	return inner_fs->IsPipe(filename, opener);
+bool DebugFileSystem::IsPipe(Context &context, const string &filename) {
+	return inner_fs->IsPipe(context, ToInner(filename));
 }
 
-void DebugFileSystem::RemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
-	inner_fs->RemoveFile(filename, opener);
+void DebugFileSystem::RemoveFile(Context &context, const string &filename) {
+	inner_fs->RemoveFile(context, ToInner(filename));
 }
 
-bool DebugFileSystem::TryRemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
-	return inner_fs->TryRemoveFile(filename, opener);
+bool DebugFileSystem::TryRemoveFile(Context &context, const string &filename) {
+	return inner_fs->TryRemoveFile(context, ToInner(filename));
 }
 
-void DebugFileSystem::RemoveFiles(const vector<string> &filenames, optional_ptr<FileOpener> opener) {
-	inner_fs->RemoveFiles(filenames, opener);
+void DebugFileSystem::RemoveFiles(Context &context, const vector<string> &filenames) {
+	vector<string> inner_filenames;
+	inner_filenames.reserve(filenames.size());
+	for (auto &filename : filenames) {
+		inner_filenames.push_back(ToInner(filename));
+	}
+	inner_fs->RemoveFiles(context, inner_filenames);
 }
 
 string DebugFileSystem::PathSeparator(const string &path) {
-	return inner_fs->PathSeparator(path);
+	return inner_fs->PathSeparator(ToInner(path));
 }
 
-vector<OpenFileInfo> DebugFileSystem::Glob(const string &path, FileOpener *opener) {
-	return inner_fs->Glob(path, opener);
-}
-
-void DebugFileSystem::RegisterSubSystem(unique_ptr<FileSystem> sub_fs) {
-	inner_fs->RegisterSubSystem(std::move(sub_fs));
-}
-
-void DebugFileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) {
-	inner_fs->RegisterCompressionFilesystem(std::move(fs));
-}
-
-void DebugFileSystem::UnregisterSubSystem(const string &name) {
-	inner_fs->UnregisterSubSystem(name);
-}
-
-unique_ptr<FileSystem> DebugFileSystem::ExtractSubSystem(const string &name) {
-	return inner_fs->ExtractSubSystem(name);
-}
-
-void DebugFileSystem::SetDisabledFileSystems(const vector<string> &names) {
-	inner_fs->SetDisabledFileSystems(names);
-}
-
-vector<string> DebugFileSystem::GetDisabledFileSystems() {
-	return inner_fs->GetDisabledFileSystems();
-}
-
-bool DebugFileSystem::SubSystemIsDisabled(const string &name) {
-	return inner_fs->SubSystemIsDisabled(name);
-}
-
-bool DebugFileSystem::IsDisabledForPath(const string &path) {
-	return inner_fs->IsDisabledForPath(path);
-}
-
-vector<string> DebugFileSystem::ListSubSystems() {
-	return inner_fs->ListSubSystems();
+vector<OpenFileInfo> DebugFileSystem::Glob(Context &context, const string &path) {
+	auto result = inner_fs->Glob(context, ToInner(path));
+	for (auto &file : result) {
+		file.path = FromInner(file.path);
+	}
+	return result;
 }
 
 string DebugFileSystem::GetHomeDirectory() {
@@ -333,37 +329,39 @@ string DebugFileSystem::ExpandPath(const string &path) {
 	return inner_fs->ExpandPath(path);
 }
 
-unique_ptr<MemoryMappedFile> DebugFileSystem::MemoryMapFile(const OpenFileInfo &path, FileOpenFlags flags,
-                                                            const MMapOptions &options,
-                                                            optional_ptr<FileOpener> opener) {
-	return inner_fs->MemoryMapFile(path, flags, options, opener);
+unique_ptr<MemoryMappedFile> DebugFileSystem::MemoryMapFile(Context &context, const OpenFileInfo &path,
+                                                            FileOpenFlags flags, const MMapOptions &options) {
+	return inner_fs->MemoryMapFile(context, ToInner(path), flags, options);
 }
 
 bool DebugFileSystem::SupportsOpenFileExtended() const {
 	return true;
 }
 
-bool DebugFileSystem::ListFilesExtended(const string &directory,
-                                        const std::function<void(OpenFileInfo &info)> &callback,
-                                        optional_ptr<FileOpener> opener) {
-	return inner_fs->ListFiles(directory, callback, opener);
+bool DebugFileSystem::ListFilesExtended(Context &context, const string &directory,
+                                        const std::function<void(OpenFileInfo &info)> &callback) {
+	return inner_fs->ListFiles(context, ToInner(directory), callback);
 }
 
 bool DebugFileSystem::SupportsListFilesExtended() const {
 	return true;
 }
 
-unique_ptr<MultiFileList> DebugFileSystem::GlobFilesExtended(const string &path, const FileGlobInput &input,
-                                                             optional_ptr<FileOpener> opener) {
-	return inner_fs->Glob(path, input, opener);
+unique_ptr<MultiFileList> DebugFileSystem::GlobFilesExtended(Context &context, const string &path,
+                                                             const FileGlobInput &input) {
+	auto files = inner_fs->Glob(context, ToInner(path), input)->GetAllFiles();
+	for (auto &file : files) {
+		file.path = FromInner(file.path);
+	}
+	return make_uniq<SimpleMultiFileList>(std::move(files));
 }
 
 bool DebugFileSystem::SupportsGlobExtended() const {
 	return true;
 }
 
-string DebugFileSystem::CanonicalizePath(const string &path_p, optional_ptr<FileOpener> opener) {
-	return inner_fs->CanonicalizePath(path_p, opener);
+string DebugFileSystem::CanonicalizePath(Context &context, const string &path_p) {
+	return FromInner(inner_fs->CanonicalizePath(context, ToInner(path_p)));
 }
 
 } // namespace duckdb

@@ -1,0 +1,19 @@
+diff --git a/src/mysql_filter_pushdown.cpp b/src/mysql_filter_pushdown.cpp
+--- a/src/mysql_filter_pushdown.cpp
++++ b/src/mysql_filter_pushdown.cpp
+@@ -1,4 +1,5 @@
+ #include "mysql_filter_pushdown.hpp"
++#include "duckdb/planner/operator/logical_get.hpp"
+
+ #include "duckdb.hpp"
+ #include "duckdb/common/enum_util.hpp"
+@@ -85,6 +86,9 @@
+ }
+
+ bool MySQLFilterPushdown::CanPushExpressionDown(ClientContext &ctx, const LogicalGet &get, Expression &expr) {
++	if (!get.GetExpressionColumn(expr).IsValid()) {
++		return false;
++	}
+ 	using namespace dbconnector;
+
+ 	auto catalog_name = GetCatalogName(get);

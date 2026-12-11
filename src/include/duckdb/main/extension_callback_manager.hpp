@@ -33,6 +33,17 @@ struct ExtensionCallbackRegistry;
 template <class T>
 class ExtensionCallbackIteratorHelper;
 
+//! Metadata snapshot of one storage extension registration (ATTACH ... (TYPE name))
+struct RegisteredStorageExtension {
+	string name;
+	bool has_attach;
+	bool has_create_transaction_manager;
+	//! Extension that registered it through its loader, else empty
+	string extension_name;
+	//! True for the storage extensions DuckDB provides (__open_file__)
+	bool internal;
+};
+
 class ExtensionCallbackManager {
 public:
 	ExtensionCallbackManager();
@@ -51,7 +62,11 @@ public:
 	void Register(PlannerExtension extension);
 	void Register(OptimizerExtension extension);
 	void Register(shared_ptr<OperatorExtension> extension);
-	void Register(const string &name, shared_ptr<StorageExtension> extension);
+	//! Registers a storage extension (ATTACH ... (TYPE name)) under the registering extension's name, or an empty
+	//! extension_name when there is no registering extension. ExtensionLoader::RegisterStorageExtension passes its
+	//! extension's name, attributing the registration (not the shared StorageExtension object) to that extension.
+	void Register(const string &name, shared_ptr<StorageExtension> extension, string extension_name = string(),
+	              bool internal = false);
 	void Register(shared_ptr<ExtensionCallback> extension);
 	void Register(const string &name, shared_ptr<ProfilerExtension> extension);
 
@@ -62,6 +77,8 @@ public:
 	ExtensionCallbackIteratorHelper<PlannerExtension> PlannerExtensions() const;
 	ExtensionCallbackIteratorHelper<shared_ptr<ExtensionCallback>> ExtensionCallbacks() const;
 	optional_ptr<StorageExtension> FindStorageExtension(const string &name) const;
+	//! Metadata of every registered storage extension (ATTACH ... (TYPE name)), sorted by name
+	vector<RegisteredStorageExtension> GetStorageExtensions() const;
 	optional_ptr<GrammarExtension> FindGrammarExtension(const string &name) const;
 	case_insensitive_map_t<shared_ptr<GrammarExtension>> GrammarExtensions() const;
 	//! Monotonic version bumped on every grammar extension registration, so sessions can detect
