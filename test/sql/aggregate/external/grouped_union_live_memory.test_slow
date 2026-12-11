@@ -69,3 +69,26 @@ SELECT count(*), sum(n), count(*) FILTER (WHERE n = 8), count(*) FILTER (WHERE n
 ) groups;
 ----
 400000	1800000	200000	200000
+
+# Each group has one set bit. Its arena-backed state survives abandonment of the lookup table.
+statement ok
+SET memory_limit='384MB';
+
+foreach worker_count 1 2
+
+statement ok
+SET threads={worker_count};
+
+query II
+SELECT count(*), sum(bit_count(s)) FROM (
+    SELECT k, bitstring_agg((hash(coalesce(k, '')) % 1000)::INTEGER, 0, 999) AS s FROM (
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input GROUP BY k
+) groups;
+----
+200000	200000
+
+endloop
