@@ -1312,9 +1312,9 @@ static void RegisterShellLogger(duckdb::DuckDB &db, duckdb::shared_ptr<duckdb::L
 	auto *db_instance = db.instance.get();
 	auto &log_manager = db_instance->GetLogManager();
 	log_manager.RegisterLogSink("shell_log_sink", sink_ptr);
-	log_manager.SetLogSink(*db_instance, "shell_log_sink");
-	log_manager.SetEnableLogging(db_instance);
-	log_manager.SetLogLevel(duckdb::LogLevel::LOG_WARNING);
+	// the shell's sink is the default log sink, it prints the warnings to the console: a new sink starts at its own
+	// level, which is not a level the user gave
+	log_manager.EnableLogSink(*db_instance, duckdb::LogConfig::DEFAULT_LOG_SINK_NAME, "shell_log_sink");
 }
 
 void ShellState::OpenDB(ShellOpenFlags flags) {

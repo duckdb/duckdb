@@ -27,7 +27,7 @@ SELECT name, internal, extension_name FROM duckdb_log_sink_types() WHERE NOT int
 demo_log_sink	false	loadable_extension_demo
 
 statement ok
-SET logging_sink='demo_log_sink';
+CALL enable_logging(type := 'demo_log_sink');
 
 statement ok
-SET logging_sink='memory';
+CALL enable_logging(type := 'memory');

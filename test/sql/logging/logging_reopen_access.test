@@ -1,0 +1,36 @@
+# name: test/sql/logging/logging_reopen_access.test
+# description: A change that makes a file sink open its file again is refused when the database may not access its directory
+# group: [logging]
+
+require noforcestorage
+
+require skip_reload
+
+# enable_external_access = false disables extension loading
+require no_extension_autoloading "EXPECTED: Test disable loading of extensions"
+
+statement ok
+CALL enable_log_sink('audit', type := 'file', log_types := [''], config := {path: '{TEMP_DIR}/reopen_access.csv'})
+
+statement ok
+SELECT write_log('before')
+
+# the file is allowed, its directory is not
+statement ok
+SET allowed_paths = ['{TEMP_DIR}/reopen_access.csv']
+
+statement ok
+SET enable_external_access = false
+
+# the delimiter opens the file again, also with the value it already has
+statement error
+CALL enable_log_sink('audit', config := {delim: ','})
+----
+<REGEX>:.*Permission Error.*Cannot access directory.*
+
+# the sink keeps writing to the file it has open, and can be disabled
+statement ok
+SELECT write_log('after')
+
+statement ok
+CALL disable_log_sink('audit')

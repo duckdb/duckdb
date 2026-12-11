@@ -1,0 +1,156 @@
+# name: test/sql/logging/logging_sink_config_values.test
+# description: A log sink option the sink cannot take is refused before the sink changes, the database stays usable
+# group: [logging]
+
+require noforcestorage
+
+# Due to different file locking behaviour, this currently fails on windows
+require notwindows
+
+statement ok
+CALL enable_log_sink('a', type := 'file', config := {path: '{TEST_DIR}/sink_config_values_a.csv'})
+
+# the sink converts buffer_size after it applied the path, the whole change is refused up front
+statement error
+CALL enable_log_sink('a', config := {path: '{TEST_DIR}/sink_config_values_b.csv', buffer_size: -1})
+----
+Log sink 'a': option 'buffer_size' must be a UBIGINT, not '-1'
+
+# so the sink keeps writing to its file, and another sink can take the other one
+query I
+SELECT config['path'] LIKE '%sink_config_values_a.csv' FROM duckdb_log_sinks() WHERE name = 'a'
+----
+true
+
+statement ok
+CALL enable_log_sink('b', type := 'file', config := {path: '{TEST_DIR}/sink_config_values_b.csv'})
+
+statement ok
+SELECT write_log('after the failed change')
+
+query I
+SELECT count(*) FROM duckdb_logs('a') WHERE message = 'after the failed change'
+----
+1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sink_config_values_b.csv') WHERE message = 'after the failed change'
+----
+1
+
+# a value that converts to the type of the option is applied as it converts
+statement ok
+CALL enable_log_sink('a', config := {buffer_size: 100::DECIMAL(20,0), only_flush_on_full_buffer: 'false'})
+
+query I
+SELECT config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'a'
+----
+100
+
+# a buffer_size that is too large to allocate is refused, the sink keeps its path and the database stays usable
+statement error
+CALL enable_log_sink('a', config := {path: '{TEST_DIR}/sink_config_values_c.csv', buffer_size: 18446744073709551615::DECIMAL(20,0)})
+----
+Log sink 'a': option 'buffer_size' cannot be larger than
+
+statement error
+CALL enable_log_sink('a', config := {path: '{TEST_DIR}/sink_config_values_c.csv', buffer_size: 100000000000000})
+----
+Log sink 'a': option 'buffer_size' cannot be larger than
+
+query II
+SELECT config['path'] LIKE '%sink_config_values_a.csv', config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'a'
+----
+true	100
+
+query I
+SELECT 42
+----
+42
+
+# a NULL, empty or mistyped value is refused
+statement error
+CALL enable_log_sink('a', config := {normalize: NULL})
+----
+Log sink 'a': option 'normalize' cannot be NULL
+
+statement error
+CALL enable_log_sink('a', config := {buffer_size: NULL})
+----
+Log sink 'a': option 'buffer_size' cannot be NULL
+
+statement error
+CALL enable_log_sink('a', config := {path: NULL})
+----
+Log sink 'a': option 'path' cannot be NULL
+
+statement error
+CALL enable_log_sink('a', config := {path: ''})
+----
+Log sink 'a': option 'path' cannot be empty
+
+statement error
+CALL enable_log_sink('a', config := {normalize: 'maybe'})
+----
+Log sink 'a': option 'normalize' must be a BOOLEAN, not 'maybe'
+
+statement error
+CALL enable_log_sink('a', config := {delim: ''})
+----
+Log sink 'a': option 'delim' cannot be empty
+
+statement error
+CALL enable_log_sink('m', type := 'memory', config := {buffer_size: 'big'})
+----
+Log sink 'm': option 'buffer_size' must be a UBIGINT, not 'big'
+
+# a remote path is not looked up for a sink that has no path
+statement error
+CALL enable_log_sink('m', type := 'memory', config := {path: 's3://bucket/logs'})
+----
+Log sink 'm' is a 'memory' log sink, which has no option 'path'
+
+# the default log sink, through enable_logging and its shorthand parameters
+statement error
+CALL enable_logging(sink_buffer_size := NULL)
+----
+Log sink 'default': option 'buffer_size' cannot be NULL
+
+statement error
+CALL enable_logging(sink_path := '{TEST_DIR}/sink_config_values_default', sink_normalize := NULL)
+----
+Log sink 'default': option 'normalize' cannot be NULL
+
+statement error
+CALL enable_logging(sink := NULL)
+----
+EnableLogging: sink cannot be NULL or empty
+
+statement error
+CALL enable_logging(type := NULL)
+----
+EnableLogging: type cannot be NULL or empty
+
+statement ok
+CALL enable_logging(type := 'file', config := {path: '{TEST_DIR}/sink_config_values_default.csv'})
+
+# a file sink keeps its path when it gets none, but a NULL or empty path is not a path
+statement error
+CALL enable_logging(sink_path := NULL)
+----
+Log sink 'default': option 'path' cannot be NULL
+
+statement error
+CALL enable_logging(config := {path: ''})
+----
+Log sink 'default': option 'path' cannot be empty
+
+query I
+SELECT config['path'] LIKE '%sink_config_values_default.csv' FROM duckdb_log_sinks() WHERE name = 'default'
+----
+true
+
+query I
+SELECT 42
+----
+42

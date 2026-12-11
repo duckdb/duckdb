@@ -1,0 +1,22 @@
+# name: test/sql/logging/logging_file_sink_disabled_local_file_system.test
+# description: A file sink keeps writing to the files it has open once the local file system is disabled
+# group: [logging]
+
+statement ok
+CALL enable_logging(type := 'file', config := {path: '{TEST_DIR}/disabled_local_file_system_logs'})
+
+statement ok
+SELECT write_log('before', scope := 'database')
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+# the truncate goes through the open files, and the contexts are written again after it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SELECT write_log('after', scope := 'database')
+
+statement ok
+SELECT 1

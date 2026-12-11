@@ -178,7 +178,20 @@ public:
 	~ShellLogSink() override = default;
 
 	const string GetSinkName() override {
-		return "ShellLogSink";
+		return "shell_log_sink";
+	}
+	const string GetStorageName() override {
+		return "ShellLogStorage";
+	}
+	//! The shell's sink has no options, it refuses them before the change is warned about
+	void VerifyConfig(const duckdb::case_insensitive_map_t<duckdb::Value> &config) override {
+		if (!config.empty()) {
+			throw duckdb::InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
+	//! Without a level or log types, the shell's sink prints the warnings and the errors
+	duckdb::LogLevel GetDefaultLogLevel() override {
+		return duckdb::LogLevel::LOG_WARNING;
 	}
 
 protected:

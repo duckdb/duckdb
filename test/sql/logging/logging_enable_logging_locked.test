@@ -1,0 +1,20 @@
+# name: test/sql/logging/logging_enable_logging_locked.test
+# description: With the configuration locked, enable_logging needs the settings that 2.0.0 checked
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+SET allowed_configs = ['enable_logging', 'enabled_log_types', 'logging_level', 'logging_mode', 'logging_storage']
+
+statement ok
+SET lock_configuration = true
+
+# without disabled log types, enable_logging changes none of them
+statement ok
+CALL enable_logging()
+
+query I
+SELECT current_setting('enable_logging')::BOOLEAN
+----
+true

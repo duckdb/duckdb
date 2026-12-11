@@ -8,7 +8,7 @@ require noforcestorage
 require notwindows
 
 statement ok
-CALL enable_logging('QueryLog', storage='file', storage_path='{TEMP_DIR}/denormalized_directory/', storage_normalize=false);
+CALL enable_logging('QueryLog', sink='file', sink_path='{TEMP_DIR}/denormalized_directory/', sink_normalize=false);
 
 statement ok
 SELECT 42;
@@ -25,7 +25,7 @@ WHERE type = 'QueryLog' AND contains(message, 'SELECT 42');
 
 # Switching modes must preserve existing normalized files in the same directory.
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/switch_off', storage_normalize=true);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/switch_off', sink_normalize=true);
 
 statement ok
 SELECT write_log('normalized');
@@ -36,7 +36,7 @@ SELECT count(*) FROM duckdb_logs WHERE message = 'normalized';
 1
 
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/switch_off', storage_normalize=false);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/switch_off', sink_normalize=false);
 
 statement ok
 SELECT write_log('denormalized');
@@ -54,7 +54,7 @@ WHERE message = 'normalized';
 
 # The reverse switch must initialize the normalized paths.
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/switch_on', storage_normalize=false);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/switch_on', sink_normalize=false);
 
 statement ok
 SELECT write_log('denormalized');
@@ -65,7 +65,7 @@ SELECT count(*) FROM duckdb_logs(denormalized_table=true) WHERE message = 'denor
 1
 
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/switch_on', storage_normalize=true);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/switch_on', sink_normalize=true);
 
 statement ok
 SELECT write_log('normalized');
@@ -77,7 +77,7 @@ SELECT count(*) FROM duckdb_logs WHERE message = 'normalized';
 
 # Changing only normalization must keep the current directory.
 statement ok
-CALL enable_logging(storage='file', storage_normalize=false);
+CALL enable_logging(sink='file', sink_normalize=false);
 
 statement ok
 SELECT write_log('mode_only_denormalized');
@@ -89,7 +89,7 @@ WHERE message = 'mode_only_denormalized';
 1
 
 statement ok
-CALL enable_logging(storage='file', storage_normalize=true);
+CALL enable_logging(sink='file', sink_normalize=true);
 
 statement ok
 SELECT write_log('mode_only_normalized');
@@ -104,13 +104,13 @@ CALL disable_logging();
 
 # Changing directories must move the writer without modifying the old log file.
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/directory_from', storage_normalize=false);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/directory_from', sink_normalize=false);
 
 statement ok
 SELECT write_log('before_directory_change');
 
 statement ok
-CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/directory_to', storage_normalize=false);
+CALL enable_logging(sink='file', sink_path='{TEMP_DIR}/directory_to', sink_normalize=false);
 
 statement ok
 SELECT write_log('after_directory_change');

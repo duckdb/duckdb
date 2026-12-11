@@ -13,7 +13,7 @@ SET VARIABLE v = 1
 # with the Metrics log type the metrics of the analyzed statement are logged, and none of the statement after it:
 # profiling is not enabled
 statement ok
-CALL enable_logging('Metrics', storage = 'memory')
+CALL enable_logging('Metrics', type = 'memory')
 
 statement ok
 EXPLAIN ANALYZE RESET VARIABLE v

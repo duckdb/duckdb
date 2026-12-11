@@ -83,13 +83,43 @@ TEST_CASE("Test a custom log storage in the CAPI with extra data", "[capi]") {
 	state = duckdb_register_log_storage(tester.database, log_storage);
 	REQUIRE(state == DuckDBError);
 
-	REQUIRE_NO_FAIL(tester.Query("SET enable_logging = true;"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("CALL enable_logging(type := 'MyCustomStorage');"));
 	REQUIRE_NO_FAIL(tester.Query("SELECT write_log('HELLO, BRO');"));
 
 	REQUIRE(my_log_store.Contains("INFO, QueryLog, SELECT write_log('HELLO, BRO');"));
 
 	duckdb_destroy_log_storage(&log_storage);
+}
+
+static idx_t extra_data_deletes = 0;
+
+TEST_CASE("Test a custom log storage that fails to register keeps its extra data", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// the name of a built-in log sink, and then a name that is already registered
+	for (auto name : {"memory", "MyCustomStorage"}) {
+		if (string(name) == "MyCustomStorage") {
+			auto registered = duckdb_create_log_storage();
+			duckdb_log_storage_set_write_log_entry(registered, WriteLogEntry);
+			duckdb_log_storage_set_name(registered, name);
+			REQUIRE(duckdb_register_log_storage(tester.database, registered) == DuckDBSuccess);
+			duckdb_destroy_log_storage(&registered);
+		}
+		extra_data_deletes = 0;
+		auto log_storage = duckdb_create_log_storage();
+		duckdb_log_storage_set_write_log_entry(log_storage, WriteLogEntry);
+		duckdb_log_storage_set_name(log_storage, name);
+		duckdb_log_storage_set_extra_data(log_storage, new MyCopyFunctionExtraData(), [](void *extra_data) {
+			delete static_cast<MyCopyFunctionExtraData *>(extra_data);
+			extra_data_deletes++;
+		});
+		REQUIRE(duckdb_register_log_storage(tester.database, log_storage) == DuckDBError);
+		// the log storage still owns the extra data, and deletes it once
+		REQUIRE(extra_data_deletes == 0);
+		duckdb_destroy_log_storage(&log_storage);
+		REQUIRE(extra_data_deletes == 1);
+	}
 }
 
 TEST_CASE("Test logging silent exceptions using a custom log storage in the CAPI", "[capi]") {
@@ -104,8 +134,7 @@ TEST_CASE("Test logging silent exceptions using a custom log storage in the CAPI
 	duckdb_log_storage_set_name(log_storage, "MyCustomStorage");
 	duckdb_register_log_storage(tester.database, log_storage);
 
-	REQUIRE_NO_FAIL(tester.Query("CALL enable_logging(level = 'error');"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("CALL enable_logging(type := 'MyCustomStorage', level = 'error');"));
 
 	auto path = TestCreatePath("log_storage_test.db");
 	REQUIRE_NO_FAIL(tester.Query("ATTACH '" + path + "'"));
@@ -161,8 +190,7 @@ TEST_CASE("Test a concurrent custom log storage in the CAPI", "[capi]") {
 	duckdb_register_log_storage(tester.database, log_storage);
 
 	REQUIRE_NO_FAIL(tester.Query("PRAGMA disable_profiling;"));
-	REQUIRE_NO_FAIL(tester.Query("SET enable_logging = true;"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("CALL enable_logging(type := 'MyCustomStorage');"));
 
 	duckdb::vector<std::thread> workers;
 	for (idx_t worker_id = 0; worker_id < 10; worker_id++) {

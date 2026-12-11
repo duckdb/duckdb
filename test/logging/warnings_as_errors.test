@@ -24,3 +24,45 @@ statement error
 SELECT write_log('test warning', level := 'warning');
 ----
 Invalid Input Error: test warning
+
+# a warning that no sink accepts is not an error
+statement ok
+SET warnings_as_errors = false;
+
+statement ok
+CALL enable_logging(level := 'error');
+
+statement ok
+CALL enable_log_sink('queries', type := 'memory', log_types := ['QueryLog']);
+
+statement ok
+SET warnings_as_errors = true;
+
+statement ok
+SELECT write_log('filtered warning', level := 'warning');
+
+# an enabled named sink is a logger as well
+statement ok
+SET warnings_as_errors = false;
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CALL disable_log_sink('queries');
+
+statement error
+SET warnings_as_errors = true;
+----
+Invalid Input Error: Cannot set 'warnings_as_errors=true'; no logger is available
+
+statement ok
+CALL enable_log_sink('audit', type := 'memory');
+
+statement ok
+SET warnings_as_errors = true;
+
+statement error
+SELECT write_log('audited warning', level := 'warning');
+----
+Invalid Input Error: audited warning
