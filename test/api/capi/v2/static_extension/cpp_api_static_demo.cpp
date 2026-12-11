@@ -83,4 +83,9 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::
 	auto scan = duckdb::cxx::ReplacementScan::Create(context.GetFactory());
 	scan.SetCallback(ClaimDemoTarget);
 	extension.Register(scan);
+
+	// Register an index type through the extension, so the listing attributes it to this extension.
+	auto index_type = duckdb::cxx::IndexType::Create(context.GetFactory());
+	index_type.SetName("cpp_demo_index");
+	extension.Register(index_type);
 }
