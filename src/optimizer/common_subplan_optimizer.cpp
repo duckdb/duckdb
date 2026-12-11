@@ -1116,13 +1116,23 @@ public:
 	}
 
 private:
-	//! The signature of the grouped aggregate whose group a join key is, and the index of that group.
-	//! Only projections and sorts are read through: a filter in between can drop groups.
-	optional_ptr<const PlanSignature> GroupKeySignature(unique_ptr<LogicalOperator> &op, const Expression &key,
-	                                                    idx_t &group_index) {
+	//! A join key that is a group of a grouped aggregate with a signature
+	struct GroupKey {
+		optional_ptr<const PlanSignature> signature;
+		optional_ptr<LogicalOperator> aggregate;
+		idx_t group_index = 0;
+	};
+
+	//! The operators between a join and the aggregate whose group its key is. A filter in between can drop groups,
+	//! so UNFILTERED reads through projections and sorts only. READER reads what SharedAggregateJoins stacks, the
+	//! projections and filters whose expressions neither vary nor throw.
+	enum class KeyPath { UNFILTERED, READER };
+
+	GroupKey FindGroupKey(unique_ptr<LogicalOperator> &op, const Expression &key, KeyPath path) {
+		GroupKey result;
 		JoinFilterPushdownColumn column;
 		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(key, column)) {
-			return nullptr;
+			return result;
 		}
 		reference<unique_ptr<LogicalOperator>> current = op;
 		while (true) {
@@ -1133,25 +1143,83 @@ private:
 				column = JoinFilterPushdownColumn();
 				if (binding.table_index != projection.table_index ||
 				    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(projection.GetExpression(binding), column)) {
-					return nullptr;
+					return result;
 				}
 				break;
 			}
 			case LogicalOperatorType::LOGICAL_ORDER_BY:
+				if (path != KeyPath::UNFILTERED) {
+					return result;
+				}
+				break;
+			case LogicalOperatorType::LOGICAL_FILTER:
+				if (path != KeyPath::READER) {
+					return result;
+				}
 				break;
 			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 				if (binding.table_index != current.get()->Cast<LogicalAggregate>().group_index) {
-					return nullptr;
+					return result;
 				}
-				group_index = binding.column_index.GetIndex();
 				auto entry = operator_infos.find(current);
-				return entry == operator_infos.end() ? nullptr : entry->second.signature;
+				if (entry == operator_infos.end() || !entry->second.signature) {
+					return result;
+				}
+				result.signature = entry->second.signature;
+				result.aggregate = current.get().get();
+				result.group_index = binding.column_index.GetIndex();
+				return result;
 			}
 			default:
-				return nullptr;
+				return result;
+			}
+			if (path == KeyPath::READER) {
+				for (auto &expression : current.get()->expressions) {
+					if (expression->IsVolatile() || expression->CanThrow()) {
+						return result;
+					}
+				}
 			}
 			current = current.get()->children[0];
 		}
+	}
+
+	//! Whether the join compares every group of two readers of one aggregate with itself. Sharing the aggregate then
+	//! replaces the join by one reader (SharedAggregateJoins), and no join filter is generated for it.
+	bool JoinRemovedBySharing(LogicalComparisonJoin &join) {
+		if (join.join_type != JoinType::INNER || !join.expressions.empty() || join.conditions.empty()) {
+			return false;
+		}
+		optional_ptr<LogicalOperator> aggregate;
+		vector<ColumnBinding> compared;
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison()) {
+				return false;
+			}
+			const auto comparison = condition.GetComparisonType();
+			if (comparison != ExpressionType::COMPARE_EQUAL &&
+			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+				return false;
+			}
+			auto left = FindGroupKey(join.children[0], condition.GetLHS(), KeyPath::READER);
+			auto right = FindGroupKey(join.children[1], condition.GetRHS(), KeyPath::READER);
+			if (!left.signature || !right.signature || !RefersToSameObject(*left.signature, *right.signature) ||
+			    left.group_index != right.group_index) {
+				return false;
+			}
+			if (aggregate && !RefersToSameObject(*aggregate, *left.aggregate)) {
+				return false;
+			}
+			aggregate = left.aggregate;
+			auto &group = aggregate->Cast<LogicalAggregate>();
+			auto &type = group.groups[left.group_index]->GetReturnType();
+			if (!EqualityIsIdentity(type) ||
+			    (comparison == ExpressionType::COMPARE_EQUAL && type.id() == LogicalTypeId::UNION)) {
+				return false;
+			}
+			compared.emplace_back(group.group_index, ProjectionIndex(left.group_index));
+		}
+		return LogicalAggregate::KeysAreUnique(*aggregate, std::move(compared));
 	}
 
 	//! Whether a group of the aggregate reaches one of the scan columns the join filter reaches
@@ -1212,7 +1280,7 @@ private:
 			return;
 		}
 		auto &join = op->Cast<LogicalComparisonJoin>();
-		if (!JoinFilterPushdownOptimizer::CanGenerateJoinFilters(join)) {
+		if (!JoinFilterPushdownOptimizer::CanGenerateJoinFilters(join) || JoinRemovedBySharing(join)) {
 			return;
 		}
 		for (auto &condition : join.conditions) {
@@ -1246,8 +1314,7 @@ private:
 			if (aggregates.empty()) {
 				continue;
 			}
-			idx_t key_group_index = 0;
-			auto key_signature = GroupKeySignature(join.children[1], condition.GetRHS(), key_group_index);
+			auto key = FindGroupKey(join.children[1], condition.GetRHS(), KeyPath::UNFILTERED);
 			for (auto &aggregate : aggregates) {
 				auto info = operator_infos.find(aggregate);
 				if (info == operator_infos.end() || !info->second.signature) {
@@ -1258,8 +1325,8 @@ private:
 					continue;
 				}
 				// The keys are the same group of a sibling with the same input and groups, leaving nothing to filter
-				if (key_signature && RefersToSameObject(*key_signature, *info->second.signature) &&
-				    GroupReachesTarget(*aggregate.get(), key_group_index, targets, invariant_columns)) {
+				if (key.signature && RefersToSameObject(*key.signature, *info->second.signature) &&
+				    GroupReachesTarget(*aggregate.get(), key.group_index, targets, invariant_columns)) {
 					continue;
 				}
 				probed.insert(*info->second.signature);

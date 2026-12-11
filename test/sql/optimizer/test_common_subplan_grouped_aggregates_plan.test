@@ -47,6 +47,16 @@ JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y
 ----
 logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
 
+# Every group compared, each side with its own HAVING: the join goes, so no join filter is lost to the sharing.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
+  ON x.k = y.k AND x.g = y.g;
+----
+logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
+
 # A chain of three.
 query II
 EXPLAIN (FORMAT JSON)
@@ -486,13 +496,13 @@ JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y ON x.k = y.
 ----
 logical_opt	<!REGEX>:.*CTE.*
 
-# A HAVING between the join and the sibling drops groups, so its keys do not cover the probed group.
+# A HAVING between a surviving join and the sibling drops groups, so its keys do not cover the probed group:
+# a join on some of the groups.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT x.k, x.g, x.total, y.largest
 FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
-JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
-  ON x.k = y.k AND x.g = y.g;
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y ON x.k = y.k;
 ----
 logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
 
@@ -500,10 +510,50 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT x.k, x.g, x.total, y.largest
 FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
-JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
-  ON x.k = y.k AND x.g = y.g;
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y ON x.k = y.k;
 ----
 logical_opt	<!REGEX>:.*CTE.*
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+# A join on a DOUBLE group, with the HAVING on the build side.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.d, x.total, y.largest
+FROM (SELECT d, sum(a) total FROM grouped_plan GROUP BY d) x
+JOIN (SELECT d, max(b) largest FROM grouped_plan GROUP BY d HAVING max(b) < 9000) y ON x.d = y.d;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+# A HAVING that can throw on the build side.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING sum(a)::TINYINT > 0) y ON x.k = y.k;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+# Where every group is compared, the sharing removes the join, whichever side the HAVING is on.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 100) y
+JOIN (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x ON x.k = y.k;
+----
+logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 100) y ON x.k = y.k;
+----
+logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
+
+statement ok
+SET disabled_optimizers='';
 
 # A join filter reaches the seed of a recursive CTE through the columns the recursion carries unchanged, and
 # filters the scan of an aggregate there: such aggregates stay apart as well.
