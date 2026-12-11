@@ -163,6 +163,13 @@ SELECT finalize(to_aggregate_state({'n': 2, 'entries': [{'arg': 1, 'val': NULL}]
 ----
 Invalid arg_min/arg_max state - the entries cannot be NULL
 
+# a vector of states is validated and imported row by row: the first row's NULL entry is reported before the second row's n
+statement error
+SELECT finalize(to_aggregate_state(s, 'arg_max', ['BIGINT', 'BIGINT', 'BIGINT']))
+FROM (VALUES ({'n': 2, 'entries': [{'arg': 1, 'val': NULL}]}), ({'n': 0, 'entries': [{'arg': 1, 'val': 1}]})) t(s);
+----
+Invalid arg_min/arg_max state - the entries cannot be NULL
+
 # imported entries need not be in heap order
 query I
 SELECT finalize(to_aggregate_state({'n': 3, 'entries': [{'arg': 5, 'val': 5}, {'arg': 1, 'val': 1}, {'arg': 3, 'val': 3}]}, 'arg_max', ['BIGINT', 'BIGINT', 'BIGINT']));
