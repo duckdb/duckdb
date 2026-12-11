@@ -33,6 +33,17 @@ ATTACH '{TEST_DIR}/wal_unreadable_entry_scan.db' AS unreadable_scan
 ----
 <REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
 
+# both entries of the last transaction, the USE_TABLE entry and the INSERT entry, cannot be deserialized. The scan
+# for the end of the WAL looks past the second one and finds the flush of the committed transaction behind it
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_two.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_two.db.wal.gz {TEST_DIR}/wal_unreadable_entry_two.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_unreadable_entry_two.db' AS unreadable_two
+----
+<REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
+
 # the same entry, with the WAL cut off behind it: its transaction was not committed, so this is a torn WAL
 unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_uncommitted.db
 
