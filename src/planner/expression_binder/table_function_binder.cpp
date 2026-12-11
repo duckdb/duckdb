@@ -35,8 +35,7 @@ BindResult TableFunctionBinder::BindColumnReference(unique_ptr<ParsedExpression>
 		if (binder.macro_binding && binder.macro_binding->HasMatchingBinding(col_ref.GetColumnName())) {
 			throw ParameterNotResolvedException();
 		}
-	} else if (col_ref.ColumnNames()[0].StartsWith(DummyBinding::DUMMY_NAME) && binder.macro_binding &&
-	           binder.macro_binding->HasMatchingBinding(col_ref.GetColumnName())) {
+	} else if (binder.macro_binding && binder.macro_binding->IsMacroParameter(col_ref)) {
 		throw ParameterNotResolvedException();
 	}
 

@@ -325,9 +325,20 @@ ErrorData TableBinding::ColumnNotFoundError(const Identifier &column_name) const
 }
 
 DummyBinding::DummyBinding(vector<LogicalType> types, vector<Identifier> names, string dummy_name)
-    : Binding(BindingType::DUMMY, BindingAlias(Identifier(DummyBinding::DUMMY_NAME + dummy_name)), std::move(types),
+    : Binding(BindingType::DUMMY, BindingAlias(GenerateInternalName(DummyBinding::DUMMY_NAME)), std::move(types),
               std::move(names), TableIndex()),
       dummy_name(std::move(dummy_name)) {
+}
+
+bool DummyBinding::IsMacroParameter(const ColumnRefExpression &col_ref) {
+	if (!col_ref.IsQualified()) {
+		return false;
+	}
+	const auto &names = col_ref.ColumnNames();
+	if (names.size() != 2 || !HasMatchingBinding(col_ref.GetColumnName())) {
+		return false;
+	}
+	return names[0] == GetAlias();
 }
 
 BindResult DummyBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
