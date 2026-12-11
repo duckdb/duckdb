@@ -721,6 +721,7 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 	// Retained invariant meta-pipelines are absent after the first epoch, so build the induced schedule for
 	// the active subset and ignore dependencies whose other endpoint is already materialized.
 	auto schedule = BuildPipelineSchedule(meta_pipelines, PipelineScheduleMode::ACTIVE_SUBSET);
+	AddOptionalScheduleDependencies(*schedule);
 	plan->stages.reserve(schedule->stages.size());
 	reference_set_t<PhysicalOperator> invalidate_dedup;
 	vector<idx_t> recursive_stage_indices(schedule->stages.size(), DConstants::INVALID_INDEX);

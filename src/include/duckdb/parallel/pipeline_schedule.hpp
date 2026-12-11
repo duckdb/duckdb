@@ -59,6 +59,8 @@ struct PipelineSchedule {
 	vector<PipelineScheduleStage> stages;
 	vector<reference<Pipeline>> initialize_on_schedule_pipelines;
 	vector<PipelineScheduleExternalInputDependency> external_input_dependencies;
+	//! Optional execute -> execute orderings. They go in last, so required and runtime filter edges outrank them.
+	vector<pair<idx_t, idx_t>> optional_dependencies;
 
 	bool HasCycle(PipelineScheduleGraph graph = PipelineScheduleGraph::WITH_ANALYSIS) const;
 	vector<PipelineScheduleEdge> GetCycle(PipelineScheduleGraph graph = PipelineScheduleGraph::WITH_ANALYSIS) const;
@@ -74,5 +76,7 @@ void ClearRuntimeFilters(PipelineSchedule &schedule);
 //! Adds the same ordering edges as ScheduleRuntimeFilters without clearing filters, so consumer selection can
 //! analyze the graph the executor will actually run.
 void AddRuntimeFilterScheduleDependencies(PipelineSchedule &schedule);
+//! Adds the optional orderings that don't close a cycle. Runs once all other edges are in.
+void AddOptionalScheduleDependencies(PipelineSchedule &schedule);
 
 } // namespace duckdb

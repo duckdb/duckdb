@@ -207,10 +207,26 @@ static void ScheduleRuntimeFiltersInternal(PipelineSchedule &schedule, bool clea
 	}
 }
 
+void AddOptionalScheduleDependencies(PipelineSchedule &schedule) {
+	if (schedule.optional_dependencies.empty()) {
+		return;
+	}
+	// An optional ordering only keeps a source that fills every thread from competing with the next build. A
+	// runtime filter or a streaming dataflow wait is worth more, so an ordering that would cycle with one is dropped.
+	auto dependency_check = RuntimeFilterDependencyCheck(schedule);
+	for (auto &edge : schedule.optional_dependencies) {
+		if (dependency_check.TryAddDependency(edge.first, edge.second)) {
+			schedule.stages[edge.first].dependencies.push_back(edge.second);
+		}
+	}
+	schedule.optional_dependencies.clear();
+}
+
 void ScheduleRuntimeFilters(PipelineSchedule &schedule) {
 	// Executor entry point when no resolved schedule was handed over: adds the ordering edges and clears stale
 	// filters before any scan snapshot (clearing is idempotent and sink initialization clears again).
 	ScheduleRuntimeFiltersInternal(schedule, true, true);
+	AddOptionalScheduleDependencies(schedule);
 }
 
 void ClearRuntimeFilters(PipelineSchedule &schedule) {
@@ -223,6 +239,7 @@ void AddRuntimeFilterScheduleDependencies(PipelineSchedule &schedule) {
 	// Pure edge addition for the schedules ResolveExternalInputs analyzes: no filter clearing, which belongs to
 	// the executor pass on the final schedule.
 	ScheduleRuntimeFiltersInternal(schedule, false, true);
+	AddOptionalScheduleDependencies(schedule);
 }
 
 } // namespace duckdb
