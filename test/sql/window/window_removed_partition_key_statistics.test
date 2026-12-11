@@ -1,0 +1,45 @@
+# name: test/sql/window/window_removed_partition_key_statistics.test
+# description: Statistics of a removed PARTITION BY key are not applied to the remaining keys
+# group: [window]
+
+statement ok
+CREATE TABLE t AS SELECT
+	CASE WHEN range % 11 = 0 THEN NULL ELSE (range % 2)::INTEGER END AS a,
+	CASE WHEN range % 7 = 0 THEN NULL ELSE (range % 4)::INTEGER END AS p,
+	(range % 3)::INTEGER AS q,
+	CASE WHEN range % 3 = 0 THEN NULL ELSE 'k' || repeat('x', (range % 4)::INTEGER * 5) || (range % 4) END AS s,
+	range % 300 AS o,
+	range AS i
+FROM range(20000);
+
+# the first partition key is functionally dependent on the second one and is removed
+# the filter over two columns in the other branch makes the statistics run before the key is removed
+query II
+SELECT count(*), sum(i)
+FROM (SELECT * FROM t
+      QUALIFY row_number() OVER (PARTITION BY CASE WHEN a IS NULL THEN 1 ELSE 0 END, a, p, q ORDER BY i) = 1)
+UNION ALL
+SELECT count(*), 0
+FROM (SELECT *, row_number() OVER (ORDER BY i) rn FROM t) WHERE o = 1 OR (o = 0 AND rn <= 25)
+----
+33	1470
+68	0
+
+query II
+SELECT count(*), sum(i)
+FROM (SELECT * FROM t
+      QUALIFY row_number() OVER (PARTITION BY CASE WHEN p IS NULL THEN 1 ELSE 0 END, p, q ORDER BY i) = 1)
+UNION ALL
+SELECT count(*), 0
+FROM (SELECT *, row_number() OVER (ORDER BY i) rn FROM t) WHERE o = 1 OR (o = 0 AND rn <= 25)
+----
+15	111
+68	0
+
+# the short strings of the removed key must not bound the sort key of the remaining string key
+query III
+SELECT count(*), sum(rn1), max(rn1)
+FROM (SELECT *, row_number() OVER (PARTITION BY CASE WHEN s IS NULL THEN 'a' ELSE 'b' END, s ORDER BY i) rn1 FROM t)
+WHERE o = 1 OR (o = 0 AND rn1 <= 2500)
+----
+92	140642	3301

@@ -34,7 +34,7 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 
 BoundStatement Binder::BindNode(QueryNode &node) {
 	reference<Binder> current_binder(*this);
-	vector<BoundCTEData> bound_ctes;
+	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());
 	idx_t dml_cte_count = 0;
 	for (auto &cte : node.cte_map.map) {
 		auto cte_type = cte.second->query_node->type;
@@ -152,9 +152,6 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	// names are picked from the LHS, unless aliases are explicitly specified
 	names = query.names;
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
-		if (aliases[i].empty()) {
-			throw BinderException("column alias cannot be empty");
-		}
 		names[i] = aliases[i];
 	}
 
@@ -209,8 +206,8 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
-	result.types = child.types;
-	result.names = child.names;
+	result.types = std::move(child.types);
+	result.names = std::move(child.names);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

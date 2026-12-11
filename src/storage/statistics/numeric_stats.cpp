@@ -373,9 +373,14 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 }
 
 template <class T>
-static bool ZeroSignsMatch(const BaseStatistics &stats) {
+static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
 	auto min = NumericStats::GetMinUnsafe<T>(stats);
 	auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	if (Value::IsNan(max)) {
+		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+		return false;
+	}
 	return min != T(0) || std::signbit(min) == std::signbit(max);
 }
 
@@ -384,11 +389,12 @@ bool NumericStats::IsConstant(const BaseStatistics &stats) {
 		return false;
 	}
 	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+	// NaN == NaN for every sign and payload, so a NaN range is never constant
 	switch (stats.GetType().InternalType()) {
 	case PhysicalType::FLOAT:
-		return ZeroSignsMatch<float>(stats);
+		return FloatBoundsAreConstant<float>(stats);
 	case PhysicalType::DOUBLE:
-		return ZeroSignsMatch<double>(stats);
+		return FloatBoundsAreConstant<double>(stats);
 	default:
 		return true;
 	}
@@ -500,9 +506,47 @@ Value NumericValueUnionToValue(const LogicalType &type, const NumericValueUnion 
 	return NumericValueUnionToValueInternal(type, val).WithType(type);
 }
 
+template <class T>
+static bool MinIsAtMostMax(const BaseStatistics &stats) {
+	return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
+}
+
 bool NumericStats::HasMinMax(const BaseStatistics &stats) {
-	return NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
-	       NumericStats::Min(stats) <= NumericStats::Max(stats);
+	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
+		return false;
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return MinIsAtMostMax<bool>(stats);
+	case PhysicalType::INT8:
+		return MinIsAtMostMax<int8_t>(stats);
+	case PhysicalType::INT16:
+		return MinIsAtMostMax<int16_t>(stats);
+	case PhysicalType::INT32:
+		return MinIsAtMostMax<int32_t>(stats);
+	case PhysicalType::INT64:
+		return MinIsAtMostMax<int64_t>(stats);
+	case PhysicalType::UINT8:
+		return MinIsAtMostMax<uint8_t>(stats);
+	case PhysicalType::UINT16:
+		return MinIsAtMostMax<uint16_t>(stats);
+	case PhysicalType::UINT32:
+		return MinIsAtMostMax<uint32_t>(stats);
+	case PhysicalType::UINT64:
+		return MinIsAtMostMax<uint64_t>(stats);
+	case PhysicalType::INT128:
+		return MinIsAtMostMax<hugeint_t>(stats);
+	case PhysicalType::UINT128:
+		return MinIsAtMostMax<uhugeint_t>(stats);
+	case PhysicalType::FLOAT:
+		return MinIsAtMostMax<float>(stats);
+	case PhysicalType::DOUBLE:
+		return MinIsAtMostMax<double>(stats);
+	case PhysicalType::INTERVAL:
+		return MinIsAtMostMax<interval_t>(stats);
+	default:
+		throw InternalException("Unsupported type for NumericStats::HasMinMax");
+	}
 }
 
 bool NumericStats::HasMin(const BaseStatistics &stats) {

@@ -14,8 +14,12 @@
     "VARIANT columns are not supported in storage versions prior to v1.5.0",
     "GEOGRAPHY columns are not supported in storage versions prior to v2.1.0",
     "DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0",
+    "VARIANT index keys are not supported in storage versions prior to v2.1.0",
     "Typed macro parameters are only supported for storage versions v1.4.0 and higher",
-    "CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher"
+    "CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher",
+    "Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0",
+    "STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0",
+    "STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0"
   ],
   "skip_compiled": "true",
   "skip_tests": [
@@ -269,7 +273,8 @@
         "test/sql/catalog/nested_schema/nested_constraints.test",
         "test/sql/catalog/nested_schema/nested_export.test",
         "test/sql/catalog/nested_schema/nested_schema_limits.test",
-        "test/sql/catalog/nested_schema/nested_wal_replay.test"
+        "test/sql/catalog/nested_schema/nested_wal_replay.test",
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
       ]
     },
     {

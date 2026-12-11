@@ -272,15 +272,15 @@ class TestExtendedGrammarCompleteness(object):
         assert "CANARY" in result.stdout
 
     def test_fatal_token_inside_block(self, shell):
-        # a zero-length delimited identifier cannot be repaired by more input - the buffer is
+        # a malformed numeric literal cannot be repaired by more input - the buffer is
         # submitted and the error surfaces instead of an endless continuation prompt
         prelude = self.block_shell(shell)
         result = ShellTest(shell, ["-unsigned"]).run_raw(
             prelude +
-            'BEGIN_DEMO_BLOCK SELECT "";\n'
+            'BEGIN_DEMO_BLOCK SELECT 1e2e3;\n'
             '.print CANARY\n',
         )
-        assert "zero-length delimited identifier" in result.stderr
+        assert 'syntax error at or near "1e2e3"' in result.stderr
         assert "CANARY" in result.stdout
 
     def test_block_without_activation_splits(self, shell):

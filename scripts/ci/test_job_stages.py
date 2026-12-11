@@ -141,14 +141,36 @@ class JobStagesTest(unittest.TestCase):
                 outputs[key] = value
         return outputs
 
-    def test_pr_without_extension_changes_selects_main_groups(self):
+    def _assert_linux_amd64_only(self, config: dict[str, str]):
+        self.assertEqual(
+            set(config["default_exclude_archs"].split(";")),
+            {
+                "linux_arm64",
+                "linux_amd64_musl",
+                "linux_arm64_musl",
+                "osx_amd64",
+                "osx_arm64",
+                "windows_amd64",
+                "windows_arm64",
+                "windows_amd64_mingw",
+                "windows_amd64_rtools",
+                "wasm_mvp",
+                "wasm_eh",
+                "wasm_threads",
+            },
+        )
+        self.assertEqual(config["opt_in_archs"], "")
+
+    def test_pr_without_extension_changes_selects_main_groups_on_linux_amd64(self):
         selection = self._compute_job_selection("pull_request", "feature/my-branch", "duckdb/duckdb")
         self.assertEqual(list(selection.extension_groups), ["core", "cloud", "search", "scanner"])
+        for config in selection.extension_groups.values():
+            self._assert_linux_amd64_only(config)
         self.assertNotIn("delta", selection.extension_entries.split(","))
         self.assertNotIn("lance", selection.extension_entries.split(","))
         self.assertIn("extensions-build", selection.enabled_jobs)
 
-    def test_pr_extension_files_select_their_groups(self):
+    def test_pr_extension_files_expand_their_groups_and_keep_linux_amd64_baseline(self):
         cases = [
             (".github/config/extensions/avro.cmake", "cloud"),
             (".github/config/extensions/iceberg.cmake", "cloud"),
@@ -170,9 +192,23 @@ class JobStagesTest(unittest.TestCase):
                     changed_keys={"extensions", "github", "tests"},
                     changed_extension_files=[filename],
                 )
-                self.assertEqual(list(selection.extension_groups), [group])
-                if group in {"rust", "external"}:
-                    self.assertEqual(selection.extension_entries, "")
+                expected_groups = ["core", "cloud", "search", "scanner"]
+                if group not in expected_groups:
+                    expected_groups.append(group)
+                self.assertEqual(list(selection.extension_groups), expected_groups)
+                for main_group in job_stages.MAIN_EXTENSION_GROUPS:
+                    config = selection.extension_groups[main_group]
+                    if main_group == group:
+                        self.assertNotIn("default_exclude_archs", config)
+                        self.assertEqual(config["opt_in_archs"], "windows_arm64;linux_arm64_musl")
+                    else:
+                        self._assert_linux_amd64_only(config)
+                if group not in job_stages.MAIN_EXTENSION_GROUPS:
+                    self.assertEqual(selection.extension_groups[group]["toolchain"], "rust")
+                    self.assertEqual(
+                        selection.extension_groups[group]["default_exclude_archs"],
+                        job_stages.RUST_EXTENSION_EXCLUDE_ARCHS,
+                    )
 
     def test_pr_extension_groups_are_unioned_and_keep_architecture_settings(self):
         selection = self._compute_job_selection(
@@ -187,7 +223,10 @@ class JobStagesTest(unittest.TestCase):
                 ".github/config/core.cmake",
             ],
         )
-        self.assertEqual(list(selection.extension_groups), ["core", "cloud", "search"])
+        self.assertEqual(list(selection.extension_groups), ["core", "cloud", "search", "scanner"])
+        self._assert_linux_amd64_only(selection.extension_groups["scanner"])
+        for group in ["core", "cloud", "search"]:
+            self.assertNotIn("default_exclude_archs", selection.extension_groups[group])
         self.assertEqual(selection.reduced_ci_mode, "disabled")
         self.assertTrue(selection.windows_full_matrix)
         self.assertEqual(selection.extension_opt_in_archs, "windows_arm64;linux_arm64_musl")
@@ -218,6 +257,8 @@ class JobStagesTest(unittest.TestCase):
                     changed_extension_files=files,
                 )
                 self.assertEqual(list(selection.extension_groups), list(job_stages.EXTENSION_GROUP_CONFIGS))
+                for group in job_stages.MAIN_EXTENSION_GROUPS:
+                    self.assertNotIn("default_exclude_archs", selection.extension_groups[group])
 
     def test_non_pr_events_select_all_groups_without_enabling_jobs(self):
         for event in ["push", "merge_group", "workflow_dispatch"]:
@@ -231,6 +272,8 @@ class JobStagesTest(unittest.TestCase):
                     changed_extension_files=[".github/config/extensions/iceberg.cmake"],
                 )
                 self.assertEqual(list(selection.extension_groups), list(job_stages.EXTENSION_GROUP_CONFIGS))
+                for group in job_stages.MAIN_EXTENSION_GROUPS:
+                    self.assertNotIn("default_exclude_archs", selection.extension_groups[group])
                 self.assertEqual(selection.extension_groups["rust"]["toolchain"], "rust")
                 self.assertEqual(
                     selection.extension_groups["rust"]["default_exclude_archs"],
@@ -249,22 +292,64 @@ class JobStagesTest(unittest.TestCase):
                 changed_keys={"extensions"},
                 changed_extension_files=[".github/config/extensions/iceberg.cmake"],
             )
-        self.assertEqual(list(selection.extension_groups), ["cloud"])
+        self.assertEqual(list(selection.extension_groups), ["core", "cloud", "search", "scanner"])
+        for config in selection.extension_groups.values():
+            self.assertNotIn("default_exclude_archs", config)
         self.assertEqual(selection.enabled_jobs, ["prepare", "linux-relassert"])
 
-    def test_cloud_entry_subset_includes_dependencies_and_excludes_other_groups(self):
-        selection = self._compute_job_selection(
-            "pull_request",
-            "feature/my-branch",
-            "duckdb/duckdb",
-            changed_keys={"extensions"},
-            changed_extension_files=[".github/config/extensions/iceberg.cmake"],
-        )
-        self.assertEqual(
-            set(selection.extension_entries.split(",")),
-            {"avro", "aws", "azure", "ducklake", "glue", "httpfs", "iceberg", "json", "parquet"},
-        )
+    def test_extension_entries_cover_all_main_groups_on_every_pr(self):
+        for files in [
+            [],
+            [".github/config/extensions/iceberg.cmake"],
+            [".github/config/extensions/delta.cmake", ".github/config/extensions/lance.cmake"],
+        ]:
+            with self.subTest(files=files):
+                selection = self._compute_job_selection(
+                    "pull_request",
+                    "feature/my-branch",
+                    "duckdb/duckdb",
+                    changed_keys={"extensions"} if files else set(),
+                    changed_extension_files=files,
+                )
+                entries = set(selection.extension_entries.split(","))
+                self.assertTrue({"autocomplete", "avro", "iceberg", "spatial", "mysql_scanner"} <= entries)
+                self.assertTrue({"delta", "unity_catalog", "lance", "vortex"}.isdisjoint(entries))
+                if len(files) == 2:
+                    self.assertEqual(list(selection.extension_groups), list(job_stages.EXTENSION_GROUP_CONFIGS))
+                    for group in job_stages.MAIN_EXTENSION_GROUPS:
+                        self._assert_linux_amd64_only(selection.extension_groups[group])
         self.assertNotIn("avro", job_stages.extension_group_members()["core"])
+
+    def test_full_matrix_override_expands_all_scheduled_groups(self):
+        for files in [[], [".github/config/extensions/iceberg.cmake"], [".github/config/extensions/delta.cmake"]]:
+            with self.subTest(files=files), mock.patch.dict(os.environ, {"OVERRIDE_REDUCED_CI_MODE": "disabled"}):
+                selection = self._compute_job_selection(
+                    "pull_request",
+                    "feature/my-branch",
+                    "duckdb/duckdb",
+                    changed_keys={"extensions"} if files else set(),
+                    changed_extension_files=files,
+                )
+                expected_groups = ["core", "cloud", "search", "scanner"]
+                if files and "delta" in files[0]:
+                    expected_groups.append("rust")
+                self.assertEqual(list(selection.extension_groups), expected_groups)
+                for group in job_stages.MAIN_EXTENSION_GROUPS:
+                    self.assertNotIn("default_exclude_archs", selection.extension_groups[group])
+
+    def test_reduced_matrix_override_preserves_baseline_group_restrictions(self):
+        with mock.patch.dict(os.environ, {"OVERRIDE_REDUCED_CI_MODE": "enabled"}):
+            selection = self._compute_job_selection(
+                "pull_request",
+                "feature/my-branch",
+                "duckdb/duckdb",
+                changed_keys={"extensions"},
+                changed_extension_files=[".github/config/extensions/iceberg.cmake"],
+            )
+        self.assertEqual(selection.reduced_ci_mode, "enabled")
+        self.assertNotIn("default_exclude_archs", selection.extension_groups["cloud"])
+        for group in ["core", "search", "scanner"]:
+            self._assert_linux_amd64_only(selection.extension_groups[group])
 
     def test_main_consumes_changed_extension_file_and_writes_group_yaml(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -297,13 +382,20 @@ class JobStagesTest(unittest.TestCase):
             ), redirect_stderr(StringIO()):
                 self.assertEqual(job_stages.main(), 0)
                 outputs = self._read_github_output(output_path.read_text(encoding="utf-8"))
-                self.assertEqual(
-                    outputs["extension_groups"],
+                groups = re.findall(r"^(\w+):$", outputs["extension_groups"], re.MULTILINE)
+                self.assertEqual(groups, ["core", "cloud", "search", "scanner"])
+                self.assertIn(
                     'cloud:\n'
                     '  config: "duckdb/.github/config/cloud.cmake"\n'
                     '  extra_toolchains: "unixodbc;parser_tools"\n'
                     '  opt_in_archs: "windows_arm64;linux_arm64_musl"\n'
                     '  toolchain: "main"',
+                    outputs["extension_groups"],
+                )
+                self.assertEqual(outputs["extension_groups"].count("  default_exclude_archs:"), 3)
+                self.assertIn(
+                    f'  default_exclude_archs: "{job_stages.LINUX_AMD64_ONLY_EXCLUDE_ARCHS}"',
+                    outputs["extension_groups"],
                 )
                 self.assertIn("avro", outputs["extension_entries"].split(","))
 
@@ -313,6 +405,7 @@ class JobStagesTest(unittest.TestCase):
                 outputs = self._read_github_output(output_path.read_text(encoding="utf-8"))
                 groups = re.findall(r"^(\w+):$", outputs["extension_groups"], re.MULTILINE)
                 self.assertEqual(groups, list(job_stages.EXTENSION_GROUP_CONFIGS))
+                self.assertNotIn(job_stages.LINUX_AMD64_ONLY_EXCLUDE_ARCHS, outputs["extension_groups"])
 
     def _main_workflow_job_ids(self) -> set[str]:
         workflow_path = REPO_ROOT / ".github" / "workflows" / "Main.yml"
@@ -461,6 +554,8 @@ class JobStagesTest(unittest.TestCase):
             "pull_request", "feature/my-branch", "duckdb/duckdb", reduced_ci_mode="disabled"
         )
         self.assertEqual(selection.reduced_ci_mode, "disabled")
+        for config in selection.extension_groups.values():
+            self.assertNotIn("default_exclude_archs", config)
         self.assertIn("osx", selection.enabled_jobs)
         self.assertEqual(
             [config["name"] for config in selection.linux_release_matrix],

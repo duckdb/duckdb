@@ -22,6 +22,7 @@
 namespace duckdb {
 
 class ClientContext;
+class PhysicalOperator;
 class PhysicalResultCollector;
 class PreparedStatementData;
 struct CompiledGrammar;

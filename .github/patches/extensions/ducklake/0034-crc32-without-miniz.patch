@@ -1,0 +1,19 @@
+--- a/src/storage/ducklake_deletion_vector.cpp
++++ b/src/storage/ducklake_deletion_vector.cpp
+@@ -3,14 +3,14 @@
+ #include "duckdb/common/bswap.hpp"
+ #include "duckdb/common/operator/numeric_cast.hpp"
+ 
+-#include "miniz.hpp"
++#include "duckdb/common/gzip/deflate.hpp"
+ 
+ namespace duckdb {
+ 
+ static constexpr idx_t DELETION_VECTOR_MAGIC_SIZE = sizeof(DuckLakeDeletionVectorData::DELETION_VECTOR_MAGIC);
+ 
+ static uint32_t ComputeChecksum(const_data_ptr_t data, idx_t size) {
+-	return static_cast<uint32_t>(duckdb_miniz::mz_crc32(MZ_CRC32_INIT, data, size));
++	return GZipCRC32(0, data, size);
+ }
+ 
+ unique_ptr<DuckLakeDeletionVectorData> DuckLakeDeletionVectorData::FromBlob(data_ptr_t blob_start, idx_t blob_length) {

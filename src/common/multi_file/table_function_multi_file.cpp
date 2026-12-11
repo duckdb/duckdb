@@ -8,6 +8,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -101,6 +102,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	vector<Identifier> input_table_names;
 	TableFunctionRef empty_ref;
 	BoundTableFunction bound_function(function);
+	bound_function.SetCallArguments(inputs, parameters);
 	TableFunctionBindInput bind_input(inputs, parameters, input_table_types, input_table_names,
 	                                  function.function_info.get(), nullptr, bound_function, empty_ref);
 	TableFunctionFileBindInput file_input;
@@ -387,14 +389,41 @@ AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTa
 	return result;
 }
 
-AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
-                                          LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+optional_idx TableFunctionFileReader::GetScanAffinity(LocalTableFunctionState &lstate_p) {
+	if (!settings.get_scan_affinity) {
+		return optional_idx();
+	}
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
-	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
+	return settings.get_scan_affinity(input);
+}
+
+AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
+                                          LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+	TableFunctionInput caller(nullptr, nullptr, nullptr);
+	return ScanOrPark(context, gstate, lstate_p, chunk, caller);
+}
+
+AsyncResult TableFunctionFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate,
+                                                LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                                                const TableFunctionInput &caller) {
+	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	// the multi file reader drives the async results itself - the wrapped function can only park the calling task
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
+	if (caller.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && caller.interrupt_state &&
+	    caller.interrupt_state->CanCallback()) {
+		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+		input.interrupt_state = caller.interrupt_state;
+	}
 	function.function(context, input, chunk);
+	if (input.async_result.GetResultType() == AsyncResultType::BLOCKED) {
+		if (input.async_result.HasTasks() || chunk.size() > 0) {
+			throw InternalException("TableFunctionFileReader: a wrapped table function can only park the calling task");
+		}
+		return std::move(input.async_result);
+	}
 	if (!lstate.batch_metrics_collected || chunk.size() == 0) {
 		// the file may already have been finished while this batch was scanned, so what the scan counted is collected
 		// here - once the first scan of the batch has run (Parquet counts a row group then), and again when the batch
@@ -691,17 +720,35 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
 }
 
-bool TableFunctionMultiFileWrapper::SupportsReadAhead(const MultiFileBindData &bind_data) const {
-	if (!settings.supports_read_ahead || !settings.schedule_io) {
-		return false;
-	}
+//! The bind data of a file the scan reads, which describes how its files are read - if a file was bound
+static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	auto file_bind_data = data.options.schema_bind_data;
 	if (!file_bind_data && !bind_data.union_readers.empty()) {
 		// the schema was combined from the files rather than taken from one of them - ask the first of them
 		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
 	}
-	return settings.supports_read_ahead(file_bind_data.get());
+	return file_bind_data;
+}
+
+MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
+	if (!settings.supports_read_ahead || !settings.schedule_io) {
+		return MultiFileReadAhead::NONE;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
+	if (!settings.supports_read_ahead(file_bind_data.get())) {
+		return MultiFileReadAhead::NONE;
+	}
+	return settings.get_scan_affinity ? MultiFileReadAhead::AFFINITY : MultiFileReadAhead::ORDERED;
+}
+
+idx_t TableFunctionMultiFileWrapper::GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+                                                       const OpenFileInfo &file) const {
+	if (!settings.open_file_memory) {
+		return 0;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
+	return file_bind_data ? settings.open_file_memory(context, *file_bind_data, file) : 0;
 }
 
 void TableFunctionMultiFileWrapper::FinishReading(ClientContext &context, GlobalTableFunctionState &,
@@ -884,14 +931,14 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 			if (!reader_data || reader_data->file_state != MultiFileFileState::OPEN || !reader_data->reader) {
 				continue;
 			}
-			reader_data->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			reader_data->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	if (input.local_state) {
 		// a batch this thread stopped short, e.g. at a LIMIT, can have counted more for a file that is already finished
 		auto &local = input.local_state->Cast<MultiFileLocalState>();
 		if (local.job && local.job->reader) {
-			local.job->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			local.job->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	lock_guard<mutex> metrics_guard(scan_state.metrics_lock);
@@ -942,9 +989,36 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	result.bind = bind ? bind : TableFunctionMultiFileBind;
 	// forward the options and the pushdown capabilities of the wrapped function
 	auto &signature = result.GetSignature();
-	auto wrapped_options = single_file_function.GetSignature().GetTypedKwargs();
+	// the multi-file reader takes its own options, so a keyword-only parameter of that name would never be passed on
+	for (idx_t i = 0; i < wrapped_signature.GetParameterCount(); i++) {
+		auto &param = wrapped_signature.GetParameter(i);
+		if (param.GetKind() == FunctionParameterKind::KEYWORD_ONLY && MultiFileReader::IsOption(param.GetName())) {
+			throw InvalidInputException("Table function %s cannot be wrapped in multi-file function %s: its named-only "
+			                            "parameter %s clashes with the multi-file option of that name",
+			                            single_file_function.name, result.name, param.GetName());
+		}
+	}
+	auto wrapped_options = wrapped_signature.GetTypedKwargs();
 	if (wrapped_options) {
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(*wrapped_options); });
+	}
+	// keyword-only parameters are options as well: the C API declares the options of a function that way
+	TypedKwargs keyword_parameters;
+	bool has_keyword_parameters = false;
+	for (idx_t i = 0; i < wrapped_signature.GetParameterCount(); i++) {
+		auto &param = wrapped_signature.GetParameter(i);
+		if (param.GetKind() != FunctionParameterKind::KEYWORD_ONLY) {
+			continue;
+		}
+		auto existing = signature.GetTypedKwargs();
+		if (existing && existing->Find(param.GetName())) {
+			continue;
+		}
+		keyword_parameters.Add(param.GetName(), param.GetType());
+		has_keyword_parameters = true;
+	}
+	if (has_keyword_parameters) {
+		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
 	}
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;

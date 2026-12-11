@@ -52,6 +52,7 @@ struct JoinFilterPushdownColumn {
 		result.storage_type = storage_type;
 		result.mode = mode;
 		result.input_expression = input_expression ? input_expression->Copy() : nullptr;
+		result.value_preserving_input = value_preserving_input;
 		return result;
 	}
 
@@ -65,6 +66,9 @@ struct JoinFilterPushdownColumn {
 	JoinFilterPushdownMode mode = JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION;
 	//! Filter input over BoundReferenceExpression(0) in the existing scan projection's type.
 	unique_ptr<Expression> input_expression;
+	//! Whether the statistics of the scanned column prove that every cast in input_expression succeeds and returns
+	//! its input value on the rows the scan returns
+	bool value_preserving_input = false;
 };
 
 enum class DeferredRuntimeFilterType : uint8_t { BLOOM_FILTER, PREFIX_RANGE };
@@ -117,6 +121,12 @@ struct PushdownFilterTarget {
 struct JoinFilterPushdownUtil {
 	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
+	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
+	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
+		// Tiny pointer tables are cheap to probe; larger filters need enough probes to amortize construction.
+		static constexpr idx_t MIN_BUILD_COUNT = 1024;
+		return build_count >= MIN_BUILD_COUNT && build_count <= probe_count / 2;
+	}
 };
 
 struct JoinFilterPushdownInfo {
@@ -158,12 +168,13 @@ private:
 
 	bool PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
 	                  const JoinFilterPushdownColumn &column, JoinHashTable &ht, const PhysicalOperator &op,
-	                  idx_t filter_idx, ProjectionIndex filter_col_idx, InFilterMode mode) const;
+	                  idx_t filter_idx, ProjectionIndex filter_col_idx, InFilterMode mode,
+	                  optional_ptr<const uhugeint_t> build_key_span) const;
 
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const PhysicalOperator &op,
 	                        const JoinFilterPushdownFilter &info, const JoinFilterPushdownColumn &column,
 	                        ProjectionIndex filter_col_idx, idx_t key_idx, JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context, JoinHashTable &ht,
+	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
 	                                  const PhysicalOperator &op, const JoinFilterPushdownColumn &column,
 	                                  ProjectionIndex filter_col_idx, idx_t key_idx, const Value &min_val,
 	                                  const Value &max_val, idx_t max_bits, JoinFilterGlobalState &gstate) const;

@@ -257,6 +257,8 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 				return;
 			}
 			try {
+				// The teardown runs even if the caller was interrupted or hit its deadline
+				con.context->base_context.reset();
 				auto sql = "SELECT * FROM " + QualifiedName::Parse(destroy_function).ToString() + "(" +
 				           handle.ToSQLString() + ")";
 				auto res = con.Query(sql);

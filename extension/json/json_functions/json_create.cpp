@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -302,6 +303,22 @@ static LogicalType GetJSONType(StructNames &const_struct_names, const LogicalTyp
 	}
 }
 
+//! Whether the JSON text of a value of this type depends on settings: a TIMESTAMPTZ is written in the session time
+//! zone, and GEOMETRY in the format of the json_geometry_format setting
+static bool JSONTextDependsOnSettings(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child_type) {
+		switch (child_type.id()) {
+		case LogicalTypeId::TIMESTAMP_TZ:
+		case LogicalTypeId::TIMESTAMP_TZ_NS:
+		case LogicalTypeId::GEOMETRY:
+		case LogicalTypeId::GEOGRAPHY:
+			return true;
+		default:
+			return false;
+		}
+	});
+}
+
 //! Resolves the argument types and the struct names - this is called from both resolve_types and bind, which only
 //! works because the JSON type of a JSON type is the same type
 static unique_ptr<FunctionData> JSONCreateBindParams(BoundScalarFunction &bound_function,
@@ -323,6 +340,10 @@ static unique_ptr<FunctionData> JSONCreateBindParams(BoundScalarFunction &bound_
 		} else {
 			// Value, cast to types that we can put in JSON
 			bound_arguments.push_back(GetJSONType(const_struct_names, type));
+			if (JSONTextDependsOnSettings(type)) {
+				// the settings are read when the function runs, like a cast of such a value to VARCHAR
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+			}
 		}
 	}
 	return make_uniq<JSONCreateFunctionData>(std::move(const_struct_names));
@@ -673,7 +694,7 @@ static void CreateValuesStruct(const StructNames &names, yyjson_mut_doc *doc, yy
 }
 
 static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyjson_mut_val *vals[], Vector &value_v,
-                              idx_t count) {
+                              idx_t count, const JSONCopyFormatOptions &options) {
 	// a TUPLE becomes a JSON array (matching how Python serializes tuples)
 	for (idx_t i = 0; i < count; i++) {
 		vals[i] = yyjson_mut_arr(doc);
@@ -681,7 +702,7 @@ static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyj
 	auto nested_vals = JSONCommon::AllocateArray<yyjson_mut_val *>(doc, count);
 	auto &entries = StructVector::GetEntries(value_v);
 	for (idx_t entry_i = 0; entry_i < entries.size(); entry_i++) {
-		CreateValues(names, doc, nested_vals, entries[entry_i], count);
+		CreateValues(names, doc, nested_vals, entries[entry_i], count, options);
 		for (idx_t i = 0; i < count; i++) {
 			yyjson_mut_arr_append(vals[i], nested_vals[i]);
 		}
@@ -1022,7 +1043,7 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		CreateValuesStruct(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::TUPLE:
-		CreateValuesTuple(names, doc, vals, value_v, count);
+		CreateValuesTuple(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::MAP:
 		CreateValuesMap(names, doc, vals, value_v, count, options);
@@ -1606,7 +1627,7 @@ ScalarFunctionSet JSONFunctions::GetRowToJSONFunction() {
 
 struct NestedToJSONCastData : public BoundCastData {
 public:
-	explicit NestedToJSONCastData(Context &context_p) : context(context_p) {
+	explicit NestedToJSONCastData(optional_ptr<Context> context_p) : context(context_p) {
 	}
 
 	unique_ptr<BoundCastData> Copy() const override {
@@ -1616,7 +1637,8 @@ public:
 	}
 
 public:
-	Context &context;
+	//! The services of the session the cast was bound in - only set for a cast that depends on its settings
+	optional_ptr<Context> context;
 	StructNames const_struct_names;
 };
 
@@ -1628,14 +1650,27 @@ static bool AnyToJSONCast(Vector &source, Vector &result, idx_t count, CastParam
 	const auto &names = cast_data.const_struct_names;
 
 	JSONCopyFormatOptions options;
-	options.context = cast_data.context;
-	options.geometry_format = ClientGeometryFormat(cast_data.context);
+	if (cast_data.context) {
+		options.context = cast_data.context;
+		options.geometry_format = ClientGeometryFormat(*cast_data.context);
+	}
 	ToJSONFunctionInternal(names, source, count, result, alc, options);
 	return true;
 }
 
 static BoundCastInfo AnyToJSONCastBind(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
-	auto cast_data = make_uniq<NestedToJSONCastData>(input.GetContext());
+	if (TypeVisitor::Contains(source, LogicalTypeId::TYPE)) {
+		// there is no cast from TYPE to JSON, so a TYPE nested in another type cannot be cast either
+		throw ConversionException(input.query_location,
+		                          TryCast::UnimplementedCastMessage(LogicalType::TYPE(), LogicalType::JSON()));
+	}
+	// a cast that does not depend on settings can outlive the session it was bound in, e.g. as part of an index key
+	optional_ptr<Context> context;
+	if (JSONTextDependsOnSettings(source)) {
+		input.stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
+		context = input.GetContext();
+	}
+	auto cast_data = make_uniq<NestedToJSONCastData>(context);
 	GetJSONType(cast_data->const_struct_names, source);
 	return BoundCastInfo(AnyToJSONCast, std::move(cast_data), JSONFunctionLocalState::InitCastLocalState);
 }
