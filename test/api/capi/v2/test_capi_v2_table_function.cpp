@@ -2384,6 +2384,8 @@ TEST_CASE("V2 table: virtual column and metrics arguments", "[capi_v2][table_fun
 	                                                    nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_data_source_set_metrics_callback(TestSourceOf(nullptr), NoMetricsCb, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_reports_bytes_scanned(nullptr, true, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_data_source_metrics_get_user_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_data_source_metrics_get_bind_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_data_source_metrics_get_global_state(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);

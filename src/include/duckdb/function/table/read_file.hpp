@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -31,6 +32,8 @@ struct ReadFileGlobalState : public GlobalTableFunctionState {
 	vector<idx_t> column_ids;
 	bool requires_file_open = false;
 	bool requires_file_metadata = false;
+	//! Stored bytes read from file content and not yet handed to the profiler
+	atomic<idx_t> bytes_scanned_unreported {0};
 };
 
 struct ReadFileLocalState : public LocalTableFunctionState {

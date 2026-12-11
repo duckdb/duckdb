@@ -165,6 +165,7 @@ void DuckDBSequencesFun::RegisterFunction(BuiltinFunctions &set) {
 	    TableFunction("duckdb_sequences", {}, DuckDBSequencesFunction, DuckDBSequencesBind, DuckDBSequencesInit);
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBSequencesGetMetrics;
+	function.reports_bytes_scanned = true;
 	set.AddFunction(std::move(function));
 }
 

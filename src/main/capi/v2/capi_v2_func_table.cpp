@@ -128,6 +128,8 @@ public:
 	shared_ptr<CV2UserData> user_data = nullptr;
 	//! Whether the function can produce the file_row_number virtual column
 	bool file_row_number = false;
+	//! Whether every scan of the function reports operator.bytes_scanned
+	bool reports_bytes_scanned = false;
 	//! How the scan runs, as decided at plan time
 	CV2ScanOptions scan;
 	//! The data source the function scans with. The bind data of a call refers to it, which the function outlives.
@@ -788,6 +790,7 @@ private:
 			function.get_partition_info = CV2TableGetPartitionInfo;
 		}
 		function.projection_pushdown = info.scan.projection_pushdown;
+		function.reports_bytes_scanned = info.reports_bytes_scanned;
 		if (info.scan.ReadsFilters()) {
 			// The engine applies the filters to what the function produces, so they only need to reach the scan
 			function.filter_pushdown = true;
@@ -1075,6 +1078,12 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_set_projection_pushdown(duckdb_v2_table
                                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
 	return WithErrorHandler(err, [&]() { Convert(function)->info.scan.projection_pushdown = enable; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_table_function_set_reports_bytes_scanned(duckdb_v2_table_function_handle function,
+                                                                   bool enable, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() { Convert(function)->info.reports_bytes_scanned = enable; });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_table_function_add_virtual_column(duckdb_v2_table_function_handle function,

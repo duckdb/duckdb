@@ -72,6 +72,7 @@ void RepeatTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	                     RepeatFunction, RepeatBind, RepeatInit);
 	repeat.cardinality = RepeatCardinality;
 	repeat.table_scan_progress = RepeatProgress;
+	repeat.reports_bytes_scanned = true;
 	set.AddFunction(repeat);
 }
 

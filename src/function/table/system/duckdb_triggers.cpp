@@ -154,6 +154,7 @@ void DuckDBTriggersFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction triggers("duckdb_triggers", {}, DuckDBTriggersFunction, DuckDBTriggersBind, DuckDBTriggersInit);
 	SystemCatalogScanner::RegisterPushdown(triggers);
 	triggers.get_metrics = DuckDBTriggersGetMetrics;
+	triggers.reports_bytes_scanned = true;
 	set.AddFunction(triggers);
 }
 

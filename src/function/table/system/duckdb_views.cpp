@@ -175,6 +175,7 @@ void DuckDBViewsFun::RegisterFunction(BuiltinFunctions &set) {
 	duckdb_views.projection_pushdown = true;
 	SystemCatalogScanner::RegisterPushdown(duckdb_views);
 	duckdb_views.get_metrics = DuckDBViewsGetMetrics;
+	duckdb_views.reports_bytes_scanned = true;
 	set.AddFunction(std::move(duckdb_views));
 }
 

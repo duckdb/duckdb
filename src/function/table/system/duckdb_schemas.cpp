@@ -129,6 +129,7 @@ void DuckDBSchemasFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction schemas("duckdb_schemas", {}, DuckDBSchemasFunction, DuckDBSchemasBind, DuckDBSchemasInit);
 	SystemCatalogScanner::RegisterPushdown(schemas);
 	schemas.get_metrics = DuckDBSchemasGetMetrics;
+	schemas.reports_bytes_scanned = true;
 	set.AddFunction(schemas);
 }
 

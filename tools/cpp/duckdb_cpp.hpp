@@ -5193,6 +5193,11 @@ public:
 	/// output chunk always holds every declared column, and the engine drops the unused ones itself.
 	auto SetProjectionPushdown(bool enable) & -> TableFunction &;
 
+	/// Declares whether every scan of the function reports `operator.bytes_scanned`. Defaults to false. A scan that
+	/// reports it adds 0, plus what the metrics callback reports, also when it never starts. Set it for a function
+	/// that reads no storage, so that a query using it keeps `query.total_bytes_scanned`. Unstable API.
+	auto SetReportsBytesScanned(bool enable) & -> TableFunction &;
+
 	/// Declares that the function can produce a virtual column, which a query asks for by name. It then takes up a
 	/// vector of the exec callback's output chunk, whose column index (see `GetColumnIndex`) is
 	/// `VIRTUAL_COLUMN_START` plus the value of the column. Requires projection pushdown. Unstable API.

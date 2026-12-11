@@ -32,7 +32,7 @@ struct MetricQuerySQL {
 struct MetricQueryTotalBytesScanned {
 	using METRIC_TYPE = uint64_t;
 	static constexpr const char *Name = "query.total_bytes_scanned";
-	static constexpr const char *Description = "Cumulative compressed size of the Parquet column chunks scanned by the query, however many bytes were read from storage to scan them. Left out if a scan of the query does not count the bytes it scans";
+	static constexpr const char *Description = "Cumulative operator.bytes_scanned of the scans of the query, however many bytes were read from storage to scan them. Left out if any scan of the query does not report operator.bytes_scanned";
 	static constexpr const char *Unit = "bytes";
 	static constexpr const char *TypeStr = "uint64";
 };
@@ -229,7 +229,7 @@ struct MetricStorageWriteToWALLatency {
 struct MetricOperatorBytesScanned {
 	using METRIC_TYPE = uint64_t;
 	static constexpr const char *Name = "operator.bytes_scanned";
-	static constexpr const char *Description = "Compressed size of the Parquet column chunks scanned by the operator";
+	static constexpr const char *Description = "Stored bytes scanned by the operator: the compressed column chunks for Parquet, the file bytes for CSV and JSON, and the content bytes read for read_blob and read_text. 0 for the other table functions that set reports_bytes_scanned, such as range and duckdb_tables. Left out for scans that do not report it";
 	static constexpr const char *Unit = "bytes";
 	static constexpr const char *TypeStr = "uint64";
 };
