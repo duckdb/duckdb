@@ -23,7 +23,9 @@
         "test/sql/collate/test_icu_collate.test",
         "test/sql/settings/setting_collation.test",
         "test/sql/storage/icu_collation.test",
-        "test/sql/types/struct/unnest_struct_mix.test"
+        "test/sql/types/struct/unnest_struct_mix.test",
+        "test/sql/order/order_by_collate_alias_struct_unnest.test",
+        "test/sql/order/order_by_positional_struct_unnest.test"
       ]
     },
     {
@@ -39,7 +41,8 @@
       "paths": [
         "test/sql/export/export_database.test",
         "test/sql/types/enum/test_enum_table.test",
-        "test/optimizer/group_by_top_key_dictionary.test"
+        "test/optimizer/group_by_top_key_dictionary.test",
+        "test/sql/subquery/any_all/any_all_cast_keeps_order.test"
       ]
     },
     {
@@ -60,7 +63,8 @@
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_key_types.test",
         "test/optimizer/group_by_top_key_partitioned.test",
-        "test/sql/optimizer/secure_view_join_filter_pushdown.test"
+        "test/sql/optimizer/secure_view_join_filter_pushdown.test",
+        "test/optimizer/partitioned_execution_dml_cte.test"
       ]
     },
     {
