@@ -1,0 +1,18 @@
+# name: test/sql/join/asof/test_asof_probe_memory.test
+# description: The ASOF probe keeps a wide right side only if all its copies fit in the memory limit
+# group: [asof]
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '200MB';
+
+# A right side of about 88MB, with string values copied once more into the heap, fits sorted but not probed
+query II
+SELECT count(*), sum(length(r.v))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT repeat('x', 16000) || lpad(i::VARCHAR, 6, '0') AS v FROM range(5500) src(i)) r
+ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
+----
+1000	16006000

@@ -289,6 +289,46 @@ SELECT count(*) FROM (
 
 endloop
 
+# String keys and values too long to inline, over several chunks of right rows
+statement ok
+CREATE TABLE str_r AS SELECT
+	'key-with-a-long-name-' || (i % 300) AS k,
+	i % 2 AS k2,
+	'value-with-a-long-name-' || lpad((i * 3)::VARCHAR, 6, '0') AS t,
+	i AS price
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE str_l AS SELECT
+	'key-with-a-long-name-' || (i % 320) AS k,
+	i % 3 AS k2,
+	'value-with-a-long-name-' || lpad(((i * 7919) % 20000)::VARCHAR, 6, '0') AS t,
+	i AS id
+FROM range(3000) t(i);
+
+foreach keys l.k=r.k row(l.k,l.k2)=row(r.k,r.k2)
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t;
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t)
+	UNION ALL
+	(SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
 # Collated keys compare by their collation
 statement ok
 RESET asof_probe_threshold;

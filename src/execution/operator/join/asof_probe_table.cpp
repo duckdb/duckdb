@@ -184,8 +184,8 @@ void AsOfProbeKeys::Encode(DataChunk &keys) {
 // AsOfProbeTable
 //===--------------------------------------------------------------------===//
 AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op, idx_t threshold)
-    : op(op), threshold(threshold), value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order),
-      right_count(0) {
+    : op(op), threshold(threshold), value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order), right_count(0),
+      heap(BufferAllocator::Get(client)) {
 	const auto &types = op.join_key_types;
 	key_count = types.size() - 1;
 	fixed_keys = true;
@@ -253,18 +253,10 @@ bool AsOfProbeTable::CanBuild(ClientContext &client) const {
 	if (right_count > threshold || !right_capture) {
 		return false;
 	}
-	//	The right rows are copied once more while building
+	//	Building copies the right rows, and byte keys or values once more into the heap
+	const idx_t copies = fixed_keys && fixed_value ? 2 : 3;
 	const auto memory_limit = BufferManager::GetBufferManager(client).GetOperatorMemoryLimit();
-	return right_capture->SizeInBytes() * 2 <= memory_limit && right_count <= NumericLimits<uint32_t>::Maximum();
-}
-
-bool AsOfProbeTable::TryBuild(ClientContext &client) {
-	if (!CanBuild(client)) {
-		return false;
-	}
-	Build(client);
-	active = true;
-	return true;
+	return right_capture->SizeInBytes() * copies <= memory_limit && right_count <= NumericLimits<uint32_t>::Maximum();
 }
 
 idx_t AsOfProbeTable::FindSlot(const AsOfProbeKeys &keys, idx_t row) const {
@@ -349,7 +341,8 @@ void AsOfProbeTable::Build(ClientContext &client) {
 	vector<Entry> entries;
 	unsafe_vector<string_t> byte_values;
 	byte_values.resize(fixed_value ? 0 : row_count);
-	right_rows.Initialize(client, right_types, row_count + 1);
+	//	Allocated through the buffer manager, so the memory limit covers the rows
+	right_rows.Initialize(BufferAllocator::Get(client), right_types, row_count + 1);
 	idx_t base = 0;
 	for (auto &chunk : right_capture->Chunks()) {
 		keys.Reset();
@@ -412,6 +405,7 @@ void AsOfProbeTable::Build(ClientContext &client) {
 	if (IsRightOuterJoin(op.join_type)) {
 		right_matched.assign(row_count, false);
 	}
+	active = true;
 }
 
 void AsOfProbeTable::Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const {

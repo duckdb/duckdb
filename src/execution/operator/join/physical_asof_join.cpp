@@ -159,12 +159,14 @@ public:
 			return false;
 		}
 		if (child == 1) {
-			if (!probe_table->TryBuild(client)) {
+			if (!probe_table->CanBuild(client)) {
 				probe_table.reset();
 				return false;
 			}
-			//	The left side is next, and is probed instead of sorted
+			//	The right side is not sorted, so release it before copying the rows
 			strategy_sinks[1].reset();
+			probe_table->Build(client);
+			//	The left side is next, and is probed instead of sorted
 			child = 0;
 			return true;
 		}

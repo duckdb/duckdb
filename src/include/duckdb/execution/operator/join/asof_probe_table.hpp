@@ -68,16 +68,16 @@ public:
 
 	//! Keep the right rows while there are few enough of them
 	void SinkRight(DataChunk &chunk);
-	//! Index the right rows if all of them fit, so the left side probes them
-	bool TryBuild(ClientContext &client);
+	//! Do all the right rows fit, so the left side can probe them?
+	bool CanBuild(ClientContext &client) const;
+	//! Index the right rows, so the left side probes them
+	void Build(ClientContext &client);
 	//! Is the left side probing this table?
 	bool IsActive() const {
 		return active;
 	}
 
 private:
-	bool CanBuild(ClientContext &client) const;
-	void Build(ClientContext &client);
 	//! Find the right row of each left row, or null_row
 	void Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
 	template <bool FIXED_VALUE>
@@ -121,7 +121,7 @@ private:
 	unsafe_vector<uint64_t> sorted_fixed_values;
 	unsafe_vector<string_t> sorted_byte_values;
 	unsafe_vector<uint32_t> sorted_rows;
-	//! Owns the byte keys and values
+	//! Owns the byte keys and values, allocated through the buffer manager
 	StringHeap heap;
 
 	//! The joined rows, as the left payload and then the right row
