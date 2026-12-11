@@ -44,6 +44,9 @@ struct RowOperations {
 	//===--------------------------------------------------------------------===//
 	//! initialize - unaligned addresses
 	static void InitializeStates(TupleDataLayout &layout, Vector &addresses, const SelectionVector &sel, idx_t count);
+	//! Initialize an owned batch and destroy completed states if an initializer throws.
+	static void InitializeOwnedStates(RowOperationsState &state, TupleDataLayout &layout, Vector &addresses,
+	                                  idx_t count);
 	//! destructor - unaligned addresses, updated
 	static void DestroyStates(RowOperationsState &state, TupleDataLayout &layout, Vector &addresses);
 	//! update - aligned addresses

@@ -22,12 +22,11 @@
 namespace duckdb {
 
 string GetColumnsStringValue(ParsedExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
-		auto &colref = expr.Cast<ColumnRefExpression>();
-		return colref.GetColumnName().GetIdentifierName();
-	} else {
-		return expr.ToString();
+	auto column_ref = Binder::GetResolvedColumnExpression(expr);
+	if (column_ref) {
+		return column_ref->Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
 	}
+	return expr.ToString();
 }
 
 static const vector<FunctionArgument> &GetFunctionArguments(const ParsedExpression &expr) {
@@ -50,8 +49,9 @@ static void FindColumnsRelation(const ParsedExpression &expr, optional<Identifie
 		if (star.IsColumns()) {
 			throw BinderException("COLUMNS expression is not allowed inside another COLUMNS expression");
 		}
-		if (relation_name && *relation_name != star.RelationName()) {
-			if (relation_name->empty() || star.RelationName().empty()) {
+		if (relation_name &&
+		    (relation_name->IsSet() != star.RelationName().IsSet() || *relation_name != star.RelationName())) {
+			if (!relation_name->IsSet() || !star.RelationName().IsSet()) {
 				throw BinderException(expr, "COLUMNS cannot mix qualified and unqualified stars");
 			}
 			throw BinderException(expr, "COLUMNS cannot combine stars from different relations");
@@ -123,7 +123,7 @@ StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr
 		if (current_star.Expression()) {
 			// Preserve the selection scope before inner stars become lists of unqualified names.
 			optional<Identifier> relation_name;
-			if (!current_star.RelationName().empty()) {
+			if (current_star.RelationName().IsSet()) {
 				relation_name = current_star.RelationName();
 			}
 			FindColumnsRelation(*current_star.Expression(), relation_name);
@@ -166,7 +166,7 @@ void Binder::ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_pt
 		D_ASSERT(replacement);
 		auto alias = expr->GetAlias();
 		expr = replacement->Copy();
-		if (!alias.empty()) {
+		if (alias.IsSet()) {
 			expr->SetAlias(std::move(alias));
 		}
 		return;
@@ -273,10 +273,10 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		if (pattern.GetLiteral().kind == LiteralKind::STRING) {
 			child_expr = ConstantExpression::String("^(?:" + pattern.GetLiteral().text + ")$");
 		} else {
-			vector<unique_ptr<ParsedExpression>> prefix_children;
+			auto prefix_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			prefix_children.push_back(ConstantExpression::String("^(?:"));
 			prefix_children.push_back(std::move(right.GetExpressionMutable()));
-			vector<unique_ptr<ParsedExpression>> anchored_children;
+			auto anchored_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			anchored_children.push_back(make_uniq<FunctionExpression>("||", std::move(prefix_children)));
 			anchored_children.push_back(ConstantExpression::String(")$"));
 			child_expr = make_uniq<FunctionExpression>("||", std::move(anchored_children));
@@ -298,7 +298,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		}
 		auto lambda = make_uniq<LambdaExpression>(std::move(named_parameters), std::move(lambda_body));
 
-		vector<unique_ptr<ParsedExpression>> filter_children;
+		auto filter_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 		filter_children.push_back(std::move(star_expr.GetExpressionMutable()));
 		filter_children.push_back(std::move(lambda));
 		child_expr = make_uniq<FunctionExpression>("list_filter", std::move(filter_children));
@@ -332,7 +332,7 @@ static bool IsQualifiedStar(const ParsedExpression &expr) {
 		return false;
 	}
 	auto &star = expr.Cast<StarExpression>();
-	if (star.RelationName().empty()) {
+	if (!star.RelationName().IsSet()) {
 		return false;
 	}
 	if (!star.ExcludeList().empty()) {
@@ -476,7 +476,7 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 		return nullptr;
 	}
 	auto result = expr.Copy();
-	if (result->GetAlias().empty()) {
+	if (!result->HasAlias()) {
 		// the rewrite is an implementation detail - keep the original expression as the name
 		result->SetAlias(Identifier(expr.ToString()));
 	}
@@ -631,7 +631,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			auto expr = GetResolvedColumnExpression(*star_list[i]);
 			if (expr) {
 				auto &colref = expr->Cast<ColumnRefExpression>();
-				if (new_expr->GetAlias().empty()) {
+				if (!new_expr->HasAlias()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
 					new_expr->SetAlias(

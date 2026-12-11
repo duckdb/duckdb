@@ -265,10 +265,9 @@ bool RelationPairEqualitySummary::HasDirectCompositeEquality() const {
 void JoinEqualityClosure::Clear() {
 	equality_classes.clear();
 	predicate_classes.clear();
-	equality_pairs.clear();
 }
 
-void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicates, JoinRelationSetManager &set_manager,
+void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicates,
                                 const unordered_set<idx_t> &deferred_filters) {
 	Clear();
 	JoinEqualityGroups equality_groups;
@@ -313,26 +312,10 @@ void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicat
 		}
 		AddEqualityClass(std::move(equality_class));
 	}
-
-	for (auto &equality_class : equality_classes) {
-		for (auto &edge : equality_class.edges) {
-			auto &left = set_manager.GetJoinRelation(edge.left_relation);
-			auto &right = set_manager.GetJoinRelation(edge.right_relation);
-			auto &pair = set_manager.Union(left, right);
-			auto first_binding = edge.left_binding;
-			auto second_binding = edge.right_binding;
-			if (pair.relations[0] != edge.left_relation) {
-				D_ASSERT(pair.relations[0] == edge.right_relation);
-				first_binding = edge.right_binding;
-				second_binding = edge.left_binding;
-			}
-			AddDirectEqualityPairClass(pair, equality_class.index, first_binding, second_binding);
-		}
-	}
 }
 
-void JoinPredicateModel::BuildEqualityClosure(JoinRelationSetManager &set_manager) {
-	equality_closure.Build(all_predicates, set_manager);
+void JoinPredicateModel::BuildEqualityClosure() {
+	equality_closure.Build(all_predicates);
 }
 
 const JoinEqualityClosure &JoinPredicateModel::GetEqualityClosure() const {
@@ -368,11 +351,6 @@ void JoinPredicateModel::AddEqualityClass(JoinEqualityClass equality_class) {
 	equality_closure.AddEqualityClass(std::move(equality_class));
 }
 
-void JoinPredicateModel::AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index,
-                                                    ColumnBinding first_binding, ColumnBinding second_binding) {
-	equality_closure.AddDirectEqualityPairClass(pair, equality_class_index, first_binding, second_binding);
-}
-
 void JoinEqualityClosure::AddEqualityClass(JoinEqualityClass equality_class) {
 	D_ASSERT(equality_class.index == equality_classes.size());
 	for (auto &edge : equality_class.edges) {
@@ -383,11 +361,6 @@ void JoinEqualityClosure::AddEqualityClass(JoinEqualityClass equality_class) {
 		predicate_classes[index] = optional_idx(equality_class.index);
 	}
 	equality_classes.push_back(std::move(equality_class));
-}
-
-void JoinEqualityClosure::AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index,
-                                                     ColumnBinding first_binding, ColumnBinding second_binding) {
-	equality_pairs[pair].AddEquality(equality_class_index, first_binding, second_binding);
 }
 
 optional_ptr<const JoinPredicate> JoinPredicateModel::GetPredicateByFilterIndex(idx_t filter_index) const {
@@ -421,20 +394,6 @@ const vector<JoinEqualityClass> &JoinEqualityClosure::GetClasses() const {
 optional_idx JoinEqualityClosure::GetClassIndex(const JoinPredicate &predicate) const {
 	auto index = predicate.GetIndex();
 	return index < predicate_classes.size() ? predicate_classes[index] : optional_idx();
-}
-
-optional_ptr<const RelationPairEqualitySummary>
-JoinEqualityClosure::GetDirectEqualityPair(JoinRelationSet &pair) const {
-	auto entry = equality_pairs.find(pair);
-	if (entry == equality_pairs.end()) {
-		return nullptr;
-	}
-	return entry->second;
-}
-
-bool JoinEqualityClosure::HasDirectCompositeEquality(JoinRelationSet &pair) const {
-	auto summary = GetDirectEqualityPair(pair);
-	return summary && summary->HasDirectCompositeEquality();
 }
 
 } // namespace duckdb

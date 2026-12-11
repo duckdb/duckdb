@@ -158,6 +158,9 @@ public:
 	bool IsSealed() const {
 		return sealed;
 	}
+	bool CanPublish() const {
+		return sealed && useful;
+	}
 	//! Whether the sealed filter still rejects enough for pushing it into a scan to pay off
 	bool IsUseful() const {
 		D_ASSERT(sealed);
@@ -173,6 +176,7 @@ public:
 	}
 
 	static idx_t GetNumberOfSectors(idx_t number_of_rows);
+	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
 	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
@@ -266,6 +270,8 @@ public:
 	}
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
+	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
+	static idx_t ExactBitmapSize(uhugeint_t span);
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 private:
@@ -347,6 +353,7 @@ struct SelectivityOptionalFilterFunctionData : public FunctionData {
 struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	using TableFilterBloomFilterFun::GetFunction;
 	static constexpr const char *NAME = TableFilterBloomFilterFun::Name;
+	static ScalarFunction GetFunction(const vector<LogicalType> &input_types);
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);

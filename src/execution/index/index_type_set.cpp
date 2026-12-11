@@ -33,7 +33,7 @@ vector<RegisteredIndexType> IndexTypeSet::GetIndexTypes() {
 	lock_guard<mutex> g(lock);
 	vector<RegisteredIndexType> result;
 	for (auto &entry : functions) {
-		result.push_back(RegisteredIndexType {entry.second.name, entry.second.registered_by, entry.second.internal});
+		result.push_back(RegisteredIndexType {entry.second.name, entry.second.extension_name, entry.second.internal});
 	}
 	return result;
 }

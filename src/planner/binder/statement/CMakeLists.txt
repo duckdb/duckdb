@@ -23,6 +23,8 @@ add_library_unity(
   bind_merge_into.cpp
   bind_pragma.cpp
   bind_prepare.cpp
+  bind_remote.cpp
+  remote_bind_analyzer.cpp
   bind_select.cpp
   bind_set.cpp
   bind_summarize.cpp

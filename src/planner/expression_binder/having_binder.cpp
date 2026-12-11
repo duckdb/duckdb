@@ -73,7 +73,7 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 	auto return_type = expr.expression->GetReturnType();
 	auto group_idx = ColumnBinding::PushExpression(node.groups.group_expressions, std::move(expr.expression));
 	auto column_binding = ColumnBinding(node.group_index, group_idx);
-	auto group_ref = make_uniq<BoundColumnRefExpression>(return_type, column_binding);
+	auto group_ref = make_uniq<BoundColumnRefExpression>(std::move(return_type), column_binding);
 	return BindResult(std::move(group_ref));
 }
 

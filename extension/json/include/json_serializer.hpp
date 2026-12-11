@@ -97,6 +97,7 @@ public:
 	void WriteValue(double value) final;
 	void WriteValue(const string_t value) final;
 	void WriteValue(const string &value) final;
+	void WriteIdentifier(const Identifier &value) final;
 	void WriteValue(const char *value) final;
 	void WriteValue(bool value) final;
 	void WriteDataPtr(const_data_ptr_t ptr, idx_t count) final;

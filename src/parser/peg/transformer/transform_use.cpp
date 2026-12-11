@@ -14,13 +14,17 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformUseStatement(PEGTransfo
 // SchemaNameAsUseTarget <- SchemaName / StringLiteral
 QualifiedName PEGTransformerFactory::TransformSchemaNameAsUseTarget(PEGTransformer &transformer,
                                                                     const string &schema_name) {
-	return QualifiedName(Identifier(schema_name));
+	Identifier schema(schema_name);
+	VerifyNonEmptyName(schema, "schema");
+	return QualifiedName(std::move(schema));
 }
 
 // CatalogNameAsUseTarget <- CatalogName / StringLiteral
 QualifiedName PEGTransformerFactory::TransformCatalogNameAsUseTarget(PEGTransformer &transformer,
                                                                      const string &catalog_name) {
-	return QualifiedName(Identifier(catalog_name));
+	Identifier catalog(catalog_name);
+	VerifyNonEmptyName(catalog, "catalog");
+	return QualifiedName(std::move(catalog));
 }
 
 // UseTargetCatalogSchema <- CatalogName '.' ReservedSchemaName DotIdentifier*
@@ -28,8 +32,13 @@ QualifiedName
 PEGTransformerFactory::TransformUseTargetCatalogSchema(PEGTransformer &transformer, const Identifier &catalog_name,
                                                        const Identifier &reserved_schema_name,
                                                        const optional<vector<Identifier>> &dot_identifier) {
+	VerifyNonEmptyName(catalog_name, "catalog");
+	VerifyNonEmptyName(reserved_schema_name, "schema");
 	vector<Identifier> path {catalog_name, reserved_schema_name};
 	if (dot_identifier) {
+		for (auto &schema_name : *dot_identifier) {
+			VerifyNonEmptyName(schema_name, "schema");
+		}
 		path.insert(path.end(), dot_identifier->begin(), dot_identifier->end());
 	}
 	return QualifiedName::FromPath(std::move(path));

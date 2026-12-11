@@ -322,6 +322,18 @@ inline std::string Render(duckdb_v2_logical_type_handle type) {
 	return out;
 }
 
+//! The read-only view of owned file metadata or of an owned listing, for the getters. Safe to call from a callback.
+inline duckdb_v2_file_metadata_view_handle ViewOf(duckdb_v2_file_metadata_handle metadata) {
+	duckdb_v2_file_metadata_view_handle view = nullptr;
+	duckdb_v2_file_metadata_as_view(metadata, &view, nullptr);
+	return view;
+}
+inline duckdb_v2_file_listing_view_handle ViewOf(duckdb_v2_file_listing_handle listing) {
+	duckdb_v2_file_listing_view_handle view = nullptr;
+	duckdb_v2_file_listing_as_view(listing, &view, nullptr);
+	return view;
+}
+
 // A duckdb_v2_text_sink_fn that copies the text into a std::string, and counts
 // its invocations so tests can pin the exactly-once contract.
 struct TextSinkTarget {

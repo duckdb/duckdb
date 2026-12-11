@@ -3,7 +3,6 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
-#include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
@@ -14,7 +13,6 @@
 namespace duckdb {
 
 RowIdVectorOutput::RowIdVectorOutput(const idx_t capacity_p) : capacity(capacity_p) {
-	row_ids.reserve(MinValue<idx_t>(capacity, STANDARD_VECTOR_SIZE));
 }
 
 bool RowIdVectorOutput::TryAdd(const row_t row_id) {
@@ -34,6 +32,9 @@ void RowIdVectorOutput::Reset() {
 }
 
 void RowIdVectorOutput::Normalize() {
+	if (row_ids.size() <= 1) {
+		return;
+	}
 	std::sort(row_ids.begin(), row_ids.end());
 	row_ids.erase(std::unique(row_ids.begin(), row_ids.end()), row_ids.end());
 }
