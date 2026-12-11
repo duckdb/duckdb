@@ -25,6 +25,7 @@
 namespace duckdb {
 struct AlterInfo;
 struct ChangeOwnershipInfo;
+struct PendingForeignKeyDrop;
 
 class ClientContext;
 class LogicalDependencyList;
@@ -52,6 +53,8 @@ private:
 
 //! The Catalog Set stores (key, value) map of a set of CatalogEntries
 class CatalogSet {
+	friend class DependencyManager;
+
 public:
 	struct EntryLookup {
 		enum class FailureReason { SUCCESS, DELETED, NOT_PRESENT, INVISIBLE };
@@ -146,7 +149,9 @@ public:
 
 private:
 	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-	                      bool allow_drop_internal = false);
+	                      bool allow_drop_internal, vector<PendingForeignKeyDrop> &pending_fk_drops);
+	bool DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade, bool allow_drop_internal,
+	               vector<PendingForeignKeyDrop> &pending_fk_drops);
 	//! Given a root entry, gets the entry valid for this transaction, 'visible' is used to indicate whether the entry
 	//! is actually visible to the transaction
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current, bool &visible);
