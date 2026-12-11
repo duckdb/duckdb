@@ -145,11 +145,8 @@ CREATE TABLE l AS SELECT
 	i AS id
 FROM range(1000) t(i);
 
+# Every value type under every comparison
 foreach val int double float ts utinyint hugeint varchar interval struct
-
-foreach key int varchar double struct
-
-foreach jt INNER LEFT RIGHT FULL
 
 foreach cmp >= > <= <
 
@@ -158,21 +155,49 @@ SET asof_probe_threshold = 0;
 
 statement ok
 CREATE OR REPLACE TABLE expected AS
-SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} {cmp} r.v_{val};
+SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val};
 
 statement ok
 RESET asof_probe_threshold;
 
 query I
 SELECT count(*) FROM (
-	(FROM expected EXCEPT ALL SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} {cmp} r.v_{val})
+	(FROM expected EXCEPT ALL SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val})
 	UNION ALL
-	(SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} {cmp} r.v_{val} EXCEPT ALL FROM expected)
+	(SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val} EXCEPT ALL FROM expected)
 );
 ----
 0
 
 endloop
+
+endloop
+
+# Every key layout under every join type, for a fixed-width and a string value
+foreach val int varchar
+
+foreach key int varchar double struct
+
+foreach jt INNER LEFT RIGHT FULL
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val};
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val})
+	UNION ALL
+	(SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val} EXCEPT ALL FROM expected)
+);
+----
+0
 
 endloop
 

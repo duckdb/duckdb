@@ -158,6 +158,7 @@ void AsOfProbeKeys::Encode(DataChunk &keys) {
 			key_columns.data[col_idx].Reference(keys.data[col_idx]);
 		}
 		key_columns.CheckCardinality(count);
+		key_bytes.Initialize();
 		CreateSortKeyHelpers::CreateSortKey(key_columns, table.key_modifiers, key_bytes);
 		ReadStrings(key_bytes, byte_keys);
 	}
@@ -173,6 +174,7 @@ void AsOfProbeKeys::Encode(DataChunk &keys) {
 	} else {
 		value_column.data[0].Reference(value);
 		value_column.CheckCardinality(count);
+		value_bytes.Initialize();
 		CreateSortKeyHelpers::CreateSortKey(value_column, {table.value_modifiers}, value_bytes);
 		ReadStrings(value_bytes, byte_values);
 	}
@@ -271,7 +273,7 @@ idx_t AsOfProbeTable::FindSlot(const AsOfProbeKeys &keys, idx_t row) const {
 		const auto key = keys.fixed_keys.data() + row * width;
 		hash_t hash = key[0];
 		for (idx_t i = 1; i < width; ++i) {
-			hash = CombineHash(hash, MurmurHash64(key[i]));
+			hash = Hash<uint64_t>(hash ^ key[i]);
 		}
 		for (auto slot = hash & slot_mask;; slot = (slot + 1) & slot_mask) {
 			if (slot_groups[slot] == DConstants::INVALID_INDEX) {
