@@ -611,4 +611,66 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 3);
 }
+
+TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, j BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &table = GetTable(owner, "t");
+	auto &indexes = table.GetDataTableInfo()->GetIndexes();
+	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
+	auto &storage_manager = table.db.GetStorageManager();
+
+	// no statement has changed the table in the transaction, so the table has no transaction-local storage
+	bool no_storage_before_build = local_storage.GetStorage(table) == nullptr;
+
+	// the build is held while it scans the table, so its entry is in the index list
+	build_hold.Arm();
+	unique_ptr<QueryResult> index_result;
+	thread index([&]() { index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))"); });
+	bool build_held = WaitUntil([&]() { return build_hold.held.load(); });
+	shared_ptr<IndexEntry> ux_entry;
+	for (auto entry : indexes.IndexEntries()) {
+		if (entry->IsBuilding()) {
+			ux_entry = entry;
+		}
+	}
+
+	// the index is published under the commit lock, so the build stops once it has prepared the storage
+	auto commit_lock = storage_manager.GetCommitLock();
+	build_hold.Release();
+	bool storage_before_publication = WaitUntil([&]() { return local_storage.GetStorage(table) != nullptr; });
+	bool building_with_storage = ux_entry && ux_entry->IsBuilding();
+
+	// the first insert of the joined connection finds the storage and waits until the index holds every row
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (100, 100)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+	insert_hold.Release();
+	commit_lock.unlock();
+	insert.join();
+	index.join();
+	REQUIRE(no_storage_before_build);
+	REQUIRE(build_held);
+	REQUIRE(ux_entry);
+	REQUIRE(storage_before_publication);
+	REQUIRE(building_with_storage);
+	REQUIRE(insert_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 101);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the row is in the index once and the index is enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100, 101)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (101, 101)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 102);
+}
 #endif
