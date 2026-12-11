@@ -99,3 +99,9 @@ statement error
 SELECT f FROM read_parquet('{DATA_DIR}/parquet-testing/alp_corrupt_vector.parquet');
 ----
 <REGEX>:Data Corruption Error:.*alp_corrupt_vector\.parquet.*column "f".*invalid vector length.*
+
+# Reject a DOUBLE column annotated as TIMESTAMP before writing decoded values.
+statement error
+SELECT x FROM read_parquet('{DATA_DIR}/parquet-testing/alp_double_timestamp.parquet');
+----
+<REGEX>:Invalid Input Error:.*alp_double_timestamp\.parquet.*column "x" has incompatible type TIMESTAMP.*

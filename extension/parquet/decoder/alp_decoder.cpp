@@ -28,7 +28,9 @@ void AlpDecoder::CorruptPage(const char *reason) const {
 void AlpDecoder::InitializePage(idx_t page_value_count) {
 	const auto type = reader.Schema().parquet_type;
 	if (type != duckdb_parquet::Type::FLOAT && type != duckdb_parquet::Type::DOUBLE) {
-		throw InvalidInputException("Parquet ALP encoding is only supported for FLOAT and DOUBLE");
+		throw InvalidInputException(
+		    "Failed to read file \"%s\": Parquet ALP column \"%s\" must have physical type FLOAT or DOUBLE",
+		    reader.Reader().GetFileName(), reader.Schema().name);
 	}
 
 	const auto expected_type = type == duckdb_parquet::Type::FLOAT ? PhysicalType::FLOAT : PhysicalType::DOUBLE;
@@ -44,8 +46,9 @@ void AlpDecoder::InitializePage(idx_t page_value_count) {
 	const auto mode = block.Read<uint8_t>();
 	const auto integer_encoding = block.Read<uint8_t>();
 	if (mode != 0 || integer_encoding != 0) {
-		throw InvalidInputException("Unsupported Parquet ALP mode (%u) or integer encoding (%u)", mode,
-		                            integer_encoding);
+		throw InvalidInputException(
+		    "Failed to read file \"%s\": Parquet ALP column \"%s\" has unsupported mode (%u) or integer encoding (%u)",
+		    reader.Reader().GetFileName(), reader.Schema().name, mode, integer_encoding);
 	}
 	const auto log_vector_size = block.Read<uint8_t>();
 	if (log_vector_size < 3 || log_vector_size > 15) {
