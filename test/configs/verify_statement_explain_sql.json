@@ -7,7 +7,8 @@
     {
       "reason": "The generated SQL adds projection scopes that exceed the fixture's deliberately lowered expression-depth limit",
       "paths": [
-        "test/sql/parser/test_nested_cte_depth.test"
+        "test/sql/parser/test_nested_cte_depth.test",
+        "test/sql/cte/cte_chain_depth.test"
       ]
     },
     {
@@ -196,6 +197,12 @@
       "paths": [
         "test/sql/collate/collate_rebound_function.test",
         "test/optimizer/partitioned_execution_collated_filter.test"
+      ]
+    },
+    {
+      "reason": "Statement wrapping adds a binder level, shifting the exact depth boundary",
+      "paths": [
+        "test/sql/cte/cte_chain_depth_boundary.test"
       ]
     }
   ]
