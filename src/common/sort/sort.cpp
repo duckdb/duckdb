@@ -14,6 +14,7 @@
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
@@ -114,7 +115,11 @@ Sort::Sort(ClientContext &client_context_p, const vector<BoundOrderByNode> &orde
 class SortLocalSinkState : public LocalSinkState {
 public:
 	SortLocalSinkState(const Sort &sort, ClientContext &context)
-	    : maximum_run_size(0), external(false), key_executor(context, *sort.create_sort_key) {
+	    : maximum_run_size(0), max_chunk_run_bytes(0),
+	      block_size(BufferManager::GetBufferManager(context).GetBlockSize()),
+	      needs_reorder(!SortKeyUtils::IsConstantSize(sort.key_layout->GetSortKeyType()) ||
+	                    SortKeyUtils::HasPayload(sort.key_layout->GetSortKeyType())),
+	      external(false), key_executor(context, *sort.create_sort_key) {
 		key.Initialize(context, {sort.create_sort_key->GetReturnType()});
 		payload.Initialize(context, sort.payload_layout->GetTypes());
 	}
@@ -123,6 +128,7 @@ public:
 	void InitializeSortedRun(const Sort &sort, ClientContext &context) {
 		D_ASSERT(!sorted_run);
 		sorted_run = make_uniq<SortedRun>(context, sort, false);
+		max_chunk_run_bytes = 0;
 	}
 
 public:
@@ -130,6 +136,12 @@ public:
 	unique_ptr<SortedRun> sorted_run;
 	//! The current maximum run size (in bytes, retrieved from global state)
 	idx_t maximum_run_size;
+	//! Largest single-chunk byte contribution observed in the current run
+	idx_t max_chunk_run_bytes;
+	//! Buffer manager block size used to bound per-chunk overhead estimates
+	const idx_t block_size;
+	//! Whether ReorderForExternal allocates new key/payload blocks (false for fixed-size key without payload)
+	const bool needs_reorder;
 	//! Whether this is an external sort (retrieved from global state)
 	bool external;
 
@@ -172,7 +184,7 @@ public:
 		lstate.external = external;
 	}
 
-	void TryIncreaseReservation(ClientContext &context, SortLocalSinkState &lstate, bool is_index_sort,
+	void TryIncreaseReservation(ClientContext &context, idx_t required_per_thread, bool is_index_sort,
 	                            const unique_lock<mutex> &guard) {
 		D_ASSERT(!external);
 
@@ -183,13 +195,24 @@ public:
 		}
 
 		// Double until it fits
-		auto required = num_threads * lstate.sorted_run->SizeInBytesForSorting();
+		auto required = required_per_thread > NumericLimits<idx_t>::Maximum() / num_threads
+		                    ? NumericLimits<idx_t>::Maximum()
+		                    : num_threads * required_per_thread;
 		if (is_index_sort) {
-			required *= 4; // Index creation is pretty intense, so we are very conservative here
+			// Index creation is pretty intense, so we are very conservative here
+			required = required > NumericLimits<idx_t>::Maximum() / 4 ? NumericLimits<idx_t>::Maximum() : required * 4;
 		}
-		auto request = temporary_memory_state->GetRemainingSize() * 2;
-		while (request < required) {
+		auto request = temporary_memory_state->GetRemainingSize();
+		if (request <= NumericLimits<idx_t>::Maximum() / 2) {
 			request *= 2;
+		} else {
+			request = NumericLimits<idx_t>::Maximum();
+		}
+		while (request < required && request <= NumericLimits<idx_t>::Maximum() / 2) {
+			request *= 2;
+		}
+		if (request < required) {
+			request = required;
 		}
 
 		// Send the request
@@ -266,10 +289,33 @@ idx_t Sort::GetLocalSizeInBytes(LocalSinkState &lstate_p) const {
 	return lstate.sorted_run ? lstate.sorted_run->SizeInBytesForSorting() : 0;
 }
 
-static bool TryFinishSink(SortGlobalSinkState &gstate, SortLocalSinkState &lstate, unique_lock<mutex> &guard) {
+static idx_t SaturatingAdd(idx_t lhs, idx_t rhs) {
+	return lhs > NumericLimits<idx_t>::Maximum() - rhs ? NumericLimits<idx_t>::Maximum() : lhs + rhs;
+}
+
+static idx_t EstimateSinkRequiredBytes(const SortLocalSinkState &lstate, idx_t incoming_bytes,
+                                       idx_t input_alloc_bytes) {
+	const auto run_bytes = lstate.sorted_run->SizeInBytes();
+	const auto merge_buffer_bytes = lstate.sorted_run->SizeInBytesForSorting() - run_bytes;
+	// Live input vectors stay pinned during Sink/Finalize, and for multi-block wide chunks upstream
+	// scans (e.g. FSST StringHeap ArenaAllocator power-of-2 growth or overflow block pins) can
+	// transiently hold up to ~2x the chunk's payload footprint before the next Sink call.
+	const auto wide_input_headroom = lstate.max_chunk_run_bytes > lstate.block_size
+	                                     ? SaturatingAdd(lstate.max_chunk_run_bytes, lstate.max_chunk_run_bytes)
+	                                     : idx_t(0);
+	const auto live_input_bytes = MaxValue(input_alloc_bytes, wide_input_headroom);
+	// SortMergeBuffer is destroyed before ReorderForExternal runs, and ReorderForExternal releases
+	// output block pins every 4 blocks per collection, so take the peak of the two non-overlapping phases.
+	const auto reorder_extra_bytes =
+	    lstate.needs_reorder ? MinValue(lstate.max_chunk_run_bytes, lstate.block_size * 8) : 0;
+	const auto phase_peak_extra = MaxValue(merge_buffer_bytes, reorder_extra_bytes);
+	return SaturatingAdd(SaturatingAdd(SaturatingAdd(run_bytes, incoming_bytes), live_input_bytes), phase_peak_extra);
+}
+
+static bool TryFinishSink(SortGlobalSinkState &gstate, SortLocalSinkState &lstate, idx_t required_bytes,
+                          unique_lock<mutex> &guard) {
 	// Check if we exceed the limit (sorting the run needs a merge buffer on top of the run itself)
-	const auto sorted_run_size = lstate.sorted_run->SizeInBytesForSorting();
-	if (sorted_run_size < lstate.maximum_run_size) {
+	if (lstate.sorted_run->Count() == 0 || required_bytes < lstate.maximum_run_size) {
 		return true; // Sink is done
 	}
 
@@ -289,44 +335,66 @@ static bool TryFinishSink(SortGlobalSinkState &gstate, SortLocalSinkState &lstat
 	return false; // Sink is not done yet
 }
 
+static void EnsureRunWithinBudget(ClientContext &context, SortGlobalSinkState &gstate, SortLocalSinkState &lstate,
+                                  bool is_index_sort, idx_t required_bytes) {
+	unique_lock<mutex> guard;
+	if (TryFinishSink(gstate, lstate, required_bytes, guard)) {
+		return;
+	}
+
+	// Grab the lock, update the local state, and see if we can finish now
+	guard = unique_lock<mutex>(gstate.lock);
+	gstate.UpdateLocalState(lstate);
+	if (TryFinishSink(gstate, lstate, required_bytes, guard)) {
+		return;
+	}
+
+	// Still no, this thread must try to increase the limit
+	gstate.TryIncreaseReservation(context, required_bytes, is_index_sort, guard);
+	gstate.UpdateLocalState(lstate);
+	guard.unlock(); // Can unlock now, local state is definitely up-to-date
+
+	// This can return false if we somehow still don't have enough memory
+	// We'll likely run into an OOM exception
+	TryFinishSink(gstate, lstate, required_bytes, guard);
+}
+
 SinkResultType Sort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<SortGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<SortLocalSinkState>();
+
+	// Prepare key and payload before checking incoming memory overhead
+	lstate.key.Reset();
+	lstate.payload.Reset();
+	lstate.key_executor.Execute(chunk, lstate.key);
+	lstate.payload.ReferenceColumns(chunk, input_projection_map);
+
+	const auto input_alloc_bytes = SaturatingAdd(chunk.GetAllocationSize(), lstate.key.GetAllocationSize());
+
+	// If appending this chunk would exceed the run budget and rows are already buffered,
+	// grow reservation or flush the existing run BEFORE appending to avoid single-chunk overshoot.
+	if (lstate.sorted_run && lstate.sorted_run->Count() > 0) {
+		const auto incoming_est = MaxValue(lstate.max_chunk_run_bytes, input_alloc_bytes);
+		const auto pre_required_bytes = EstimateSinkRequiredBytes(lstate, incoming_est, input_alloc_bytes);
+		EnsureRunWithinBudget(context.client, gstate, lstate, is_index_sort, pre_required_bytes);
+	}
 
 	if (!lstate.sorted_run) {
 		lstate.InitializeSortedRun(*this, context.client);
 		gstate.UpdateLocalState(lstate);
 	}
 
-	// Sink data into sorted run
-	lstate.key.Reset();
-	lstate.payload.Reset();
-	lstate.key_executor.Execute(chunk, lstate.key);
-	lstate.payload.ReferenceColumns(chunk, input_projection_map);
+	// Sink data into sorted run and track the actual per-chunk block footprint
+	const auto run_bytes_before = lstate.sorted_run->SizeInBytes();
 	lstate.sorted_run->Sink(lstate.key, lstate.payload);
+	const auto run_bytes_after = lstate.sorted_run->SizeInBytes();
+	if (run_bytes_after > run_bytes_before) {
+		lstate.max_chunk_run_bytes = MaxValue(lstate.max_chunk_run_bytes, run_bytes_after - run_bytes_before);
+	}
 	gstate.sunk_tuples.fetch_add(chunk.size(), std::memory_order_relaxed);
 
-	// Try to finish this call to Sink
-	unique_lock<mutex> guard;
-	if (TryFinishSink(gstate, lstate, guard)) {
-		return SinkResultType::NEED_MORE_INPUT;
-	}
-
-	// Grab the lock, update the local state, and see if we can finish now
-	guard = unique_lock<mutex>(gstate.lock);
-	gstate.UpdateLocalState(lstate);
-	if (TryFinishSink(gstate, lstate, guard)) {
-		return SinkResultType::NEED_MORE_INPUT;
-	}
-
-	// Still no, this thread must try to increase the limit
-	gstate.TryIncreaseReservation(context.client, lstate, is_index_sort, guard);
-	gstate.UpdateLocalState(lstate);
-	guard.unlock(); // Can unlock now, local state is definitely up-to-date
-
-	// This can return false if we somehow still don't have enough memory
-	// We'll likely run into an OOM exception
-	TryFinishSink(gstate, lstate, guard);
+	const auto post_required_bytes = EstimateSinkRequiredBytes(lstate, 0, input_alloc_bytes);
+	EnsureRunWithinBudget(context.client, gstate, lstate, is_index_sort, post_required_bytes);
 
 	return SinkResultType::NEED_MORE_INPUT;
 }

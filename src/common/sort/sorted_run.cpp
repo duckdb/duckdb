@@ -11,6 +11,7 @@
 #include "duckdb/common/sorting/sort_key_prefix.hpp"
 #include "duckdb/common/sorting/buffered_merge.hpp"
 #include "duckdb/common/types/row/block_iterator.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include "vergesort.h"
 #include "ska_sort.hpp"
@@ -482,14 +483,46 @@ static void TemplatedReorder(ClientContext &context, unique_ptr<TupleDataCollect
 	const idx_t total_count = key_data->Count();
 	const BLOCK_ITERATOR_STATE state(*key_data);
 	auto it = block_iterator_t<const BLOCK_ITERATOR_STATE, SORT_KEY>(state, 0);
+	const auto max_reorder_heap_bytes = BufferManager::GetBufferManager(context).GetBlockSize() * 4;
+	const bool check_payload_heap = SORT_KEY::HAS_PAYLOAD && !payload_data->GetLayout().AllConstant();
+	const idx_t payload_heap_size_offset = check_payload_heap ? payload_data->GetLayout().GetHeapSizeOffset() : 0;
 
 	idx_t index = 0;
 	while (index < total_count) {
 		context.FastInterruptCheck();
 
-		const auto next = MinValue<idx_t>(total_count - index, STANDARD_VECTOR_SIZE);
-		for (idx_t i = 0; i < next; i++) {
-			key_ptrs[i] = &*it++;
+		const auto max_next = MinValue<idx_t>(total_count - index, STANDARD_VECTOR_SIZE);
+		idx_t next = 0;
+		idx_t batch_heap_bytes = 0;
+		if (!SORT_KEY::CONSTANT_SIZE || check_payload_heap) {
+			while (next < max_next) {
+				auto *key_ptr = &*it;
+				idx_t row_heap = 0;
+				if constexpr (!SORT_KEY::CONSTANT_SIZE) {
+					row_heap = key_ptr->GetHeapSize();
+				}
+				if constexpr (SORT_KEY::HAS_PAYLOAD) {
+					if (check_payload_heap) {
+						const auto payload_heap = Load<idx_t>(key_ptr->GetPayload() + payload_heap_size_offset);
+						row_heap = payload_heap > NumericLimits<idx_t>::Maximum() - row_heap
+						               ? NumericLimits<idx_t>::Maximum()
+						               : row_heap + payload_heap;
+					}
+				}
+				if (next > 0 && row_heap > max_reorder_heap_bytes - batch_heap_bytes) {
+					break;
+				}
+				key_ptrs[next++] = key_ptr;
+				batch_heap_bytes = row_heap > NumericLimits<idx_t>::Maximum() - batch_heap_bytes
+				                       ? NumericLimits<idx_t>::Maximum()
+				                       : batch_heap_bytes + row_heap;
+				++it;
+			}
+		} else {
+			next = max_next;
+			for (idx_t i = 0; i < next; i++) {
+				key_ptrs[i] = &*it++;
+			}
 		}
 		if (SORT_KEY::HAS_PAYLOAD) {
 			ReorderPayloadData<SORT_KEY>(*new_payload_data, new_payload_data_append_state, key_ptrs,
@@ -503,6 +536,14 @@ static void TemplatedReorder(ClientContext &context, unique_ptr<TupleDataCollect
 		}
 		if (!SORT_KEY::CONSTANT_SIZE) {
 			ReorderKeyData<SORT_KEY>(*new_key_data, new_key_data_append_state, new_key_data_input, next);
+		}
+		if (next < max_next || batch_heap_bytes > max_reorder_heap_bytes) {
+			if (SORT_KEY::HAS_PAYLOAD) {
+				new_payload_data->FinalizePinState(new_payload_data_append_state.pin_state);
+			}
+			if (!SORT_KEY::CONSTANT_SIZE) {
+				new_key_data->FinalizePinState(new_key_data_append_state.pin_state);
+			}
 		}
 		index += next;
 	}
@@ -612,9 +653,9 @@ idx_t SortedRun::Count() const {
 }
 
 idx_t SortedRun::SizeInBytes() const {
-	idx_t size = key_data->SizeInBytes();
+	idx_t size = MaxValue(key_data->SizeInBytes(), key_data->GetBlockAllocationSize());
 	if (payload_data) {
-		size += payload_data->SizeInBytes();
+		size += MaxValue(payload_data->SizeInBytes(), payload_data->GetBlockAllocationSize());
 	}
 	return size;
 }
