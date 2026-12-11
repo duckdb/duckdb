@@ -68,6 +68,8 @@ void GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType type, float &se
 
 unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                       const LogicalType &target_type);
+//! Substitute an optional predicate's argument-local references with its actual input expressions.
+unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression);
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold, idx_t n_vectors_to_check);
@@ -144,7 +146,7 @@ public:
 		return memory_budget;
 	}
 	//! Completed buffers may be replaced only before publication.
-	HugeAllocation CopyBuffer(ClientContext &context) const;
+	void CopyBuffer(ClientContext &context, HugeAllocation &buffer) const;
 	void ReplaceBuffer(HugeAllocation buffer);
 	void InstallReadCopy(HugeAllocation buffer);
 	ReadView GetReadView(idx_t buffer_index = 0) const;
@@ -264,6 +266,8 @@ public:
 	}
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
+	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
+	static idx_t ExactBitmapSize(uhugeint_t span);
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 private:
@@ -373,6 +377,7 @@ struct OptionalFilterScalarFun : public TableFilterOptionalFun {
 	using TableFilterOptionalFun::GetFunction;
 	static constexpr const char *NAME = TableFilterOptionalFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
+	static ScalarFunction GetFunction(vector<LogicalType> input_types);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &child_filter_string);
 };

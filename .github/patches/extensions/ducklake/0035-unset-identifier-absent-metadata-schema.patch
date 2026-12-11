@@ -1,0 +1,38 @@
+diff --git a/src/storage/ducklake_catalog.cpp b/src/storage/ducklake_catalog.cpp
+index 82ee9e40..3d2128e8 100644
+--- a/src/storage/ducklake_catalog.cpp
++++ b/src/storage/ducklake_catalog.cpp
+@@ -94,7 +94,8 @@ idx_t EstimateIdentifierMemory(const vector<Identifier> &names) {
+ idx_t EstimateExpressionMemory(const ParsedExpression &expression) {
+ 	// the largest expression node stands in for all of them
+ 	idx_t estimate = sizeof(FunctionExpression) + ALLOCATION_OVERHEAD;
+-	estimate += expression.GetAlias().GetIdentifierName().size();
++	// an unaliased expression has an unset alias, which has no name to read
++	estimate += expression.GetAlias().size();
+ 	switch (expression.GetExpressionClass()) {
+ 	case ExpressionClass::CONSTANT:
+ 		estimate += expression.Cast<ConstantExpression>().GetLiteral().text.size();
+@@ -131,7 +132,7 @@ idx_t EstimateTypeInfoMemory(const LogicalType &type) {
+ 	case LogicalTypeId::STRUCT: {
+ 		idx_t estimate = sizeof(StructTypeInfo);
+ 		for (const auto &child : StructType::GetChildTypes(type)) {
+-			estimate += sizeof(child) + child.first.GetIdentifierName().size() + EstimateTypeInfoMemory(child.second);
++			estimate += sizeof(child) + child.first.size() + EstimateTypeInfoMemory(child.second);
+ 		}
+ 		return estimate;
+ 	}
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index 9f64ddcb..0e3e4119 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -2909,7 +2909,9 @@ void DuckLakeMetadataManager::SubstituteCatalogPlaceholders(string &query, const
+ 	auto &ducklake_catalog = transaction.GetCatalog();
+ 	auto catalog_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataDatabaseName());
+ 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName());
+-	auto schema_literal = SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName());
++	// the metadata schema is unset until the metadata catalog is attached and its default schema is known
++	auto &metadata_schema = ducklake_catalog.MetadataSchemaName();
++	auto schema_literal = SQLString::ToString(metadata_schema.IsSet() ? metadata_schema.GetIdentifierName() : string());
+ 	auto metadata_path = SQLString::ToString(ducklake_catalog.MetadataPath());
+ 	auto data_path = SQLString::ToString(ducklake_catalog.DataPath());
+ 

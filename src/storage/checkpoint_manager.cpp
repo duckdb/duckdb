@@ -25,6 +25,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
@@ -52,7 +53,7 @@ ActiveCheckpointWrapper::ActiveCheckpointWrapper(optional_ptr<ClientContext> che
 ActiveCheckpointWrapper::~ActiveCheckpointWrapper() {
 	// This happens on failure before we commit the transaction.
 	if (active) {
-		transaction_manager.ResetActiveCheckpoint();
+		transaction_manager.ResetActiveCheckpoint(false);
 	}
 	if (checkpoint_transaction) {
 		// only a checkpoint started by a connection has a checkpoint transaction
@@ -85,7 +86,7 @@ void ActiveCheckpointWrapper::Begin(CheckpointOptions &options) {
 }
 
 void ActiveCheckpointWrapper::Commit() {
-	transaction_manager.ResetActiveCheckpoint();
+	transaction_manager.ResetActiveCheckpoint(true);
 	active = false;
 	if (!checkpoint_transaction) {
 		return;
@@ -94,10 +95,9 @@ void ActiveCheckpointWrapper::Commit() {
 	checkpoint_transaction = nullptr;
 }
 
-CheckpointWriter::CheckpointWriter(AttachedDatabase &db_p, QueryContext query_context,
+CheckpointWriter::CheckpointWriter(AttachedDatabase &db_p, Context &context_p,
                                    optional_ptr<ClientContext> checkpoint_context_p)
-    : db(db_p), context(query_context.Valid() ? *query_context.GetContext() : db_p.GetDatabase().GetContext()),
-      checkpoint_context(checkpoint_context_p) {
+    : db(db_p), context(context_p), checkpoint_context(checkpoint_context_p) {
 }
 
 CheckpointWriter::~CheckpointWriter() {
@@ -105,7 +105,7 @@ CheckpointWriter::~CheckpointWriter() {
 
 void ReorderTableEntries(catalog_entry_vector_t &tables);
 
-SingleFileCheckpointWriter::SingleFileCheckpointWriter(QueryContext context, AttachedDatabase &db,
+SingleFileCheckpointWriter::SingleFileCheckpointWriter(Context &context, AttachedDatabase &db,
                                                        BlockManager &block_manager, CheckpointOptions options_p,
                                                        optional_ptr<ClientContext> checkpoint_context)
     : CheckpointWriter(db, context, checkpoint_context),
@@ -336,7 +336,9 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	header.meta_block = meta_block.block_pointer;
 	header.block_alloc_size = block_manager.GetBlockAllocSize();
 	header.vector_size = STANDARD_VECTOR_SIZE;
-	block_manager.WriteHeader(QueryContext(GetContext()), header, options.visibility_bound);
+	transaction_t read_stamp, lowest_active_start;
+	transaction_manager.GetStartTimes(read_stamp, lowest_active_start);
+	block_manager.WriteHeader(GetContext(), header, options.visibility_bound, read_stamp, lowest_active_start);
 
 	auto debug_verify_blocks = Settings::Get<DebugVerifyBlocksSetting>(db.GetDatabase());
 	if (debug_verify_blocks) {
@@ -352,7 +354,7 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 			}
 			auto &table = entry.Cast<DuckTableEntry>();
 			auto &storage = table.GetStorage();
-			auto segment_info = storage.GetColumnSegmentInfo(QueryContext(GetContext()));
+			auto segment_info = storage.GetColumnSegmentInfo(GetContext());
 			for (auto &segment : segment_info) {
 				verify_block_usage_count[segment.block_id]++;
 				if (StringUtil::Contains(segment.segment_info, "Overflow String Block Ids: ")) {
@@ -442,8 +444,8 @@ void SingleFileCheckpointReader::LoadFromStorage() {
 	if (block_manager.Prefetch()) {
 		auto metadata_blocks = metadata_manager.GetBlocks();
 		auto &buffer_manager = BufferManager::GetBufferManager(storage.GetDatabase());
-		// Database load happens before any query is running, so there is no query context to attribute to.
-		buffer_manager.Prefetch(QueryContext(), metadata_blocks);
+		// Database load happens before any query is running, so the database-wide context is used.
+		buffer_manager.Prefetch(storage.GetDatabase().GetContext(), metadata_blocks);
 	}
 
 	// create the MetadataReader to read from the storage
@@ -514,6 +516,24 @@ void CheckpointWriter::WriteSchema(SchemaCatalogEntry &schema, Serializer &seria
 	serializer.WriteProperty(100, "schema", &schema);
 }
 
+//! Whether entries of this type are written to (and read from) a checkpoint
+static bool IsCheckpointedEntryType(CatalogType type) {
+	switch (type) {
+	case CatalogType::SCHEMA_ENTRY:
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::SEQUENCE_ENTRY:
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+	case CatalogType::INDEX_ENTRY:
+	case CatalogType::TRIGGER_ENTRY:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static unique_ptr<CreateInfo> ReadCreateInfo(Deserializer &deserializer, CatalogType expected_type,
                                              const char *entry_name) {
 	// 100 is the serialization field ID for the catalog entry's CreateInfo payload
@@ -523,6 +543,23 @@ static unique_ptr<CreateInfo> ReadCreateInfo(Deserializer &deserializer, Catalog
 	}
 	if (info->type != expected_type) {
 		throw DataCorruptionException("corrupt database file - catalog entry type mismatch for %s", entry_name);
+	}
+	// the default schema is the only internal entry of a database file
+	bool is_default_schema =
+	    expected_type == CatalogType::SCHEMA_ENTRY && info->Cast<CreateSchemaInfo>().SchemaName() == DEFAULT_SCHEMA;
+	if (info->internal && !is_default_schema) {
+		throw DataCorruptionException("corrupt database file - %s entry is marked as internal", entry_name);
+	}
+	// every entry other than a schema lives in a schema
+	if (expected_type != CatalogType::SCHEMA_ENTRY && info->GetQualifiedName().Schema().empty()) {
+		throw DataCorruptionException("corrupt database file - %s entry without a schema", entry_name);
+	}
+	// the entries that an entry depends on are stored in the same checkpoint
+	for (auto &dependency : info->dependencies.Set()) {
+		if (!IsCheckpointedEntryType(dependency.entry.type)) {
+			throw DataCorruptionException("corrupt database file - %s entry depends on an entry of type %s", entry_name,
+			                              CatalogTypeToString(dependency.entry.type));
+		}
 	}
 	return info;
 }
@@ -750,6 +787,19 @@ void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer
 void CheckpointReader::ReadTable(CatalogTransaction transaction, Deserializer &deserializer) {
 	// deserialize the table meta data
 	auto info = ReadCreateInfo(deserializer, CatalogType::TABLE_ENTRY, "table");
+	auto &table_info = info->Cast<CreateTableInfo>();
+	for (auto &constraint : table_info.constraints) {
+		if (constraint->type != ConstraintType::UNIQUE) {
+			continue;
+		}
+		// the index of a PRIMARY KEY / UNIQUE constraint is created over the column the constraint refers to
+		auto &unique = constraint->Cast<UniqueConstraint>();
+		if (unique.HasIndex() && unique.GetIndex().index >= table_info.columns.LogicalColumnCount()) {
+			throw DataCorruptionException(
+			    "corrupt database file - table entry with a constraint on column %llu, but the table has %llu columns",
+			    unique.GetIndex().index, table_info.columns.LogicalColumnCount());
+		}
+	}
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
 	auto &path = info->GetQualifiedName().Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);

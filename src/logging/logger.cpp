@@ -5,7 +5,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 
@@ -41,10 +40,6 @@ Logger &Logger::Get(const ClientContext &client_context) {
 
 Logger &Logger::Get(const Context &context) {
 	return context.GetLogger();
-}
-
-Logger &Logger::Get(const FileOpener &opener) {
-	return opener.GetLogger();
 }
 
 Logger &Logger::Get(const shared_ptr<Logger> &logger) {
@@ -144,15 +139,19 @@ bool MutableLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 		return true;
 	}
 
-	// FIXME: ENABLE_SELECTED and DISABLE_SELECTED are expensive and need full global lock
-	{
-		unique_lock<mutex> lck(lock);
-		if (config.mode == LogMode::ENABLE_SELECTED) {
-			return config.enabled_log_types.find(log_type) != config.enabled_log_types.end();
-		}
-		if (config.mode == LogMode::DISABLE_SELECTED) {
-			return config.disabled_log_types.find(log_type) == config.disabled_log_types.end();
-		}
+	// The configuration may have changed since the lock-free checks.
+	unique_lock<mutex> lck(lock);
+	if (!config.enabled || config.level > log_level) {
+		return false;
+	}
+
+	switch (config.mode) {
+	case LogMode::LEVEL_ONLY:
+		return true;
+	case LogMode::ENABLE_SELECTED:
+		return config.enabled_log_types.find(log_type) != config.enabled_log_types.end();
+	case LogMode::DISABLE_SELECTED:
+		return config.disabled_log_types.find(log_type) == config.disabled_log_types.end();
 	}
 	throw InternalException("Should be unreachable (MutableLogger::ShouldLog)");
 }

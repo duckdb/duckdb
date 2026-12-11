@@ -32,6 +32,8 @@ class UpdateSegment;
 struct ColumnUpdates {
 	mutex lock;
 	unique_ptr<UpdateSegment> segment;
+	//! False lets readers skip the lock: set before the segment is created, never cleared
+	atomic<bool> may_exist {false};
 	//! The column a checkpoint last wrote the segment's values into; null once that column is gone
 	optional_ptr<ColumnData> newest_column;
 };

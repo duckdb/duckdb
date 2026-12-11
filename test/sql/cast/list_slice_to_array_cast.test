@@ -1,0 +1,479 @@
+# name: test/sql/cast/list_slice_to_array_cast.test
+# description: A constant LIST that is a slice of a longer one casts its own entries to an ARRAY, and no others
+# group: [cast]
+
+# The cases marked "Protection" return the same on main. Every other query and error fails there.
+
+# the slice stays an expression, so that the cast sees a constant list whose child vector holds every entry
+statement ok
+SET disabled_optimizers = 'expression_rewriter';
+
+# no cast between the element types: a NULL stays NULL and a value is an error, wherever the slice starts
+query I
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[1:1], array_value(true));
+----
+[NULL]
+
+# Protection
+query I
+SELECT cast_to_type(([DATE '2020-01-01', NULL])[2:2], array_value(true));
+----
+[NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[2:2], array_value(true));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection
+statement error
+SELECT cast_to_type(([DATE '2020-01-01', NULL])[1:1], array_value(true));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query I
+SELECT cast_to_type(([NULL::DATE, NULL, DATE '2020-01-01'])[1:2], array_value(true, false));
+----
+[NULL, NULL]
+
+# Protection
+query I
+SELECT cast_to_type(([DATE '2020-01-01', NULL, NULL])[2:3], array_value(true, false));
+----
+[NULL, NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01', NULL])[2:3], array_value(true, false));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query I
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[1:1], array_value(true)) FROM range(3);
+----
+[NULL]
+[NULL]
+[NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[2:2], array_value(true)) FROM range(3);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection
+query I
+SELECT TRY_CAST(([NULL::DATE, DATE '2020-01-01'])[2:2] AS BOOLEAN[1]);
+----
+[NULL]
+
+# Protection: the whole list
+query I
+SELECT cast_to_type([NULL::DATE], array_value(true));
+----
+[NULL]
+
+statement error
+SELECT cast_to_type([DATE '2020-01-01'], array_value(true));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: the same slices to a LIST
+query I
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[1:1], [true]);
+----
+[NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[2:2], [true]);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: element types with a cast, where only the entries of the slice are cast
+query I
+SELECT cast_to_type((['1', 'x'])[1:1], array_value(1));
+----
+[1]
+
+query I
+SELECT cast_to_type((['x', '1'])[2:2], array_value(1));
+----
+[1]
+
+statement error
+SELECT cast_to_type((['x', '1'])[1:1], array_value(1));
+----
+Could not convert string 'x' to INT32
+
+query I
+SELECT cast_to_type((['1', '2', 'x'])[1:2], array_value(1, 2));
+----
+[1, 2]
+
+query II
+SELECT TRY_CAST((['x', '1'])[2:2] AS INTEGER[1]), TRY_CAST((['x', '1'])[1:1] AS INTEGER[1]);
+----
+[1]	[NULL]
+
+# a slice that leaves out entries on both sides
+# Protection
+query I
+SELECT cast_to_type(([DATE '2020-01-01', NULL, DATE '2020-01-02'])[2:2], array_value(true));
+----
+[NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01', NULL])[2:2], array_value(true));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection
+query I
+SELECT cast_to_type((['x', '1', 'y'])[2:2], array_value(1));
+----
+[1]
+
+# with default settings: a list that is constant in the chunk without being a constant of the plan
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+CREATE TABLE one AS SELECT [NULL::DATE, DATE '2020-01-01'] AS d;
+
+query I
+SELECT o.d[1:1]::BOOLEAN[1] FROM one o, range(2);
+----
+[NULL]
+[NULL]
+
+statement error
+SELECT o.d[2:2]::BOOLEAN[1] FROM one o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query I
+SELECT (SELECT d FROM one)[1:1]::BOOLEAN[1];
+----
+[NULL]
+
+statement error
+SELECT (SELECT d FROM one)[2:2]::BOOLEAN[1];
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+statement ok
+PREPARE first_entry AS SELECT ($1::DATE[])[1:1]::BOOLEAN[1];
+
+statement ok
+PREPARE second_entry AS SELECT ($1::DATE[])[2:2]::BOOLEAN[1];
+
+query I
+EXECUTE first_entry([NULL::DATE, DATE '2020-01-01']);
+----
+[NULL]
+
+statement error
+EXECUTE second_entry([NULL::DATE, DATE '2020-01-01']);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: the bounds as parameters
+statement ok
+PREPARE slice_to_array AS SELECT ($1::DATE[])[$2:$2]::BOOLEAN[1];
+
+query I
+EXECUTE slice_to_array([NULL::DATE, DATE '2020-01-01'], 1);
+----
+[NULL]
+
+statement error
+EXECUTE slice_to_array([NULL::DATE, DATE '2020-01-01'], 2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# a slice that leaves out entries on both sides, and one at the end
+statement ok
+CREATE TABLE three AS SELECT [NULL::DATE, DATE '2020-01-01', NULL] AS d;
+
+statement error
+SELECT o.d[2:2]::BOOLEAN[1] FROM three o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query II
+SELECT o.d[1:1]::BOOLEAN[1], o.d[3:3]::BOOLEAN[1] FROM three o, range(2);
+----
+[NULL]	[NULL]
+[NULL]	[NULL]
+
+# the cast without an implementation below a STRUCT
+statement ok
+CREATE TABLE nested AS SELECT [{'a': NULL::DATE}, {'a': DATE '2020-01-01'}] AS d;
+
+query I
+SELECT o.d[1:1]::STRUCT(a BOOLEAN)[1] FROM nested o, range(2);
+----
+[{'a': NULL}]
+[{'a': NULL}]
+
+statement error
+SELECT o.d[2:2]::STRUCT(a BOOLEAN)[1] FROM nested o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: a large slice with an ordinary element cast
+statement ok
+CREATE TABLE large AS SELECT range(5001) AS l;
+
+query IIII
+SELECT x[1], x[5000], y[1], y[5000] FROM (SELECT o.l[1:5000]::INTEGER[5000] AS x, o.l[2:5001]::VARCHAR[5000] AS y FROM large o, range(2));
+----
+0	4999	1	5000
+0	4999	1	5000
+
+# Protection: several rows with a list each. The lists are not constant, every row casts the entries of its own slice
+statement ok
+CREATE TABLE several AS SELECT * FROM (VALUES
+	(1, [NULL::DATE, DATE '2020-01-01', NULL]),
+	(2, [NULL::DATE, NULL, DATE '2020-01-02']),
+	(3, [DATE '2020-01-03', NULL, NULL])
+) t(id, d);
+
+query II
+SELECT id, d[1:1]::BOOLEAN[1] FROM several WHERE id <= 2 ORDER BY id;
+----
+1	[NULL]
+2	[NULL]
+
+query II
+SELECT id, d[2:2]::BOOLEAN[1] FROM several WHERE id >= 2 ORDER BY id;
+----
+2	[NULL]
+3	[NULL]
+
+query II
+SELECT id, d[2:3]::BOOLEAN[2] FROM several WHERE id = 3 ORDER BY id;
+----
+3	[NULL, NULL]
+
+statement error
+SELECT id, d[1:1]::BOOLEAN[1] FROM several ORDER BY id;
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+statement error
+SELECT id, d[2:2]::BOOLEAN[1] FROM several ORDER BY id;
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+statement ok
+CREATE TABLE strings AS SELECT * FROM (VALUES (1, ['x', '1', 'y'], 2), (2, ['2', 'x', '3'], 1), (3, NULL, 1)) t(id, s, k);
+
+query II
+SELECT id, s[k:k]::INTEGER[1] FROM strings ORDER BY id;
+----
+1	[1]
+2	[2]
+3	NULL
+
+statement error
+SELECT id, s[1:1]::INTEGER[1] FROM strings ORDER BY id;
+----
+Could not convert string 'x' to INT32
+
+# a value behind a NULL in the slice: the element cast sees every entry of the slice, and none before or behind it
+statement ok
+CREATE TABLE tail AS SELECT [NULL::DATE, NULL, DATE '2020-01-01'] AS d;
+
+statement error
+SELECT o.d[2:3]::BOOLEAN[2] FROM tail o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query I
+SELECT o.d[1:2]::BOOLEAN[2] FROM tail o, range(2);
+----
+[NULL, NULL]
+[NULL, NULL]
+
+# an ARRAY as the element type: the element cast gets the arrays of the slice
+statement ok
+CREATE TABLE arrays AS SELECT [[NULL, NULL]::DATE[2], [DATE '2020-01-01', NULL]::DATE[2], [NULL, NULL]::DATE[2]] AS d;
+
+query I
+SELECT o.d[1:1]::BOOLEAN[2][1] FROM arrays o, range(2);
+----
+[[NULL, NULL]]
+[[NULL, NULL]]
+
+statement error
+SELECT o.d[2:2]::BOOLEAN[2][1] FROM arrays o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: the last array holds NULLs only
+query I
+SELECT o.d[3:3]::BOOLEAN[2][1] FROM arrays o, range(2);
+----
+[[NULL, NULL]]
+[[NULL, NULL]]
+
+statement ok
+CREATE TABLE tail_arrays AS SELECT [[NULL, NULL]::DATE[2], [NULL, NULL]::DATE[2], [NULL, DATE '2020-01-01']::DATE[2]] AS d;
+
+query I
+SELECT o.d[1:2]::BOOLEAN[2][2] FROM tail_arrays o, range(2);
+----
+[[NULL, NULL], [NULL, NULL]]
+[[NULL, NULL], [NULL, NULL]]
+
+statement error
+SELECT o.d[2:3]::BOOLEAN[2][2] FROM tail_arrays o, range(2);
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+# Protection: an ARRAY element type with a cast converts the arrays of the slice
+statement ok
+CREATE TABLE string_arrays AS SELECT [['x', '1']::VARCHAR[2], ['2', '3']::VARCHAR[2], ['y', '4']::VARCHAR[2]] AS d;
+
+query I
+SELECT o.d[2:2]::INTEGER[2][1] FROM string_arrays o, range(2);
+----
+[[2, 3]]
+[[2, 3]]
+
+statement error
+SELECT o.d[1:1]::INTEGER[2][1] FROM string_arrays o, range(2);
+----
+Could not convert string 'x' to INT32
+
+# CASE over a constant list: the cast runs for the rows of its branch
+query II
+SELECT r, CASE WHEN r = 0 THEN o.d[1:1]::BOOLEAN[1] END FROM one o, range(2) t(r) ORDER BY r;
+----
+0	[NULL]
+1	NULL
+
+statement error
+SELECT r, CASE WHEN r = 0 THEN o.d[2:2]::BOOLEAN[1] END FROM one o, range(2) t(r) ORDER BY r;
+----
+Unimplemented type for cast (DATE -> BOOLEAN)
+
+query II
+SELECT r, CASE WHEN r = 1 THEN o.d[1:1]::BOOLEAN[1] ELSE o.d[1:1]::BOOLEAN[1] END FROM one o, range(3) t(r) ORDER BY r;
+----
+0	[NULL]
+1	[NULL]
+2	[NULL]
+
+# Protection: a branch without rows does not cast
+query II
+SELECT r, CASE WHEN r = 5 THEN o.d[2:2]::BOOLEAN[1] END FROM one o, range(2) t(r) ORDER BY r;
+----
+0	NULL
+1	NULL
+
+# Protection: strings that are not inlined, read after the cast and from a table
+statement ok
+CREATE TABLE long_strings AS SELECT [
+	'a string that is left out, of more than twelve bytes',
+	'the first string that is kept, not inlined',
+	'the second string that is kept, not inlined',
+	'another string that is left out'
+] AS s;
+
+query I
+SELECT o.s[2:3]::VARCHAR[2] FROM long_strings o, range(2);
+----
+['the first string that is kept, not inlined', 'the second string that is kept, not inlined']
+['the first string that is kept, not inlined', 'the second string that is kept, not inlined']
+
+statement ok
+CREATE TABLE kept_strings AS SELECT o.s[2:3]::VARCHAR[2] AS a, o.s[1:2]::VARCHAR[2] AS b FROM long_strings o, range(3000);
+
+query TTI
+SELECT a, b, count(*) FROM kept_strings GROUP BY ALL;
+----
+['the first string that is kept, not inlined', 'the second string that is kept, not inlined']	['a string that is left out, of more than twelve bytes', 'the first string that is kept, not inlined']	3000
+
+statement ok
+CREATE TABLE numerals AS SELECT [
+	'not a number, and longer than twelve bytes',
+	'00000000000000000017',
+	'00000000000000000018',
+	'not a number either, and longer'
+] AS s;
+
+query I
+SELECT o.s[2:3]::INTEGER[2] FROM numerals o, range(2);
+----
+[17, 18]
+[17, 18]
+
+statement error
+SELECT o.s[1:2]::INTEGER[2] FROM numerals o, range(2);
+----
+Could not convert string 'not a number, and longer than twelve bytes' to INT32
+
+# two lists that share a child vector after a LIST cast and are constant over a cross product: each casts its own
+# entries
+statement ok
+CREATE TABLE pair(id INTEGER, d DATE[]);
+
+statement ok
+INSERT INTO pair VALUES (1, [DATE '2020-01-01', NULL, NULL]), (2, [DATE '2020-01-04', NULL, DATE '2020-01-06']);
+
+query TI
+SELECT x, count(*)
+FROM (
+	SELECT CASE WHEN id = 1 THEN b::BOOLEAN[2] END AS x
+	FROM (SELECT id, d[2:3]::TIMESTAMP[] AS b FROM pair) q CROSS JOIN range(2048)
+)
+GROUP BY x ORDER BY x NULLS LAST;
+----
+[NULL, NULL]	2048
+NULL	2048
+
+statement error
+SELECT x, count(*)
+FROM (
+	SELECT CASE WHEN id = 2 THEN b::BOOLEAN[2] END AS x
+	FROM (SELECT id, d[2:3]::TIMESTAMP[] AS b FROM pair) q CROSS JOIN range(2048)
+)
+GROUP BY x ORDER BY x NULLS LAST;
+----
+Unimplemented type for cast (TIMESTAMP -> BOOLEAN)
+
+# Protection: a child vector that is a constant NULL, which the LIST cast without an implementation returns, below a
+# list that stays constant with the optimizer disabled. The ARRAY cast that follows expects a flat child vector
+statement ok
+CREATE TABLE null_lists(id INTEGER, d DATE[]);
+
+statement ok
+INSERT INTO null_lists VALUES (1, [NULL, NULL, NULL]), (2, [NULL, NULL, NULL]);
+
+statement ok
+PRAGMA disable_optimizer;
+
+query TI
+SELECT x, count(*)
+FROM (
+	SELECT CASE WHEN id = 2 THEN (b::BOOLEAN[2])::INTEGER[2] END AS x
+	FROM (SELECT id, d[2:3]::BOOLEAN[] AS b FROM null_lists) q CROSS JOIN range(2048)
+)
+GROUP BY x ORDER BY x NULLS LAST;
+----
+[NULL, NULL]	2048
+NULL	2048
+
+statement ok
+PRAGMA enable_optimizer;
+
+# Protection: with the slice folded to a constant
+query I
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[1:1], array_value(true));
+----
+[NULL]
+
+statement error
+SELECT cast_to_type(([NULL::DATE, DATE '2020-01-01'])[2:2], array_value(true));
+----
+Unimplemented type for cast (DATE -> BOOLEAN)

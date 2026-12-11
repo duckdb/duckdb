@@ -1,0 +1,32 @@
+# name: test/sql/table_function/duckdb_replacement_scans_alias.test
+# description: duckdb_replacement_scans() records the alias an extension was loaded under, like duckdb_extensions()
+# group: [table_function]
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo
+
+query III
+SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE name = 'demo_replacement_scan'
+----
+demo_replacement_scan	false	demo
+
+# the alias joins against duckdb_extensions()
+query II
+SELECT r.name, e.loaded
+FROM duckdb_replacement_scans() r JOIN duckdb_extensions() e USING (extension_name)
+WHERE r.name = 'demo_replacement_scan'
+----
+demo_replacement_scan	true
+
+# loaded under an alias, the scan still claims its name
+query I
+SELECT * FROM demo_replacement_scan_target
+----
+0

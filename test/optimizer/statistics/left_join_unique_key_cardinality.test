@@ -1,0 +1,241 @@
+# name: test/optimizer/statistics/left_join_unique_key_cardinality.test
+# description: LEFT joins onto a proven unique key preserve the left cardinality
+# group: [statistics]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE key_probe AS
+SELECT i::INTEGER id, i::INTEGER k, i::INTEGER m FROM range(4) t(i);
+
+statement ok
+ALTER TABLE key_probe ADD PRIMARY KEY (id);
+
+statement ok
+CREATE TABLE key_grid(k INTEGER, m INTEGER, payload INTEGER, PRIMARY KEY(k, m));
+
+statement ok
+INSERT INTO key_grid SELECT i % 4, i // 4, i FROM range(16) t(i);
+
+statement ok
+CREATE TABLE repeated_grid AS SELECT * FROM key_grid UNION ALL SELECT * FROM key_grid;
+
+statement ok
+ANALYZE;
+
+# The composite-key heuristic used to inflate four preserved rows to sixteen.
+# Retain the RHS payload so join elimination cannot remove the join.
+query II
+SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k, m) ORDER BY p.id;
+----
+0	0
+1	5
+2	10
+3	15
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k, m);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+# A value computed from the preserved input is fixed for all of its candidate matches.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON (p.k + 1) % 4 = r.k AND p.m = r.m;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+query II
+SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON (p.k + 1) % 4 = r.k AND p.m = r.m ORDER BY p.id;
+----
+0	1
+1	6
+2	11
+3	12
+
+# A complete direct key remains sufficient with an additional cast equality.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON p.k = r.k AND p.m = r.m AND p.id::BIGINT = r.payload::BIGINT;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+# The shared proof also lets DISTINCT and join elimination consume the complete key.
+query II
+EXPLAIN (FORMAT JSON) SELECT DISTINCT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON p.k = r.k AND p.m = r.m AND p.id::BIGINT = r.payload::BIGINT;
+----
+physical_plan	<!REGEX>:(?s).*"name": "(PERFECT_)?HASH_GROUP_BY".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id FROM key_probe p LEFT JOIN key_grid r
+ON p.k = r.k AND p.m = r.m AND p.id::BIGINT = r.payload::BIGINT;
+----
+physical_plan	<!REGEX>:(?s).*"Join Type".*
+
+# A joined RHS is one captured relation, carrying the key preserved by its inner join.
+statement ok
+CREATE TABLE key_dimension(k INTEGER PRIMARY KEY, label INTEGER);
+
+statement ok
+INSERT INTO key_dimension VALUES (0,10),(1,11),(2,12),(3,13);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload, d.label FROM key_probe p
+LEFT JOIN (key_grid r JOIN key_dimension d USING(k)) ON p.k = r.k AND p.m = r.m;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+query III
+SELECT p.id, r.payload, d.label FROM key_probe p
+LEFT JOIN (key_grid r JOIN key_dimension d USING(k)) ON p.k = r.k AND p.m = r.m ORDER BY p.id;
+----
+0	0	10
+1	5	11
+2	10	12
+3	15	13
+
+# A noninjective key expression permits multiple matches; grouping must retain their multiplicity.
+query I
+SELECT sum(n) FROM (
+    SELECT p.id, count(*) n FROM key_probe p LEFT JOIN key_grid r
+    ON p.k = r.k % 2 AND p.m = r.m GROUP BY p.id
+);
+----
+6
+
+# A volatile value may vary per candidate match, so DISTINCT cannot use a preserved-key proof.
+query II
+EXPLAIN (FORMAT JSON) SELECT DISTINCT p.id FROM key_probe p LEFT JOIN key_grid r
+ON p.k + CAST(random() AS INTEGER) = r.k AND p.m = r.m;
+----
+physical_plan	<REGEX>:(?s).*"name": "(PERFECT_)?HASH_GROUP_BY".*
+
+# Extra ON conditions affect matching, but each preserved row still produces one row.
+query II
+SELECT count(*), count(r.payload) FROM key_probe p LEFT JOIN key_grid r
+ON p.k = r.k AND p.m = r.m AND p.id < r.payload;
+----
+4	3
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON p.k = r.k AND p.m = r.m AND p.id < r.payload;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+# A filter above the join still reduces its preserved output.
+query II
+SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k, m)
+WHERE r.payload IS NULL OR r.payload < 10 ORDER BY p.id;
+----
+0	0
+1	5
+
+# JOIN preservation and the later FILTER each publish their own estimate.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k, m)
+WHERE r.payload IS NULL OR r.payload < 10;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*"Estimated Cardinality": "1".*
+
+# Consume existing grouping and CTE key proofs, including reordered output columns.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p
+LEFT JOIN (SELECT k, m, max(payload) payload FROM repeated_grid GROUP BY k, m) r USING (k, m);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+query II
+EXPLAIN (FORMAT JSON) WITH r AS MATERIALIZED (SELECT payload, m AS y, k AS x FROM key_grid)
+SELECT p.id, r.payload FROM r RIGHT JOIN key_probe p ON r.y = p.m AND r.x = p.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+# Alternate projected injective aliases use the existing property fallback through a CTE.
+query II
+EXPLAIN (FORMAT JSON) WITH r AS MATERIALIZED (
+    SELECT k x, k::BIGINT y, m j, m::BIGINT z, payload FROM key_grid
+)
+SELECT p.id, r.payload, r.x, r.j FROM key_probe p LEFT JOIN r
+ON p.k::BIGINT = r.y AND p.m::BIGINT = r.z;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*
+
+# The same projected transport must not turn a noninjective alias into a key.
+query I
+WITH r AS MATERIALIZED (SELECT k x, k % 2 y, m, payload FROM key_grid)
+SELECT count(*) FROM key_probe p LEFT JOIN r ON p.k = r.y AND p.m = r.m;
+----
+6
+
+# A partial key and a nonunique input must retain the existing fanout estimates.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "16".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN repeated_grid r USING (k, m);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "32".*
+
+# The preserved input may itself have fanned out at an earlier join.
+query III
+SELECT count(*), count(r.payload), count(s.payload)
+FROM key_probe p LEFT JOIN key_grid r USING (k)
+LEFT JOIN key_grid s ON p.k = s.k AND p.m = s.m;
+----
+16	16	16
+
+query II
+EXPLAIN SELECT p.id, r.payload, s.payload
+FROM key_probe p LEFT JOIN key_grid r USING (k)
+LEFT JOIN key_grid s ON p.k = s.k AND p.m = s.m;
+----
+physical_plan	<REGEX>:(?s)^[^~]*~16 rows.*
+
+# Inline casts are not direct proof columns, even when the equality model can strip them.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
+ON p.k::BIGINT = r.k::BIGINT AND p.m::BIGINT = r.m::BIGINT;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "16".*
+
+statement ok
+CREATE TABLE nullable_grid(k INTEGER, m INTEGER, payload INTEGER, UNIQUE(k, m));
+
+statement ok
+INSERT INTO nullable_grid SELECT * FROM key_grid;
+
+statement ok
+INSERT INTO nullable_grid VALUES (NULL, 0, 16), (NULL, 0, 17);
+
+statement ok
+CREATE TABLE nullable_probe AS SELECT * FROM key_probe UNION ALL SELECT 4, NULL, 0;
+
+statement ok
+ANALYZE;
+
+# Nullable SQL UNIQUE permits repeated NULLs and supplies no proof for a NULL-safe join.
+query I
+SELECT count(*) FROM nullable_probe p LEFT JOIN nullable_grid r
+ON p.k IS NOT DISTINCT FROM r.k AND p.m = r.m;
+----
+6
+
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM nullable_probe p LEFT JOIN nullable_grid r
+ON p.k IS NOT DISTINCT FROM r.k AND p.m = r.m;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "18".*
+
+# GROUP BY does prove uniqueness, including the NULL tuple.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM nullable_probe p
+LEFT JOIN (SELECT k, m, max(payload) payload FROM nullable_grid GROUP BY k, m) r
+ON p.k IS NOT DISTINCT FROM r.k AND p.m = r.m;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "5".*

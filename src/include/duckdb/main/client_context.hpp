@@ -31,7 +31,7 @@
 #include "duckdb/main/table_description.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/query_parameters.hpp"
 
 namespace duckdb {
@@ -43,7 +43,6 @@ class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
 class DatabaseInstance;
-class FileOpener;
 class Context;
 class LogicalOperator;
 class PreparedStatement;
@@ -166,10 +165,10 @@ public:
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
+	//! InterruptCheck that only reads the clock for the timeout every 256th call, for hot loops
+	DUCKDB_API void FastInterruptCheck() const;
 	//! Check for interrupt or timeout, throws InterruptException if triggered
 	DUCKDB_API void InterruptCheck() const;
-	//! InterruptCheck that reads the clock on every call, for waits that block between checks
-	DUCKDB_API void BlockingInterruptCheck() const;
 
 	//! Enable query profiling
 	DUCKDB_API void EnableProfiling();
@@ -213,6 +212,8 @@ public:
 
 	//! Destroy the client context
 	DUCKDB_API void Destroy();
+	//! Ends the active query and leaves a shared transaction with a rollback vote, if the context participates in one
+	DUCKDB_API void LeaveSharedTransaction();
 
 	//! Get the table info of a specific table, or nullptr if it cannot be found.
 	DUCKDB_API unique_ptr<TableDescription> TableInfo(const Identifier &database_name, const Identifier &schema_name,
@@ -253,9 +254,6 @@ public:
 	//! parsed to be run; without it the transaction stays usable, as fits statements that are only inspected.
 	DUCKDB_API StatementIterator IterateStatements(const string &query, bool apply_invalidation_policy = true);
 
-	//! Extract the logical plan of a query
-	DUCKDB_API unique_ptr<LogicalOperator> ExtractPlan(const string &query);
-
 	//! Runs a function with a valid transaction context, potentially starting a transaction if the context is in auto
 	//! commit mode.
 	DUCKDB_API void RunFunctionInTransaction(const std::function<void(void)> &fun,
@@ -294,6 +292,10 @@ public:
 	//! The Context (client configuration, logging, metrics, file system) owned by this client context
 	Context &GetContext() const {
 		return *context;
+	}
+	//! A ClientContext can be passed where the Context of the client is expected
+	operator Context &() const { // NOLINT: allow implicit conversion
+		return GetContext();
 	}
 
 	//! Returns the current query string (if any)

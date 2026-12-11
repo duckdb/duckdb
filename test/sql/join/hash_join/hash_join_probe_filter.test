@@ -1,0 +1,194 @@
+# name: test/sql/join/hash_join/hash_join_probe_filter.test
+# description: Join-local BF/PRF filtering preserves unmatched rows and NULL semantics
+# group: [hash_join]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side'
+
+statement ok
+CREATE TABLE probe AS SELECT i::INTEGER k, (i % 7)::INTEGER v FROM range(50000) t(i)
+
+statement ok
+CREATE TABLE build AS SELECT (i * 100)::INTEGER k, ((i * 100) % 7)::INTEGER v FROM range(500) t(i)
+
+# Unmatched build rows keep the filter above the minimum build-size guard.
+statement ok
+INSERT INTO build SELECT (1000000 + i)::INTEGER, 1 FROM range(1000) t(i)
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN build b ON p.k=b.k
+----
+50000	500
+
+query II
+SELECT count(*), count(v) FROM (SELECT (SELECT b.v FROM build b WHERE b.k=p.k) v FROM probe p) q
+----
+50000	500
+
+query I
+SELECT count(*) FROM probe p ANTI JOIN build b ON p.k=b.k
+----
+49500
+
+query II
+SELECT count(*), count(b.k) FROM probe p FULL OUTER JOIN build b ON p.k=b.k
+----
+51000	1500
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN build b ON p.k=b.k AND p.v=b.v
+----
+50000	500
+
+statement ok
+INSERT INTO probe VALUES (NULL, 1), (NULL, NULL), (123456, NULL)
+
+statement ok
+INSERT INTO build VALUES (NULL, 1), (NULL, NULL), (500000, 1), (0, 0)
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN build b ON p.k=b.k
+----
+50004	501
+
+query I
+SELECT count(*) FROM probe p ANTI JOIN build b ON p.k=b.k
+----
+49503
+
+query II
+SELECT count(*), count(b.k) FROM probe p FULL OUTER JOIN build b ON p.k=b.k
+----
+51007	1502
+
+query I
+SELECT count(*) FROM probe p LEFT JOIN build b ON p.k IS NOT DISTINCT FROM b.k AND p.v IS NOT DISTINCT FROM b.v
+----
+50004
+
+query I
+SELECT count(*) FROM probe p ANTI JOIN build b ON p.k IS NOT DISTINCT FROM b.k AND p.v IS NOT DISTINCT FROM b.v
+----
+49501
+
+# A nullable NOT IN uses a MARK join: every nonmatch is UNKNOWN.
+query III
+SELECT count(*) FILTER (WHERE m), count(*) FILTER (WHERE NOT m), count(*) FILTER (WHERE m IS NULL)
+FROM (SELECT k IN (SELECT k FROM build) m FROM probe)
+----
+500	0	49503
+
+# Residual predicate failures must still produce unmatched rows.
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN build b ON p.k=b.k AND p.v < b.v
+----
+50003	0
+
+# All-NULL build and empty build.
+statement ok
+CREATE TABLE nullbuild AS SELECT NULL::INTEGER k FROM range(10)
+
+query II
+SELECT count(*), count(n.k) FROM probe p LEFT JOIN nullbuild n ON p.k=n.k
+----
+50003	0
+
+query II
+SELECT count(*), count(n.k) FROM probe p LEFT JOIN nullbuild n ON p.k IS NOT DISTINCT FROM n.k
+----
+50021	0
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN (SELECT * FROM build WHERE false) b ON p.k=b.k
+----
+50003	0
+
+# The side-swap optimizer turns this into RIGHT_ANTI, preserving build rows.
+statement ok
+SET disabled_optimizers='join_order'
+
+query I
+SELECT count(*) FROM build b ANTI JOIN probe p ON p.k=b.k
+----
+1003
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side'
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN (SELECT * FROM probe WHERE k IS NOT NULL) b ON p.k=b.k
+----
+50003	50001
+
+query II
+SELECT count(*), count(b.k) FROM probe p LEFT JOIN (VALUES (1), (2)) b(k) ON p.k=b.k
+----
+50003	2
+
+# A small build with many repeated matches passes the size guards. The adaptive
+# selectivity state must preserve results as it pauses and resumes sampling.
+statement ok
+CREATE TABLE repeated_probe AS SELECT (i % 10000)::INTEGER k FROM range(100000) t(i)
+
+statement ok
+CREATE TABLE matching_build AS SELECT i::INTEGER k FROM range(10000) t(i)
+
+query II
+SELECT count(*), count(b.k) FROM repeated_probe p LEFT JOIN matching_build b ON p.k=b.k
+----
+100000	100000
+
+# A capped PRF uses prefixes for this range. Nearby unequal keys can pass the
+# filter, but the hash join must still reject them and preserve unmatched rows.
+statement ok
+CREATE TABLE wide_build AS SELECT (i * 6400)::INTEGER k FROM range(1024) t(i)
+
+statement ok
+CREATE TABLE near_miss_probe AS SELECT ((i % 1024) * 6400 + 1)::INTEGER k FROM range(100000) t(i)
+
+query II
+SELECT count(*), count(b.k) FROM near_miss_probe p LEFT JOIN wide_build b ON p.k=b.k
+----
+100000	0
+
+query I
+SELECT count(*) FROM near_miss_probe p ANTI JOIN wide_build b ON p.k=b.k
+----
+100000
+
+# Two equality keys bypass the single-key constant probe shortcut. Hashing both
+# constant-compressed columns still produces a CONSTANT_VECTOR of combined hashes.
+load {TEST_DIR}/hash_join_probe_filter_constants.db
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side'
+
+statement ok
+CREATE TABLE constant_probe AS SELECT ((i // 122880) * 2000000)::INTEGER k, (42 - (i // 122880))::INTEGER v FROM range(245760) t(i)
+
+statement ok
+CREATE TABLE constant_build(k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO constant_build VALUES (0, 42), (2000000, 43)
+
+statement ok
+INSERT INTO constant_build SELECT (5000000 + i)::INTEGER, 99 FROM range(1024) t(i)
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT bool_and(compression='Constant') FROM pragma_storage_info('constant_probe') WHERE segment_type='INTEGER'
+----
+true
+
+query II
+SELECT count(*), count(b.k) FROM constant_probe p LEFT JOIN constant_build b ON p.k=b.k AND p.v=b.v
+----
+245760	122880
+
+query I
+SELECT count(*) FROM constant_probe p ANTI JOIN constant_build b ON p.k=b.k AND p.v=b.v
+----
+122880

@@ -491,6 +491,10 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 			current_sel = &identity_sel;
 		}
 		approved_tuple_count = state.executor->SelectExpression(chunk, result_sel, current_sel, approved_tuple_count);
+		// Keep the implicit selection when every row passes, so later columns can reference the full vector.
+		if (!sel.IsSet() && approved_tuple_count == scan_count) {
+			return approved_tuple_count;
+		}
 	}
 	sel.Initialize(result_sel);
 	return approved_tuple_count;
@@ -506,6 +510,9 @@ idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, Unifi
 idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, TableFilterState &filter_state,
                                      idx_t scan_count, idx_t &approved_tuple_count) {
 	auto &state = filter_state.Cast<ExpressionFilterState>();
+	if (state.TryFilterDictionary(sel, vector, approved_tuple_count)) {
+		return approved_tuple_count;
+	}
 	if (state.fast_executor &&
 	    (scan_count <= STANDARD_VECTOR_SIZE || (vector.GetVectorType() == VectorType::FLAT_VECTOR &&
 	                                            !vector.GetType().IsNested() && scan_count <= vector.size()))) {

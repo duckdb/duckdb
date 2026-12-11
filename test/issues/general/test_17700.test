@@ -24,6 +24,6 @@ statement ok
 INSERT INTO t2(c1) VALUES (1);
 
 query IIIII
-SELECT * FROM t2, v0 INNER JOIN ( SELECT t2.c1 AS col_0 WHERE v0.c2) as subQuery0 ON v0.c2;
+SELECT * FROM t2, v0 INNER JOIN LATERAL ( SELECT t2.c1 AS col_0 WHERE v0.c2) as subQuery0 ON v0.c2;
 ----
 1	true	true	1	1

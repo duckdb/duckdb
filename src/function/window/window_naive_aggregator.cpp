@@ -1,6 +1,7 @@
 #include "duckdb/function/window/window_naive_aggregator.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_hash_expression.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -30,6 +31,7 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 			                                               arg_idx, arg_type, arg_types.size() + arg_idx));
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
+		args_hash = BoundHashExpression::CreateOnColumns(client, arg_types);
 	}
 }
 
@@ -81,6 +83,8 @@ protected:
 
 	//! The global state
 	const WindowNaiveAggregator &aggregator;
+	//! The aggregate function, by value: the local state can outlive the aggregator
+	const AggregateObject aggr;
 	//! Data pointer that contains a vector of states, used for row aggregation
 	vector<data_t> state;
 	//! Reused result state container for the aggregate
@@ -99,6 +103,7 @@ protected:
 	SubFrames frames;
 	//! The optional hash table used for DISTINCT
 	Vector hashes;
+	unique_ptr<ExpressionExecutor> args_hash;
 	//! The state used for comparing the collection across chunk boundaries
 	unique_ptr<WindowCursor> comparer;
 	//! Whether two rows have the same arguments, over [left arguments..., right arguments...]
@@ -118,9 +123,9 @@ protected:
 };
 
 WindowNaiveLocalState::WindowNaiveLocalState(ExecutionContext &context, const WindowNaiveAggregator &aggregator)
-    : WindowAggregatorLocalState(context), aggregator(aggregator), state(aggregator.state_size * STANDARD_VECTOR_SIZE),
-      statef(LogicalType::POINTER), statep((LogicalType::POINTER)), flush_count(0), live_count(0),
-      hashes(LogicalType::HASH) {
+    : WindowAggregatorLocalState(context), aggregator(aggregator), aggr(aggregator.aggr),
+      state(aggregator.state_size * STANDARD_VECTOR_SIZE), statef(LogicalType::POINTER), statep((LogicalType::POINTER)),
+      flush_count(0), live_count(0), hashes(LogicalType::HASH) {
 	InitSubFrames(frames, aggregator.exclude_mode);
 
 	update_sel.Initialize();
@@ -139,7 +144,8 @@ WindowNaiveLocalState::WindowNaiveLocalState(ExecutionContext &context, const Wi
 
 WindowNaiveLocalState::~WindowNaiveLocalState() {
 	// destroy any states left live by an exception during evaluation
-	const auto &aggr = aggregator.aggr;
+	// only members may be touched here: the aggregator may already be destroyed
+	// (rescheduling recursive CTE iterations replaces the sink state before the old source state)
 	if (live_count && aggr.function.HasStateDestructorCallback()) {
 		AggregateFinalizeInputData aggr_input_data(aggr, allocator);
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, live_count);
@@ -158,6 +164,7 @@ void WindowNaiveLocalState::Finalize(ExecutionContext &context, WindowAggregator
 			auto compare_types = aggregator.arg_types;
 			compare_types.insert(compare_types.end(), aggregator.arg_types.begin(), aggregator.arg_types.end());
 			args_compare.InitializeEmpty(compare_types);
+			args_hash = make_uniq<ExpressionExecutor>(context.client.GetContext(), *aggregator.args_hash);
 		}
 	}
 
@@ -214,7 +221,7 @@ size_t WindowNaiveLocalState::Hash(idx_t rid) {
 	auto &scanned = cursor->chunk;
 	SelectionVector sel(&s, 1);
 	leaves.Slice(scanned, sel, 1);
-	leaves.Hash(hashes);
+	BoundHashExpression::Execute(*args_hash, leaves, hashes);
 
 	return *FlatVector::GetData<hash_t>(hashes);
 }
@@ -401,6 +408,9 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 	//	Destruct the result aggregates
 	if (aggr.function.HasStateDestructorCallback()) {
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, count);
+		allocator.FreeAll();
+	} else if (aggr.function.IsHolistic()) {
+		// holistic finalizers copy their results out of the arena
 		allocator.FreeAll();
 	}
 	live_count = 0;

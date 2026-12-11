@@ -1,0 +1,66 @@
+# name: test/sql/types/numeric/combinations/uhugeint_combinations.test
+# description: Testing resulting types of signed integer types combined with uhugeint
+# group: [combinations]
+
+# no integer type holds both UHUGEINT and negative values
+foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT
+
+query II
+select typeof([1::UHUGEINT, 1::{type}]), typeof([1::{type}, 1::UHUGEINT]);
+----
+DOUBLE[]	DOUBLE[]
+
+query I
+select unnest([340282366920938463463374607431768211455::UHUGEINT, (-1)::{type}]);
+----
+3.402823669209385e+38
+-1.0
+
+query II
+select 340282366920938463463374607431768211455::UHUGEINT > (-1)::{type}, (-1)::{type} = 340282366920938463463374607431768211455::UHUGEINT;
+----
+true	false
+
+query I
+select typeof(COALESCE(1::UHUGEINT, 1::{type}));
+----
+DOUBLE
+
+query I
+select 340282366920938463463374607431768211455::UHUGEINT UNION ALL select (-1)::{type} ORDER BY 1;
+----
+-1.0
+3.402823669209385e+38
+
+endloop
+
+# unsigned types fit in UHUGEINT
+foreach type UTINYINT USMALLINT UINTEGER UBIGINT
+
+query I
+select typeof([1::UHUGEINT, 1::{type}]);
+----
+UHUGEINT[]
+
+endloop
+
+# integer literals
+query I
+select typeof([340282366920938463463374607431768211455::UHUGEINT, -1]);
+----
+DOUBLE[]
+
+# narrower signed and unsigned types are unchanged
+query IIII
+select typeof([1::TINYINT, 1::UTINYINT]), typeof([1::SMALLINT, 1::USMALLINT]), typeof([1::INTEGER, 1::UINTEGER]), typeof([1::BIGINT, 1::UBIGINT]);
+----
+SMALLINT[]	INTEGER[]	BIGINT[]	HUGEINT[]
+
+# columns
+statement ok
+CREATE TABLE tbl AS SELECT 340282366920938463463374607431768211455::UHUGEINT u, (-1)::TINYINT t, (-1)::BIGINT b;
+
+query IIII
+SELECT [u, t], u > t, u = b, greatest(u, b) FROM tbl;
+----
+[3.402823669209385e+38, -1.0]	true	false	3.402823669209385e+38

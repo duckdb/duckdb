@@ -16,6 +16,7 @@
 #include <condition_variable>
 
 namespace duckdb {
+class DataTable;
 class DuckTransactionManager;
 class DuckTransaction;
 struct UndoBufferProperties;
@@ -67,7 +68,12 @@ public:
 		return ++next_checkpoint_id;
 	}
 	void SetActiveCheckpoint(idx_t checkpoint_id);
-	void ResetActiveCheckpoint();
+	//! Ends the checkpoint. If it succeeded, frees the tables that drops handed over to it
+	void ResetActiveCheckpoint(bool checkpoint_succeeded);
+	//! Hands dropped tables over to the running checkpoint, which frees them. False if none runs: the commit does
+	bool DeferDroppedTables(const vector<shared_ptr<DataTable>> &tables);
+	//! The next start time, and the earliest of the active transactions: the same if none, 0 if a cleanup waits
+	void GetStartTimes(transaction_t &next_start, transaction_t &lowest_active_start);
 
 	bool IsDuckTransactionManager() override {
 		return true;
@@ -102,22 +108,11 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Allocates the cleanup info, and reserves the space RemoveTransaction needs to re-home a transaction.
-	//! RemoveTransaction is noexcept, so it cannot do this itself: it must not allocate at all. Call this with
-	//! transaction_lock held, immediately before RemoveTransaction, so that a failure to allocate is reported
-	//! while the transaction lists are still untouched.
-	unique_ptr<DuckCleanupInfo> CreateCleanupInfo();
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Recompute lowest_visibility_bound over the active transactions, leaving out `exclude`, and
-	//! return its index among them (their count when absent). Caller holds the transaction lock
-	idx_t UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept;
+	//! Remove the given transaction from the list of active transactions and return any cleanup work.
+	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
+	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate (see CreateCleanupInfo)
+	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
 	//! Hand a cleanup to the background cleanup thread, if it has anything to do
 	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
@@ -130,6 +125,10 @@ private:
 
 	bool HasOtherTransactions(DuckTransaction &transaction);
 	void CleanupTransactions();
+	//! Lets the block manager reuse the blocks that checkpoints freed before every active transaction started
+	void ReuseFreedBlocks(transaction_t lowest_start) noexcept;
+	//! The earliest start time of the active transactions, checkpoints aside. Caller holds the transaction lock
+	transaction_t LowestActiveStart();
 
 	//! Whether a commit that needed a WAL sync is still in its commit path, possibly inside SyncUpTo
 	bool HasUnsyncedCommits();
@@ -150,6 +149,12 @@ private:
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to
 	//! every active transaction, so whatever it supersedes can be cleaned up or compacted
 	atomic<VisibilityBound> lowest_visibility_bound;
+	//! Guards the dropped tables that are handed over to a checkpoint
+	mutex deferred_tables_lock;
+	//! The dropped tables that the running checkpoint frees once it has written its header
+	vector<shared_ptr<DataTable>> deferred_tables;
+	//! The lowest start time of the transactions that stayed active when the last one ended, checkpoints aside
+	atomic<transaction_t> lowest_remaining_start;
 	//! The last commit timestamp
 	atomic<transaction_t> last_commit;
 	//! The currently active checkpoint, zero when none is running

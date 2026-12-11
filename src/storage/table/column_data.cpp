@@ -33,6 +33,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -110,6 +111,9 @@ bool ColumnData::HasUpdates() const {
 }
 
 optional_ptr<UpdateSegment> ColumnData::GetUpdates() const {
+	if (!updates->may_exist.load(std::memory_order_acquire)) {
+		return nullptr;
+	}
 	lock_guard<mutex> guard(updates->lock);
 	return updates->segment.get();
 }
@@ -131,9 +135,9 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 			bool validity_in_parent = segment.GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY;
 			Vector base_data(validity_in_parent ? parent->type : type);
 			if (validity_in_parent) {
-				parent->FetchBaseRows(QueryContext(), offsets.data(), sel, offsets.size(), base_data, 0);
+				parent->FetchBaseRows(GetDatabase().GetContext(), offsets.data(), sel, offsets.size(), base_data, 0);
 			}
-			FetchBaseRows(QueryContext(), offsets.data(), sel, offsets.size(), base_data, 0);
+			FetchBaseRows(GetDatabase().GetContext(), offsets.data(), sel, offsets.size(), base_data, 0);
 			update_segment->StoreBaseValues(visibility_bound, vector_index, base_data);
 		}
 	}
@@ -207,6 +211,10 @@ bool ColumnData::HasAnyChanges() const {
 bool ColumnData::HasInexactStatistics() const {
 	// updates still in the segment may have widened the statistics as well
 	return stats_inexact || HasUpdates();
+}
+
+bool ColumnData::HasAnyUpdates() const {
+	return HasUpdates();
 }
 
 idx_t ColumnData::GetMaxEntry() {
@@ -457,6 +465,8 @@ void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 		// the segment lives as long as the shared object, so the update can run without this lock
 		lock_guard<mutex> guard(updates->lock);
 		if (!updates->segment) {
+			// publish before construction so readers synchronize through the lock
+			updates->may_exist.store(true, std::memory_order_release);
 			updates->segment = make_uniq<UpdateSegment>(*this);
 		}
 		segment = updates->segment.get();
@@ -578,7 +588,7 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	        : *state.current;
 	// segment rows are relative to the row group
 	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.GetClientContext(), checked_segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
@@ -591,7 +601,7 @@ FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const S
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	auto segment = data.GetSegment(row);
 	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckSegmentStatistics(state.context.GetClientContext(), *segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
@@ -899,13 +909,12 @@ void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector 
 	              result_offset);
 }
 
-void ColumnData::FetchBaseRows(const QueryContext &context, const idx_t *offsets, const SelectionVector &sel,
-                               idx_t fetch_count, Vector &result, idx_t result_offset) {
+void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
+                               Vector &result, idx_t result_offset) {
 	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
-	ColumnScanState scan_state(nullptr);
-	scan_state.context = context;
+	ColumnScanState scan_state(nullptr, context);
 	scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	SelectionVector window_sel;
 	idx_t idx = 0;
@@ -977,7 +986,8 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 		}
 		offsets[i] = UnsafeNumericCast<idx_t>(row_ids[i]) - row_group_start;
 	}
-	FetchBaseRows(QueryContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result, 0);
+	FetchBaseRows(GetDatabase().GetContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result,
+	              0);
 }
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
@@ -1533,7 +1543,7 @@ struct ListBlockIds : public BlockIdVisitor {
 	vector<block_id_t> &block_ids;
 };
 
-void ColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void ColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                       vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options) {
 	D_ASSERT(!col_path.empty());
 

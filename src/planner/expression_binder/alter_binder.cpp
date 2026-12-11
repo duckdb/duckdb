@@ -38,16 +38,22 @@ string AlterBinder::UnsupportedAggregateMessage() {
 }
 
 BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t depth) {
-	if (!col_ref.IsQualified()) {
-		// Try binding as a lambda parameter.
-		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
-		if (lambda_ref) {
-			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
-		}
+	if (col_ref.IsQualified()) {
+		// the first name (after the table name) is bound on its own, the remaining names are struct fields:
+		// a field of a lambda parameter is not a captured column
+		return BindQualifiedColumnName(col_ref, table.name);
 	}
 
-	if (col_ref.ColumnNames().size() > 1) {
-		return BindQualifiedColumnName(col_ref, table.name);
+	// Try binding as a lambda parameter.
+	auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
+	if (lambda_ref) {
+		return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
+	}
+
+	if (lambda_bindings && !lambda_bindings->empty()) {
+		// FIXME: the columns are bound as references into the scanned chunk, which a lambda cannot capture
+		throw NotImplementedException(
+		    "Lambda functions that capture a column of the table are currently not supported in alter statement");
 	}
 
 	auto col_name = col_ref.ColumnNames()[0];

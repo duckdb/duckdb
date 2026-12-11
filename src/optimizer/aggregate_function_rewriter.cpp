@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -69,16 +70,26 @@ public:
 struct AnalyzedAggregateRewrite {
 	virtual ~AnalyzedAggregateRewrite() = default;
 
+	struct ConsumerReplacement {
+		ConsumerReplacement(unique_ptr<Expression> &target, unique_ptr<Expression> replacement)
+		    : target(target), replacement(std::move(replacement)) {
+		}
+
+		reference<unique_ptr<Expression>> target;
+		unique_ptr<Expression> replacement;
+	};
+
 	//! The aggregate that replaces the original aggregate
 	unique_ptr<Expression> aggregate;
 	//! The helper aggregates of the rewrite. A helper that equals an aggregate of the operator re-uses that aggregate
 	vector<unique_ptr<Expression>> helpers;
+	//! Prepared consumer edits, applied together with the aggregate replacement.
+	vector<ConsumerReplacement> consumer_replacements;
 
-	//! Whether a projection computes the result of the original aggregate: without one, the rewritten aggregate is
-	//! the result
+	//! Whether a projection computes the rewritten output; otherwise the replacement aggregate is the output.
 	virtual bool HasProjection() const = 0;
-	//! The result of the original aggregate, computed from the rewritten aggregate and the helpers (in the order of
-	//! `helpers`)
+	//! Compute the output from the replacement aggregate and helpers, in helper order.
+	//! Preserve the original result unless consumer_replacements accounts for every affected use.
 	virtual unique_ptr<Expression> CreateProjectionExpression(Optimizer &optimizer,
 	                                                          unique_ptr<Expression> aggregate_ref,
 	                                                          vector<unique_ptr<Expression>> helper_refs) const = 0;
@@ -90,7 +101,208 @@ public:
 	virtual ~AggregateRewriteAnalyzer() = default;
 
 	//! Returns the rewrite of the aggregate, or nullptr if the aggregate stays as it is
-	virtual unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) = 0;
+	virtual unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, idx_t index) = 0;
+};
+
+//! Computes the scalar cardinality once per group. An empty qualifying set leaves BOOL_OR NULL.
+struct DistinctListLengthRewrite : public AnalyzedAggregateRewrite {
+	bool HasProjection() const override {
+		return true;
+	}
+
+	unique_ptr<Expression> CreateProjectionExpression(Optimizer &optimizer, unique_ptr<Expression> count,
+	                                                  vector<unique_ptr<Expression>> helper_refs) const override {
+		vector<unique_ptr<Expression>> terms;
+		terms.push_back(std::move(count));
+		terms.push_back(
+		    BoundCastExpression::AddCastToType(optimizer.context, std::move(helper_refs[0]), LogicalType::BIGINT));
+		return BindBuiltinScalarExpression(optimizer.context, "+", std::move(terms));
+	}
+};
+
+//! Rewriting a value-returning LIST requires proving what its consumers observe before changing its output type.
+class DistinctListLengthRule : public AggregateRewriteAnalyzer {
+public:
+	explicit DistinctListLengthRule(Optimizer &optimizer) : optimizer(optimizer) {
+	}
+
+	void PrepareRewrites(LogicalOperator &root) {
+		vector<reference<LogicalOperator>> consumers;
+		auto op = &root;
+		while (op->type == LogicalOperatorType::LOGICAL_PROJECTION || op->type == LogicalOperatorType::LOGICAL_FILTER) {
+			consumers.emplace_back(*op);
+			op = op->children[0].get();
+		}
+		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !consumers.empty()) {
+			InspectConsumers(op->Cast<LogicalAggregate>(), consumers);
+		}
+		for (auto &child : op->children) {
+			PrepareRewrites(*child);
+		}
+	}
+
+	bool HasRewrites() const {
+		return !rewrites.empty();
+	}
+
+	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, idx_t index) override {
+		auto entry = rewrites.find(ColumnBinding(aggr.aggregate_index, ProjectionIndex(index)));
+		if (entry == rewrites.end()) {
+			return nullptr;
+		}
+		auto result = std::move(entry->second);
+		rewrites.erase(entry);
+		return result;
+	}
+
+private:
+	unique_ptr<DistinctListLengthRewrite> PlanRewrite(const BoundAggregateExpression &list) {
+		auto &key = *list.GetChildren()[0];
+		auto &filter = list.GetFilter();
+		FunctionBinder binder(optimizer.context);
+		auto result = make_uniq<DistinctListLengthRewrite>();
+		vector<unique_ptr<Expression>> count_args;
+		count_args.push_back(key.Copy());
+		// DISTINCT COUNT binds the comparison key, including its collation. Test the original value for NULL.
+		result->aggregate = binder.BindAggregateFunction(
+		    GetBuiltinAggregateFunction(optimizer.context, CountFun::Name, {key.GetReturnType()}),
+		    std::move(count_args), filter ? filter->Copy() : nullptr, AggregateType::DISTINCT);
+		vector<unique_ptr<Expression>> null_args;
+		null_args.push_back(
+		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, key.Copy()));
+		result->helpers.push_back(binder.BindAggregateFunction(
+		    GetBuiltinAggregateFunction(optimizer.context, "bool_or", {LogicalType::BOOLEAN}), std::move(null_args),
+		    filter ? filter->Copy() : nullptr));
+		return result;
+	}
+
+private:
+	struct ListUses {
+		vector<reference<unique_ptr<Expression>>> lengths;
+		vector<reference<unique_ptr<Expression>>> forwarded;
+		bool observes_elements = false;
+	};
+	using ListBindings = column_binding_map_t<idx_t>;
+
+	static bool IsCandidate(const BoundAggregateExpression &list) {
+		auto &fn = list.Function();
+		auto &args = list.GetChildren();
+		if (!list.IsDistinct() || list.GetOrderBys() ||
+		    list.StateExportMode() == AggregateStateExportMode::STATE_EXPORT || fn.GetCatalogName() != SYSTEM_CATALOG ||
+		    fn.GetSchemaName() != DEFAULT_SCHEMA || fn.GetName() != "list" || args.size() != 1 ||
+		    args[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+		auto &type = args[0]->GetReturnType();
+		if (type.HasAlias() || (!type.IsIntegral() && type.id() != LogicalTypeId::VARCHAR)) {
+			return false;
+		}
+		// The two aggregate states consume the same filter. Do not duplicate an observable evaluation.
+		auto &filter = list.GetFilter();
+		return !filter ||
+		       (!filter->IsVolatile() && filter->IsConsistent() && !filter->CanThrow() && !filter->HasSubquery());
+	}
+
+	static optional_idx ListReference(const Expression &expr, const ListBindings &bindings) {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &ref = expr.Cast<BoundColumnRefExpression>();
+			auto entry = bindings.find(ref.Binding());
+			if (ref.Depth() == 0 && entry != bindings.end()) {
+				return entry->second;
+			}
+		}
+		return optional_idx();
+	}
+
+	static void InspectExpression(unique_ptr<Expression> &expr, const ListBindings &bindings, vector<ListUses> &uses) {
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			auto &func = expr->Cast<BoundFunctionExpression>();
+			auto &fn = func.Function();
+			if (fn.GetCatalogName() == SYSTEM_CATALOG && fn.GetSchemaName() == DEFAULT_SCHEMA &&
+			    (fn.GetName() == "length" || fn.GetName() == "len") && func.GetChildren().size() == 1 &&
+			    expr->GetReturnType() == LogicalType::BIGINT) {
+				auto index = ListReference(*func.GetChildren()[0], bindings);
+				if (index.IsValid()) {
+					uses[index.GetIndex()].lengths.emplace_back(expr);
+					return;
+				}
+			}
+		}
+		auto index = ListReference(*expr, bindings);
+		if (index.IsValid()) {
+			uses[index.GetIndex()].observes_elements = true;
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<Expression> &child) { InspectExpression(child, bindings, uses); });
+	}
+
+	void InspectConsumers(LogicalAggregate &aggr, const vector<reference<LogicalOperator>> &consumers) {
+		ListBindings bindings;
+		for (idx_t i = 0; i < aggr.expressions.size(); i++) {
+			if (IsCandidate(aggr.expressions[i]->Cast<BoundAggregateExpression>())) {
+				bindings.emplace(ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)), i);
+			}
+		}
+		if (bindings.empty()) {
+			return;
+		}
+		vector<ListUses> uses(aggr.expressions.size());
+		// Follow LIST aliases towards the root. Filters pass bindings through; projections create fresh bindings.
+		for (auto it = consumers.rbegin(); it != consumers.rend() && !bindings.empty(); ++it) {
+			auto &op = it->get();
+			if (op.HasProjectionMap()) {
+				return;
+			}
+			ListBindings forwarded;
+			for (idx_t i = 0; i < op.expressions.size(); i++) {
+				auto &expr = op.expressions[i];
+				if (expr->HasSubquery()) {
+					return;
+				}
+				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+					auto index = ListReference(*expr, bindings);
+					if (index.IsValid()) {
+						forwarded.emplace(ColumnBinding(op.Cast<LogicalProjection>().table_index, ProjectionIndex(i)),
+						                  index.GetIndex());
+						uses[index.GetIndex()].forwarded.emplace_back(expr);
+						continue;
+					}
+				}
+				InspectExpression(expr, bindings, uses);
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				bindings = std::move(forwarded);
+			}
+		}
+		// A list leaving this region can be observed by the caller or by an unsupported operator.
+		for (auto &binding : bindings) {
+			uses[binding.second].observes_elements = true;
+		}
+		for (idx_t i = 0; i < uses.size(); i++) {
+			auto &use = uses[i];
+			if (use.observes_elements || use.lengths.empty()) {
+				continue;
+			}
+			auto rewrite = PlanRewrite(aggr.expressions[i]->Cast<BoundAggregateExpression>());
+			for (auto &slot : use.forwarded) {
+				auto &expr = slot.get();
+				rewrite->consumer_replacements.emplace_back(
+				    expr, expr->Cast<BoundColumnRefExpression>().WithReturnType(LogicalType::BIGINT));
+			}
+			for (auto &slot : use.lengths) {
+				auto &expr = slot.get();
+				auto &arg = expr->Cast<BoundFunctionExpression>().GetChildren()[0]->Cast<BoundColumnRefExpression>();
+				auto cardinality = arg.WithReturnType(LogicalType::BIGINT);
+				cardinality->SetAlias(expr->GetAlias());
+				rewrite->consumer_replacements.emplace_back(expr, std::move(cardinality));
+			}
+			rewrites.emplace(ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)), std::move(rewrite));
+		}
+	}
+
+	Optimizer &optimizer;
+	column_binding_map_t<unique_ptr<AnalyzedAggregateRewrite>> rewrites;
 };
 
 static unique_ptr<SetTypesMatcher> GetSmallIntegerTypesMatcher() {
@@ -209,16 +421,18 @@ private:
 };
 
 //! SUM(x + C) -> SUM(x) + C * COUNT(x)
+//! SUM(x - C) -> SUM(x) - C * COUNT(x)
+//! SUM(C - x) -> C * COUNT(x) - SUM(x)
 class SumRewriteRule : public AggregateRewriteRule {
 public:
 	explicit SumRewriteRule(Optimizer &optimizer) : AggregateRewriteRule(optimizer) {
-		// Match SUM(x + C) or SUM(C + x) on integer types
+		// Match SUM(x + C), SUM(C + x), SUM(x - C) or SUM(C - x) on integer types
 		auto op = make_uniq<AggregateExpressionMatcher>();
 		op->function = make_uniq<SpecificFunctionMatcher>("sum");
 		op->policy = SetMatcher::Policy::UNORDERED;
 
 		auto arithmetic = make_uniq<FunctionExpressionMatcher>();
-		arithmetic->function = make_uniq<SpecificFunctionMatcher>("+");
+		arithmetic->function = make_uniq<ManyFunctionMatcher>(identifier_set_t {"+", "-"});
 		arithmetic->type = make_uniq<IntegerTypeMatcher>();
 		auto child_constant_matcher = make_uniq<ConstantExpressionMatcher>();
 		auto child_expression_matcher = make_uniq<StableExpressionMatcher>();
@@ -234,35 +448,99 @@ public:
 
 public:
 	bool ShouldSkip(const LogicalAggregate &aggr) const override {
-		// This can probably be relaxed to be the same check as AvgRewriteRule,
-		// but behaviour (for now) is the same as the old SumRewriterOptimizer
-		return !aggr.groups.empty();
+		return !aggr.grouping_functions.empty();
+	}
+
+	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr) override {
+		auto &arithmetic = GetArithmetic(expr);
+		// unsigned subtraction commonly underflows and throws, and the rewrite would hide that error
+		if (arithmetic.Function().GetName() == "-" && !arithmetic.GetReturnType().IsSigned()) {
+			return false;
+		}
+		if (aggr.groups.empty()) {
+			return true;
+		}
+		if (optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
+			return false;
+		}
+		// the added COUNT(x) is extra per-group state, so only rewrite if SUM(x) or COUNT(x) is shared
+		auto &argument = *arithmetic.GetChildren()[1 - GetConstantIndex(arithmetic)];
+		for (auto &other : aggr.expressions) {
+			if (expr.Equals(*other)) {
+				continue;
+			}
+			if (ComputesSumOrCount(*other, argument)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	unique_ptr<Expression> Rewrite(unique_ptr<Expression> &, vector<reference<Expression>> &bindings,
 	                               vector<unique_ptr<Expression>> &additional_expressions) override {
 		auto &sum = bindings[0].get().Cast<BoundAggregateExpression>();
-		auto &addition = bindings[1].get().Cast<BoundFunctionExpression>();
-		idx_t const_idx = addition.GetChildren()[0]->GetExpressionType() == ExpressionType::VALUE_CONSTANT ? 0 : 1;
-		auto const_expr = std::move(addition.GetChildrenMutable()[const_idx]);
-		auto main_expr = std::move(addition.GetChildrenMutable()[1 - const_idx]);
+		auto &arithmetic = bindings[1].get().Cast<BoundFunctionExpression>();
+		const auto const_idx = GetConstantIndex(arithmetic);
+		const bool is_subtract = arithmetic.Function().GetName() == "-";
+		const bool sum_is_left = !is_subtract || const_idx == 1;
+		auto const_expr = std::move(arithmetic.GetChildrenMutable()[const_idx]);
+		auto main_expr = std::move(arithmetic.GetChildrenMutable()[1 - const_idx]);
 
-		// Turn SUM(x + C) into SUM(x)
+		// Turn SUM(x +/- C) into SUM(x) - this destroys the arithmetic expression
 		sum.GetChildrenMutable()[0] = main_expr->Copy();
 
 		additional_expressions.push_back(std::move(const_expr));
+		additional_expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(is_subtract)));
+		additional_expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(sum_is_left)));
 		return main_expr;
 	}
 
 	unique_ptr<Expression> CreateProjectionExpression(const LogicalType &aggr_type, unique_ptr<Expression> aggr_ref,
 	                                                  vector<unique_ptr<Expression>> additional_expressions) override {
-		// SUM(x) + C * COUNT(x): additional_expressions[0] is the const, additional_expressions[1] is COUNT(x) ref
+		// additional_expressions: the const, whether it is a subtraction, whether SUM(x) is the left operand,
+		// the COUNT(x) ref
 		auto cast_const =
 		    BoundCastExpression::AddCastToType(optimizer.context, std::move(additional_expressions[0]), aggr_type);
+		auto is_subtract = additional_expressions[1]->Cast<BoundConstantExpression>().GetValue().GetValue<bool>();
+		auto sum_is_left = additional_expressions[2]->Cast<BoundConstantExpression>().GetValue().GetValue<bool>();
 		auto cast_count =
-		    BoundCastExpression::AddCastToType(optimizer.context, std::move(additional_expressions[1]), aggr_type);
+		    BoundCastExpression::AddCastToType(optimizer.context, std::move(additional_expressions[3]), aggr_type);
 		auto multiply = optimizer.BindScalarFunction("*", std::move(cast_count), std::move(cast_const));
-		return optimizer.BindScalarFunction("+", std::move(aggr_ref), std::move(multiply));
+		const Identifier function_name = is_subtract ? "-" : "+";
+		if (sum_is_left) {
+			return optimizer.BindScalarFunction(function_name, std::move(aggr_ref), std::move(multiply));
+		}
+		return optimizer.BindScalarFunction(function_name, std::move(multiply), std::move(aggr_ref));
+	}
+
+private:
+	static idx_t GetConstantIndex(const BoundFunctionExpression &arithmetic) {
+		return arithmetic.GetChildren()[0]->GetExpressionType() == ExpressionType::VALUE_CONSTANT ? 0 : 1;
+	}
+
+	BoundFunctionExpression &GetArithmetic(Expression &expr) {
+		vector<reference<Expression>> bindings;
+		if (!matcher->Match(expr, bindings)) {
+			throw InternalException("SumRewriteRule: expression does not match SUM(x +/- C)");
+		}
+		return bindings[1].get().Cast<BoundFunctionExpression>();
+	}
+
+	//! Whether expr is SUM(argument), COUNT(argument) or SUM(argument +/- C)
+	bool ComputesSumOrCount(Expression &expr, const Expression &argument) {
+		vector<reference<Expression>> bindings;
+		if (matcher->Match(expr, bindings)) {
+			auto &arithmetic = bindings[1].get().Cast<BoundFunctionExpression>();
+			return arithmetic.GetChildren()[1 - GetConstantIndex(arithmetic)]->Equals(argument);
+		}
+		auto &aggregate = expr.Cast<BoundAggregateExpression>();
+		if (aggregate.GetFilter() || aggregate.GetOrderBys() ||
+		    aggregate.GetAggregateType() != AggregateType::NON_DISTINCT) {
+			return false;
+		}
+		const auto &name = aggregate.Function().GetName();
+		auto &children = aggregate.GetChildren();
+		return (name == "sum" || name == "count") && children.size() == 1 && children[0]->Equals(argument);
 	}
 };
 
@@ -543,7 +821,7 @@ private:
 			return false;
 		}
 		auto &case_expr = child.Cast<BoundCaseExpression>();
-		if (case_expr.CaseChecks().size() != 1) {
+		if (case_expr.Operand() || case_expr.CaseChecks().size() != 1) {
 			return false;
 		}
 		auto &when_expr = *case_expr.CaseChecks()[0].when_expr;
@@ -551,6 +829,10 @@ private:
 		auto &else_expr = case_expr.Else();
 		if (when_expr.IsVolatile() || !when_expr.IsConsistent() || when_expr.HasSubquery() || when_expr.IsAggregate() ||
 		    when_expr.IsWindow()) {
+			return false;
+		}
+		// the CASE evaluates c for every row, the rewritten filter `p AND c` skips c for the rows where p is false
+		if (aggr.GetFilter() && when_expr.CanThrow()) {
 			return false;
 		}
 		// the CASE evaluates the THEN branch for the matching rows only, the FILTER form for every row
@@ -720,7 +1002,8 @@ private:
 	}
 
 public:
-	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) override {
+	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, idx_t index) override {
+		auto &expr = *aggr.expressions[index];
 		ConditionalAggregate input;
 		if (!MatchConditionalAggregate(expr, input)) {
 			return nullptr;
@@ -831,11 +1114,14 @@ private:
 
 	//! Replaces the aggregate by the rewrite that the analyzer returns for it (if any) and adds the helper aggregates
 	bool RewriteAnalyzed(LogicalAggregate &aggr, idx_t aggr_idx, RewriteInfo &rewrite_info) {
-		rewrite_info.analyzed = analyzer->Analyze(aggr, *aggr.expressions[aggr_idx]);
+		rewrite_info.analyzed = analyzer->Analyze(aggr, aggr_idx);
 		if (!rewrite_info.analyzed) {
 			return false;
 		}
 		auto &analyzed = *rewrite_info.analyzed;
+		for (auto &consumer : analyzed.consumer_replacements) {
+			consumer.target.get() = std::move(consumer.replacement);
+		}
 		aggr.expressions[aggr_idx] = std::move(analyzed.aggregate);
 		for (auto &helper : analyzed.helpers) {
 			idx_t helper_idx;
@@ -992,6 +1278,12 @@ AggregateFunctionRewriter::~AggregateFunctionRewriter() {
 
 void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op) {
 	RewriteAggregateCallbacks(optimizer, op);
+	DistinctListLengthRule lengths(optimizer);
+	lengths.PrepareRewrites(*op);
+	if (lengths.HasRewrites()) {
+		AggregateFunctionRewriterInternal rewriter(optimizer, lengths);
+		rewriter.Optimize(op);
+	}
 	vector<unique_ptr<AggregateRewriteRule>> rules;
 	rules.push_back(make_uniq<AvgRewriteRule>(optimizer, *op));
 	rules.push_back(make_uniq<SumRewriteRule>(optimizer));

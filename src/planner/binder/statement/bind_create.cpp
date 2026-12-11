@@ -1,3 +1,4 @@
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -13,7 +14,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
+#include "duckdb/parser/catalog_name_stripper.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -35,6 +36,7 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -347,7 +349,7 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
 	auto view_binder = Binder::CreateBinder(context);
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
@@ -370,16 +372,20 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
 	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*view_binder);
+	}
 	result_types = query_node.types;
 	result_names = query_node.names;
 }
 
-void Binder::BindCreateViewInfo(CreateViewInfo &base) {
+void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
+	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
-		RemotePushdownOptimizer::StripCatalogName(*base.query, view_catalog);
+		CatalogNameStripper::Strip(*base.query, view_catalog);
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
@@ -404,8 +410,14 @@ void Binder::BindCreateViewInfo(CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
+	// the query of the view is stored, the reading engine binds it again
+	optional_ptr<const StorageManager> stored_in;
+	auto &attached = catalog.GetAttached();
+	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
+		stored_in = attached.GetStorageManager();
+	}
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names);
+	         dependencies, base.aliases, base.types, base.names, stored_in);
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
@@ -480,6 +492,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
+	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
 			for (const auto &type : function->types) {
@@ -590,10 +603,25 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} else {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
+			for (const auto &type : function->types) {
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters", true);
+			}
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types", true);
+			for (auto &default_parameter : function->default_parameters) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
+			}
+			// macro bodies are not bound, so their literal extract keys are checked
+			if (info.type == CatalogType::MACRO_ENTRY) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+				    *function->Cast<ScalarMacroFunction>().expression, true);
+			} else {
+				storage_manager.CheckQueryEmptyMemberNamesAreSupported(*function->Cast<TableMacroFunction>().query_node,
+				                                                       true);
+			}
 		}
 
-		vector<LogicalType> dummy_types;
-		vector<Identifier> dummy_names;
+		auto dummy_types = vector<LogicalType>::WithCapacity(function->parameters.size());
+		auto dummy_names = vector<Identifier>::WithCapacity(function->parameters.size());
 		// positional parameters
 		for (idx_t param_idx = 0; param_idx < function->parameters.size(); param_idx++) {
 			dummy_types.emplace_back(function->types.empty() ? LogicalType::UNKNOWN : function->types[param_idx]);
@@ -606,8 +634,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			    base.GetFunctionName().GetIdentifierName());
 		}
 
-		auto this_macro_binding =
-		    make_uniq<DummyBinding>(dummy_types, dummy_names, base.GetFunctionName().GetIdentifierName());
+		auto this_macro_binding = make_uniq<DummyBinding>(std::move(dummy_types), std::move(dummy_names),
+		                                                  base.GetFunctionName().GetIdentifierName());
 		macro_binding = this_macro_binding.get();
 
 		auto &dependencies = base.dependencies;
@@ -746,10 +774,13 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	create_trigger_info.temporary = table.temporary;
 
 	auto &schema = BindCreateSchema(create_trigger_info);
+	LegacyCase::Normalize(schema.ParentCatalog(), create_trigger_info);
 
 	// Block trigger creation on databases with an older storage version
 	auto &catalog = Catalog::GetCatalog(context, create_trigger_info.GetQualifiedName().Catalog());
 	auto &attached = catalog.GetAttached();
+	// the trigger action is stored
+	optional_ptr<const StorageManager> stored_in;
 	if (attached.HasStorageManager()) {
 		auto &storage_manager = attached.GetStorageManager();
 		const auto since = StorageVersion::V2_0_0;
@@ -758,6 +789,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			string msg = "CREATE TRIGGER is only supported for storage versions v2.0.0 and higher.\n";
 			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.0.0)";
 			throw BinderException(msg);
+		}
+		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
+			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+			stored_in = storage_manager;
 		}
 	}
 
@@ -862,8 +897,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		if (create_trigger_info.trigger_action->type == QueryNodeType::UPDATE_QUERY_NODE) {
 			throw NotImplementedException("UPDATE trigger bodies in FOR EACH ROW triggers are not yet supported");
 		}
-		vector<Identifier> col_names;
-		vector<LogicalType> col_types;
+		auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
+		auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 		for (auto &col : table.GetColumns().Physical()) {
 			col_names.push_back(col.GetName());
 			col_types.push_back(col.GetType());
@@ -889,6 +924,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 	} else {
 		validation_binder->Bind(*body_copy);
+	}
+	if (stored_in) {
+		stored_in->CheckBoundEmptyMemberNamesAreSupported(*validation_binder);
 	}
 
 	return schema;
@@ -950,6 +988,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				}
 			}
 		}
+		// a deferred view is not bound, so its literal extract keys are checked
+		const auto deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
@@ -963,9 +1003,10 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
 			}
 		}
-		BindCreateViewInfo(base);
+		BindCreateViewInfo(schema.ParentCatalog(), base);
 		result.plan = make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_VIEW, std::move(stmt.info), &schema);
 		break;
 	}
@@ -1014,6 +1055,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			stmt.info->temporary = true;
 		}
 		properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
+		LegacyCase::Normalize(table.catalog, create_index_info);
 		result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
 		break;
 	}
@@ -1092,6 +1134,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = catalog.GetAttached();
 			if (!create_type_info.temporary && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckDecimalWidthIsSupported(create_type_info.type);
+				attached.GetStorageManager().CheckEmptyMemberNamesAreSupported(create_type_info.type, "types");
 			}
 		}
 		break;
