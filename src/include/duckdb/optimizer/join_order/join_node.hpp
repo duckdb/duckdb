@@ -10,6 +10,7 @@
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
 #include "duckdb/optimizer/relation_statistics/cardinality_value.hpp"
 #include "duckdb/optimizer/recursive_join_planning.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 
 namespace duckdb {
 
@@ -23,8 +24,7 @@ public:
 	           vector<reference<JoinPredicate>> predicates, bool generated_cross_product, JoinRelationSet &left,
 	           JoinRelationSet &right, double cost);
 	//! Create a leaf node in the join tree
-	//! set cost to 0 for leaf nodes
-	//! cost will be the cost to *produce* an intermediate table
+	//! Leaf work is initialized from its eligible scans.
 	explicit DPJoinNode(JoinRelationSet &set);
 
 public:
@@ -45,6 +45,9 @@ public:
 	//! in the cost model is error prone. If the plan enumerator join node is updated and not the cost model
 	//! the whole Join Order Optimizer can start exhibiting undesired behavior.
 	double cost;
+	//! Scan work can decrease when an enclosing build supplies a selective runtime filter.
+	double scan_cost = 0;
+	column_binding_map_t<double> runtime_filter_selectivity;
 	//! Candidate output used when composing parent estimates and costs.
 	CardinalityValue cardinality {0};
 	RecursiveJoinProperties recursive_properties;

@@ -15,6 +15,17 @@
 
 namespace duckdb {
 
+struct PushdownFilterTarget;
+
+struct JoinFilterBuildSideHeuristics {
+	static constexpr idx_t MIN_FILTER_TARGET_CARDINALITY = 1000000;
+	static constexpr idx_t MAX_BUILD_TO_TARGET_RATIO = 64;
+	static constexpr idx_t SEMI_JOIN_FILTER_TARGET_RATIO = 3;
+
+	static void GetFilterTargets(LogicalOperator &op, const Expression &expression,
+	                             vector<PushdownFilterTarget> &targets);
+};
+
 struct BuildSize {
 	double left_side;
 	double right_side;

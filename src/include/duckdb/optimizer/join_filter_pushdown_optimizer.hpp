@@ -56,6 +56,7 @@ public:
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
+	static bool IsFiltering(const LogicalOperator &op, GroupingTraversal grouping = GroupingTraversal::DESCEND);
 
 private:
 	class CTEFilterCollector;

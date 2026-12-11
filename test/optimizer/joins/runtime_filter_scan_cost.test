@@ -1,0 +1,46 @@
+# name: test/optimizer/joins/runtime_filter_scan_cost.test
+# description: Join ordering accounts for the fact scan work saved by a selective dimension build
+# group: [joins]
+
+# Keep compression projections from obscuring the join structure in debug builds.
+statement ok
+SET disabled_optimizers='compressed_materialization';
+
+statement ok
+CREATE TABLE facts AS
+SELECT (i%200000)::INTEGER d,i::INTEGER c,(i*131%200000)::INTEGER cd,i::BIGINT v
+FROM range(2000000) t(i);
+
+statement ok
+CREATE TABLE customers AS
+SELECT i::INTEGER id,(i%10000)::INTEGER a,(i%13)::INTEGER b FROM range(20000) t(i);
+
+statement ok
+CREATE TABLE addresses AS
+SELECT i::INTEGER id,(i%50)::INTEGER s FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE dates AS
+SELECT i::INTEGER id,(1998+i//365)::INTEGER y FROM range(2000) t(i);
+
+statement ok
+CREATE TABLE demographics AS
+SELECT i::INTEGER id,(i%2)::INTEGER sex,(i%35)::INTEGER edu FROM range(20000) t(i);
+
+query II
+SELECT count(*),sum(f.v) FROM facts f,customers c,addresses a,dates d,demographics dem
+WHERE f.c=c.id AND c.a=a.id AND f.d=d.id AND f.cd=dem.id
+AND dem.sex=1 AND dem.edu<15 AND c.b<2
+AND a.s<45 AND d.y<1999;
+----
+6	524
+
+# Build the selective customer/address relation before joining it to the fact scan.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*),sum(f.v) FROM facts f,customers c,addresses a,dates d,demographics dem
+WHERE f.c=c.id AND c.a=a.id AND f.d=d.id AND f.cd=dem.id
+AND dem.sex=1 AND dem.edu<15 AND c.b<2
+AND a.s<45 AND d.y<1999;
+----
+physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN",\s*"children": \[\],\s*"extra_info": \{\s*"Table": "[^"]*[.]addresses"[^}]*\}\s*\},\s*\{\s*"name": "SEQ_SCAN",\s*"children": \[\],\s*"extra_info": \{\s*"Table": "[^"]*[.]customers"[^}]*\}\s*\}\s*\].*
