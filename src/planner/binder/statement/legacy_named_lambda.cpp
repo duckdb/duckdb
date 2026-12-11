@@ -44,10 +44,12 @@ public:
 	      can_forward_lambda(can_forward_lambda) {
 	}
 
-	void VisitExpression(const ParsedExpression &expression) {
+	void VisitExpression(ParsedExpression &expression) {
 		switch (expression.GetExpressionClass()) {
 		case ExpressionClass::FUNCTION:
-			CheckCall(expression.Cast<FunctionExpression>());
+			if (VisitFunction(expression.Cast<FunctionExpression>())) {
+				return;
+			}
 			break;
 		case ExpressionClass::SUBQUERY:
 			VisitQuery(*expression.Cast<SubqueryExpression>().Subquery()->node);
@@ -56,7 +58,7 @@ public:
 			break;
 		}
 		ParsedExpressionIterator::EnumerateChildren(expression,
-		                                            [&](const ParsedExpression &child) { VisitExpression(child); });
+		                                            [&](ParsedExpression &child) { VisitExpression(child); });
 	}
 
 	void VisitQuery(QueryNode &query) {
@@ -67,11 +69,10 @@ public:
 	}
 
 private:
-	void CheckCall(const FunctionExpression &function) {
+	bool NeedsMappingCheck(const FunctionExpression &function) const {
 		if (function.UsesPositionalLambdaArguments() ||
-		    (storage.GetStorageVersion() < StorageVersion::V2_0_0 && function.IsLegacyFunctionCall()) ||
-		    ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			return;
+		    (storage.GetStorageVersion() < StorageVersion::V2_0_0 && function.IsLegacyFunctionCall())) {
+			return false;
 		}
 		auto &args = function.GetArguments();
 		bool has_name = false;
@@ -82,30 +83,57 @@ private:
 			could_have_lambda = could_have_lambda || expression_class == ExpressionClass::LAMBDA ||
 			                    (can_forward_lambda && expression_class == ExpressionClass::COLUMN_REF);
 		}
-		if (!has_name || !could_have_lambda) {
-			return;
+		return has_name && could_have_lambda;
+	}
+
+	bool VisitFunction(FunctionExpression &function) {
+		const bool is_unnest = ExpressionBinder::IsUnnestFunction(function.FunctionName());
+		const bool check_mapping = !is_unnest && NeedsMappingCheck(function);
+		if (!check_mapping && !function.IsLambdaFunction()) {
+			return false;
 		}
-		if (!binder) {
+		if (!qualifier) {
 			binder = Binder::CreateBinder(context);
 			binder->SetSearchPath(catalog, schema_path);
+			qualifier = make_uniq<ColumnQualifier>(*binder);
 		}
-		ColumnQualifier qualifier(*binder);
-		auto resolved = qualifier.ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
-		if (!resolved.entry) {
-			// A deferred call can resolve to a lambda function when the definition is used.
-			RequireCurrentStorage(function);
-		}
-		if (resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
-			// The implicit receiver occupies a positional argument in both mappings.
+		LambdaArgumentScope scope {optional_idx(), true};
+		if (!is_unnest) {
+			auto resolved = qualifier->ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
+			const bool has_receiver =
+			    resolved.entry && resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && resolved.receiver;
 			unique_ptr<ParsedExpression> qualified;
-			if (resolved.receiver) {
+			if (has_receiver) {
+				// Match both mappings with the implicit receiver in its positional slot.
 				qualified = function.Copy();
 				resolved.Apply(qualified->Cast<FunctionExpression>());
 			}
 			auto &call = qualified ? qualified->Cast<FunctionExpression>() : function;
-			CheckResolvedCall(resolved.entry->Cast<ScalarFunctionCatalogEntry>(), call);
+			if (check_mapping) {
+				CheckCall(function, resolved.entry, call);
+			}
+			scope = ColumnQualifier::GetLambdaArgumentScope(call, resolved.entry);
+			if (has_receiver && scope.index.IsValid()) {
+				// Visit the original arguments without the receiver.
+				auto index = scope.index.GetIndex();
+				scope.index = index > 0 ? optional_idx(index - 1) : optional_idx();
+			}
 		}
-		if (function.GetQualifiedName().Path().size() == 1 && !resolved.entry->ParentCatalog().IsSystemCatalog()) {
+		qualifier->VisitFunctionChildren(function, scope, lambda_params,
+		                                 [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); });
+		return true;
+	}
+
+	void CheckCall(const FunctionExpression &function, optional_ptr<CatalogEntry> entry,
+	               const FunctionExpression &call) {
+		if (!entry) {
+			// A deferred call can resolve to a lambda function when the definition is used.
+			RequireCurrentStorage(function);
+		}
+		if (entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+			CheckResolvedCall(entry->Cast<ScalarFunctionCatalogEntry>(), call);
+		}
+		if (function.GetQualifiedName().Path().size() == 1 && !entry->ParentCatalog().IsSystemCatalog()) {
 			// A stored definition can see the built-in after a shadowing function is dropped.
 			auto &system_catalog = Catalog::GetSystemCatalog(context);
 			auto system_name =
@@ -138,6 +166,8 @@ private:
 	vector<Identifier> schema_path;
 	bool can_forward_lambda;
 	shared_ptr<Binder> binder;
+	unique_ptr<ColumnQualifier> qualifier;
+	vector<identifier_set_t> lambda_params;
 };
 
 template <class VISITOR>
@@ -217,7 +247,8 @@ void LegacyNamedLambda::Check(ClientContext &context, CatalogEntry &entry, const
 	auto storage = LegacyLambdaStorage(catalog, entry.temporary);
 	if (storage) {
 		StoredLambdaCheck check(context, catalog, *storage, entry.ParentSchema().GetSchemaPath(), false);
-		check.VisitExpression(expression);
+		auto expression_copy = expression.Copy();
+		check.VisitExpression(*expression_copy);
 	}
 }
 
