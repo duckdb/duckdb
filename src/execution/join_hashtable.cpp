@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"
@@ -2661,27 +2662,27 @@ void ScanStructure::ScanKeyMatches(DataChunk &keys, DataChunk &probe_data) {
 template <bool MATCH>
 void ScanStructure::NextSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
 	D_ASSERT(ht.lhs_output_in_probe.size() == result.ColumnCount());
-
-	// create the selection vector from the matches that were found
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	optional<array_ptr<sel_t>> true_sel, false_sel;
-	if (MATCH) {
-		true_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	} else {
-		false_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	}
-	auto true_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
-	auto result_count = MATCH ? true_count : keys.size() - true_count;
-	// construct the final result
-	if (result_count > 0) {
-		// extract only OUTPUT columns from probe_data
-		for (idx_t i = 0; i < ht.lhs_output_in_probe.size(); i++) {
-			idx_t probe_col_idx = ht.lhs_output_in_probe[i];
-			result.data[i].Slice(probe_data.data[probe_col_idx], sel, result_count);
-		}
-	} else {
+	// SEMI and ANTI count each matched probe row once, including matches from bitmap lookups.
+	D_ASSERT(local_probe_matches == idx_t(std::count(found_match.get(), found_match.get() + keys.size(), true)));
+	const auto result_count = MATCH ? local_probe_matches : keys.size() - local_probe_matches;
+	if (result_count == 0) {
 		D_ASSERT(result.size() == 0);
+		return;
 	}
+
+	const bool full_identity = result_count == keys.size();
+	if (!full_identity) {
+		// SEMI/ANTI need no deferred matches, so use last_sel_vector as a spare while downstream holds the last result.
+		std::swap(lhs_sel_vector, last_sel_vector);
+		if (lhs_sel_vector.Capacity() < keys.size() ||
+		    lhs_sel_vector.sel_data().use_count(std::memory_order_acquire) != 1) {
+			lhs_sel_vector.Initialize(keys.size());
+		}
+		optional<array_ptr<sel_t>> true_sel, false_sel;
+		(MATCH ? true_sel : false_sel) = array_ptr<sel_t>(lhs_sel_vector.data(), lhs_sel_vector.Capacity());
+		SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
+	}
+	ProjectProbeColumns(probe_data, lhs_sel_vector, result_count, result, full_identity);
 }
 
 void ScanStructure::NextSemiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
@@ -3063,16 +3064,10 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 	// Single pass - no state machine needed.
 	D_ASSERT(!ht.chains_longer_than_one.load(std::memory_order_relaxed));
 
-	// First scan for key matches
-	ScanKeyMatches(keys, probe_data);
-	// Should always be 0 after scanning key matches once when !ht.chains_longer_than_one
-	D_ASSERT(this->count == 0);
-
-	// Build result_sel from found_match so we know which positions to gather RHS data from.
-	SelectionVector result_sel(STANDARD_VECTOR_SIZE);
-	const idx_t probe_size = probe_data.size();
-	auto result_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, probe_size,
-	                                                       array_ptr<sel_t>(result_sel.data(), result_sel.Capacity()));
+	// Each probe row has at most one candidate. Gather the matches directly into their original positions.
+	const auto match_count = count ? ResolvePredicates(keys, probe_data, chain_match_sel_vector, nullptr) : 0;
+	count = 0;
+	const auto probe_size = probe_data.size();
 
 	// Reference the columns of the left side from the result (zero-copy).
 	D_ASSERT(ht.lhs_output_in_probe.size() > 0);
@@ -3081,7 +3076,7 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 		result.data[i].Reference(probe_data.data[probe_col_idx]);
 	}
 
-	const JoinBuildSelection build_selection(result_sel, result_count, result_sel, probe_size);
+	const JoinBuildSelection build_selection(chain_match_sel_vector, match_count, chain_match_sel_vector, probe_size);
 	ht.GatherRHS(pointers, build_selection, result, ht.lhs_output_in_probe.size(), dictionary_gather_state);
 
 	// single pass - done
