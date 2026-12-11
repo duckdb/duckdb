@@ -751,7 +751,8 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
+bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start,
+                            optional_ptr<const TableFilter> skip_filter) {
 	for (const auto &filter : filters.GetPruningFilters()) {
 		vector<BaseStatistics> input_stats;
 		input_stats.reserve(filter.column_ids.size());
@@ -788,6 +789,9 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 	for (idx_t i = 0; i < filter_list.size(); i++) {
 		auto &entry = filter_list[i];
 		auto &filter = entry.filter;
+		if (skip_filter.get() == &filter) {
+			continue;
+		}
 		const auto &base_column_index = entry.table_column_index;
 
 		FilterPropagateResult prune_result;

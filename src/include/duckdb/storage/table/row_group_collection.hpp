@@ -119,6 +119,9 @@ public:
 
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
+	//! Capture the row group tree and scan bounds before choosing the first row group.
+	void InitializeScanState(Context &context, CollectionScanState &state);
+	static void InitializeFirstRowGroup(CollectionScanState &state);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
 	void InitializeScanWithOffset(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                              idx_t start_row, idx_t end_row);
@@ -134,7 +137,8 @@ public:
 	RowGroupIterationHelper Chunks(DuckTransaction &transaction, const vector<StorageIndex> &column_ids);
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
-	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
+	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state,
+	           optional_ptr<ScanFilterInfo> pruning_filters = nullptr);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);
