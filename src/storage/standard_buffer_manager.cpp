@@ -179,6 +179,13 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(MemoryTag tag
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx_t block_size, idx_t block_header_size,
                                                               bool can_destroy, Context &context) {
+	if (tag == MemoryTag::EXTERNAL_FILE_CACHE && !can_destroy) {
+		const auto block_alloc_size = GetBlockAllocSize();
+		if (block_size < block_alloc_size && block_size + block_header_size > block_alloc_size) {
+			// Keep a sub-block range eligible for grouped spill even when the header does not fit.
+			block_header_size = 0;
+		}
+	}
 	auto alloc_size = GetAllocSize(block_size + block_header_size);
 
 	// Evict blocks until there is enough memory to store the buffer.
@@ -555,11 +562,12 @@ bool StandardBufferManager::EncryptTemporaryFiles() {
 
 void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id,
                                                  FileBuffer &buffer) {
-	// WriteTemporaryBuffer assumes that we never write a buffer below DEFAULT_BLOCK_ALLOC_SIZE.
 	RequireTemporaryDirectory();
 
-	// Append to a few grouped files.
-	if (buffer.AllocSize() == GetBlockAllocSize()) {
+	// Group full blocks and small external file cache buffers.
+	const auto alloc_size = buffer.AllocSize();
+	const auto block_alloc_size = GetBlockAllocSize();
+	if (alloc_size == block_alloc_size || (tag == MemoryTag::EXTERNAL_FILE_CACHE && alloc_size < block_alloc_size)) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().WriteTemporaryBuffer(context, block_id, buffer);
 		evicted_data_per_tag[uint8_t(tag)] += eviction_size;
 		auto profiler = context.TryGetQueryProfiler();
@@ -569,8 +577,7 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		return;
 	}
 
-	// Get the path to write to.
-	// These files are .block, and variable sized (larger then 256kb), as opposed to .tmp
+	// Write other allocations to individual .block files.
 	auto path = GetTemporaryPath(block_id);
 
 	idx_t header_size = sizeof(idx_t) * 2;
@@ -630,7 +637,7 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 
 		idx_t eviction_size = 0;
 		auto buffer = temporary_directory.handle->GetTempFile().ReadTemporaryBuffer(
-		    context, id, std::move(reusable_buffer), &eviction_size);
+		    context, id, block.GetMemory().GetMemoryUsage(), std::move(reusable_buffer), &eviction_size);
 
 		// Decrement evicted size.
 		evicted_data_per_tag[uint8_t(tag)] -= eviction_size;

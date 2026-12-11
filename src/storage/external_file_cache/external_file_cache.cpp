@@ -441,8 +441,7 @@ BufferManager &ExternalFileCache::GetBufferManager() const {
 
 BufferHandle ExternalFileCache::AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes) {
 	const bool spill = Settings::Get<ExternalFileCacheSpillSetting>(buffer_manager.GetDatabase()) &&
-	                   FileSystem::IsRemoteFile(path) && buffer_manager.HasTemporaryDirectory() &&
-	                   nr_bytes >= buffer_manager.GetBlockAllocSize();
+	                   FileSystem::IsRemoteFile(path) && buffer_manager.HasTemporaryDirectory();
 	return buffer_manager.Allocate(MemoryTag::EXTERNAL_FILE_CACHE, nr_bytes, !spill);
 }
 
