@@ -157,6 +157,12 @@
       ]
     },
     {
+      "reason": "Reading a missing field without converting its siblings requires extract pushdown from optimizer.",
+      "paths": [
+        "test/sql/copy/parquet/field_id_schema_missing_column_extract.test"
+      ]
+    },
+    {
       "reason": "Checks optimized DISTINCT LIST plans and collation-aware list lengths produced by the aggregate rewrites.",
       "paths": [
         "test/sql/aggregate/distinct/rewrite/distinct_list_length_optimized.test"
