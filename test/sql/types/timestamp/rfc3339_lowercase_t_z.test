@@ -1,0 +1,75 @@
+# name: test/sql/types/timestamp/rfc3339_lowercase_t_z.test
+# description: Time and timestamp casts accept a lowercase t separator and a lowercase z suffix, as RFC 3339 allows
+# group: [timestamp]
+
+query III
+SELECT '12:34:56z'::TIME, '12:34:56.5z'::TIME, '12:34:56 z'::TIME
+----
+12:34:56	12:34:56.5	12:34:56
+
+query II
+SELECT '12:34:56z'::TIME_NS, '12:34:56.123456789z'::TIME_NS
+----
+12:34:56	12:34:56.123456789
+
+query II
+SELECT '12:34:56z'::TIMETZ, '12:34:56.5 z'::TIMETZ
+----
+12:34:56+00	12:34:56.5+00
+
+query III
+SELECT '2024-01-01t12:34:56'::TIMESTAMP, '2024-01-01t12:34:56z'::TIMESTAMP, '2024-01-01 12:34:56z'::TIMESTAMP
+----
+2024-01-01 12:34:56	2024-01-01 12:34:56	2024-01-01 12:34:56
+
+query II
+SELECT '2024-01-01t12:34:56.123456789z'::TIMESTAMP_NS, '2024-01-01t12:34:56.123z'::TIMESTAMP_MS
+----
+2024-01-01 12:34:56.123456789	2024-01-01 12:34:56.123
+
+query IIII
+SELECT
+	'2024-01-01t12:34:56z'::TIMESTAMPTZ = '2024-01-01T12:34:56Z'::TIMESTAMPTZ,
+	'2024-01-01 12:34:56z'::TIMESTAMPTZ = '2024-01-01 12:34:56Z'::TIMESTAMPTZ,
+	'2024-01-01t12:34:56+02:00'::TIMESTAMPTZ = '2024-01-01T12:34:56+02:00'::TIMESTAMPTZ,
+	'2024-01-01t12:34:56.5'::TIMESTAMPTZ = '2024-01-01T12:34:56.5'::TIMESTAMPTZ
+----
+true	true	true	true
+
+# a lowercase z still means UTC, so a TIMESTAMPTZ with z equals one with +00
+query I
+SELECT '2024-01-01t12:34:56z'::TIMESTAMPTZ = '2024-01-01 12:34:56+00'::TIMESTAMPTZ
+----
+true
+
+# only a single t or z is allowed, in the same places as T and Z
+query IIIIII
+SELECT
+	TRY_CAST('12:34:56zz' AS TIME),
+	TRY_CAST('12:34:56Zz' AS TIMETZ),
+	TRY_CAST('12:34:56z+01' AS TIMETZ),
+	TRY_CAST('2024-01-01tt12:34:56' AS TIMESTAMP),
+	TRY_CAST('2024-01-01t12:34:56zz' AS TIMESTAMP),
+	TRY_CAST('2024-01-01t12:34:56z+01' AS TIMESTAMPTZ)
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+statement error
+SELECT '12:34:56zz'::TIME
+----
+<REGEX>:Conversion Error:.*
+
+statement error
+SELECT '2024-01-01t12:34:56zz'::TIMESTAMP
+----
+<REGEX>:Conversion Error:.*
+
+# the CSV reader detects lowercase timestamps too
+statement ok
+COPY (SELECT * FROM (VALUES ('2024-01-01t12:34:56'), ('2024-01-02t01:02:03')) v(ts)) TO '{TEMP_DIR}/lowercase_t.csv' (HEADER)
+
+query II
+SELECT typeof(ts), ts FROM read_csv('{TEMP_DIR}/lowercase_t.csv') ORDER BY ts
+----
+TIMESTAMP	2024-01-01 12:34:56
+TIMESTAMP	2024-01-02 01:02:03
