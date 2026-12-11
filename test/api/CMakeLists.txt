@@ -48,6 +48,7 @@ set(TEST_API_OBJECTS
     test_copy_output_lifecycle.cpp
     test_custom_allocator.cpp
     test_database_instance_partial_init.cpp
+    test_extension_directory_no_home.cpp
     test_extension_install_in_progress.cpp
     test_extension_repositories.cpp
     test_extension_signature_check.cpp
