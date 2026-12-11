@@ -74,21 +74,32 @@ void ValidityColumnData::SelectValidity(ColumnSegment &segment, ColumnScanState 
 void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                         Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
                                         idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
 	D_ASSERT(update_count > 0);
 	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
 		throw InternalException("ValidityColumnData::UpdateWithBase - row id out of range");
 	}
 	const idx_t row_offset = UnsafeNumericCast<idx_t>(row_ids[0]) - row_group_start;
 	Vector base_vector(base.type, update_count);
-	auto &segment = data.GetSegment(row_offset)->GetNode();
-	if (segment.GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY) {
+	auto compression = GetCompressionFunction();
+	bool is_empty;
+	if (compression) {
+		is_empty = compression->type == CompressionType::COMPRESSION_EMPTY;
+	} else {
+		is_empty =
+		    data.GetSegment(row_offset)->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY;
+	}
+	if (is_empty) {
 		// The validity is actually covered by the data, so we read it to get the validity for UpdateInternal.
 		base.FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	} else {
 		FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	}
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 
