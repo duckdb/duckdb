@@ -55,3 +55,18 @@ SELECT count(*), count(*) FILTER (WHERE picked = 6 AND fs = repeat(md5(k::VARCHA
 ) groups;
 ----
 50000	50000	200000
+
+# Keep DISTINCT in the same hash aggregate so its replay updates only the count.
+statement ok
+SET threads=1;
+SET disabled_optimizers='distinct_aggregate_rewrite';
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM scan_rows GROUP BY k
+    HAVING length(first(s)) = 128
+       AND bit_count(bitstring_agg((k % 4096)::INTEGER, 0, 4095)) = 1
+       AND count(DISTINCT branch % 3) FILTER (WHERE branch IN (2, 3, 5, 6)) = 2
+) groups;
+----
+50000
