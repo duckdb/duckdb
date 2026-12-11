@@ -2229,6 +2229,7 @@ TEST_CASE("Projection domains avoid copying expressions with unsupported result 
 	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
 	NumericStats::SetMin(base_stats, Value::INTEGER(1));
 	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	base_stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
 
 	vector<LogicalType> types {LogicalType::VARCHAR,       LogicalType::FLOAT,    LogicalType::DOUBLE,
@@ -2259,6 +2260,7 @@ TEST_CASE("Projection domains still derive boolean, integer and narrow decimal r
 	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
 	NumericStats::SetMin(base_stats, Value::INTEGER(1));
 	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	base_stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
 
 	vector<LogicalType> types {LogicalType::BOOLEAN,  LogicalType::BIGINT,        LogicalType::UBIGINT,

@@ -29,50 +29,133 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
 }
 
+static vector<DistinctCount> GetGroupCounts(const vector<ExpressionDomain> &keys, const vector<idx_t> &group_indexes) {
+	vector<DistinctCount> counts;
+	column_binding_map_t<idx_t> source_counts;
+	for (auto group_idx : group_indexes) {
+		auto &key = keys[group_idx];
+		if (!key.has_known_domain) {
+			continue;
+		}
+		auto count = key.stats.current_domain;
+		if (count.distinct_count.IsZero()) {
+			count.distinct_count = CardinalityValue(1);
+		}
+		if (!key.input_column) {
+			counts.push_back(count);
+			continue;
+		}
+		auto entry = source_counts.emplace(key.input_column->binding, counts.size());
+		if (entry.second) {
+			counts.push_back(count);
+			continue;
+		}
+		auto &merged = counts[entry.first->second].distinct_count;
+		auto source_domain = MaxValue(
+		    RelationStatisticsHelper::WithNullGroup(key.input_column->current_domain, *key.input_column).distinct_count,
+		    CardinalityValue(1));
+		// fractional counts multiply below either key, so floor the merge at the larger one before capping
+		auto merged_product = MaxValue(merged * count.distinct_count, MaxValue(merged, count.distinct_count));
+		merged = MinValue(merged_product, source_domain);
+	}
+	return counts;
+}
+
+// a set of expression keys where one has no known domain keeps the half-input fallback as a floor
+static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate, const vector<ExpressionDomain> &keys,
+                                               const vector<idx_t> &group_indexes, const vector<DistinctCount> &counts,
+                                               CardinalityValue input_cardinality) {
+	auto estimate = RelationStatisticsHelper::EstimateDistinctCardinality(counts, input_cardinality);
+	bool has_column_group = false;
+	bool missing_known_domain = false;
+	for (auto group_idx : group_indexes) {
+		auto is_column = aggregate.groups[group_idx]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		has_column_group = has_column_group || is_column;
+		missing_known_domain = missing_known_domain || !keys[group_idx].has_known_domain;
+	}
+	if (missing_known_domain && !has_column_group) {
+		return MaxValue(estimate, input_cardinality / 2);
+	}
+	return estimate;
+}
+
+// expressions cannot produce more groups than the distinct input columns they are computed from
+static optional<CardinalityValue> EstimateInputColumnGroups(const LogicalAggregate &aggregate,
+                                                            const RelationStats &input_stats,
+                                                            const vector<ExpressionDomain> &keys,
+                                                            RelationStatsExtractor &extractor) {
+	column_binding_map_t<idx_t> positions;
+	for (idx_t index = 0; index < input_stats.columns.size(); index++) {
+		positions.emplace(input_stats.columns[index].binding, index);
+	}
+	column_binding_map_t<idx_t> source_indexes;
+	vector<idx_t> groups;
+	vector<DistinctCount> domains;
+	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
+		auto &key = keys[group_idx];
+		auto &group = *aggregate.groups[group_idx];
+		// constants add no groups
+		if (group.IsFoldable()) {
+			continue;
+		}
+		if (!key.input_column) {
+			return {};
+		}
+		auto entry = source_indexes.emplace(key.input_column->binding, groups.size());
+		if (entry.second) {
+			groups.push_back(positions.at(key.input_column->binding));
+			domains.push_back(key.input_column->current_domain);
+		}
+		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			domains[entry.first->second] =
+			    RelationStatisticsHelper::WithNullGroup(key.input_column->current_domain, *key.input_column);
+		}
+	}
+	return RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input_stats, std::move(groups),
+	                                                          std::move(domains), extractor);
+}
+
 static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
                                                                const RelationStats &child_stats,
                                                                RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
 	                              &extractor.GetCTEScope());
+	auto bindings = aggregate.GetColumnBindings();
+	vector<ExpressionDomain> group_keys;
+	bool column_ref_groups = true;
+	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+		auto &group = *aggregate.groups[group_idx];
+		auto domain = RelationStatisticsHelper::ExtractExpressionDomain(
+		    group, bindings[group_idx], child_columns, child_stats.cardinality, extractor.GetContext(), false);
+		if (!domain) {
+			return {};
+		}
+		group_keys.push_back(std::move(*domain));
+		column_ref_groups = column_ref_groups && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+	}
 	vector<DistinctCount> cardinality_counts;
+	// groups of the single set, for the floor of the final estimate
+	vector<idx_t> single_set_groups;
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
 	CardinalityValue grouping_sets_cardinality(0);
-	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
-		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return true;
-		}
-		auto column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-		if (!column) {
-			return false;
-		}
-		auto count = column->current_domain;
-		if (count.distinct_count.IsZero()) {
-			count.distinct_count = CardinalityValue(1);
-		}
-		counts.push_back(count);
-		return true;
-	};
 	// An absent grouping-set list denotes the single set containing all groups.
 	if (aggregate.grouping_sets.empty()) {
-		for (auto &group : aggregate.groups) {
-			if (!add_group(*group, cardinality_counts)) {
-				return {};
-			}
+		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+			single_set_groups.push_back(group_idx);
 		}
+		cardinality_counts = GetGroupCounts(group_keys, single_set_groups);
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
-		vector<DistinctCount> set_counts;
 		column_binding_set_t set_keys;
 		for (auto group_idx : grouping_set) {
 			auto &group = aggregate.GetGroupExpression(group_idx);
-			if (!add_group(group, set_counts)) {
-				return {};
-			}
 			if (has_multiple_grouping_sets && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
 			}
 		}
+		vector<idx_t> set_groups(grouping_set.begin(), grouping_set.end());
+		auto set_counts = GetGroupCounts(group_keys, set_groups);
 		if (has_multiple_grouping_sets) {
 			if (grouping_set.empty()) {
 				grouping_sets_cardinality += CardinalityValue(1);
@@ -80,9 +163,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				grouping_sets_cardinality += child_stats.cardinality;
 			} else {
 				grouping_sets_cardinality +=
-				    RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+				    EstimateSetCardinality(aggregate, group_keys, set_groups, set_counts, child_stats.cardinality);
 			}
 		} else {
+			single_set_groups = std::move(set_groups);
 			cardinality_counts = std::move(set_counts);
 		}
 	}
@@ -99,14 +183,13 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			    result.max_cardinality, grouping_set.empty() ? optional_idx(1) : child_stats.max_cardinality);
 		}
 	}
-	auto bindings = aggregate.GetColumnBindings();
 	auto preserves_group_evidence =
 	    aggregate.grouping_sets.empty() ||
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
 	if (has_multiple_grouping_sets) {
 		result.cardinality = grouping_sets_cardinality;
 	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	           cardinality_counts.size() == aggregate.groups.size()) {
+	           column_ref_groups) {
 		column_binding_map_t<idx_t> positions;
 		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
 			positions.emplace(child_stats.columns[index].binding, index);
@@ -118,10 +201,17 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
 	} else {
-		result.cardinality =
-		    aggregate.groups.empty()
-		        ? 1
-		        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
+		result.cardinality = aggregate.groups.empty()
+		                         ? 1
+		                         : EstimateSetCardinality(aggregate, group_keys, single_set_groups, cardinality_counts,
+		                                                  child_stats.cardinality);
+		if (!column_ref_groups && preserves_group_evidence && !aggregate.groups.empty() &&
+		    aggregate.children.size() == 1) {
+			auto cap = EstimateInputColumnGroups(aggregate, child_stats, group_keys, extractor);
+			if (cap) {
+				result.cardinality = MinValue(result.cardinality, *cap);
+			}
+		}
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
@@ -131,20 +221,16 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		}
 	}
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-		auto &group = *aggregate.groups[group_idx];
+		auto &key = group_keys[group_idx];
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-			if (!child_column) {
-				return {};
-			}
-			distinct_count = child_column->total_domain;
-			current_domain = child_column->current_domain;
-			if (preserves_group_evidence) {
-				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-			}
+		if (key.has_known_domain) {
+			distinct_count = key.stats.total_domain;
+			current_domain = key.stats.current_domain;
+		}
+		if (preserves_group_evidence) {
+			semi_anti_join_domain_evidence = key.stats.semi_anti_join_domain_evidence;
 		}
 		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
 			semi_anti_join_domain_evidence.MarkUnique();

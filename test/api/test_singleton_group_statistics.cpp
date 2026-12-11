@@ -57,13 +57,13 @@ bool SingletonCollapsingCast(Vector &source, Vector &result, idx_t count, CastPa
 	return true;
 }
 
-void CheckSingletonResult(Connection &connection, const string &count) {
+void CheckSingletonResult(Connection &connection, const string &count, const string &sum) {
 	auto result = RunSingletonQuery(connection, singleton_join);
 	auto chunk = result->Fetch();
 	REQUIRE(chunk);
 	REQUIRE(chunk->size() == 1);
 	CHECK(chunk->GetValue(0, 0).ToString() == count);
-	CHECK(chunk->GetValue(1, 0).ToString() == "4");
+	CHECK(chunk->GetValue(1, 0).ToString() == sum);
 }
 
 optional_ptr<const BoundAggregateExpression> FindSingletonAggregate(const LogicalOperator &op) {
@@ -173,17 +173,18 @@ TEST_CASE("Singleton aggregate domains reject overridden casts", "[api][singleto
 	for (auto &sql : {"SET threads=1", "SET explain_output='optimized_only'",
 	                  "CREATE TABLE singleton_left(id INTEGER PRIMARY KEY, x INTEGER)",
 	                  "CREATE TABLE singleton_right(id INTEGER PRIMARY KEY, x INTEGER)",
-	                  "INSERT INTO singleton_left VALUES (0, 0), (2, 1)",
+	                  "INSERT INTO singleton_left VALUES (0, 0), (2, 1), (4, 0), (6, 1)",
 	                  "INSERT INTO singleton_right SELECT * FROM singleton_left", "ANALYZE"}) {
 		RunSingletonQuery(connection, sql);
 	}
-	REQUIRE(SingletonJoinEstimate(connection) == 2);
-	CheckSingletonResult(connection, "2");
+	REQUIRE(SingletonJoinEstimate(connection) == 8);
+	CheckSingletonResult(connection, "8", "48");
 
 	CastFunctionSet::Get(*connection.context)
 	    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(SingletonCollapsingCast));
-	REQUIRE(SingletonJoinEstimate(connection) == 1);
-	CheckSingletonResult(connection, "1");
+	// without the singleton proof, the selected keys no longer forward their input domain
+	REQUIRE(SingletonJoinEstimate(connection) == 4);
+	CheckSingletonResult(connection, "1", "12");
 }
 
 TEST_CASE("Ordered singleton aggregate domain proof survives rebinding",

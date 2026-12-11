@@ -51,6 +51,13 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+struct ExpressionDomain {
+	RelationColumnStats stats;
+	optional_ptr<const RelationColumnStats> input_column;
+	//! Whether an input column, constant or derived bound gives the domain, even when it does not reduce it
+	bool has_known_domain;
+};
+
 class RelationStatisticsHelper {
 public:
 	static constexpr double DEFAULT_SELECTIVITY = 0.2;
@@ -72,6 +79,12 @@ public:
 	                                                    const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
 	                                                      const RelationStats &child_stats, ClientContext &context);
+	//! Value domains of an expression over the child columns, empty when a referenced column is unknown.
+	//! split_keys_inherit_count keeps the input's count for a key that can split equal inputs (projections).
+	static optional<ExpressionDomain> ExtractExpressionDomain(Expression &expression, ColumnBinding binding,
+	                                                          const RelationColumnStatsLookup &child_columns,
+	                                                          CardinalityValue cardinality, ClientContext &context,
+	                                                          bool split_keys_inherit_count);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats, ClientContext &context);
 	//! Reuse the caller snapshot for aggregate input refinements.
@@ -112,6 +125,10 @@ public:
 	//! The snapshot and group indices use the input operator's output binding order.
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
+	//! Same, with the caller's domain for each group column instead of its current domain
+	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
+	                                                 vector<idx_t> groups, vector<DistinctCount> domains,
+	                                                 RelationStatsExtractor &extractor);
 	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave
 	//! UNKNOWN types in a plan, which the statistics callbacks' input contract does not cover. Such plans are
 	//! re-optimized once the parameters are bound.
@@ -158,6 +175,10 @@ public:
 	                                               idx_t maximum_domain);
 	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
 	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
+	//! Number of non-NULL values of narrow types (no statistics required)
+	static optional_idx FiniteTypeDomainSize(const LogicalType &type);
+	//! The domain with one more value when the column can be NULL, as a computed key can map NULL to a value
+	static DistinctCount WithNullGroup(DistinctCount domain, const RelationColumnStats &column);
 
 private:
 	template <class GET_BINDINGS>

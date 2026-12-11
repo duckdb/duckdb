@@ -28,6 +28,13 @@ SELECT count(*) FROM (
 ----
 8
 
+# Keys computed from k take at most k's four values within their set.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k + 1, k * 2, m FROM grouping_input GROUP BY GROUPING SETS ((k + 1, k * 2), (m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
 # The empty set emits an additional row.
 query II
 EXPLAIN (FORMAT compact)
