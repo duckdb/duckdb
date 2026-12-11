@@ -179,6 +179,12 @@
         "id": 102,
         "name": "child_field_ids",
         "type": "ChildFieldIDs"
+      },
+      {
+        "id": 103,
+        "name": "encoding",
+        "type": "ParquetWriteEncoding",
+        "default": "ParquetWriteEncoding::AUTO"
       }
     ],
     "pointer_type": "none"

@@ -181,7 +181,7 @@ struct ParquetWriterOptions {
 	vector<string> column_names;
 	//! The compression codec to use for the written file
 	duckdb_parquet::CompressionCodec::type codec;
-	//! The field-ids to assign to the column(s) and their fields
+	//! The field ids and requested encodings of (the fields of) the columns
 	ChildFieldIDs field_ids;
 	//! The mapping of name->type to shred VARIANT on, set explicitly by the user
 	ShreddingType shredding_types;

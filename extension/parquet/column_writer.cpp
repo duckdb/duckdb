@@ -273,7 +273,6 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
                                                              optional_ptr<const ChildFieldIDs> field_ids,
                                                              optional_ptr<const ShreddingType> shredding_types,
                                                              idx_t max_repeat, idx_t max_define, bool can_have_nulls) {
-	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	path_in_schema.emplace_back(name);
 
 	if (!can_have_nulls) {
@@ -440,6 +439,17 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		schema.field_id = field_id->field_id;
 	}
 
+	auto result = CreatePrimitiveWriter(writer, std::move(schema), path_in_schema, type);
+	if (field_id) {
+		result->requested_encoding = field_id->encoding;
+	}
+	return result;
+}
+
+unique_ptr<ColumnWriter> ColumnWriter::CreatePrimitiveWriter(ParquetWriter &writer, ParquetColumnSchema &&schema,
+                                                             const vector<Identifier> &path_in_schema,
+                                                             const LogicalType &type) {
+	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 		return make_uniq<BooleanColumnWriter>(writer, std::move(schema), path_in_schema);

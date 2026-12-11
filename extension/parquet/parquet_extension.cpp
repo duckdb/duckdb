@@ -121,6 +121,7 @@ struct ParquetWriteBindData : public TableFunctionData {
 	//! After how many row groups to rotate to a new file
 	optional_idx row_groups_per_file;
 
+	//! The field ids and requested encodings of (the fields of) the columns
 	ChildFieldIDs field_ids;
 	ShreddingType shredding_types;
 	//! The compression level, higher value is more
@@ -170,6 +171,7 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["int96_as"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["geoparquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["shredding"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["column_encoding"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["write_timestamp_as_int96"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	copy_options["timestamp_is_adjusted_to_utc"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 
@@ -186,6 +188,7 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
                                                  const vector<LogicalType> &sql_types) {
 	D_ASSERT(names.size() == sql_types.size());
 	bool compression_level_set = false;
+	optional_ptr<const Value> column_encodings;
 	auto bind_data = make_uniq<ParquetWriteBindData>();
 	for (auto &[option_name, option_values] : input.info.options) {
 		if (option_values.size() != 1) {
@@ -279,6 +282,9 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 					bind_data->shredding_types.AddChild(*it, ShreddingType::GetShreddingTypes(child_value, context));
 				}
 			}
+		} else if (option_name == "column_encoding") {
+			// validated once the other options are known
+			column_encodings = &option_values[0];
 		} else if (option_name == "kv_metadata") {
 			auto &kv_struct = option_values[0];
 			auto &kv_struct_type = kv_struct.type();
@@ -383,6 +389,11 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 
 	if (compression_level_set && bind_data->codec != CompressionCodec::ZSTD) {
 		throw BinderException("Compression level is only supported for the ZSTD compression codec");
+	}
+
+	if (column_encodings) {
+		FieldID::GetColumnEncodings(*column_encodings, bind_data->field_ids, names, sql_types,
+		                            bind_data->parquet_version, bind_data->write_timestamp_as_int96);
 	}
 
 	bind_data->sql_types = sql_types;

@@ -16,6 +16,7 @@
 #include "duckdb.hpp"
 #include "parquet_types.h"
 #include "parquet_column_schema.hpp"
+#include "parquet_field_id.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/exception.hpp"
@@ -40,7 +41,6 @@ class MemoryStream;
 class ParquetWriter;
 class ColumnWriterPageState;
 class PrimitiveColumnWriterState;
-struct ChildFieldIDs;
 struct ShreddingType;
 class ResizeableBuffer;
 class ParquetBloomFilter;
@@ -194,6 +194,11 @@ public:
 	                                                      idx_t max_repeat = 0, idx_t max_define = 1,
 	                                                      bool can_have_nulls = true);
 
+	//! Create the column writer for a type that is not nested
+	static unique_ptr<ColumnWriter> CreatePrimitiveWriter(ParquetWriter &writer, ParquetColumnSchema &&schema,
+	                                                      const vector<Identifier> &path_in_schema,
+	                                                      const LogicalType &type);
+
 	virtual unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) = 0;
 
 	//! indicates whether the write need to analyse the data before preparing it
@@ -257,6 +262,8 @@ public:
 	vector<Identifier> schema_path;
 	bool can_have_nulls;
 	bool bloom_filter_fallback = false;
+	//! The encoding requested for this column through the COLUMN_ENCODING option, if any
+	ParquetWriteEncoding requested_encoding = ParquetWriteEncoding::AUTO;
 
 protected:
 	vector<unique_ptr<ColumnWriter>> child_writers;
