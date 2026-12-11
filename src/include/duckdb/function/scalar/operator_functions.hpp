@@ -125,6 +125,16 @@ struct CastFun {
 	static ScalarFunction GetFunction();
 };
 
+struct AvgDivideFun {
+	static constexpr const char *Name = "__internal_avg_divide";
+	static constexpr const char *Parameters = "sum,count";
+	static constexpr const char *Description = "Divides the exact HUGEINT or DECIMAL sum of an AVG by its count, rounding the quotient to DOUBLE once";
+	static constexpr const char *Example = "__internal_avg_divide(9007199254740993::HUGEINT, 3)";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunctionSet GetFunctions();
+};
+
 struct DecimalDivisionFun {
 	static constexpr const char *Name = "decimal_division";
 	static constexpr const char *Parameters = "x,y,scale";

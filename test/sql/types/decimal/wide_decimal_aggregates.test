@@ -13,14 +13,16 @@ CREATE TABLE t AS SELECT * FROM (VALUES
 	('-0.0000000001')) v(s);
 
 # the same values average to the same DOUBLE in the fixed-size and the bignum tier: both sum exactly and divide once
-# compared within a DOUBLE ulp: the fixed-size tier divides in long double, whose precision is platform dependent
 query I
-SELECT abs(a38 - a39) <= 1e-15 * abs(a38) FROM (SELECT avg(s::DECIMAL(38,10)) a38, avg(s::DECIMAL(39,10)) a39 FROM t);
+SELECT a38 = a39 AND a38 = a255 FROM (SELECT avg(s::DECIMAL(38,10)) a38, avg(s::DECIMAL(39,10)) a39,
+	avg(s::DECIMAL(255,10)) a255 FROM t);
 ----
 true
 
+# 2^120 + 2^67 + 1 is not a tie, it rounds to 2^120 + 2^68 in both tiers
 query I
-SELECT abs(a38 - a255) <= 1e-15 * abs(a38) FROM (SELECT avg(s::DECIMAL(38,10)) a38, avg(s::DECIMAL(255,10)) a255 FROM t);
+SELECT avg(x::DECIMAL(38,0)) = avg(x::DECIMAL(39,0)) AND avg(x::DECIMAL(38,0)) = 1.3292279957849162e+36
+FROM (VALUES ('1329227995784916020477759649956757505', 1)) t(x, g) GROUP BY g;
 ----
 true
 
@@ -182,6 +184,18 @@ query I
 SELECT avg(v) FROM (VALUES ('1e308'::DECIMAL(618,309)), ('-1e308'), ('0.5'), ('1.5')) t(v);
 ----
 0.5
+
+# above scale 38 there is no fixed-size tier: the exact sum is divided once, near ties and subnormals included
+query I
+SELECT avg(x) = 3.6544998201840903e-273
+FROM (VALUES ('3.654499820184090467556998919302891859e-273'::DECIMAL(400,309))) t(x);
+----
+true
+
+query I
+SELECT avg(x) = 5e-324 FROM (VALUES ('24703282292062328e-340'::DECIMAL(340,340))) t(x);
+----
+true
 
 # a non-integral average of a scale beyond the DOUBLE range
 query I
