@@ -279,19 +279,72 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	REQUIRE(CHECK_COLUMN(defaults, 0, {3}));
 	REQUIRE(CHECK_COLUMN(defaults, 1, {Value::BOOLEAN(true)}));
 
-	// A value of the named list that is not NULL has its constructor alone, cast to the name, and the binder elides
-	// that cast. Such a constant is refused: beside a typed NULL of the name its text would bind to two types.
-	const string constant = "A constant of a named list type requires a SQL representation";
-	for (auto expression :
-	     {"CAST('[z]' AS ci_list)", "CASE WHEN k > 1 THEN CAST('[z]' AS ci_list) ELSE CAST('[y]' AS ci_list) END",
-	      "CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END",
-	      "TRY_CAST(CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END AS UNION(item ci_list))",
-	      "coalesce(v, CAST('[z]' AS ci_list))", "CASE WHEN k > 0 THEN {'a': CAST('[z]' AS ci_list)} END",
-	      "CASE WHEN k > 0 THEN CAST(CAST('[z]' AS ci_list) AS UNION(item ci_list)) END",
-	      "CASE WHEN k > 0 THEN MAP {1: [CAST('[z]' AS ci_list)]} END"}) {
-		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
-		                        constant);
+	// The binder elides the cast of a list constructor to the name of a list of the same child type, so that text
+	// binds to the list without its name. A value of the named list that is not NULL is written as an array cast to
+	// the name, a cast the binder keeps: the text binds to the named list, as the typed NULL beside it does.
+	auto constant = connection.Query("EXPLAIN (SQL) SELECT k, CAST('[z, NULL]' AS ci_list) FROM named");
+	REQUIRE_NO_FAIL(*constant);
+	REQUIRE(StringUtil::Contains(constant->Collection().GetValue(1, 0).ToString(),
+	                             "CAST(\"system\".main.array_value('z' COLLATE nocase, "));
+	const vector<std::pair<string, string>> constants = {
+	    {"CAST('[z]' AS ci_list)", "[z]"},
+	    {"CAST('[z, NULL, y]' AS ci_list)", "[z, NULL, y]"},
+	    {"CAST('[NULL]' AS ci_list)", "[NULL]"},
+	    {"CAST('[]' AS ci_list)", "[]"},
+	    {"CASE WHEN k > 1 THEN CAST('[z]' AS ci_list) ELSE CAST('[y]' AS ci_list) END", "[y]"},
+	    {"CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END", "[z]"},
+	    {"TRY_CAST(CASE WHEN k > 0 THEN CAST('[z]' AS ci_list) END AS UNION(item ci_list))", "[z]"},
+	    {"CASE WHEN k > 1 THEN v ELSE CAST('[z]' AS ci_list) END", "[z]"},
+	    {"coalesce(v, CAST('[z]' AS ci_list))", "[a]"},
+	    {"nullif(v, CAST('[a]' AS ci_list))", "NULL"},
+	    {"CASE WHEN k > 0 THEN {'a': CAST('[z]' AS ci_list)} END", "{'a': [z]}"},
+	    {"CASE WHEN k > 0 THEN CAST(CAST('[z]' AS ci_list) AS UNION(item ci_list)) END", "[z]"},
+	    {"CASE WHEN k > 0 THEN MAP {1: [CAST('[z]' AS ci_list)]} END", "{1=[[z]]}"},
+	    {"[CAST('[z]' AS ci_list), NULL]", "[[z], NULL]"},
+	    // a predicate over the column does not read the type of the constant
+	    {"v = CAST('[a]' AS ci_list)", "true"},
+	    {"v IN (CAST('[a]' AS ci_list), CAST('[b]' AS ci_list))", "true"},
+	    {"v IS NOT DISTINCT FROM CAST('[a]' AS ci_list)", "true"},
+	    {"v >= CAST('[a]' AS ci_list) AND v <= CAST('[a]' AS ci_list)", "true"},
+	    {"CASE WHEN v = CAST('[a]' AS ci_list) THEN 1 ELSE 0 END", "1"}};
+	for (auto &entry : constants) {
+		RequireStatementRoundTrip(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", entry.first),
+		                          entry.second);
 	}
+	RequireStatementRoundTrip(connection, "SELECT k FROM named WHERE v = CAST('[a]' AS ci_list) ORDER BY k LIMIT 1",
+	                          "1");
+	RequireStatementRoundTrip(connection, "SELECT x FROM (VALUES (CAST('[z]' AS ci_list)), (NULL)) t(x)", "[z]");
+
+	// An array holds no more than its maximum size. A longer value of the named list has the list constructor alone,
+	// whose cast to the name the binder elides, and is refused. Binding the text of the longest array is slow
+	// in a build with assertions, so the constructor is read from the text.
+	connection.BeginTransaction();
+	BoundExpressionSQLExportContext context;
+	context.client_context = connection.context.get();
+	LogicalPlanVerificationPath path;
+	path.root = LogicalPlanVerificationPathRoot::STANDALONE_EXPRESSION;
+	const auto element = LogicalType::VARCHAR_COLLATION("nocase");
+	const auto named_list = LogicalType::LIST(element).WithAlias("ci_list");
+	for (idx_t size : {idx_t(ArrayType::MAX_ARRAY_SIZE), idx_t(ArrayType::MAX_ARRAY_SIZE) + 1}) {
+		CAPTURE(size);
+		const auto value = Value::LIST(element, vector<Value>(size, Value("a").WithType(element))).WithType(named_list);
+		for (bool nested : {false, true}) {
+			CAPTURE(nested);
+			BoundConstantExpression expression(nested ? Value::STRUCT({{"a", value}}) : value);
+			auto exported = BoundExpressionSQLExporter::Export(expression, context);
+			if (size > ArrayType::MAX_ARRAY_SIZE) {
+				RequireIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
+				REQUIRE(exported.GetIssues()[0].construct ==
+				        LogicalPlanVerificationConstructIdentity::ExportFeature("constant_value"));
+				continue;
+			}
+			REQUIRE(exported.IsSuccess());
+			auto sql = exported.GetValue()->ToString();
+			REQUIRE(StringUtil::Contains(sql, "CAST(\"system\".main.array_value('a' COLLATE nocase, "));
+			REQUIRE(!StringUtil::Contains(sql, "list_value("));
+		}
+	}
+	connection.Rollback();
 
 	// COLLATE does not bind over a VARCHAR registered under a name, so an operand that holds one with a collation
 	// has no text that binds to its type, and a TRY_CAST over it stays refused. Other operands are cast to the name.

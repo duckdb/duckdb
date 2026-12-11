@@ -3,7 +3,6 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 
@@ -37,16 +36,17 @@ BoundExpressionSQLExportState::RestoreResultType(const LogicalType &type, unique
 	return BoundExpressionSQLExportResult::Success(BoundExpressionSQLExportState::SQLCast(type, std::move(result)));
 }
 
-//! Whether the value holds a value, not NULL, of a list registered under a name. The constructor of such a list is
-//! cast to the name, and the binder elides that cast: the text binds to the list without its name.
-static bool HoldsNamedListValue(const Value &value) {
+//! Whether the value holds a value of a list registered under a name that is too long for an array. A shorter one is
+//! written as an array cast to the name. This one has the list constructor alone, and the binder elides the cast of
+//! that constructor to the name: the text binds to the list without its name.
+static bool HoldsLongNamedListValue(const Value &value) {
 	auto &type = value.type();
 	// an aggregate state is written through its own function, not through a constructor
 	if (value.IsNull() || type.IsAggregateState()) {
 		return false;
 	}
 	if (type.id() == LogicalTypeId::LIST && type.HasAlias() &&
-	    BoundCastExpression::CastIsElided(type.WithAlias(""), type)) {
+	    ListValue::GetChildren(value).size() > ArrayType::MAX_ARRAY_SIZE) {
 		return true;
 	}
 	optional_ptr<const vector<Value>> children;
@@ -65,12 +65,12 @@ static bool HoldsNamedListValue(const Value &value) {
 		children = MapValue::GetChildren(value);
 		break;
 	case LogicalTypeId::UNION:
-		return HoldsNamedListValue(UnionValue::GetValue(value));
+		return HoldsLongNamedListValue(UnionValue::GetValue(value));
 	default:
 		return false;
 	}
 	for (auto &child : *children) {
-		if (HoldsNamedListValue(child)) {
+		if (HoldsLongNamedListValue(child)) {
 			return true;
 		}
 	}
@@ -87,10 +87,11 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportConstant(con
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::InternalExpressionInvariant(
 		    path, expression, "Bound constant has an unexportable type")});
 	}
-	if (RequiresConstantConstructor(return_type) && HoldsNamedListValue(value)) {
+	if (RequiresConstantConstructor(return_type) && HoldsLongNamedListValue(value)) {
 		// a typed NULL of the type binds to the name, so the two would differ where the binder elides a cast
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
-		    path, "constant_value", "A constant of a named list type requires a SQL representation")});
+		    path, "constant_value",
+		    "A constant of a named list type longer than an array requires a SQL representation")});
 	}
 	unique_ptr<ParsedExpression> result;
 	try {
