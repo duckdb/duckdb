@@ -613,7 +613,7 @@ void QueryProfiler::Flush(OperatorProfiler &profiler) {
 		auto &op = node.first.get();
 		auto entry = tree_map.find(op);
 		// all profiled operators are registered in the tree, until a secure view collapses and drops the ones
-		// it hides - a thread still running the view can flush after that
+		// it hides, and a thread still running the view can flush after that
 		D_ASSERT(entry != tree_map.end() || collapsed_operators.find(op) != collapsed_operators.end());
 		if (entry == tree_map.end()) {
 			continue;
