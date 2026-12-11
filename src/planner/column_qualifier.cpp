@@ -10,6 +10,7 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/having_binder.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 
 namespace duckdb {
@@ -289,6 +290,13 @@ void FunctionResolution::Apply(FunctionExpression &function) {
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
 	auto resolved = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
 	resolved.Apply(function);
+	// Preserve the flag only when it can affect binding, including through a forwarded macro argument.
+	if (function.UsesPositionalLambdaArguments() && resolved.entry &&
+	    (resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY ||
+	     LegacyNamedLambda::PreservesBinding(resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions, function,
+	                                         StorageVersion::V2_0_0, /*can_forward_lambda=*/true))) {
+		function.ClearPositionalLambdaArguments();
+	}
 	return resolved.entry;
 }
 

@@ -176,6 +176,9 @@ public:
 	bool UsesPositionalLambdaArguments() const {
 		return positional_lambda_arguments;
 	}
+	void ClearPositionalLambdaArguments() {
+		positional_lambda_arguments = false;
+	}
 
 	const vector<FunctionArgument> &GetArguments() const {
 		return arguments;

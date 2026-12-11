@@ -1,0 +1,48 @@
+# name: test/sql/function/list/lambdas/lambda_named_group_by.test
+# description: Stored named calls group with fresh calls that bind the same way
+# group: [lambdas]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_group_by.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v20.items(i INTEGER, j JSON);
+
+statement ok
+INSERT INTO v20.items VALUES (1, '{"a":1}'), (1, '{"a":1}'), (2, '{"a":2}');
+
+statement ok
+CREATE MACRO v20.pack(i) AS struct_pack(k := i);
+
+statement ok
+CREATE MACRO v20.pack_json(j) AS struct_pack(k := (j -> 'a'));
+
+statement ok
+CREATE MACRO v20.transform(i) AS list_transform(list := [i], "lambda" := lambda x: x + 1);
+
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_group_by.db' AS v20;
+
+query TI
+SELECT v20.pack(i), count(*) FROM v20.items GROUP BY struct_pack(k := i) ORDER BY ALL;
+----
+{'k': 1}	2
+{'k': 2}	1
+
+query TI
+SELECT v20.pack_json(j), count(*) FROM v20.items GROUP BY struct_pack(k := (j -> 'a')) ORDER BY ALL;
+----
+{'k': 1}	2
+{'k': 2}	1
+
+query TI
+SELECT v20.transform(i), count(*) FROM v20.items GROUP BY list_transform(list := [i], "lambda" := lambda x: x + 1)
+ORDER BY ALL;
+----
+[2]	2
+[3]	1
