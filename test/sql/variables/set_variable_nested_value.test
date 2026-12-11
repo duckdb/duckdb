@@ -1,0 +1,381 @@
+# name: test/sql/variables/set_variable_nested_value.test
+# description: SET VARIABLE to a nested value holds the value and the type a query gives for the same expression
+# group: [variables]
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+statement ok
+CREATE TYPE named_map AS MAP(VARCHAR, INTEGER);
+
+# lists, arrays and structs
+statement ok
+SET VARIABLE v = [1, 2, 3]
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[1, 2, 3]	INTEGER[]
+
+statement ok
+SET VARIABLE v = [1, 2, 3]::INTEGER[3]
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[1, 2, 3]	INTEGER[3]
+
+statement ok
+SET VARIABLE v = {'a': 1, 'b': 'x'}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{'a': 1, 'b': x}	STRUCT(a INTEGER, b VARCHAR)
+
+statement ok
+SET VARIABLE v = union_value(m := MAP {'a': 1})
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a=1}	UNION(m MAP(VARCHAR, INTEGER))
+
+# maps
+statement ok
+SET VARIABLE v = MAP {'a': 1, 'b': 2}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = MAP {'a': 1, 'b': 2}
+----
+{a=1, b=2}	MAP(VARCHAR, INTEGER)	true
+
+statement ok
+SET VARIABLE v = MAP {}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{}	MAP("NULL", "NULL")
+
+statement ok
+SET VARIABLE v = NULL::MAP(VARCHAR, INTEGER)
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+NULL	MAP(VARCHAR, INTEGER)
+
+statement ok
+SET VARIABLE v = map(['a', 'b'], [1, 2])
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = MAP {'a': 1, 'b': 2}
+----
+{a=1, b=2}	MAP(VARCHAR, INTEGER)	true
+
+statement ok
+SET VARIABLE v = map_from_entries([{'key': 1, 'value': 'a'}, {'key': 2, 'value': 'b'}])
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{1=a, 2=b}	MAP(INTEGER, VARCHAR)
+
+statement ok
+SET VARIABLE v = MAP {'a': 1}::named_map
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')['a']
+----
+{a=1}	MAP(VARCHAR, INTEGER)	1
+
+# keys of a nested type, of a type with parameters and of a type with a name
+statement ok
+SET VARIABLE v = MAP {{'a': 1}: 'x', {'a': 2}: 'y'}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[{'a': 2}]
+----
+{{'a': 1}=x, {'a': 2}=y}	MAP(STRUCT(a INTEGER), VARCHAR)	y
+
+statement ok
+SET VARIABLE v = MAP {[1, 2]: 'x', [3]: 'y'}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[[3]]
+----
+{[1, 2]=x, [3]=y}	MAP(INTEGER[], VARCHAR)	y
+
+statement ok
+SET VARIABLE v = MAP {1.5: NULL, 2.25: 'y'}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[2.25]
+----
+{1.50=NULL, 2.25=y}	MAP(DECIMAL(3,2), VARCHAR)	y
+
+statement ok
+SET VARIABLE v = MAP {'happy'::mood: 1, 'sad'::mood: 2}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')['sad']
+----
+{happy=1, sad=2}	MAP(ENUM('sad', 'ok', 'happy'), INTEGER)	2
+
+# maps inside maps, lists and structs
+statement ok
+SET VARIABLE v = MAP {'k': MAP {'a': [1, 2], 'b': []}}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{k={a=[1, 2], b=[]}}	MAP(VARCHAR, MAP(VARCHAR, INTEGER[]))
+
+statement ok
+SET VARIABLE v = MAP {1: MAP {}, 2: NULL}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{1={}, 2=NULL}	MAP(INTEGER, MAP("NULL", "NULL"))
+
+statement ok
+SET VARIABLE v = [MAP {'a': 1}, MAP {}, NULL]
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[1]['a']
+----
+[{a=1}, {}, NULL]	MAP(VARCHAR, INTEGER)[]	1
+
+statement ok
+SET VARIABLE v = {'m': MAP {'a': MAP {1: 'x'}}}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v').m['a'][1]
+----
+{'m': {a={1=x}}}	STRUCT(m MAP(VARCHAR, MAP(INTEGER, VARCHAR)))	x
+
+statement ok
+SET VARIABLE v = CAST('{a={x=1, y=2}, b={x=3}}' AS MAP(VARCHAR, MAP(VARCHAR, VARCHAR)))
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a={x=1, y=2}, b={x=3}}	MAP(VARCHAR, MAP(VARCHAR, VARCHAR))
+
+query III
+SELECT getvariable('v')['a']['y'], getvariable('v')['b'], map_keys(getvariable('v'))
+----
+2	{x=3}	[a, b]
+
+# a large nested map is the value a query gives for the same expression
+statement ok
+SET VARIABLE big = CAST(
+    (SELECT '{' || string_agg(format('k{:05d}={{a={}, b={}}}', i, i, i % 7), ', ' ORDER BY i) || '}' FROM range(3000) t(i))
+    AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)))
+
+statement ok
+SET VARIABLE big_text = (SELECT getvariable('big')::VARCHAR)
+
+statement ok
+CREATE MACRO big_constant() AS CAST(getvariable('big_text') AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)))
+
+statement ok
+SET VARIABLE big_again = big_constant()
+
+query IIII
+SELECT cardinality(getvariable('big_again')), getvariable('big_again') = getvariable('big'),
+       getvariable('big_again')['k02999'], typeof(getvariable('big_again'))
+----
+3000	true	{a=2999, b=3}	MAP(VARCHAR, MAP(VARCHAR, INTEGER))
+
+query II
+SELECT count(*), bool_and(big_constant()[format('k{:05d}', i)] = MAP {'a': i, 'b': i % 7}) FROM range(3000) t(i)
+----
+3000	true
+
+# one variable copied into another
+statement ok
+SET VARIABLE w = getvariable('big_again')
+
+query II
+SELECT getvariable('w') = getvariable('big'), typeof(getvariable('w'))
+----
+true	MAP(VARCHAR, MAP(VARCHAR, INTEGER))
+
+# a value that is not folded into a constant
+statement ok
+SET VARIABLE v = (SELECT MAP {'a': 1})
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a=1}	MAP(VARCHAR, INTEGER)
+
+statement ok
+SET VARIABLE v = (SELECT map_from_entries(list({'key': i, 'value': i * 2} ORDER BY i)) FROM range(3) t(i))
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{0=0, 1=2, 2=4}	MAP(BIGINT, BIGINT)
+
+statement ok
+PRAGMA disable_optimizer
+
+statement ok
+SET VARIABLE v = MAP {'k': MAP {'a': [1, 2], 'b': []}}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{k={a=[1, 2], b=[]}}	MAP(VARCHAR, MAP(VARCHAR, INTEGER[]))
+
+statement ok
+PRAGMA enable_optimizer
+
+# a MAP as the parameter of a prepared statement
+statement ok
+PREPARE p AS SELECT $1 AS m, typeof($1)
+
+query II
+EXECUTE p(MAP {'a': MAP {'x': [1, 2]}})
+----
+{a={x=[1, 2]}}	MAP(VARCHAR, MAP(VARCHAR, INTEGER[]))
+
+statement error
+EXECUTE p(MAP {'a': 1, 'a': 2})
+----
+Map keys must be unique
+
+# A collation is part of a nested type. The type of a nested value keeps the collation of a field, of a key, of a
+# value, of an element and of a member.
+statement ok
+SET VARIABLE v = ['abc' COLLATE NOCASE]
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[1] = 'ABC'
+----
+[abc]	VARCHAR('NOCASE')[]	true
+
+statement ok
+SET VARIABLE v = {'a': 'abc' COLLATE NOCASE}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v').a = 'ABC'
+----
+{'a': abc}	STRUCT(a VARCHAR('NOCASE'))	true
+
+statement ok
+SET VARIABLE v = {'a': NULL::VARCHAR COLLATE NOCASE}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{'a': NULL}	STRUCT(a VARCHAR('NOCASE'))
+
+statement ok
+SET VARIABLE v = MAP {'k' COLLATE NOCASE: 1}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{k=1}	MAP(VARCHAR('NOCASE'), INTEGER)
+
+statement ok
+SET VARIABLE v = MAP {'k': 'abc' COLLATE NOCASE}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')['k'] = 'ABC'
+----
+{k=abc}	MAP(VARCHAR, VARCHAR('NOCASE'))	true
+
+statement ok
+SET VARIABLE v = MAP {'k' COLLATE NOCASE: 'abc' COLLATE NOCASE}
+
+query IIII
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')['k'] = 'ABC', map_keys(getvariable('v'))[1] = 'K'
+----
+{k=abc}	MAP(VARCHAR('NOCASE'), VARCHAR('NOCASE'))	true	true
+
+statement ok
+SET VARIABLE v = array_value('abc' COLLATE NOCASE, 'def' COLLATE NOCASE)
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[1] = 'ABC'
+----
+[abc, def]	VARCHAR('NOCASE')[2]	true
+
+statement ok
+SET VARIABLE v = union_value(s := 'abc' COLLATE NOCASE)
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v').s = 'ABC'
+----
+abc	UNION(s VARCHAR('NOCASE'))	true
+
+# a MAP with a duplicate or a NULL key is not a value, at any depth, and leaves the variable as it was
+statement ok
+SET VARIABLE v = MAP {'kept': 1}
+
+statement error
+SET VARIABLE v = MAP {'a': 1, 'a': 2}
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = CAST('{a=1, b=2, a=3}' AS MAP(VARCHAR, INTEGER))
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = MAP {'k': MAP {'a': 1, 'a': 2}}
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = CAST('{k={a=1, a=3}}' AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)))
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = [MAP {'a': 1, 'a': 2}]
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = map(['a', NULL], [1, 2])
+----
+Map keys can not be NULL
+
+statement error
+SET VARIABLE v = MAP {'k': map(['a', NULL], [1, 2])}
+----
+Map keys can not be NULL
+
+statement error
+SET VARIABLE v = [map(['a', NULL], [1, 2])]
+----
+Map keys can not be NULL
+
+statement error
+SELECT MAP {'a': 1, 'a': 2}
+----
+Map keys must be unique
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{kept=1}	MAP(VARCHAR, INTEGER)
+
+require json
+
+# a key type and a value type with an alias
+statement ok
+SET VARIABLE v = MAP {'{"a": 1}'::JSON: '[1]'::JSON}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = MAP {'{"a": 1}'::JSON: '[1]'::JSON}
+----
+{'{"a": 1}'='[1]'}	MAP(JSON, JSON)	true

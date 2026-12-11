@@ -1,0 +1,38 @@
+# name: test/sql/types/map/map_value_from_entries.test
+# description: MAP values built from their entries: test_all_types, test_vector_types and a VARIANT that is cast value by value
+# group: [map]
+
+# test_all_types and test_vector_types build their MAP values from entries
+query IIII
+SELECT map, typeof(map), cardinality(map), map['key2'] FROM test_all_types()
+----
+{}	MAP(VARCHAR, VARCHAR)	0	NULL
+{key1=🦆🦆🦆🦆🦆🦆, key2=goose}	MAP(VARCHAR, VARCHAR)	2	goose
+NULL	MAP(VARCHAR, VARCHAR)	NULL	NULL
+
+query II
+SELECT test_vector, count(*) FROM test_vector_types(NULL::MAP(VARCHAR, INTEGER)) GROUP BY ALL ORDER BY ALL
+----
+{goo\0se=2147483647}	2
+{🦆🦆🦆🦆🦆🦆=-2147483648}	4
+NULL	2
+
+query II
+SELECT test_vector, count(*) FROM test_vector_types(NULL::MAP(INTEGER, MAP(VARCHAR, INTEGER[]))) GROUP BY ALL ORDER BY ALL
+----
+{-2147483648={🦆🦆🦆🦆🦆🦆=[-2147483648, 2147483647]}}	4
+{2147483647=NULL}	2
+NULL	2
+
+query I
+SELECT DISTINCT typeof(test_vector) FROM test_vector_types(NULL::MAP(INTEGER, MAP(VARCHAR, INTEGER[])))
+----
+MAP(INTEGER, MAP(VARCHAR, INTEGER[]))
+
+# A VARIANT array of objects is converted to a MAP as a list, and the cast checks the keys of its result vector.
+# A VARIANT that holds another value, here a VARCHAR, is cast value by value: the value is cast to a list of entries
+# and the MAP value is built from them.
+query II
+SELECT m, typeof(m) FROM (SELECT CAST(x AS MAP(VARCHAR, INT)) AS m FROM (VALUES ('[{''key'': a, ''value'': 1}]'::VARCHAR::VARIANT)) t(x))
+----
+{a=1}	MAP(VARCHAR, INTEGER)
