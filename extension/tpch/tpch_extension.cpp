@@ -626,6 +626,128 @@ void DBGenTablePartitionData(TableFunction::PartitionDataInput &input) {
 }
 
 //===--------------------------------------------------------------------===//
+// tpch_rf1_inserts, tpch_rf2_deletes: the rows of a refresh set
+//===--------------------------------------------------------------------===//
+
+struct TPCHRefreshBindData {
+	//! Whether the call returns the order keys RF2 deletes, rather than the rows RF1 inserts
+	bool deletes = false;
+	//! The table RF1 inserts into, an index into GetTPCHTableSchema
+	idx_t table = 0;
+	double sf = 0;
+	idx_t refresh_set = 1;
+	tpch::DBGenDeletePattern pattern = tpch::DBGenDeletePattern::SPEC;
+	//! Owns the distributions and text pool the generated strings point into
+	std::unique_ptr<tpch::DBGenGenerator> generator;
+
+	bool operator==(const TPCHRefreshBindData &other) const {
+		return deletes == other.deletes && table == other.table && sf == other.sf && refresh_set == other.refresh_set &&
+		       pattern == other.pattern;
+	}
+};
+
+struct TPCHRefreshGlobalState {
+	std::unique_ptr<tpch::DBGenScanner> scanner;
+	//! The delete keys returned so far
+	idx_t offset = 0;
+};
+
+//! The index into GetTPCHTableSchema of a TPC-H table
+idx_t TPCHTableIndex(const std::string &name) {
+	for (idx_t table = 0; table < tpch::TPCH_TABLE_COUNT; table++) {
+		if (tpch::GetTPCHTableSchema(table).name == name) {
+			return table;
+		}
+	}
+	throw InvalidInputException("Unknown TPC-H table " + name);
+}
+
+//! Binds the scale factor and the refresh set, and creates the generator
+void BindRefreshSet(TableFunction::BindInput &input, const std::string &function_name, TPCHRefreshBindData &data) {
+	data.sf = GetNamedArgument(input, "sf").Get<double>();
+	if (!(data.sf > 0)) {
+		throw InvalidInputException(function_name + ": the scale factor must be greater than 0");
+	}
+	auto refresh_set = GetNamedArgument(input, "set").Get<int64_t>();
+	if (refresh_set < 1 || refresh_set > static_cast<int64_t>(tpch::DBGEN_MAX_REFRESH_SET)) {
+		throw InvalidInputException(function_name + ": set must be between 1 and " +
+		                            std::to_string(tpch::DBGEN_MAX_REFRESH_SET));
+	}
+	data.refresh_set = static_cast<idx_t>(refresh_set);
+	data.generator = std::make_unique<tpch::DBGenGenerator>(data.sf, 1, -1);
+}
+
+void TPCHRF1Bind(TableFunction::BindInput &input) {
+	TPCHRefreshBindData data;
+	auto table_name = Lower(std::string(GetNamedArgument(input, "table_name").Get<varchar_t>().view()));
+	if (table_name != "orders" && table_name != "lineitem") {
+		throw InvalidInputException("tpch_rf1_inserts: unknown table_name \"" + table_name +
+		                            "\", expected \"orders\" or \"lineitem\"");
+	}
+	data.table = TPCHTableIndex(table_name);
+	BindRefreshSet(input, "tpch_rf1_inserts", data);
+	auto &factory = input.GetContext().GetFactory();
+	auto &schema = tpch::GetTPCHTableSchema(data.table);
+	for (idx_t col = 0; col < schema.column_count; col++) {
+		input.AddResultColumn(schema.columns[col], factory.ParseType(schema.types[col]));
+	}
+	// an order has 1 to 7 lines, 4 on average
+	auto orders = data.generator->RefreshOrderCount();
+	auto is_orders = table_name == "orders";
+	input.SetCardinality(is_orders ? orders : 4 * orders, is_orders);
+	input.SetBindData<TPCHRefreshBindData>(std::move(data));
+}
+
+void TPCHRF2Bind(TableFunction::BindInput &input) {
+	TPCHRefreshBindData data;
+	data.deletes = true;
+	BindRefreshSet(input, "tpch_rf2_deletes", data);
+	auto pattern = Lower(std::string(GetNamedArgument(input, "delete_pattern").Get<varchar_t>().view()));
+	if (pattern == "spec") {
+		data.pattern = tpch::DBGenDeletePattern::SPEC;
+	} else if (pattern == "scattered") {
+		data.pattern = tpch::DBGenDeletePattern::SCATTERED;
+	} else {
+		throw InvalidInputException("tpch_rf2_deletes: unknown delete_pattern \"" + pattern +
+		                            "\", expected \"spec\" or \"scattered\"");
+	}
+	input.AddResultColumn("o_orderkey", input.GetContext().GetFactory().ParseType("BIGINT"));
+	input.SetCardinality(data.generator->RefreshOrderCount(), true);
+	input.SetBindData<TPCHRefreshBindData>(std::move(data));
+}
+
+void TPCHRefreshInitGlobal(TableFunction::InitGlobalInput &input) {
+	auto &data = input.GetBindData<TPCHRefreshBindData>();
+	TPCHRefreshGlobalState state;
+	if (!data.deletes) {
+		state.scanner =
+		    std::unique_ptr<tpch::DBGenScanner>(new tpch::DBGenScanner(*data.generator, data.table, data.refresh_set));
+	}
+	input.SetGlobalState<TPCHRefreshGlobalState>(std::move(state));
+	// the rows of a set are generated in sequence, as the random streams of the reference dbgen
+	input.SetMaxThreads(1);
+}
+
+void TPCHRefreshExec(TableFunction::ExecInput &input) {
+	auto &data = input.GetBindData<TPCHRefreshBindData>();
+	auto &state = input.GetGlobalState<TPCHRefreshGlobalState>();
+	auto chunk = input.GetOutputChunk();
+	if (state.scanner) {
+		state.scanner->Fill(chunk);
+		return;
+	}
+	auto total = data.generator->RefreshOrderCount();
+	auto count = std::min<idx_t>(total - state.offset, chunk.GetCapacity());
+	auto keys = chunk.GetVector(0);
+	keys.SetSize(count);
+	auto key_data = keys.GetDataMutable<int64_t>();
+	for (idx_t i = 0; i < count; i++) {
+		key_data[i] = data.generator->RefreshDeleteKey(data.refresh_set, data.pattern, state.offset + i);
+	}
+	state.offset += count;
+}
+
+//===--------------------------------------------------------------------===//
 // tpch_queries, tpch_answers
 //===--------------------------------------------------------------------===//
 
@@ -803,6 +925,38 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	dbgen_table.GetSignature().AddParameter("run_id", type("BIGINT")).AddParameter("table_index", type("BIGINT"));
 	dbgen_table.GetDocs().SetDescription("Generates the rows of a TPC-H table for dbgen; internal to dbgen");
 	extension.Register(dbgen_table);
+
+	auto rf1 = TableFunction::Create(factory);
+	rf1.SetName("tpch_rf1_inserts")
+	    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY)
+	    .SetBindCallback(TPCHRF1Bind)
+	    .SetInitGlobalCallback(TPCHRefreshInitGlobal)
+	    .SetExecCallback(TPCHRefreshExec);
+	auto rf1_signature = rf1.GetSignature();
+	rf1_signature.AddParameter("table_name", type("VARCHAR"));
+	rf1_signature.AddParameter("sf", type("DOUBLE"), FunctionParameterKind::NAMED_ONLY);
+	named(rf1_signature, "set", "BIGINT", Value::Create(factory, int64_t {1}));
+	rf1.GetDocs().SetDescription(
+	    "Returns the rows the TPC-H refresh function RF1 inserts into \"orders\" or \"lineitem\" for a refresh set");
+	extension.Register(rf1);
+
+	auto rf2 = TableFunction::Create(factory);
+	rf2.SetName("tpch_rf2_deletes")
+	    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY)
+	    .SetBindCallback(TPCHRF2Bind)
+	    .SetInitGlobalCallback(TPCHRefreshInitGlobal)
+	    .SetExecCallback(TPCHRefreshExec);
+	auto rf2_signature = rf2.GetSignature();
+	rf2_signature.AddParameter("sf", type("DOUBLE"), FunctionParameterKind::NAMED_ONLY);
+	named(rf2_signature, "set", "BIGINT", Value::Create(factory, int64_t {1}));
+	named(rf2_signature, "delete_pattern", "VARCHAR", Value::Create(factory, varchar_t("spec")));
+	rf2.GetDocs().SetDescription(
+	    "Returns the order keys the TPC-H refresh function RF2 deletes for a refresh set. Only base orders are "
+	    "deleted. With delete_pattern 'spec' they are a contiguous range, as the reference dbgen -U writes them; from "
+	    "set 1000 on, the keys exist in neither the base data nor the inserts, so those sets delete nothing. With "
+	    "'scattered' they are spread over all base orders: after base orders / orders per set sets (1000 at SF 1 and "
+	    "up) every base order is deleted, and later sets repeat the keys of earlier ones");
+	extension.Register(rf2);
 
 	auto queries = TableFunction::Create(factory);
 	queries.SetName("tpch_queries")
