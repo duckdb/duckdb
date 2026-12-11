@@ -1,0 +1,59 @@
+# name: test/sql/index/art/storage/test_art_unique_v1_0_0_checkpoint.test
+# description: Test v1.0.0 checkpointing of UNIQUE and PRIMARY KEY ART indexes
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold = '10.0 GB';
+
+statement ok
+ATTACH '{TEST_DIR}/unique_v1_0_0.db' AS db (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE db.t (
+    pk VARCHAR PRIMARY KEY,
+    uk VARCHAR UNIQUE,
+    payload INT
+);
+
+statement ok
+INSERT INTO db.t
+SELECT
+    repeat('p', 64) || printf('%06d', i),
+    repeat('u', 64) || printf('%06d', i),
+    i
+FROM range(1, 1001) r(i);
+
+statement ok
+DELETE FROM db.t WHERE payload % 3 = 0;
+
+statement ok
+UPDATE db.t SET payload = payload + 10000 WHERE payload % 5 = 0;
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/unique_v1_0_0.db' AS db;
+
+query II
+SELECT count(*), sum(payload) FROM db.t;
+----
+667	1673667
+
+query I
+SELECT payload FROM db.t WHERE pk = repeat('p', 64) || '000005';
+----
+10005
+
+query I
+SELECT payload FROM db.t WHERE uk = repeat('u', 64) || '000007';
+----
+7
+
+statement error
+INSERT INTO db.t VALUES (repeat('p', 64) || '000005', repeat('u', 64) || '999999', 1);
+----
+Constraint Error
