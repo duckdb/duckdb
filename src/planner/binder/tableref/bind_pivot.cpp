@@ -790,28 +790,6 @@ struct UnpivotEntry {
 	vector<unique_ptr<ParsedExpression>> expressions;
 };
 
-//! Whether the expression is the COALESCE(l.col, r.col, ...) that star expansion emits for a USING column
-static bool IsUsingColumnCoalesce(const ParsedExpression &expr) {
-	if (expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
-		return false;
-	}
-	auto &children = expr.Cast<OperatorExpression>().GetChildren();
-	if (children.size() < 2) {
-		return false;
-	}
-	for (auto &child : children) {
-		if (child->GetExpressionType() != ExpressionType::COLUMN_REF) {
-			return false;
-		}
-		auto &colref = child->Cast<ColumnRefExpression>();
-		if (!colref.IsQualified() ||
-		    !(colref.GetColumnName() == children[0]->Cast<ColumnRefExpression>().GetColumnName())) {
-			return false;
-		}
-	}
-	return true;
-}
-
 void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry,
                                    vector<UnpivotEntry> &unpivot_entries) {
 	// Try to bind the entry expression as values - but only when it is composed purely of column
@@ -871,11 +849,17 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	}
 }
 
-void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result) {
-	if (IsUsingColumnCoalesce(expr)) {
-		// the merged USING column of a FULL JOIN counts as a single column
-		result.push_back(expr.Cast<OperatorExpression>().GetChildren()[0]->Cast<ColumnRefExpression>().GetColumnName());
-		return;
+void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, const vector<unique_ptr<ParsedExpression>> &all_columns,
+                                      vector<Identifier> &result) {
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+		for (auto &column : all_columns) {
+			if (column->GetExpressionType() != ExpressionType::OPERATOR_COALESCE || !expr.Equals(*column)) {
+				continue;
+			}
+			// the merged USING column of the source counts as a single column
+			result.push_back(GetResolvedColumnExpression(expr)->Cast<ColumnRefExpression>().GetColumnName());
+			return;
+		}
 	}
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
@@ -886,7 +870,7 @@ void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier>
 		throw BinderException(expr, "UNPIVOT list cannot contain subqueries");
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { ExtractUnpivotColumnName(child, result); });
+	    expr, [&](ParsedExpression &child) { ExtractUnpivotColumnName(child, all_columns, result); });
 }
 
 unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
@@ -915,7 +899,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 	for (auto &entry : unpivot_entries) {
 		for (auto &unpivot_expr : entry.expressions) {
 			vector<Identifier> result;
-			ExtractUnpivotColumnName(*unpivot_expr, result);
+			ExtractUnpivotColumnName(*unpivot_expr, all_columns, result);
 			if (result.empty()) {
 				throw BinderException(
 				    *unpivot_expr,
