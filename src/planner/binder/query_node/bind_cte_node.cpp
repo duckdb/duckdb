@@ -1,3 +1,4 @@
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -5,6 +6,9 @@
 #include "duckdb/parser/query_node/merge_query_node.hpp"
 #include "duckdb/parser/query_node/copy_query_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/query_node/bind_cte_aliases.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/query_node/list.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -12,6 +16,9 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/catalog/catalog.hpp"
+
+#include <algorithm>
+#include <iterator>
 
 namespace duckdb {
 
@@ -58,36 +65,42 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 	}
 	BoundStatement result;
 	// now we bind the node
-	switch (node.type) {
-	case QueryNodeType::SELECT_NODE:
-		result = current_binder.get().BindNode(node.Cast<SelectNode>());
-		break;
-	case QueryNodeType::RECURSIVE_CTE_NODE:
-		result = current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
-		break;
-	case QueryNodeType::SET_OPERATION_NODE:
-		result = current_binder.get().BindNode(node.Cast<SetOperationNode>());
-		break;
-	case QueryNodeType::STATEMENT_NODE:
-		result = current_binder.get().BindNode(node.Cast<StatementNode>());
-		break;
-	case QueryNodeType::UPDATE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
-		break;
-	case QueryNodeType::DELETE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
-		break;
-	case QueryNodeType::INSERT_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<InsertQueryNode>());
-		break;
-	case QueryNodeType::MERGE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<MergeQueryNode>());
-		break;
-	case QueryNodeType::COPY_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<CopyQueryNode>());
-		break;
-	default:
-		throw InternalException("Unsupported query node type");
+	auto mode = GetBindingMode();
+	if (IsDMLQueryNode(node.type) &&
+	    (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES)) {
+		result = current_binder.get().BindDMLTableNames(node);
+	} else {
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE:
+			result = current_binder.get().BindNode(node.Cast<SelectNode>());
+			break;
+		case QueryNodeType::RECURSIVE_CTE_NODE:
+			result = current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
+			break;
+		case QueryNodeType::SET_OPERATION_NODE:
+			result = current_binder.get().BindNode(node.Cast<SetOperationNode>());
+			break;
+		case QueryNodeType::STATEMENT_NODE:
+			result = current_binder.get().BindNode(node.Cast<StatementNode>());
+			break;
+		case QueryNodeType::UPDATE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
+			break;
+		case QueryNodeType::DELETE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
+			break;
+		case QueryNodeType::INSERT_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<InsertQueryNode>());
+			break;
+		case QueryNodeType::MERGE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<MergeQueryNode>());
+			break;
+		case QueryNodeType::COPY_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<CopyQueryNode>());
+			break;
+		default:
+			throw InternalException("Unsupported query node type");
+		}
 	}
 	if (!bound_ctes.empty() && IsBindingTrySubquery()) {
 		// carry the plan indexes of the TRY select node back across the CTE binder handoff
@@ -124,6 +137,64 @@ bool CTEBindState::IsBound() const {
 	return query_binder.get() != nullptr;
 }
 
+TableIndex ApplyCTEColumnAliases(Binder &binder, BoundStatement &query, const vector<Identifier> &aliases) {
+	TableIndex projection_index;
+	if (aliases.empty()) {
+		return projection_index;
+	}
+
+	auto &ranges = query.fixed_column_ranges;
+	if (query.has_unknown_column_count && aliases.size() > ranges.prefix) {
+		const auto suffix_start = query.names.size() - ranges.suffix;
+		projection_index = binder.GenerateTableIndex();
+		auto projection = LogicalProjection::CreateIdentity(projection_index, std::move(query.plan));
+		D_ASSERT(projection->expressions.size() == query.names.size());
+		if (aliases.size() > suffix_start) {
+			const auto padding = aliases.size() - suffix_start;
+			const auto suffix_offset = NumericCast<vector<Identifier>::difference_type>(suffix_start);
+			// Reserve the alias slots before any right-anchored columns.
+			vector<unique_ptr<Expression>> columns(padding);
+			projection->expressions.insert(projection->expressions.begin() + suffix_offset,
+			                               std::make_move_iterator(columns.begin()),
+			                               std::make_move_iterator(columns.end()));
+			query.types.insert(query.types.begin() + suffix_offset, padding, LogicalType::SQLNULL);
+			query.names.insert(query.names.begin() + suffix_offset, padding, Identifier());
+			for (auto &position : query.unknown_column_name_positions) {
+				if (position >= suffix_start) {
+					position += padding;
+				}
+			}
+		}
+		// An alias fixes the name at this ordinal. Its provisional source type can still move.
+		for (idx_t i = ranges.prefix; i < aliases.size(); i++) {
+			projection->expressions[i] = make_uniq<BoundConstantExpression>(Value());
+			query.types[i] = LogicalType::SQLNULL;
+		}
+		query.plan = std::move(projection);
+		ranges.prefix = aliases.size();
+	}
+
+	for (idx_t i = 0; i < aliases.size() && i < query.names.size(); i++) {
+		query.names[i] = aliases[i];
+	}
+	query.unknown_column_name_positions =
+	    BindContext::UnaliasedUnknownColumns(query.unknown_column_name_positions, aliases.size());
+	if (query.has_unknown_column_count) {
+		const auto original_names = query.names;
+		QueryResult::DeduplicateColumns(query.names);
+		auto &unknown_names = query.unknown_column_name_positions;
+		for (idx_t i = query.names.size() - ranges.suffix; i < query.names.size(); i++) {
+			if (query.names[i] != original_names[i]) {
+				// The alias may overlap this suffix once the width is known.
+				unknown_names.push_back(i);
+			}
+		}
+		std::sort(unknown_names.begin(), unknown_names.end());
+		unknown_names.erase(std::unique(unknown_names.begin(), unknown_names.end()), unknown_names.end());
+	}
+	return projection_index;
+}
+
 void CTEBindState::Bind(CTEBinding &binding) {
 	// we are lazily binding the CTE
 	// we need to bind it as if we were binding it during PrepareCTE
@@ -147,16 +218,13 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	// after binding - we add the active binders we removed back so we can leave the binder in its original state
 	parent_binder.RestoreScopes(stored_binders);
 
-	// the result types of the CTE are the types of the LHS
+	ApplyCTEColumnAliases(*query_binder, query, aliases);
 	types = query.types;
-	// names are picked from the LHS, unless aliases are explicitly specified
 	names = query.names;
-	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
-		names[i] = aliases[i];
-	}
 
-	// Rename columns if duplicate names are detected
-	QueryResult::DeduplicateColumns(names);
+	if (!query.has_unknown_column_count || aliases.empty()) {
+		QueryResult::DeduplicateColumns(names);
+	}
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement) {
@@ -208,6 +276,9 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 	// the result types of the CTE are the types of the LHS
 	result.types = std::move(child.types);
 	result.names = std::move(child.names);
+	result.has_unknown_column_count = child.has_unknown_column_count;
+	result.fixed_column_ranges = child.fixed_column_ranges;
+	result.unknown_column_name_positions = std::move(child.unknown_column_name_positions);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

@@ -1,6 +1,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/query_node/bound_set_operation_node.hpp"
@@ -70,16 +71,28 @@ unique_ptr<LogicalOperator> Binder::CastLogicalOperatorToTypes(const vector<Logi
 	}
 }
 
+unique_ptr<LogicalOperator>
+Binder::PlanSetOperationChild(BoundStatement &child, const vector<LogicalType> &target_types, bool use_placeholder) {
+	if (!use_placeholder) {
+		return CastLogicalOperatorToTypes(child.types, target_types, std::move(child.plan));
+	}
+	// Give the discovery-only plan the shape chosen by the set operation.
+	vector<unique_ptr<Expression>> columns;
+	for (auto &type : target_types) {
+		columns.push_back(make_uniq<BoundConstantExpression>(Value(type)));
+	}
+	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(columns));
+	projection->AddChild(std::move(child.plan));
+	return std::move(projection);
+}
+
 unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSetOperationNode &node) {
 	// Generate the logical plan for the children of the set operation
 	D_ASSERT(node.bound_children.size() >= 2);
 	auto children = vector<unique_ptr<LogicalOperator>>::WithCapacity(node.bound_children.size());
 	for (auto &child : node.bound_children) {
-		// construct the logical plan for the child node
-		auto child_node = std::move(child.plan);
-		// push casts for the target types
-		child_node = CastLogicalOperatorToTypes(child.types, node.types, std::move(child_node));
-		children.push_back(std::move(child_node));
+		auto use_placeholder = child.has_unknown_column_count && node.setop_type != SetOperationType::UNION_BY_NAME;
+		children.push_back(PlanSetOperationChild(child, node.types, use_placeholder));
 	}
 	unique_ptr<LogicalOperator> root;
 	switch (node.setop_type) {

@@ -16,6 +16,8 @@
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 unique_ptr<ParsedExpression> ExpressionBinder::GetSQLValueFunction(const Identifier &column_name) {
@@ -79,11 +81,48 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(ColumnRefExpres
 	return qualifier.QualifyColumnName(col_ref, error);
 }
 
+static LogicalType ExtractColumnType(BindContext &context, const ColumnRefExpression &column) {
+	auto &names = column.ColumnNames();
+	if (names.size() > 2) {
+		return LogicalType::SQLNULL;
+	}
+
+	optional_ptr<const LogicalType> type;
+	for (auto &binding : context.GetBindingsList()) {
+		if (column.IsQualified() ? binding->GetAlias() != names[0] : binding->requires_qualification) {
+			continue;
+		}
+		if (binding->has_unknown_column_count && !column.IsQualified()) {
+			return LogicalType::SQLNULL;
+		}
+		column_t index;
+		if (!binding->TryGetBindingIndex(column.GetColumnName(), index) || index >= binding->GetColumnCount()) {
+			continue;
+		}
+		if (binding->has_unknown_column_count) {
+			const auto &ranges = binding->fixed_column_ranges;
+			const auto &unknown_names = binding->unknown_column_name_positions;
+			const bool fixed = index < ranges.prefix || index >= binding->GetColumnCount() - ranges.suffix;
+			if (!fixed || std::binary_search(unknown_names.begin(), unknown_names.end(), index)) {
+				return LogicalType::SQLNULL;
+			}
+		}
+		if (type) {
+			return LogicalType::SQLNULL;
+		}
+		type = binding->GetColumnTypes()[index];
+	}
+	return type ? *type : LogicalType::SQLNULL;
+}
+
 BindResult ExpressionBinder::BindExpression(ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression,
                                             unique_ptr<ParsedExpression> &expr_ptr) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
+		// Read unambiguous local metadata without expanding generated columns or requiring column resolution.
+		auto type = !lambda_bindings || col_ref_p.IsQualified() ? ExtractColumnType(binder.bind_context, col_ref_p)
+		                                                        : LogicalType::SQLNULL;
+		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
 	}
 
 	ErrorData error;

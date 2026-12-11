@@ -331,6 +331,12 @@
         "type": "vector<FunctionArgument>",
         "accessor_mut": "GetArgumentsMutable()",
         "accessor": "GetArguments()"
+      },
+      {
+        "name": "has_unknown_argument_count",
+        "type": "bool",
+        "hash_skip": true,
+        "serialize_skip": true
       }
     ],
     "custom_implementation": true

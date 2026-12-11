@@ -698,6 +698,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (has_unknown_argument_count != other_p.has_unknown_argument_count) {
+		return false;
+	}
 	return true;
 }
 
@@ -721,6 +724,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}
+	copy->has_unknown_argument_count = has_unknown_argument_count;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

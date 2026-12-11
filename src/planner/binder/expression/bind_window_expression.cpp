@@ -115,6 +115,24 @@ static void RewriteFilteredCountStar(WindowExpression &window) {
 	window.SetFunctionName(CountFun::Name);
 }
 
+BindResult ExpressionBinder::BindWindowMacro(WindowExpression &window, ScalarMacroCatalogEntry &entry, idx_t depth) {
+	auto macro_expr = window.Copy();
+	auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(window.GetArgumentsMutable()),
+	                                           std::move(window.FilterMutable()), nullptr, window.Distinct());
+	return BindMacro(*macro, entry, depth, macro_expr);
+}
+
+void ExpressionBinder::VerifyWindowFunction(WindowExpression &window, optional_ptr<CatalogEntry> entry) {
+	if (!entry ||
+	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
+		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
+		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
+		                                                               window.GetQualifiedName().Schema(),
+		                                                               window.FunctionName()),
+		                                                 QueryErrorContext(window.GetQueryLocation()));
+	}
+}
+
 BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_t depth) {
 	QueryErrorContext error_context(window.GetQueryLocation());
 
@@ -124,10 +142,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
 	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
-		auto macro_expr = window.Copy();
-		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(window.GetArgumentsMutable()),
-		                                           std::move(window.FilterMutable()), nullptr, window.Distinct());
-		return BindMacro(*macro, entry->Cast<ScalarMacroCatalogEntry>(), depth, macro_expr);
+		return BindWindowMacro(window, entry->Cast<ScalarMacroCatalogEntry>(), depth);
 	}
 	unique_ptr<Expression> presence;
 	auto count_star = TryRewriteQualifiedCountStar(window, presence);
@@ -150,16 +165,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		throw BinderException(window, "correlated columns in window functions not supported");
 	}
 
-	//  Look up the aggregate function in the catalog
-	if (!entry ||
-	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
-		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
-	}
+	VerifyWindowFunction(window, entry);
 
 	// If we have range expressions, then only one order by clause is allowed.
 	const auto is_range = (window.WindowStart() == WindowBoundary::EXPR_PRECEDING_RANGE ||

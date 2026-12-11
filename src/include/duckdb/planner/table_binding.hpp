@@ -38,6 +38,14 @@ struct Binding {
 	        TableIndex index);
 	virtual ~Binding() = default;
 
+	//! Table-name extraction may bind the available columns without knowing the full shape.
+	bool has_unknown_column_count = false;
+	FixedColumnRanges fixed_column_ranges;
+	//! Sorted positions whose names are placeholders during table-name extraction.
+	vector<idx_t> unknown_column_name_positions;
+	//! This relation is only visible through its alias, such as EXCLUDED during name extraction.
+	bool requires_qualification = false;
+
 public:
 	bool TryGetBindingIndex(const Identifier &column_name, column_t &column_index);
 	column_t GetBindingIndex(const Identifier &column_name);

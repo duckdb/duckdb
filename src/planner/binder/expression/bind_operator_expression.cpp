@@ -163,6 +163,10 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(OperatorExpression &op
 BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth) {
 	auto operator_type = op.GetExpressionType();
 	if (operator_type == ExpressionType::GROUPING_FUNCTION) {
+		if (binding_for_table_names) {
+			// Only the SELECT binder should register the grouping set.
+			return BindUnsupportedExpression(op, depth, {});
+		}
 		// GROUPING reports on the groups of a query, so it belongs to the innermost level that groups
 		// by all of its arguments
 		if (!binder.GetEnclosingScopes().empty()) {

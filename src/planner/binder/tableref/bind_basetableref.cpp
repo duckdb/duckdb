@@ -12,6 +12,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/query_node/bind_cte_aliases.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -143,6 +144,19 @@ void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_pa
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
+BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
+	auto table_index = GenerateTableIndex();
+	BoundStatement result;
+	result.types.emplace_back(LogicalType::INTEGER);
+	result.names.emplace_back("__dummy_col" + to_string(table_index.index));
+	result.has_unknown_column_count = true;
+	result.unknown_column_name_positions.push_back(0);
+	bind_context.AddGenericBinding(table_index, alias, result.names, result.types, result.has_unknown_column_count,
+	                               result.unknown_column_name_positions);
+	result.plan = make_uniq<LogicalDummyScan>(table_index);
+	return result;
+}
+
 BoundStatement Binder::Bind(BaseTableRef &ref) {
 	QueryErrorContext error_context(ref.query_location);
 	// CTEs and views are also referred to using BaseTableRefs, hence need to distinguish here
@@ -161,17 +175,32 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		auto index = GenerateTableIndex();
 
 		auto alias = ref.alias.empty() ? ref.Table() : ref.alias;
-		auto names = BindContext::AliasColumnNames(alias, ctebinding->GetColumnNames(), ref.column_name_alias);
-
-		bind_context.AddGenericBinding(index, alias, names, ctebinding->GetColumnTypes());
-
-		bool is_recurring = ref.GetQualifiedName().Schema() == "recurring";
+		auto &cte_names = ctebinding->GetColumnNames();
+		const bool is_recurring = ref.GetQualifiedName().Schema() == "recurring";
 
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
-		result.names = names;
-		result.plan =
-		    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
+		result.has_unknown_column_count = ctebinding->has_unknown_column_count;
+		result.fixed_column_ranges = ctebinding->fixed_column_ranges;
+		if (result.has_unknown_column_count && !ref.column_name_alias.empty()) {
+			result.names = cte_names;
+			result.unknown_column_name_positions = ctebinding->unknown_column_name_positions;
+			result.plan =
+			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, cte_names, is_recurring);
+			auto projection_index = ApplyCTEColumnAliases(*this, result, ref.column_name_alias);
+			if (projection_index.IsValid()) {
+				index = projection_index;
+			}
+		} else {
+			result.unknown_column_name_positions = BindContext::UnaliasedUnknownColumns(
+			    ctebinding->unknown_column_name_positions, ref.column_name_alias.size());
+			auto names = BindContext::AliasColumnNames(alias, cte_names, ref.column_name_alias);
+			result.names = names;
+			result.plan =
+			    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
+		}
+		bind_context.AddGenericBinding(index, alias, result.names, result.types, result.has_unknown_column_count,
+		                               result.unknown_column_name_positions, result.fixed_column_ranges);
 		return result;
 	}
 
@@ -188,25 +217,19 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	// we still didn't find the table
 	if (GetBindingMode() == BindingMode::EXTRACT_NAMES || GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		if (!table_or_view || table_or_view->type == CatalogType::TABLE_ENTRY) {
-			// if we are in EXTRACT_NAMES or EXTRACT_QUALIFIED_NAMES, we create a dummy table ref
+			// Bind extractable table metadata without opening a scan.
 			if (GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 				AddTableName(ref.ToString());
 			} else {
 				AddTableName(ref.Table().GetIdentifierName());
 			}
 
-			// add a bind context entry
-			auto table_index = GenerateTableIndex();
-			auto ref_alias = ref.alias.empty() ? ref.Table() : ref.alias;
-			vector<LogicalType> types {LogicalType::INTEGER};
-			vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
-			bind_context.AddGenericBinding(table_index, ref_alias, names, types);
-
-			BoundStatement result;
-			result.types = std::move(types);
-			result.names = std::move(names);
-			result.plan = make_uniq<LogicalDummyScan>(table_index);
-			return result;
+			auto &alias = ref.alias.empty() ? ref.Table() : ref.alias;
+			if (table_or_view) {
+				return BindTableMetadataForNames(table_or_view->Cast<TableCatalogEntry>(), alias,
+				                                 ref.column_name_alias);
+			}
+			return BindDummyTableForNames(alias);
 		}
 	}
 	if (!table_or_view) {
