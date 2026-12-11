@@ -6,7 +6,6 @@
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/function/cast_rules.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
@@ -503,7 +502,7 @@ struct LambdaCallBinding {
 optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
                                             bool use_argument_names, ErrorData &error) {
 	vector<FunctionCallArgument> arguments;
-	vector<idx_t> keyword_lambdas;
+	bool has_keyword_lambda = false;
 	bool seen_named = false;
 	for (auto &arg : function.GetArguments()) {
 		auto name = use_argument_names ? arg.GetName() : Identifier();
@@ -520,7 +519,7 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 		if (expression.GetExpressionClass() == ExpressionClass::LAMBDA) {
 			type = LogicalType::LAMBDA;
 			if (expression.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
-				keyword_lambdas.push_back(arguments.size());
+				has_keyword_lambda = true;
 			}
 		}
 		arguments.emplace_back(type, std::move(name), arg.GetExpression().GetQueryLocation());
@@ -542,17 +541,13 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 			continue;
 		}
 		auto &overload = *functions.functions[i];
-		auto &signature = overload.GetSignature();
 		auto callback = overload.GetBindLambdaCallback();
 		if (!callback) {
-			// An arrow could be JSON, but a keyword lambda rules out incompatible scalar parameters.
-			matched_without_lambda =
-			    matched_without_lambda || std::all_of(keyword_lambdas.begin(), keyword_lambdas.end(), [&](idx_t index) {
-				    const auto &parameter = signature.GetParameter((*mapping)[index]);
-				    return CastRules::ImplicitCast(LogicalType::LAMBDA, parameter.GetType()) >= 0;
-			    });
+			// Arrow syntax can also be a JSON operator. Keyword lambdas require a lambda callback.
+			matched_without_lambda = matched_without_lambda || !has_keyword_lambda;
 			continue;
 		}
+		auto &signature = overload.GetSignature();
 		vector<vector<idx_t>> parameter_arguments(signature.GetParameterCount());
 		for (idx_t arg_idx = 0; arg_idx < mapping->size(); arg_idx++) {
 			parameter_arguments[(*mapping)[arg_idx]].push_back(arg_idx);

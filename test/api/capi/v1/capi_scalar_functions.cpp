@@ -1,5 +1,7 @@
 #include "capi_tester.hpp"
 
+#include <algorithm>
+
 using namespace duckdb;
 
 void AddVariadicNumbersTogether(duckdb_function_info, duckdb_data_chunk input, duckdb_vector output) {
@@ -800,4 +802,38 @@ TEST_CASE("Test Scalar Functions - Error Reporting", "[capi]") {
 	REQUIRE_FAIL(result);
 	REQUIRE(StringUtil::Contains(result->ErrorMessage(), "Error report test"));
 	REQUIRE(!StringUtil::Contains(result->ErrorMessage(), "INTERNAL Error:"));
+}
+
+TEST_CASE("Keyword lambdas select lambda overloads over ordinary scalar functions", "[capi]") {
+	for (const auto parameter_id : {DUCKDB_TYPE_INTEGER, DUCKDB_TYPE_ANY}) {
+		CAPTURE(parameter_id);
+		CAPITester tester;
+		REQUIRE(tester.OpenDatabase(nullptr));
+
+		auto function = duckdb_create_scalar_function();
+		duckdb_scalar_function_set_name(function, "list_transform");
+		auto parameter_type = duckdb_create_logical_type(parameter_id);
+		duckdb_scalar_function_add_parameter(function, parameter_type);
+		duckdb_scalar_function_add_parameter(function, parameter_type);
+		duckdb_destroy_logical_type(&parameter_type);
+		auto result_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+		duckdb_scalar_function_set_return_type(function, result_type);
+		duckdb_destroy_logical_type(&result_type);
+		duckdb_scalar_function_set_function(function,
+		                                    [](duckdb_function_info, duckdb_data_chunk input, duckdb_vector output) {
+			                                    auto values = static_cast<int32_t *>(duckdb_vector_get_data(output));
+			                                    std::fill_n(values, duckdb_data_chunk_get_size(input), 7);
+		                                    });
+		auto status = duckdb_register_scalar_function(tester.connection, function);
+		duckdb_destroy_scalar_function(&function);
+		REQUIRE(status == DuckDBSuccess);
+
+		auto result = tester.Query("SELECT list_transform(1, 2)");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int32_t>(0, 0) == 7);
+
+		result = tester.Query("SELECT list_transform([4], lambda x: x + 1)[1]");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int32_t>(0, 0) == 5);
+	}
 }
