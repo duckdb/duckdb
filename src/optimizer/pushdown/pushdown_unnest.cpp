@@ -11,8 +11,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownUnnest(unique_ptr<LogicalOpe
 	auto child_pushdown = CreateChildPushdown();
 	vector<unique_ptr<Expression>> remain_expressions;
 	for (auto &filter : filters) {
-		// UNNEST can emit several rows per input, each requiring its own volatile evaluation.
-		if (filter->bindings.count(unnest.unnest_index) || filter->filter->IsVolatile()) {
+		// UNNEST can drop or duplicate input rows before the predicate is evaluated.
+		if (filter->bindings.count(unnest.unnest_index) || filter->filter->IsVolatile() ||
+		    (preserve_join_filter_evaluation && filter->filter->CanThrow())) {
 			remain_expressions.push_back(std::move(filter->filter));
 			continue;
 		}

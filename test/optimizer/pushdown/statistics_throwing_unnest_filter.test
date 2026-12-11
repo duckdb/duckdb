@@ -1,0 +1,47 @@
+# name: test/optimizer/pushdown/statistics_throwing_unnest_filter.test
+# description: Keep throwing filters above UNNEST during the statistics retry
+# group: [pushdown]
+
+statement ok
+CREATE TABLE t(id INTEGER, xs INTEGER[], payload VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, [1], '1'), (2, [], 'bad'), (3, NULL, 'bad');
+
+statement ok
+DELETE FROM t WHERE id = 1;
+
+# Empty and NULL lists must produce no rows before the fallible filter runs.
+query I
+SELECT count(*) FROM (
+	SELECT unnest(xs) AS v FROM t GROUP BY v
+	HAVING v > 1000 OR CAST('bad' AS INTEGER) = 1
+) AS grouped;
+----
+0
+
+statement ok
+INSERT INTO t VALUES (4, [1], '1');
+
+statement error
+SELECT count(*) FROM (
+	SELECT unnest(xs) AS v FROM t GROUP BY v
+	HAVING v > 1000 OR CAST('bad' AS INTEGER) = 1
+) AS grouped;
+----
+Could not convert string 'bad' to INT32
+
+# Only the row with a nonempty list supplies a payload to the filter.
+query I
+SELECT count(*) FROM (
+	SELECT unnest(xs) AS v, payload FROM t GROUP BY v, payload
+	HAVING v > 1000 OR CAST(payload AS INTEGER) = 1
+) AS grouped;
+----
+1
+
+# A pure predicate on an input column can still reach the scan.
+query II
+EXPLAIN (FORMAT JSON) SELECT v FROM (SELECT id, unnest(xs) AS v FROM t) AS expanded WHERE id = 4;
+----
+physical_plan	<REGEX>:.*"name": "UNNEST".*"name": "SEQ_SCAN"[^}]*"Filters": "\(id = 4\)".*
