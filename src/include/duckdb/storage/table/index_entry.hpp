@@ -83,14 +83,14 @@ public:
 
 private:
 	friend class IndexEntry;
-	IndexReadHandle(shared_ptr<IndexEntry> entry, unique_ptr<StorageLockKey> lock);
+	IndexReadHandle(shared_ptr<IndexEntry> entry, StorageLockKey lock);
 
 	bool IsValid() const;
 	const IndexEntry &GetEntry() const;
 
 	//! Declared before lock so the lock is released before entry ownership is released.
 	shared_ptr<IndexEntry> entry;
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 };
 
 //! IndexWriteHandle provides exclusive access to the physical index and checkpoint state.
@@ -105,14 +105,14 @@ public:
 
 private:
 	friend class IndexEntry;
-	IndexWriteHandle(shared_ptr<IndexEntry> entry, unique_ptr<StorageLockKey> lock);
+	IndexWriteHandle(shared_ptr<IndexEntry> entry, StorageLockKey lock);
 
 	bool IsValid() const;
 	IndexEntry &GetMutableEntry();
 
 	//! Declared before lock so the lock is released before entry ownership is released.
 	shared_ptr<IndexEntry> entry;
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 };
 
 //! The deltas taken from a building index entry, merged outside the commit lock
@@ -280,7 +280,7 @@ private:
 };
 
 template <class TARGET>
-IndexReadHandle<TARGET>::IndexReadHandle(shared_ptr<IndexEntry> entry_p, unique_ptr<StorageLockKey> lock_p)
+IndexReadHandle<TARGET>::IndexReadHandle(shared_ptr<IndexEntry> entry_p, StorageLockKey lock_p)
     : entry(std::move(entry_p)), lock(std::move(lock_p)) {
 	D_ASSERT(IsValid());
 	if (!entry->owned_index) {
@@ -316,7 +316,7 @@ optional_ptr<const TARGET> IndexReadHandle<TARGET>::FindDelta(IndexDeltaType typ
 }
 
 template <class TARGET>
-IndexWriteHandle<TARGET>::IndexWriteHandle(shared_ptr<IndexEntry> entry_p, unique_ptr<StorageLockKey> lock_p)
+IndexWriteHandle<TARGET>::IndexWriteHandle(shared_ptr<IndexEntry> entry_p, StorageLockKey lock_p)
     : entry(std::move(entry_p)), lock(std::move(lock_p)) {
 	D_ASSERT(IsValid());
 	if (!entry->owned_index) {
