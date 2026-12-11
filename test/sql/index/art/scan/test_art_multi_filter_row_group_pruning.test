@@ -37,6 +37,12 @@ SET index_scan_max_count = 5000
 statement ok
 PRAGMA verify_parallelism
 
+# Keep a second pushed filter even though every ART candidate satisfies it.
+query II
+EXPLAIN SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
+----
+physical_plan	<REGEX>:.*event_time.*8190.*
+
 foreach mode SYNCHRONOUS TASK_EXECUTOR
 
 statement ok
@@ -86,7 +92,7 @@ row-6144
 row-6146
 
 query I
-SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time >= 0
+SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
 ----
 4096
 
@@ -156,9 +162,11 @@ INSERT INTO pruning.events VALUES (10000, 42, 7001, 'local-match', {'value': 100
                                  (10001, 42, 0, 'local-reject', {'value': 10001}),
                                  (10002, 43, 7002, 'local-only', {'value': 10002})
 
-# Make the worker that checked the last persistent row group scan the local rows.
+# One worker must hand off its own filter state. With four workers, another worker may claim the local rows.
+foreach threads 1 4
+
 statement ok
-SET threads = 1
+SET threads = {threads}
 
 foreach mode SYNCHRONOUS TASK_EXECUTOR
 
@@ -182,6 +190,8 @@ query I
 SELECT id FROM pruning.events WHERE lookup_key = 43 AND event_time >= 6144 AND event_time < 8192
 ----
 10002
+
+endloop
 
 endloop
 

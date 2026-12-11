@@ -29,6 +29,28 @@
 
 using namespace duckdb;
 
+TEST_CASE("Fetch offset pruning requires the scan and stored logical types to match", "[storage][index]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT i FROM range(10) t(i)"));
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "numbers"));
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto remaining = [&](const Value &cutoff) {
+		vector<StorageIndex> columns {StorageIndex(0)};
+		columns[0].SetType(cutoff.type());
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, cutoff);
+		ScanFilter scan_filter(*con.context, ProjectionIndex(0), columns, *filter);
+		idx_t offset = 0;
+		auto kept = column.PruneFetchOffsets(con.context.get(), scan_filter, array_ptr<idx_t>(&offset, 1));
+		return kept.size();
+	};
+	REQUIRE(remaining(Value::BIGINT(100)) == 0);
+	REQUIRE(remaining(Value::DECIMAL(int64_t(10000), 18, 2)) == 1);
+	con.Commit();
+}
+
 TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded dictionary",
           "[storage][compression][dict_fsst]") {
 	if (STANDARD_VECTOR_SIZE < 128) {

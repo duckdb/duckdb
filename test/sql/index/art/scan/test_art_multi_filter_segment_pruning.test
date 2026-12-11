@@ -85,3 +85,45 @@ query III
 SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
 ----
 33	42	32746
+
+statement ok
+ATTACH '{TEST_DIR}/art_segment_packed.db' AS packed (ROW_GROUP_SIZE 32768, BLOCK_SIZE 262144)
+
+foreach db,codec segment,Uncompressed packed,BitPacking
+
+statement ok
+SET force_compression = '{codec}'
+
+statement ok
+CREATE TABLE {db}.nulls AS
+SELECT i AS id, i % 64 AS lookup_key, CASE WHEN i % 128 = 42 THEN NULL ELSE i END AS ts
+FROM range(32768) t(i)
+
+statement ok
+CREATE INDEX nulls_lookup ON {db}.nulls(lookup_key)
+
+statement ok
+CHECKPOINT {db}
+
+query I
+SELECT bool_and(compression = '{codec}') FROM pragma_storage_info('{db}.nulls')
+WHERE column_name = 'ts' AND segment_type = 'BIGINT'
+----
+true
+
+query III
+SELECT count(*), min(id), max(id) FROM {db}.nulls WHERE lookup_key = 42 AND (ts IS NULL OR ts >= 30720)
+----
+272	42	32746
+
+query III
+SELECT count(*), min(id), max(id) FROM {db}.nulls WHERE lookup_key = 42 AND ts IS NULL
+----
+256	42	32682
+
+query III
+SELECT count(*), min(id), max(id) FROM {db}.nulls WHERE lookup_key = 42 AND ts IS NOT NULL
+----
+256	106	32746
+
+endloop
