@@ -546,4 +546,46 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 		result = prepared->Execute(value);
 		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
 	}
+
+	// a nested schema named like the default schema is not pushed as an unqualified reference
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.parent"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.parent.main"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.main.both_n AS SELECT 'top-level main' AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.parent.main.both_n AS SELECT 'nested parent.main' AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.parent.main.only_nested AS SELECT 42 AS k"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("USE s.parent.main"));
+	check({"SELECT * FROM only_nested", {}, false});
+	check({"SELECT * FROM both_n", {}, false});
+	check({"UPDATE both_n SET k = 'updated'", {}, false});
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+
+	// an unqualified remote macro is only pushed into the catalog that defines it
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'r1' AS r1 (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'r2' AS r2 (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r1.main.t AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO r1.main.m(x) AS x + 1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO r2.main.m(x) AS x + 100"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r2.main,r1.main'"));
+	check({"SELECT m(i) AS v FROM t", {}, false});
+	check({"SELECT r2.main.m(i) AS v FROM t", {}, false});
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r1.main,r2.main'"));
+	check({"SELECT m(i) AS v FROM t", {"SELECT m(i) AS v FROM t"}, false});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("DROP MACRO r1.main.m"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'r2.main,r1.main'"));
+	check({"SELECT m(i) AS v FROM t", {}, false});
+
+	// an unqualified table resolves to the first match in the search path
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE memory.main.tbl AS SELECT range + 10 AS i FROM range(2)"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main,memory.main'"));
+	check({"SELECT * FROM tbl ORDER BY i", {"SELECT * FROM tbl ORDER BY i"}, false});
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'memory.main,s.main'"));
+	check({"SELECT * FROM tbl ORDER BY i", {}, false});
+	result = con.Query("SELECT * FROM tbl ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {10, 11}));
 }

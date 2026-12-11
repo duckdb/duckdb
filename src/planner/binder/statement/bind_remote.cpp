@@ -6,6 +6,7 @@
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
 
@@ -41,10 +42,28 @@ void Binder::EnableRemoteBinding(const SQLStatement &statement) {
 optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 	try {
 		// the same resolution Bind(BaseTableRef) performs
-		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(ref.Table()),
-		                             entry_retriever.GetAtClause(), QueryErrorContext(ref.query_location));
 		auto bound_name = BindTableName(entry_retriever, ref.GetQualifiedName());
-		auto entry = entry_retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+		auto lookup_entry = [&](optional_ptr<BoundAtClause> entry_at_clause) {
+			EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(ref.Table()), entry_at_clause,
+			                             QueryErrorContext(ref.query_location));
+			return entry_retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+		};
+		auto at_clause = BindAtClause(ref.at_clause);
+		optional_ptr<CatalogEntry> entry;
+		try {
+			entry = lookup_entry(at_clause ? at_clause.get() : entry_retriever.GetAtClause());
+		} catch (std::exception &) {
+			if (!at_clause) {
+				throw;
+			}
+		}
+		if (!entry && at_clause) {
+			// a catalog without local time travel receives the AT clause with the pushed query
+			entry = lookup_entry(entry_retriever.GetAtClause());
+			if (entry && entry->ParentCatalog().SupportsTimeTravel()) {
+				return nullptr;
+			}
+		}
 		if (!entry) {
 			return nullptr;
 		}
@@ -61,6 +80,10 @@ optional_ptr<Catalog> Binder::ResolveRemoteTable(BaseTableRef &ref) {
 			// the pushed reference names no schema, so the remote resolves it in its default schema
 			auto default_schema = catalog.GetDefaultSchema();
 			if (!default_schema || !(entry->ParentSchema().name == *default_schema)) {
+				return nullptr;
+			}
+			if (entry->ParentSchema().GetParentSchema()) {
+				// a nested schema of the same name is not the default schema
 				return nullptr;
 			}
 		}

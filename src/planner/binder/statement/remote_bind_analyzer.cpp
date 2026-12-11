@@ -1097,6 +1097,10 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const FunctionExp
 			// macros in local catalogs cannot be evaluated remotely - if the macro is not folded
 			// away, pushdown is blocked
 			state.result = CatalogPushdownResult::Unknown();
+		} else if (state.result.reference_type == CatalogReferenceType::NO_CATALOG_REFERENCED) {
+			// an unqualified remote macro can only be pushed into the catalog that defines it
+			state.result =
+			    Merge(std::move(state.result), CatalogPushdownResult::RemoteReference(entry->ParentCatalog()));
 		}
 		break;
 	case CatalogType::SCALAR_FUNCTION_ENTRY: {
