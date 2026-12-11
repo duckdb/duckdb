@@ -687,6 +687,8 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
 
+	// like an append, a delete waits until a new index of another connection holds every appended row
+	auto append_key = storage->LockAppend();
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -1012,12 +1014,14 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 	// Appends of other connections that share the transaction wait until the new indexes hold every appended row.
 	// An append that ran earlier is scanned below, a later one indexes its rows itself.
 	unique_ptr<StorageLockKey> append_key;
+	bool created_local_indexes = false;
 	auto initialize_local_indexes = [&]() {
 		if (!append_key) {
 			append_key = storage->LockAppend();
 		}
 		if (!storage->GetDeleteIndexes().FindEntry(index_oid)) {
 			index_entry.InitializeLocalIndexes(storage->GetDeleteIndexes(), storage->GetAppendIndexes());
+			created_local_indexes = true;
 		}
 	};
 
@@ -1037,6 +1041,10 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 		return;
 	}
 	initialize_local_indexes();
+	if (!created_local_indexes) {
+		// a storage created after the index was published indexed its rows as they were appended
+		return;
+	}
 
 	// the rows the transaction appended, unless the constraint is deferred and has no append index
 	auto append_entry = storage->GetAppendIndexes().FindEntry(index_oid);

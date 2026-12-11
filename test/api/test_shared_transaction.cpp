@@ -1,8 +1,20 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/index.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+
+#include <chrono>
 
 using namespace duckdb;
 
@@ -439,5 +451,186 @@ TEST_CASE("CREATE UNIQUE INDEX during inserts of a joined connection does not re
 	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + INSERT_COUNT - 1) + ")"));
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (300000000)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 2 + INSERT_COUNT);
+}
+
+TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fail the deletes", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(20000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	atomic<bool> stop {false};
+	atomic<int64_t> deleted {0};
+	string delete_error;
+	thread deletes([&]() {
+		for (int64_t n = 0; n < 20000 && !stop; n++) {
+			auto result = deleter.Query("DELETE FROM t WHERE i = " + to_string(19999 - n));
+			if (result->HasError()) {
+				delete_error = result->GetError();
+				break;
+			}
+			deleted++;
+		}
+	});
+	// the new index takes over the rows the transaction appended while the other connection deletes some of them
+	auto index = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	stop = true;
+	deletes.join();
+	REQUIRE(delete_error.empty());
+	REQUIRE_NO_FAIL(*index);
+	RequireValue(owner, "SELECT count(*) FROM t", 20000 - deleted);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+	// the deleted keys left the index, the remaining keys are enforced
+	RequireValue(owner, "SELECT count(*) FROM t", 20000 - deleted);
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (0)"));
+	if (deleted > 0) {
+		REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (19999)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 20001 - deleted);
+	}
+}
+
+static atomic<bool> hold_inserts {false};
+static atomic<bool> insert_held {false};
+static atomic<bool> release_inserts {false};
+
+//! A CHECK constraint that holds the statement verifying it until the test releases it
+static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (hold_inserts) {
+		insert_held = true;
+		while (!release_inserts) {
+			std::this_thread::yield();
+		}
+	}
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	ConstantVector::GetData<bool>(result)[0] = true;
+}
+
+//! Runs a call on its own thread to tell whether the call blocks
+class BlockedCall {
+public:
+	explicit BlockedCall(std::function<void()> call)
+	    : worker([this, call]() {
+		      call();
+		      done = true;
+	      }) {
+	}
+	~BlockedCall() {
+		worker.join();
+	}
+
+	bool StillBlocked(idx_t wait_ms) {
+		for (idx_t i = 0; i < wait_ms && !done; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return !done;
+	}
+
+private:
+	atomic<bool> done {false};
+	thread worker;
+};
+
+TEST_CASE("CREATE UNIQUE INDEX does not index again the rows of a storage created after the index was published",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	// a single thread keeps the index build long enough to catch its entry
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
+	CreateScalarFunctionInfo hold_info(
+	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BOOLEAN, HoldInsert));
+	owner.context->RegisterFunction(hold_info);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, j BIGINT, CHECK (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(1000000)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX uj ON t(j)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*owner.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
+	        .GetStorage();
+	auto &indexes = table.GetDataTableInfo()->GetIndexes();
+	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
+	shared_ptr<IndexEntry> uj_entry;
+	for (auto entry : indexes.IndexEntries()) {
+		uj_entry = entry;
+	}
+	REQUIRE(uj_entry);
+
+	// the first insert of the joined connection is held while it verifies the constraints, before it creates its
+	// transaction-local storage
+	hold_inserts = true;
+	insert_held = false;
+	release_inserts = false;
+	unique_ptr<QueryResult> insert_result;
+	thread inserts([&]() { insert_result = writer.Query("INSERT INTO t VALUES (1000000, 1000000)"); });
+	while (!insert_held) {
+		std::this_thread::yield();
+	}
+	hold_inserts = false;
+
+	// the index build stops before it publishes the new index
+	unique_ptr<QueryResult> index_result;
+	thread index([&]() { index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)"); });
+	shared_ptr<IndexEntry> ux_entry;
+	while (!ux_entry) {
+		for (auto entry : indexes.IndexEntries()) {
+			if (entry->IsBuilding()) {
+				ux_entry = entry;
+			}
+		}
+		std::this_thread::yield();
+	}
+	auto ux_lock = make_uniq<IndexWriteHandle<Index>>(ux_entry->GetWriteHandle<Index>());
+	REQUIRE(ux_entry->IsBuilding());
+	// the storage of the insert stops at the existing index while it initializes its indexes
+	auto uj_lock = make_uniq<IndexWriteHandle<Index>>(uj_entry->GetWriteHandle<Index>());
+	// the build is complete once the index thread keeps the commit lock, waiting to publish the index
+	auto &storage_manager = table.db.GetStorageManager();
+	unique_ptr<BlockedCall> commit_lock;
+	for (idx_t attempt = 0; attempt < 600; attempt++) {
+		commit_lock = make_uniq<BlockedCall>([&]() { storage_manager.GetCommitLock(); });
+		if (commit_lock->StillBlocked(100)) {
+			break;
+		}
+	}
+	REQUIRE(commit_lock->StillBlocked(0));
+
+	// the insert creates its storage and stops inside it, holding the storage lookup lock
+	release_inserts = true;
+	unique_ptr<BlockedCall> lookup;
+	for (idx_t attempt = 0; attempt < 100; attempt++) {
+		lookup = make_uniq<BlockedCall>([&]() { local_storage.GetStorage(table); });
+		if (lookup->StillBlocked(100)) {
+			break;
+		}
+	}
+	REQUIRE(lookup->StillBlocked(0));
+
+	// the index is published, its helper then waits for the storage lookup lock
+	ux_lock.reset();
+	while (ux_entry->IsBuilding()) {
+		std::this_thread::yield();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	// the storage sees the published index and indexes its row itself
+	uj_lock.reset();
+	inserts.join();
+	index.join();
+	lookup.reset();
+	commit_lock.reset();
+	REQUIRE_NO_FAIL(*insert_result);
+	REQUIRE_NO_FAIL(*index_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 1000001);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the row is in the index once and the index is enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (1000000, 1000001)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1000001, 1000001)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 1000002);
 }
 #endif
