@@ -30,18 +30,23 @@ static PhysicalOperator &AddCreateIndex(PhysicalPlanGenerator &plan, LogicalCrea
 	return cindex;
 }
 
-//! Returns an empty index to build in place, or nullptr if the index type does not support it
-static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, LogicalCreateIndex &op,
-                                                        const IndexType &index_type) {
-	if (index_type.create_plan || !index_type.create_instance || !DefaultIndexBuild::HasBuildCallbacks(index_type)) {
-		return nullptr;
-	}
+static vector<column_t> GetStorageIds(LogicalCreateIndex &op) {
 	auto &table = op.table.Cast<DuckTableEntry>();
-	auto &storage = table.GetStorage();
 	vector<column_t> storage_ids;
 	for (auto &column_id : op.info->column_ids) {
 		storage_ids.push_back(table.GetColumns().LogicalToPhysical(LogicalIndex(column_id)).index);
 	}
+	return storage_ids;
+}
+
+//! Returns an empty index to build in place, or nullptr if the index type does not support delta indexes
+static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, LogicalCreateIndex &op,
+                                                        const IndexType &index_type) {
+	if (!index_type.create_instance || !DefaultIndexBuild::HasBuildCallbacks(index_type)) {
+		return nullptr;
+	}
+	auto &storage = op.table.Cast<DuckTableEntry>().GetStorage();
+	const auto storage_ids = GetStorageIds(op);
 	IndexStorageInfo storage_info;
 	CreateIndexInput input(context, TableIOManager::Get(storage), storage.db, IndexConstraintType::NONE,
 	                       op.info->GetIndexName(), storage_ids, op.unbound_expressions, storage_info, op.info->options,
@@ -51,6 +56,15 @@ static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, 
 		return nullptr;
 	}
 	return shared_ptr<const BoundIndex>(std::move(index));
+}
+
+//! Returns the description of an index without deltas, whose in-place build buffers concurrent changes
+static shared_ptr<const CreateIndexInfo> CreateIndexBuildInfo(LogicalCreateIndex &op) {
+	auto build_info = unique_ptr_cast<CreateInfo, CreateIndexInfo>(op.info->Copy());
+	build_info->column_ids = GetStorageIds(op);
+	// a building index never enforces its constraint
+	build_info->constraint_type = IndexConstraintType::NONE;
+	return shared_ptr<const CreateIndexInfo>(std::move(build_info));
 }
 
 static PhysicalOperator &AddFilter(PhysicalPlanGenerator &plan, LogicalCreateIndex &op, PhysicalOperator &prev) {
@@ -167,7 +181,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 
 	D_ASSERT(op.children.size() == 1);
 	auto &get = op.children[0]->Cast<LogicalGet>();
-	get.bind_data.write().Cast<TableScanBindData>().index_template = CreateIndexTemplate(context, op, *index_type);
+	if (!index_type->create_plan) {
+		auto &scan_bind_data = get.bind_data.write().Cast<TableScanBindData>();
+		scan_bind_data.index_template = CreateIndexTemplate(context, op, *index_type);
+		if (!scan_bind_data.index_template) {
+			scan_bind_data.index_build_info = CreateIndexBuildInfo(op);
+		}
+	}
 	auto &scan = CreatePlanRecursive(*op.children[0]);
 
 	// Index has a plan replacement function

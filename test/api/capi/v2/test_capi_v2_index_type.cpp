@@ -1,7 +1,10 @@
 #include "test_capi_v2.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // V2 index type tests: register an index type under a name and find it in
@@ -525,6 +528,22 @@ TEST_CASE("V2 index type: user data of an unregistered index type is released", 
 	REQUIRE(record.user_data_destroys == 1);
 }
 
+TEST_CASE("V2 index type: user data of an index type without callbacks lives as long as the instance",
+          "[capi_v2][index_type]") {
+	IndexRecord record;
+	{
+		EnvFixture fx;
+		auto type = MakeIndexType(fx.factory, "no_callbacks");
+		duckdb_v2_opaque user_data {&record, DestroyIndexRecord, nullptr};
+		REQUIRE(duckdb_v2_index_type_set_user_data(type, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_index_type_destroy(&type);
+		// The registered index type still holds the user data of the destroyed handle.
+		REQUIRE(record.user_data_destroys == 0);
+	}
+	REQUIRE(record.user_data_destroys == 1);
+}
+
 TEST_CASE("V2 index type: callback errors fail the statement", "[capi_v2][index_type]") {
 	IndexRecord record;
 	{
@@ -712,6 +731,8 @@ constexpr idx_t LOOKUP_LESS = 14;
 // Declared for __between, which never arrives.
 constexpr idx_t LOOKUP_NEVER = 15;
 
+struct LookupIndex;
+
 struct LookupRecord {
 	// Scan every row whose key is in the same ten as a key looked up.
 	bool superset = false;
@@ -750,12 +771,31 @@ struct LookupRecord {
 	bool saw_context = false;
 	DUCKDB_V2_ERROR key_out_of_bounds = DUCKDB_V2_ERROR_NONE;
 	DUCKDB_V2_ERROR argument_out_of_bounds = DUCKDB_V2_ERROR_NONE;
+	// Make the next append wait until it is released.
+	std::atomic<bool> hold_append {false};
+	std::atomic<bool> append_waiting {false};
+	std::atomic<bool> release_append {false};
+	std::atomic<bool> fail_append {false};
+	// The index the last create callback created.
+	std::atomic<LookupIndex *> last_index {nullptr};
 };
 
 // The state of one lookup index: its rows.
 struct LookupIndex {
 	std::vector<IndexRow> rows;
 };
+
+// Waits until the flag is set, for at most 20 seconds.
+bool WaitForFlag(const std::atomic<bool> &flag) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!flag) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
 
 // What a scan looks up: keys, or a range of them.
 struct LookupCursor {
@@ -792,7 +832,9 @@ LookupIndex &LookupIndexOf(duckdb_v2_index_info_handle info) {
 }
 
 void LookupCreate(duckdb_v2_index_info_handle info, duckdb_v2_error_info_handle *) {
-	duckdb_v2_index_info_set_state(info, new LookupIndex(), nullptr);
+	auto index = new LookupIndex();
+	duckdb_v2_index_info_set_state(info, index, nullptr);
+	LookupRecordOf(info).last_index = index;
 }
 
 void LookupDestroy(duckdb_v2_index_info_handle info) {
@@ -800,7 +842,16 @@ void LookupDestroy(duckdb_v2_index_info_handle info) {
 }
 
 void LookupAppend(duckdb_v2_index_info_handle info, duckdb_v2_data_chunk_handle keys, duckdb_v2_vector_handle row_ids,
-                  duckdb_v2_error_info_handle *) {
+                  duckdb_v2_error_info_handle *err) {
+	auto &record = LookupRecordOf(info);
+	if (record.fail_append) {
+		FailIndexCallback(err, "the index refuses the rows");
+		return;
+	}
+	if (record.hold_append.exchange(false)) {
+		record.append_waiting = true;
+		WaitForFlag(record.release_append);
+	}
 	auto &rows = LookupIndexOf(info).rows;
 	for (auto &row : ReadIndexRows(keys, row_ids)) {
 		rows.push_back(row);
@@ -1067,6 +1118,47 @@ void CreateLookupTables(EnvFixture &fx, LookupRecord &record) {
 	ExecSQL(fx.conn, "INSERT INTO tbl VALUES (NULL, -1)");
 	ExecSQL(fx.conn, "CREATE TABLE plain AS SELECT * FROM tbl");
 	ExecSQL(fx.conn, "CREATE INDEX lookup_idx ON tbl USING lookup (k)");
+}
+
+// A CREATE INDEX on another connection, whose first append waits for Finish().
+struct HeldIndexBuild {
+	HeldIndexBuild(EnvFixture &fx, LookupRecord &record_p, const char *sql) : record(record_p) {
+		REQUIRE(duckdb_v2_connection_create(fx.instance, &conn, nullptr) == DUCKDB_V2_ERROR_NONE);
+		record.append_waiting = false;
+		record.release_append = false;
+		record.hold_append = true;
+		thread = std::thread([this, sql]() { result = RunSql(conn, sql); });
+		reached_append = WaitForFlag(record.append_waiting);
+	}
+	~HeldIndexBuild() {
+		Finish();
+		duckdb_v2_connection_destroy(&conn);
+	}
+
+	// Lets the build run to its end, returning the code it failed with.
+	DUCKDB_V2_ERROR Finish() {
+		record.release_append = true;
+		if (thread.joinable()) {
+			thread.join();
+		}
+		return result;
+	}
+
+	LookupRecord &record;
+	duckdb_v2_connection_handle conn = nullptr;
+	std::thread thread;
+	std::atomic<DUCKDB_V2_ERROR> result {DUCKDB_V2_ERROR_NONE};
+	bool reached_append = false;
+};
+
+// The sorted keys a lookup index holds.
+std::vector<int32_t> LookupIndexKeys(const LookupIndex &index) {
+	std::vector<int32_t> keys;
+	for (auto &row : index.rows) {
+		keys.push_back(row.first);
+	}
+	std::sort(keys.begin(), keys.end());
+	return keys;
 }
 
 // The sorted values of `v` in the rows of a table that pass a filter.
@@ -1384,6 +1476,75 @@ TEST_CASE("V2 index type: scan callbacks and filter strategies come together", "
 	REQUIRE(duckdb_v2_index_scan_init_info_decline(nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_init_info_set_row_limit(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_index_scan_info_set_count(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2 index type: commits during the build of an index reach it", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	ExecSQL(fx.conn, "CREATE TABLE built AS SELECT * FROM plain");
+
+	{
+		HeldIndexBuild build(fx, record, "CREATE INDEX built_idx ON built USING lookup (k)");
+		REQUIRE(build.reached_append);
+		// The build has read the table: these commits are not part of what it read.
+		ExecSQL(fx.conn, "INSERT INTO built VALUES (1000, 1), (NULL, 2)");
+		ExecSQL(fx.conn, "UPDATE built SET k = 2000 WHERE k = 5");
+		ExecSQL(fx.conn, "DELETE FROM built WHERE k = 7");
+		ExecSQL(fx.conn, "INSERT INTO built VALUES (3000, 3)");
+		ExecSQL(fx.conn, "DELETE FROM built WHERE k = 3000");
+		REQUIRE(build.Finish() == DUCKDB_V2_ERROR_NONE);
+	}
+
+	// The index holds the rows of the table, without the NULL keys.
+	std::vector<int32_t> expected_keys;
+	for (int32_t key = 0; key < 100; key++) {
+		if (key != 5 && key != 7) {
+			expected_keys.push_back(key);
+		}
+	}
+	expected_keys.push_back(1000);
+	expected_keys.push_back(2000);
+	REQUIRE(LookupIndexKeys(*record.last_index.load()) == expected_keys);
+
+	// And its scans find them.
+	const auto scan_states = record.scan_states;
+	REQUIRE(LookupValues(fx.conn, "built", "k = 1000") == std::vector<int32_t> {1});
+	REQUIRE(LookupValues(fx.conn, "built", "k = 2000") == std::vector<int32_t> {10});
+	REQUIRE(LookupValues(fx.conn, "built", "k = 42") == std::vector<int32_t> {84});
+	REQUIRE(LookupValues(fx.conn, "built", "k = 5").empty());
+	REQUIRE(LookupValues(fx.conn, "built", "k = 7").empty());
+	REQUIRE(LookupValues(fx.conn, "built", "k = 3000").empty());
+	REQUIRE(record.scan_states == scan_states + 6);
+}
+
+TEST_CASE("V2 index type: an append that fails after the build fails CREATE INDEX", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	ExecSQL(fx.conn, "CREATE TABLE built AS SELECT * FROM plain");
+	const char *create_index = "CREATE INDEX built_idx ON built USING lookup (k)";
+
+	{
+		HeldIndexBuild build(fx, record, create_index);
+		REQUIRE(build.reached_append);
+		ExecSQL(fx.conn, "INSERT INTO built VALUES (1000, 1)");
+		// The append that waits is the last one of the build: the next one appends the commit.
+		record.fail_append = true;
+		REQUIRE(build.Finish() == DUCKDB_V2_ERROR_INPUT_INVALID);
+	}
+	record.fail_append = false;
+
+	// The table has no index, and nothing of the failed build follows it.
+	auto scan_states = record.scan_states;
+	ExecSQL(fx.conn, "INSERT INTO built VALUES (1001, 2)");
+	REQUIRE(LookupValues(fx.conn, "built", "k = 1000") == std::vector<int32_t> {1});
+	REQUIRE(record.scan_states == scan_states);
+
+	ExecSQL(fx.conn, create_index);
+	REQUIRE(LookupValues(fx.conn, "built", "k = 1000") == std::vector<int32_t> {1});
+	REQUIRE(LookupValues(fx.conn, "built", "k = 1001") == std::vector<int32_t> {2});
+	REQUIRE(record.scan_states == scan_states + 2);
 }
 
 } // namespace test_capi_v2

@@ -14,6 +14,11 @@
 
 namespace duckdb {
 
+BufferedIndexReplays::BufferedIndexReplays() = default;
+BufferedIndexReplays::~BufferedIndexReplays() = default;
+BufferedIndexReplays::BufferedIndexReplays(BufferedIndexReplays &&other) noexcept = default;
+BufferedIndexReplays &BufferedIndexReplays::operator=(BufferedIndexReplays &&other) noexcept = default;
+
 UnboundIndex::UnboundIndex(unique_ptr<CreateInfo> create_info, IndexStorageInfo storage_info_p,
                            TableIOManager &table_io_manager, AttachedDatabase &db)
     : Index(create_info->Cast<CreateIndexInfo>().column_ids, table_io_manager, db), create_info(std::move(create_info)),
@@ -86,10 +91,19 @@ unique_ptr<BoundIndex> UnboundIndex::Bind(IndexBinder &binder, const vector<Logi
 	return bound_index;
 }
 
-void UnboundIndex::BufferChunk(DataChunk &table_chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
-	D_ASSERT(!column_ids.empty());
+BufferedIndexReplays UnboundIndex::TakeBufferedReplays() {
+	BufferedIndexReplays result;
+	std::swap(result, buffered_replays);
+	return result;
+}
 
+void UnboundIndex::BufferChunk(DataChunk &table_chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
 	db.GetStorageManager().MarkBufferedIndexReplays();
+	BufferBuildChunk(table_chunk, row_ids, replay_type);
+}
+
+void UnboundIndex::BufferBuildChunk(DataChunk &table_chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
+	D_ASSERT(!column_ids.empty());
 
 	// table_chunk is in physical table layout: data[j] holds the data of physical column j.
 	// Reference this index's own columns directly by their physical offset.

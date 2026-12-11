@@ -445,6 +445,16 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction,
 	                                      transaction.GetTransactionId());
 }
 
+shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction, const CreateIndexInfo &create_info) {
+	auto &transaction_manager = DuckTransactionManager::Get(db);
+	auto placeholder = make_uniq<UnboundIndex>(create_info.Copy(), IndexStorageInfo(), TableIOManager::Get(*this), db);
+	// no commit is in progress: every later commit sees the entry
+	unique_lock<mutex> table_lock;
+	auto commit_lock = LockMainTableForIndex(table_lock);
+	return info->indexes.AddBuildingIndex(std::move(placeholder), transaction_manager.GetLastCommit(),
+	                                      transaction.GetTransactionId());
+}
+
 //! The maximum changed rows merged while holding the commit lock
 static constexpr idx_t INDEX_BUILD_LOCKED_ROWS = DEFAULT_ROW_GROUP_SIZE;
 //! The maximum merge rounds outside the commit lock
@@ -479,7 +489,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		// under the commit lock, a commit and its revert always land in the same deltas
 		auto deltas = entry->TakeBuildDeltas();
 		if (deltas.changed_rows <= INDEX_BUILD_LOCKED_ROWS) {
-			IndexEntry::MergeBuildDeltas(*index, deltas);
+			IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 			entry->FinishBuild(std::move(index), index_oid, check_mode);
 			return entry;
 		}
@@ -494,7 +504,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		}
 		table_lock.unlock();
 		commit_lock.unlock();
-		IndexEntry::MergeBuildDeltas(*index, deltas);
+		IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 		context.FastInterruptCheck();
 		previous_changed_rows = deltas.changed_rows;
 		rounds++;

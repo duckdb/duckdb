@@ -48,6 +48,10 @@ struct BucketIndexTypeInfo : public IndexTypeInfo {
 	atomic<bool> rendezvous {false};
 	atomic<idx_t> arrived {0};
 	atomic<bool> timed_out {false};
+	//! Make the next insert wait until it is released
+	atomic<bool> hold_insert {false};
+	atomic<bool> insert_waiting {false};
+	atomic<bool> release_insert {false};
 
 	bool WasOffered(const string &scan_key) {
 		lock_guard<mutex> guard(lock);
@@ -80,6 +84,18 @@ struct BucketEntry {
 	row_t row_id;
 };
 
+//! Waits until the flag is set, for at most 20 seconds
+bool WaitForFlag(const atomic<bool> &flag) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!flag) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
+
 //! An index over one INTEGER key without deltas. It never holds NULL keys, and a lookup returns every row whose key
 //! is in the same bucket of ten: a superset.
 class BucketIndex : public BoundIndex {
@@ -88,13 +104,15 @@ public:
 
 	explicit BucketIndex(CreateIndexInput &input)
 	    : BoundIndex(input.name, TYPE_NAME, input.constraint_type, input.column_ids, input.table_io_manager,
-	                 input.unbound_expressions, input.db) {
+	                 input.unbound_expressions, input.db),
+	      info(input.index_info) {
 		if (logical_types.size() != 1 || logical_types[0] != LogicalType::INTEGER) {
 			throw InvalidInputException("BUCKET indexes need one INTEGER key");
 		}
 	}
 
 	vector<BucketEntry> entries;
+	shared_ptr<IndexTypeInfo> info;
 
 public:
 	static unique_ptr<BoundIndex> Create(CreateIndexInput &input) {
@@ -111,6 +129,13 @@ public:
 
 	ErrorData Insert(IndexLock &l, DataChunk &keys, Vector &row_ids) override {
 		l.AssertHeld(*this);
+		if (info) {
+			auto &type_info = info->Cast<BucketIndexTypeInfo>();
+			if (type_info.hold_insert.exchange(false)) {
+				type_info.insert_waiting = true;
+				WaitForFlag(type_info.release_insert);
+			}
+		}
 		auto key_values = keys.data[0].Values<int32_t>();
 		auto row_id_values = row_ids.Values<row_t>();
 		for (idx_t i = 0; i < keys.size(); i++) {
@@ -736,4 +761,40 @@ TEST_CASE("Index scans of one index run concurrently", "[index_scan]") {
 	}
 	REQUIRE(!info->timed_out);
 	REQUIRE(correct == 2);
+}
+
+TEST_CASE("Index build of an index without deltas replays the commits made during it", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto info = RegisterBucketIndexType(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(1000) t(i)"));
+
+	// the build waits in its first insert, after it read the table
+	info->hold_insert = true;
+	atomic<bool> built {false};
+	std::thread build([&]() {
+		Connection build_con(db);
+		built = !build_con.Query("CREATE INDEX idx ON tbl USING BUCKET (k)")->HasError();
+	});
+	const auto waiting = WaitForFlag(info->insert_waiting);
+	bool committed = false;
+	if (waiting) {
+		committed = !con.Query("INSERT INTO tbl VALUES (5000, 1), (NULL, 2)")->HasError() &&
+		            !con.Query("UPDATE tbl SET k = 6000 WHERE k = 43")->HasError() &&
+		            !con.Query("DELETE FROM tbl WHERE k = 42")->HasError();
+	}
+	info->release_insert = true;
+	build.join();
+	REQUIRE(waiting);
+	REQUIRE(committed);
+	REQUIRE(built);
+
+	auto result = con.Query("SELECT v FROM tbl WHERE k = 5000");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 5000"));
+	result = con.Query("SELECT v FROM tbl WHERE k = 6000");
+	REQUIRE(CHECK_COLUMN(result, 0, {86}));
+	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
 }

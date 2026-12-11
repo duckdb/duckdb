@@ -48,6 +48,7 @@ class TableDataWriter;
 class TableStatistics;
 class ConflictManager;
 class TableScanState;
+struct CreateIndexInfo;
 struct TableScanAssignment;
 struct CollectionCheckpointResult;
 struct TableDeleteState;
@@ -321,6 +322,8 @@ public:
 	                                        ConstraintCheckMode check_mode);
 	//! Adds a building entry for the index, whose deltas receive later commits
 	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template);
+	//! Adds a building entry for an index without deltas, which buffers later commits for a replay
+	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const CreateIndexInfo &create_info);
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);

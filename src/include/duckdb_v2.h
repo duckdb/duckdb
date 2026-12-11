@@ -6028,11 +6028,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_index_scan_init_info_get_table_row_count(
  * scan produces, however many.
  *
  * Once the scan has produced more distinct row ids than the limit, DuckDB abandons it: the scan callback is not invoked
- * again, the scan state is destroyed, and the table is scanned sequentially. The scan callback can stop once it has
- * reported more row ids than the limit. Fetching a large share of a table by row id is much slower than scanning it, so
- * an index type is expected to set a limit, or to decline with `duckdb_v2_index_scan_init_info_decline()`, for scans
- * that are not selective. The limit is a number of rows, e.g. a share of
- * `duckdb_v2_index_scan_init_info_get_table_row_count()`.
+ * again, the scan state is destroyed, and the table is scanned sequentially. Fetching a large share of a table by row
+ * id is much slower than scanning it, so an index type is expected to set a limit, or to decline with
+ * `duckdb_v2_index_scan_init_info_decline()`, for scans that are not selective. The limit is a number of rows, e.g. a
+ * share of `duckdb_v2_index_scan_init_info_get_table_row_count()`.
  *
  * The limit covers the whole scan of an index. Where DuckDB scans more than one instance of an index for a table scan,
  * the limit set for the first one applies to the row ids of all of them together, and a limit set for a later one is

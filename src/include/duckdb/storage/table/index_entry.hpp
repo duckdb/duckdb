@@ -29,6 +29,7 @@ class ConflictManager;
 class IndexEntry;
 class IndexBinder;
 class TableIndexList;
+class UnboundIndex;
 class TableIndexWriter;
 struct IndexStorageInfo;
 
@@ -121,6 +122,10 @@ private:
 struct IndexBuildDeltas {
 	unique_ptr<BoundIndex> added;
 	unique_ptr<BoundIndex> removed;
+	//! The changes of an index type without deltas, in commit order
+	BufferedIndexReplays replays;
+	//! The table columns of the replay chunks
+	vector<StorageIndex> replay_column_ids;
 	//! The number of appended and removed rows
 	idx_t changed_rows = 0;
 };
@@ -132,6 +137,8 @@ public:
 	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Creates the entry of an index that is being built, from an empty copy of the template
 	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction);
+	//! Creates the entry of an index without deltas that is being built: the placeholder buffers its changes
+	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
@@ -200,7 +207,7 @@ public:
 	//! Takes the deltas of a building entry; later commits create new ones
 	IndexBuildDeltas TakeBuildDeltas();
 	//! Merges taken deltas into the built index, checking its constraint
-	static void MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &deltas);
+	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Adds only the transaction-local delete index.
@@ -261,6 +268,8 @@ private:
 
 	//! Records an error of a building entry, rethrowing errors that invalidate the database
 	void RecordBuildError(std::exception &ex);
+	//! Buffers a change of a building entry whose index type has no deltas
+	void BufferBuildChange(DataChunk &chunk, Vector &row_ids, BufferedIndexReplay replay_type);
 	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
 	void InstallShadowInternal(unique_ptr<BoundIndex> shadow_index);
 

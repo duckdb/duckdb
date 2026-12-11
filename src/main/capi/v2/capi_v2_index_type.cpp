@@ -442,14 +442,16 @@ public:
 				throw InvalidInputException(
 				    "A create callback must be set for an index type that has other callbacks.");
 			}
+		}
+		// The registered index type keeps the configuration of this moment
+		result.index_info = make_shared_ptr<CV2IndexTypeInfo>(info);
+		if (!info.create_cb) {
 			return result;
 		}
 		if (!info.append_cb || !info.delete_cb || !info.clear_cb) {
 			throw InvalidInputException(
 			    "The append, delete and clear callbacks must be set for an index type that has a create callback.");
 		}
-		// The registered index type keeps the configuration of this moment
-		result.index_info = make_shared_ptr<CV2IndexTypeInfo>(info);
 		result.create_instance = CV2CreateIndex;
 		if (has_scan_cbs) {
 			result.scan_init = CV2IndexScanInit;

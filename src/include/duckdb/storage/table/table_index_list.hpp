@@ -52,6 +52,9 @@ public:
 	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
 	                                        transaction_t build_transaction);
 	//! Returns the entry being built by the transaction, if any
+	//! Adds the entry of an index without deltas that is being built: the placeholder buffers its changes
+	shared_ptr<IndexEntry> AddBuildingIndex(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
+	                                        transaction_t build_transaction);
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
