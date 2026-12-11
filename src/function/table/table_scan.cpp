@@ -185,9 +185,11 @@ public:
 
 class DuckIndexScanState : public TableScanGlobalState {
 public:
-	DuckIndexScanState(ClientContext &context, const FunctionData *bind_data_p, unsafe_vector<row_t> &&row_ids_p)
+	DuckIndexScanState(ClientContext &context, const FunctionData *bind_data_p, unsafe_vector<row_t> &&row_ids_p,
+	                   const TableFilter &index_filter_p)
 	    : TableScanGlobalState(context, bind_data_p), next_batch_index(0), row_ids(std::move(row_ids_p)),
-	      finished_first_phase(row_ids.empty()), started_last_phase(false), has_local_storage(false) {
+	      index_filter(index_filter_p), finished_first_phase(row_ids.empty()), started_last_phase(false),
+	      has_local_storage(false) {
 		// Tasks claim STANDARD_VECTOR_SIZE row IDs at a time, and one more task can scan the transaction-local rows.
 		auto &duck_table = bind_data_p->Cast<TableScanBindData>().table.Cast<DuckTableEntry>();
 		auto local_table = LocalStorage::Get(context, duck_table.catalog).GetStorage(duck_table.GetStorage());
@@ -205,6 +207,8 @@ public:
 	atomic<idx_t> next_batch_index;
 	//! Finalized before construction and only read by Fetch tasks.
 	unsafe_vector<row_t> row_ids;
+	//! The filter used to obtain the candidate row IDs.
+	const TableFilter &index_filter;
 	//! One prepared filter bundle shared by fetched-row and transaction-local readers.
 	TableScanInput scan_input;
 	//! True, if no more row IDs must be scanned.
@@ -229,6 +233,10 @@ public:
 			l_state->all_columns.Initialize(context.client, scanned_types, capacity);
 		}
 		l_state->scan_state.Initialize(scan_input, context.client);
+		auto &filters = l_state->scan_state.GetFilterInfo();
+		if (filters.GetFilterList().size() > 1 || !filters.GetPruningFilters().empty()) {
+			l_state->fetch_state.index_filter = index_filter;
+		}
 
 		if (has_local_storage) {
 			l_state->scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context.client);
@@ -328,17 +336,14 @@ public:
 				auto row_id_data = reinterpret_cast<data_ptr_t>(row_ids.data() + offset);
 				Vector local_vector(LogicalType::ROW_TYPE, row_id_data, scan_count);
 				auto &filters = l_state.scan_state.GetFilterInfo();
-				optional_ptr<ScanFilterInfo> pruning_filters;
-				if (filters.GetFilterList().size() > 1 || !filters.GetPruningFilters().empty()) {
-					pruning_filters = filters;
-				}
 
 				const bool remove_filter_columns = CanRemoveFilterColumns();
 				auto &result = remove_filter_columns ? l_state.all_columns : output;
 				if (remove_filter_columns) {
 					result.Reset();
 				}
-				storage.Fetch(tx, result, column_ids, local_vector, scan_count, l_state.fetch_state, pruning_filters);
+				storage.Fetch(tx, result, column_ids, local_vector, scan_count, l_state.fetch_state,
+				              l_state.fetch_state.index_filter ? &filters : nullptr);
 				FilterFetchedRows(filters, result);
 				if (remove_filter_columns) {
 					output.ReferenceColumns(result, projection_ids);
@@ -913,8 +918,9 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &context, TableFunctionInitInput &input,
                                                              const TableScanBindData &bind_data,
                                                              unsafe_vector<row_t> &&row_ids,
+                                                             const TableFilter &index_filter,
                                                              unique_ptr<StorageLockKey> vacuum_lock) {
-	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids));
+	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids), index_filter);
 	g_state->vacuum_lock = std::move(vacuum_lock);
 
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
@@ -1099,13 +1105,13 @@ static unique_ptr<IndexScanState> TryInitializeIndexScan(const IndexReadHandle<A
 	return art->InitializeBatchScan(std::move(key_columns));
 }
 
-bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list, TableFunctionInitInput &input,
-                  TableFilterSet &filter_set, RowIdVectorOutput &row_ids) {
+optional_ptr<const TableFilter> TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list,
+                                             TableFunctionInitInput &input, RowIdVectorOutput &row_ids) {
 	row_ids.Reset();
 	// FIXME: No support for index scans on compound ARTs.
 	// See note above on multi-filter support.
 	if (art->UnboundExpressionCount() > 1) {
-		return false;
+		return nullptr;
 	}
 
 	auto index_expr = art->CopyUnboundExpression(0);
@@ -1113,7 +1119,7 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 
 	// NOTE: We do not push down multi-column filters, e.g., 42 = a + b.
 	if (indexed_columns.size() != 1) {
-		return false;
+		return nullptr;
 	}
 
 	// Get ART column. GetColumnIds returns physical column IDs, which skip generated columns.
@@ -1131,7 +1137,7 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 
 	// No filter matches the ART column.
 	if (!storage_index.IsValid()) {
-		return false;
+		return nullptr;
 	}
 
 	// A bound column reference in an unbound index expression is an ordinal into indexed_columns, which is not the
@@ -1142,25 +1148,25 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 	    });
 
 	// Try to find a matching filter for the column.
-	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
+	auto filter = input.filters->TryGetFilterByColumnIndex(storage_index);
 	if (!filter) {
-		return false;
+		return nullptr;
 	}
 
 	auto scan_state = TryInitializeIndexScan(art, *index_expr, col, *filter, storage_index);
 	if (!scan_state) {
-		return false;
+		return nullptr;
 	}
 	if (!art->Scan(*scan_state, row_ids)) {
-		return false;
+		return nullptr;
 	}
 	for (const auto delta : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
 		auto delta_index = art.FindDelta(delta);
 		if (delta_index && !delta_index->Scan(*scan_state, row_ids)) {
-			return false;
+			return nullptr;
 		}
 	}
-	return true;
+	return filter;
 }
 
 unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
@@ -1218,7 +1224,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto max_count = MaxValue(scan_max_count, total_rows_from_percentage);
 
 	auto &column_list = duck_table.GetColumns();
-	bool index_scan = false;
+	optional_ptr<const TableFilter> index_filter;
 	RowIdVectorOutput row_ids(max_count);
 
 	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
@@ -1242,20 +1248,18 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
-		{
-			auto index = entry->GetReadHandle<ART>();
-			index_scan = TryScanIndex(index, column_list, input, filter_set, row_ids);
-		}
-		if (index_scan) {
+		index_filter = TryScanIndex(entry->GetReadHandle<ART>(), column_list, input, row_ids);
+		if (index_filter) {
 			// found an index - break
 			break;
 		}
 	}
 
-	if (!index_scan) {
+	if (!index_filter) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
-	return DuckIndexScanInitGlobal(context, input, bind_data, row_ids.TakeRows(), std::move(vacuum_lock));
+	return DuckIndexScanInitGlobal(context, input, bind_data, row_ids.TakeRows(), *index_filter,
+	                               std::move(vacuum_lock));
 }
 
 static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {

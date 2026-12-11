@@ -170,6 +170,8 @@ struct ColumnFetchState {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
+	//! Index predicate to skip when pruning persistent row IDs before fetch.
+	optional_ptr<const TableFilter> index_filter;
 	//! The context for this fetch
 	reference<Context> context;
 	//! Any child states of the fetch

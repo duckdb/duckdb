@@ -616,14 +616,15 @@ RowGroupIterationHelper RowGroupCollection::Chunks(DuckTransaction &transaction,
 //===--------------------------------------------------------------------===//
 // Fetch
 //===--------------------------------------------------------------------===//
-static idx_t PruneRowGroupFetchOffsets(RowGroup &row_group, idx_t row_start, optional_ptr<ClientContext> context,
+static idx_t PruneRowGroupFetchOffsets(RowGroup &row_group, idx_t row_start, const ColumnFetchState &state,
                                        ScanFilterInfo &filters, array_ptr<idx_t> offsets) {
-	if (!row_group.CheckZonemap(context, filters, row_start)) {
+	const auto context = state.context.get().TryGetClientContext();
+	if (!row_group.CheckZonemap(context, filters, row_start, state.index_filter)) {
 		return 0;
 	}
 	for (const auto &filter : filters.GetFilterList()) {
 		const auto &index = filter.table_column_index;
-		if (IsVirtualColumn(index.GetPrimaryIndex())) {
+		if (&filter.filter == state.index_filter.get() || IsVirtualColumn(index.GetPrimaryIndex())) {
 			continue;
 		}
 		auto &column = row_group.GetRawColumnData(index);
@@ -690,8 +691,7 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 		idx_t run_count = pos - run_start;
 
 		if (pruning_filters) {
-			const auto context = state.context.get().TryGetClientContext();
-			run_count = PruneRowGroupFetchOffsets(current_row_group, row_start, context, *pruning_filters,
+			run_count = PruneRowGroupFetchOffsets(current_row_group, row_start, state, *pruning_filters,
 			                                      array_ptr<idx_t>(offsets, run_count));
 		}
 
