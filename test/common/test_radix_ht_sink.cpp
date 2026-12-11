@@ -1535,6 +1535,75 @@ TEST_CASE("Failed aggregate repartition leaves partially copied states owned by 
 	REQUIRE(counts->destroyed.load() == counts->initialized.load());
 }
 
+TEST_CASE("Parked aggregate arenas can refuse an otherwise profitable local resize", "[radix_ht_sink]") {
+	for (const bool contested : {false, true}) {
+		CAPTURE(contested);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "bitstring_agg(i::INTEGER, 0, 32767)");
+		auto &global = fixture.Global();
+		auto &context = fixture.con.context->GetContext();
+		REQUIRE_FALSE(global.spill_plan);
+		fixture.payload.Destroy();
+		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+		fixture.SetPayload(Value::INTEGER(1));
+		fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+		const idx_t groups = 512;
+		for (idx_t i = 0; i < fixture.locals.size(); i++) {
+			fixture.Keys(0, groups);
+			fixture.Sink(i);
+			auto &local = fixture.Local(i);
+			// Accumulate duplicate states on the growing owner while the other owners are parked.
+			const idx_t cycles = i == 0 ? 3 : 1;
+			for (idx_t cycle = 0; cycle < cycles; cycle++) {
+				local.ht->Abandon();
+				for (idx_t offset = 0; offset < groups; offset += STANDARD_VECTOR_SIZE) {
+					fixture.Keys(offset, groups);
+					local.ht->AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+				}
+			}
+			local.PublishLiveMemory(global);
+		}
+		REQUIRE(global.live_memory->tables.load() == global.number_of_threads + 1);
+		auto &local = fixture.Local();
+		const auto capacity = local.ht->Capacity();
+		const auto replacement = 2 * capacity * sizeof(ht_entry_t);
+		auto &live = *global.live_memory;
+		const auto demand = live.GetDemand();
+		const auto usable = MaxValue(live.spillable_bytes.load() + replacement,
+		                             global.number_of_threads * (global.SpillableSize(local) + replacement));
+		const auto reservation = 2 * usable;
+		// A competing operator holds the spare reservation, leaving only the aggregate's minimum grant.
+		unique_ptr<TemporaryMemoryState> competitor;
+		if (contested) {
+			competitor = TemporaryMemoryManager::Get(context).Register(context);
+			competitor->SetMinimumReservation(global.memory_limit);
+			competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+		}
+		global.temporary_memory_state->SetMinimumReservation(reservation);
+		global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, reservation);
+		REQUIRE(global.GetThreadLimit() >= global.SpillableSize(local) + replacement);
+		const auto decision = local.CheckSharedPressure(global, replacement);
+		REQUIRE(decision == (contested ? RadixHTSharedPressure::DENY_GROWTH : RadixHTSharedPressure::NONE));
+		const auto worker_budget = global.GetThreadLimit() * global.number_of_threads;
+		REQUIRE(live.spillable_bytes.load() <= worker_budget);
+		if (contested) {
+			REQUIRE(live.GetDemand() > global.temporary_memory_state->GetReservation());
+		} else {
+			REQUIRE(live.GetDemand() <= worker_budget);
+		}
+		local.PublishLiveMemory(global);
+		const auto result = local.adaptivity.HandleSinkBoundary(global, local, false);
+		REQUIRE(result ==
+		        (contested ? RadixHTAdaptivity::SinkResult::ABANDONED : RadixHTAdaptivity::SinkResult::GROWN));
+		REQUIRE(local.ht->Capacity() == (contested ? capacity : 2 * capacity));
+		REQUIRE(live.GetDemand() == demand + replacement);
+		competitor.reset();
+		for (idx_t i = 0; i < fixture.locals.size(); i++) {
+			fixture.Combine(i);
+		}
+		REQUIRE(fixture.ScanGroupCount() == groups);
+	}
+}
+
 TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sink]") {
 	DBConfig config;
 	auto &failure = AggregateAllocationFailure::Install(config);
