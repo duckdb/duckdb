@@ -617,3 +617,8 @@ query T
 select to_json(json_transform_strict('{"a\u0000b":1}', '{"a\u0000b":"INTEGER"}'))
 ----
 {"a\u0000b":1}
+
+statement error
+select json_transform_strict('["00000000-0000-0000-0000-000000000001", "not-1", "not-2"]', '["UUID"]')
+----
+<REGEX>:.*Invalid Input Error.*Could not convert string 'not-1' to UUID.*

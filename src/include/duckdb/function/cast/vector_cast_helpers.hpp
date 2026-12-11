@@ -34,8 +34,8 @@ struct VectorTryCastOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); }, mask, idx, data);
 	}
 };
 
@@ -47,8 +47,8 @@ struct VectorTryCastStrictOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters.strict))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); }, mask, idx, data);
 	}
 };
 
@@ -60,10 +60,8 @@ struct VectorTryCastErrorOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters))) {
 			return output;
 		}
-		bool has_error = data.parameters.error_message && !data.parameters.error_message->empty();
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    has_error ? *data.parameters.error_message : CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask, idx,
-		    data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); }, mask, idx, data);
 	}
 };
 
@@ -76,8 +74,8 @@ struct VectorTryCastStringOperator {
 		        OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.result, data.parameters))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.result.GetType()), mask, idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    [&]() { return CastExceptionText<INPUT_TYPE>(input, data.result.GetType()); }, mask, idx, data);
 	}
 };
 
@@ -99,8 +97,8 @@ struct VectorDecimalCastOperator {
 		if (!VectorDecimalCast::Operation<OP, INPUT_TYPE, RESULT_TYPE>(
 		        input, result_value, data.vector_cast_data.result, data.vector_cast_data.parameters, data.width,
 		        data.scale)) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>("Failed to cast decimal value", mask, idx,
-			                                                     data.vector_cast_data);
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>([] { return "Failed to cast decimal value"; },
+			                                                         mask, idx, data.vector_cast_data);
 		}
 		return result_value;
 	}

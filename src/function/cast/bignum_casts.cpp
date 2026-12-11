@@ -188,8 +188,8 @@ struct VarcharToBignumOperator {
 		if (DUCKDB_LIKELY(Bignum::TryVarcharToBignum(input, output, data.vector_cast_data.result, data.scratch))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.vector_cast_data.result.GetType()), mask, idx,
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    [&]() { return CastExceptionText<INPUT_TYPE>(input, data.vector_cast_data.result.GetType()); }, mask, idx,
 		    data.vector_cast_data);
 	}
 };
