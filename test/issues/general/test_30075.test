@@ -1,0 +1,99 @@
+# name: test/issues/general/test_30075.test
+# description: map_extract and map_extract_value respect collations on map keys
+# group: [general]
+
+statement ok
+SET debug_verify_serializer = true;
+
+query II
+WITH t AS (
+    SELECT map(['e' COLLATE NOACCENT], [1]) AS m,
+           'é' COLLATE NOACCENT AS k
+)
+SELECT map_contains(m, k), map_extract_value(m, k)
+FROM t;
+----
+true	1
+
+query IIIII
+SELECT map_extract_value(MAP {'Apple': 1}, 'apple' COLLATE NOCASE),
+       map_extract(MAP {'Apple': 1}, 'apple' COLLATE NOCASE),
+       (MAP {'Apple': 1})['apple' COLLATE NOCASE],
+       element_at(map(['Apple' COLLATE NOCASE], [1]), 'apple'),
+       map_extract_value(MAP {'Apple': 1}, 'banana' COLLATE NOCASE);
+----
+1	[1]	1	[1]	NULL
+
+query II
+WITH data(m, key) AS (
+    VALUES (MAP {'Apple': 1}, 'APPLE'),
+           (MAP {'Banana': 2}, 'banana'),
+           (MAP {'Cherry': 3}, 'pear'),
+           (NULL, 'x')
+)
+SELECT map_extract_value(m, key COLLATE NOCASE), map_extract(m, key COLLATE NOCASE)
+FROM data;
+----
+1	[1]
+2	[2]
+NULL	[]
+NULL	NULL
+
+query III
+SELECT map_extract_value(map([['Apple' COLLATE NOCASE]], [1]), ['apple']),
+       map_extract(map([array_value('Apple' COLLATE NOCASE)], ['x']), array_value('APPLE')),
+       map_extract_value(NULL::MAP(VARCHAR, INTEGER), 'apple' COLLATE NOCASE);
+----
+1	[x]	NULL
+
+# the map is evaluated once, so a volatile map is looked up in the same map it was built as
+statement ok
+CREATE SEQUENCE map_seq;
+
+query II
+SELECT map_extract_value(map([nextval('map_seq')::VARCHAR || 'A'], [42]), '1a' COLLATE NOCASE), currval('map_seq');
+----
+42	1
+
+statement ok
+CREATE SEQUENCE map_list_seq;
+
+query II
+SELECT map_extract(map([nextval('map_list_seq')::VARCHAR || 'A'], [42]), '1a' COLLATE NOCASE), currval('map_list_seq');
+----
+[42]	1
+
+# the key's collation is only used for matching, the result keeps the type of the map's values
+query II
+SELECT map_extract_value(MAP {'Apple': 'X'}, 'apple' COLLATE NOCASE) = 'x',
+       typeof(map_extract_value(map(['a'], ['x' COLLATE NOACCENT]), 'a' COLLATE NOCASE));
+----
+false	VARCHAR('NOACCENT')
+
+query I
+SELECT typeof(map_extract(MAP {'Apple': 'X'}, 'apple' COLLATE NOCASE));
+----
+VARCHAR[]
+
+# like list_position, the first key that matches under the collation wins
+query II
+SELECT map_extract_value(MAP {'a': 1, 'A': 2}, 'A' COLLATE NOCASE), map_extract(MAP {'a': 1, 'A': 2}, 'A' COLLATE NOCASE);
+----
+1	[1]
+
+# like map_contains and =, keys and lookup key with different collations cannot be combined
+statement error
+SELECT map_extract_value(map(['e' COLLATE NOACCENT], [1]), 'E' COLLATE NOCASE);
+----
+Cannot combine types with different collation
+
+statement error
+SELECT map_extract(map(['e' COLLATE NOACCENT], [1]), 'E' COLLATE NOCASE);
+----
+Cannot combine types with different collation
+
+query II
+SELECT count(*), sum(map_extract_value(m, 'KEY' || (i % 7)::VARCHAR COLLATE NOCASE))
+FROM (SELECT i, map_from_entries([{'key': 'key' || j::VARCHAR, 'value': j} for j in range(10)]) AS m FROM range(5000) t(i));
+----
+5000	14995
