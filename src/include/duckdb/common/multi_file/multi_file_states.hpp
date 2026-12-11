@@ -103,6 +103,12 @@ struct MultiFileBindData : public TableFunctionData {
 		return false;
 	}
 
+	//! The bind is derived from its call: re-binding re-expands the file list, which a cached statement must not
+	//! do, but a plan that is deserialized right after it was planned may
+	bool SupportSerializationByRebind() const override {
+		return true;
+	}
+
 	unique_ptr<FunctionData> Copy() const override;
 
 	//! Whether an output column is supplied by a filename, row-number or Hive partition role.

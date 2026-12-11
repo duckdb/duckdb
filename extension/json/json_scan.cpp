@@ -5,8 +5,6 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
-#include "duckdb/common/serializer/deserializer.hpp"
-#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -118,15 +116,6 @@ void JSONScanLocalState::AddTransformError(idx_t object_index, const string &err
 	scan_state.current_reader->AddTransformError(scan_state, object_index, error_message);
 }
 
-void JSONScan::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
-                         const BoundTableFunction &) {
-	throw NotImplementedException("JSONScan Serialize not implemented");
-}
-
-unique_ptr<FunctionData> JSONScan::Deserialize(Deserializer &deserializer, BoundTableFunction &) {
-	throw NotImplementedException("JSONScan Deserialize not implemented");
-}
-
 void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
 	table_function.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("maximum_object_size", LogicalType::UINTEGER)
@@ -134,9 +123,6 @@ void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
 		    .Add("format", LogicalType::VARCHAR)
 		    .Add("compression", LogicalType::VARCHAR);
 	});
-
-	table_function.serialize = Serialize;
-	table_function.deserialize = Deserialize;
 
 	table_function.projection_pushdown = true;
 	table_function.filter_pushdown = false;

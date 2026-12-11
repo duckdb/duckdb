@@ -190,6 +190,10 @@ bool FunctionData::IsIdentifiedByCall() const {
 	return false;
 }
 
+bool FunctionData::SupportSerializationByRebind() const {
+	return false;
+}
+
 Function::Function(Identifier name_p) : name(std::move(name_p)) {
 }
 Function::~Function() {
