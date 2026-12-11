@@ -220,23 +220,23 @@ SELECT decimal_division(1::{type}, 4.00);
 
 endloop
 
-# HUGEINT and UHUGEINT are treated as DECIMAL(38,0)
+# HUGEINT and UHUGEINT are integers of 39 digits, a DECIMAL(39,0)
 foreach type HUGEINT UHUGEINT
 
 query II
 SELECT decimal_division(10::{type}, 4::DECIMAL(1,0), 0), typeof(decimal_division(10::{type}, 4::DECIMAL(1,0), 0));
 ----
-2	DECIMAL(38,0)
+2	DECIMAL(39,0)
 
 query II
 SELECT decimal_division(1::{type}, 4.00), typeof(decimal_division(1::{type}, 4.00));
 ----
-0.250000	DECIMAL(46,6)
+0.250000	DECIMAL(47,6)
 
-statement error
+query I
 SELECT decimal_division(170141183460469231731687303715884105727::{type}, 2::DECIMAL(1,0), 0);
 ----
-<REGEX>:Conversion Error:.*Could not cast value.*
+85070591730234615865843651857942052864
 
 endloop
 
