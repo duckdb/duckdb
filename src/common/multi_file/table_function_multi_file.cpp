@@ -911,9 +911,7 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopyWith(
 	    make_uniq<TableFunctionMultiFileWrapper>(std::move(single_file_function), std::move(settings)));
 }
 
-//! Report the metrics of the scan: the shared multi-file ones, plus those the wrapped function keeps for each of
-//! the files that have been opened
-static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input) {
+void TableFunctionMultiFileWrapper::GetMetrics(TableFunctionGetMetricsInput &input) {
 	TableFunctionMultiFileFunction::MultiFileGetMetrics(input);
 	if (!input.global_state) {
 		return;
@@ -1034,7 +1032,7 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	}
 	if (single_file_function.get_metrics) {
 		// the metrics of the scan include those the wrapped function keeps per file
-		result.get_metrics = TableFunctionMultiFileGetMetrics;
+		result.get_metrics = GetMetrics;
 	}
 	if (single_file_function.statistics && !single_file_function.statistics_extended) {
 		throw InternalException("Table function %s defines statistics, but a function wrapped in a multi file function "

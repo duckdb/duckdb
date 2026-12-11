@@ -408,6 +408,9 @@ public:
 	//! scan over several files have not been opened at this point, so their row groups are unknown
 	static vector<PartitionStatistics> GetPartitionStats(ClientContext &context, GetPartitionStatsInput &input);
 
+	//! Report the metrics of the scan: the shared multi-file ones, plus those the readers of its files keep
+	static void GetMetrics(TableFunctionGetMetricsInput &input);
+
 	//! Only present to satisfy MultiFileFunction - the wrapper builds its interface from the function info instead
 	static unique_ptr<MultiFileReaderInterface> CreateInterface(ClientContext &context);
 
