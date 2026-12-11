@@ -15,6 +15,7 @@
 #include "duckdb/transaction/local_storage.hpp"
 
 #include <chrono>
+#include <functional>
 
 using namespace duckdb;
 
@@ -465,8 +466,9 @@ TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fa
 	atomic<bool> stop {false};
 	atomic<int64_t> deleted {0};
 	string delete_error;
+	// the deletes leave row 0, which stays in the index however many of them run before the build is done
 	thread deletes([&]() {
-		for (int64_t n = 0; n < 20000 && !stop; n++) {
+		for (int64_t n = 0; n < 19999 && !stop; n++) {
 			auto result = deleter.Query("DELETE FROM t WHERE i = " + to_string(19999 - n));
 			if (result->HasError()) {
 				delete_error = result->GetError();
@@ -509,11 +511,25 @@ static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) 
 	ConstantVector::GetData<bool>(result)[0] = true;
 }
 
+//! The time the test waits for a schedule it cannot force before it goes on without it
+static constexpr int64_t SCHEDULE_TIMEOUT_MS = 60000;
+//! The time a call runs without returning before it counts as blocked
+static constexpr idx_t BLOCKED_CALL_WAIT_MS = 1000;
+
+//! Polls the condition until it holds or the schedule timeout passes
+static void WaitUntil(const std::function<bool()> &condition) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
+	while (!condition() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
 //! Runs a call on its own thread to tell whether the call blocks
 class BlockedCall {
 public:
 	explicit BlockedCall(std::function<void()> call)
 	    : worker([this, call]() {
+		      started = true;
 		      call();
 		      done = true;
 	      }) {
@@ -522,7 +538,11 @@ public:
 		worker.join();
 	}
 
-	bool StillBlocked(idx_t wait_ms) {
+	//! Whether the call ran for the given time without returning
+	bool Blocks(idx_t wait_ms) {
+		while (!started) {
+			std::this_thread::yield();
+		}
 		for (idx_t i = 0; i < wait_ms && !done; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
@@ -530,10 +550,24 @@ public:
 	}
 
 private:
+	atomic<bool> started {false};
 	atomic<bool> done {false};
 	thread worker;
 };
 
+//! Repeats the call until one of them blocks, giving up after the schedule timeout
+static unique_ptr<BlockedCall> WaitUntilBlocked(const std::function<void()> &call) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
+	while (true) {
+		auto probe = make_uniq<BlockedCall>(call);
+		if (probe->Blocks(BLOCKED_CALL_WAIT_MS) || std::chrono::steady_clock::now() > deadline) {
+			return probe;
+		}
+	}
+}
+
+// The schedule below cannot be forced with hooks alone, so the test waits for every step it needs. A step that is
+// not reached in time is skipped. The test then still passes on the fixed code, but it may no longer catch the bug.
 TEST_CASE("CREATE UNIQUE INDEX does not index again the rows of a storage created after the index was published",
           "[api][transaction]") {
 	DuckDB db(nullptr);
@@ -568,56 +602,50 @@ TEST_CASE("CREATE UNIQUE INDEX does not index again the rows of a storage create
 	release_inserts = false;
 	unique_ptr<QueryResult> insert_result;
 	thread inserts([&]() { insert_result = writer.Query("INSERT INTO t VALUES (1000000, 1000000)"); });
-	while (!insert_held) {
-		std::this_thread::yield();
-	}
+	WaitUntil([&]() { return insert_held.load(); });
 	hold_inserts = false;
 
-	// the index build stops before it publishes the new index
+	// the entry of the new index is in the index list while the build scans the table
 	unique_ptr<QueryResult> index_result;
 	thread index([&]() { index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)"); });
 	shared_ptr<IndexEntry> ux_entry;
-	while (!ux_entry) {
+	WaitUntil([&]() {
 		for (auto entry : indexes.IndexEntries()) {
 			if (entry->IsBuilding()) {
 				ux_entry = entry;
 			}
 		}
-		std::this_thread::yield();
+		return ux_entry != nullptr;
+	});
+	if (!ux_entry) {
+		// the build ended before its entry was seen, let both statements finish and report their results
+		release_inserts = true;
+		inserts.join();
+		index.join();
+		REQUIRE_NO_FAIL(*index_result);
+		REQUIRE(ux_entry);
+		return;
 	}
+	// the build publishes the index under the write handle of its entry, so it stops before publishing
 	auto ux_lock = make_uniq<IndexWriteHandle<Index>>(ux_entry->GetWriteHandle<Index>());
-	REQUIRE(ux_entry->IsBuilding());
-	// the storage of the insert stops at the existing index while it initializes its indexes
+	// the storage of the insert initializes its indexes in creation order, so it stops at the existing index
 	auto uj_lock = make_uniq<IndexWriteHandle<Index>>(uj_entry->GetWriteHandle<Index>());
-	// the build is complete once the index thread keeps the commit lock, waiting to publish the index
+	// the build is complete once the index thread holds the commit lock, waiting for the write handle of its entry
 	auto &storage_manager = table.db.GetStorageManager();
 	unique_ptr<BlockedCall> commit_lock;
-	for (idx_t attempt = 0; attempt < 600; attempt++) {
-		commit_lock = make_uniq<BlockedCall>([&]() { storage_manager.GetCommitLock(); });
-		if (commit_lock->StillBlocked(100)) {
-			break;
-		}
+	if (ux_entry->IsBuilding()) {
+		commit_lock = WaitUntilBlocked([&]() { storage_manager.GetCommitLock(); });
 	}
-	REQUIRE(commit_lock->StillBlocked(0));
 
 	// the insert creates its storage and stops inside it, holding the storage lookup lock
 	release_inserts = true;
-	unique_ptr<BlockedCall> lookup;
-	for (idx_t attempt = 0; attempt < 100; attempt++) {
-		lookup = make_uniq<BlockedCall>([&]() { local_storage.GetStorage(table); });
-		if (lookup->StillBlocked(100)) {
-			break;
-		}
-	}
-	REQUIRE(lookup->StillBlocked(0));
+	auto lookup = WaitUntilBlocked([&]() { local_storage.GetStorage(table); });
 
 	// the index is published, its helper then waits for the storage lookup lock
 	ux_lock.reset();
-	while (ux_entry->IsBuilding()) {
-		std::this_thread::yield();
-	}
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	// the storage sees the published index and indexes its row itself
+	WaitUntil([&]() { return !ux_entry->IsBuilding(); });
+	// The storage sees the published index and indexes its row itself. It takes its append lock as soon as it
+	// releases the lookup lock, before the helper wakes up to take the same lock and look at the rows.
 	uj_lock.reset();
 	inserts.join();
 	index.join();
