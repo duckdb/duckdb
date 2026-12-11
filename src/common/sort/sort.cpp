@@ -14,6 +14,7 @@
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
@@ -250,6 +251,8 @@ public:
 	idx_t total_count;
 	//! Partition size (for the source phase)
 	idx_t partition_size;
+	//! Memory-bounded maximum concurrent merge threads (set only when merge thread throttling activates)
+	optional_idx max_merge_threads;
 };
 
 unique_ptr<LocalSinkState> Sort::GetLocalSinkState(ExecutionContext &context) const {
@@ -348,32 +351,147 @@ SinkCombineResultType Sort::Combine(ExecutionContext &context, OperatorSinkCombi
 	return SinkCombineResultType::FINISHED;
 }
 
-static bool CanUseLargerPartitions(const SortGlobalSinkState &gstate, idx_t partition_size) {
-	D_ASSERT(partition_size <= 4 * DEFAULT_ROW_GROUP_SIZE);
-	if (partition_size == 0) {
-		return false;
+static idx_t ComputeMaxRunRowSize(const SortGlobalSinkState &gstate) {
+	idx_t max_row_size = 0;
+	for (const auto &run : gstate.sorted_runs) {
+		auto row_size = run->key_data->GetMaxChunkPartRowSize();
+		if (run->payload_data) {
+			const auto payload_size = run->payload_data->GetMaxChunkPartRowSize();
+			if (payload_size > NumericLimits<idx_t>::Maximum() - row_size) {
+				return NumericLimits<idx_t>::Maximum();
+			}
+			row_size += payload_size;
+		}
+		max_row_size = MaxValue(max_row_size, row_size);
 	}
+	return max_row_size;
+}
 
-	// Leave half the worker's reservation share for block rounding, iterator pins and output.
-	const auto budget = gstate.temporary_memory_state->GetReservation() / gstate.num_threads / 2;
+static idx_t EstimateMergePartitionBytes(const SortGlobalSinkState &gstate, idx_t partition_size, idx_t max_row_size) {
+	if (partition_size == 0) {
+		return 0;
+	}
 	const auto key_size = gstate.sorted_runs[0]->key_data->GetLayout().GetRowWidth();
 	const auto buffer_keys = partition_size + SortMergeBuffer::MaximumKeyCount(partition_size);
-	if (key_size > budget / buffer_keys) {
-		return false;
+	const auto key_buffer_size = key_size > NumericLimits<idx_t>::Maximum() / buffer_keys
+	                                 ? NumericLimits<idx_t>::Maximum()
+	                                 : buffer_keys * key_size;
+	const auto row_bytes = max_row_size > NumericLimits<idx_t>::Maximum() / partition_size
+	                           ? NumericLimits<idx_t>::Maximum()
+	                           : partition_size * max_row_size;
+	if (key_buffer_size > NumericLimits<idx_t>::Maximum() - row_bytes) {
+		return NumericLimits<idx_t>::Maximum();
 	}
-	const auto buffer_size = partition_size * key_size + SortMergeBuffer::MaximumSize(partition_size, key_size);
-	const auto row_size_limit = (budget - buffer_size) / partition_size;
+	return key_buffer_size + row_bytes;
+}
 
+static idx_t EstimatePerRunPinBytes(const SortGlobalSinkState &gstate, idx_t block_alloc_size) {
+	const auto &first_run = *gstate.sorted_runs[0];
+	idx_t blocks_per_run = 1 + (!first_run.key_data->GetLayout().AllConstant() ? 1 : 0);
+	if (first_run.payload_data) {
+		blocks_per_run += 1 + (!first_run.payload_data->GetLayout().AllConstant() ? 1 : 0);
+	}
+	return blocks_per_run * block_alloc_size;
+}
+
+static idx_t EstimateRunPinOverhead(const SortGlobalSinkState &gstate, idx_t per_run_pin_bytes) {
+	if (gstate.sorted_runs.size() <= 1) {
+		return 0;
+	}
+	idx_t total = 0;
 	for (const auto &run : gstate.sorted_runs) {
-		const auto key_row_size = run->key_data->GetMaxChunkPartRowSize();
-		if (key_row_size > row_size_limit) {
-			return false;
+		const auto run_pin = MinValue(run->SizeInBytes(), per_run_pin_bytes);
+		if (run_pin > NumericLimits<idx_t>::Maximum() - total) {
+			return NumericLimits<idx_t>::Maximum();
 		}
-		if (run->payload_data && run->payload_data->GetMaxChunkPartRowSize() > row_size_limit - key_row_size) {
-			return false;
+		total += run_pin;
+	}
+	return total;
+}
+
+static void ReduceRunsByMultiLevelMerge(const Sort &sort, ClientContext &context, SortGlobalSinkState &gstate,
+                                        idx_t reservation, idx_t max_row_size, idx_t per_run_pin_bytes) {
+	if (gstate.sorted_runs.size() <= 2) {
+		return;
+	}
+	// Reserve one run's active append blocks for the materialized target alongside source runs.
+	const auto half_reservation = reservation / 2;
+	const auto available_for_sources = half_reservation > per_run_pin_bytes ? half_reservation - per_run_pin_bytes : 0;
+	const auto max_fan_in = MaxValue<idx_t>(2, available_for_sources / MaxValue<idx_t>(per_run_pin_bytes, 1));
+	if (gstate.sorted_runs.size() <= max_fan_in) {
+		return;
+	}
+
+	auto estimate_inter_part_bytes = [&](idx_t part_size) -> idx_t {
+		const auto src_bytes = EstimateMergePartitionBytes(gstate, part_size, max_row_size);
+		const auto target_rows = MinValue<idx_t>(part_size, STANDARD_VECTOR_SIZE);
+		const auto target_bytes = max_row_size > NumericLimits<idx_t>::Maximum() / target_rows
+		                              ? NumericLimits<idx_t>::Maximum()
+		                              : target_rows * max_row_size;
+		if (src_bytes > NumericLimits<idx_t>::Maximum() - target_bytes) {
+			return NumericLimits<idx_t>::Maximum();
+		}
+		return src_bytes + target_bytes;
+	};
+
+	idx_t inter_part_size = MinValue<idx_t>(gstate.total_count, DEFAULT_ROW_GROUP_SIZE);
+	const auto inter_part_budget = reservation / 4;
+	while (inter_part_size > STANDARD_VECTOR_SIZE && estimate_inter_part_bytes(inter_part_size) > inter_part_budget) {
+		inter_part_size = MaxValue<idx_t>(STANDARD_VECTOR_SIZE,
+		                                  ((inter_part_size / 2) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE);
+	}
+	// When even a single vector partition exceeds inter_part_budget, skip multi-level merging only if direct merging
+	// of all runs requires no more peak memory (e.g. few runs with very wide rows); otherwise collapse runs at
+	// minimum partition size so total K-way pin footprint shrinks.
+	const auto inter_part_bytes = estimate_inter_part_bytes(inter_part_size);
+	if (inter_part_bytes > inter_part_budget) {
+		const auto direct_part_bytes = EstimateMergePartitionBytes(gstate, inter_part_size, max_row_size);
+		const auto direct_pin_bytes = EstimateRunPinOverhead(gstate, per_run_pin_bytes);
+		const auto direct_total = direct_part_bytes > NumericLimits<idx_t>::Maximum() - direct_pin_bytes
+		                              ? NumericLimits<idx_t>::Maximum()
+		                              : direct_part_bytes + direct_pin_bytes;
+		const auto safe_pin = MaxValue<idx_t>(per_run_pin_bytes, 1);
+		const auto inter_pin_bytes = (max_fan_in + 1) > NumericLimits<idx_t>::Maximum() / safe_pin
+		                                 ? NumericLimits<idx_t>::Maximum()
+		                                 : (max_fan_in + 1) * per_run_pin_bytes;
+		const auto inter_total = inter_part_bytes > NumericLimits<idx_t>::Maximum() - inter_pin_bytes
+		                             ? NumericLimits<idx_t>::Maximum()
+		                             : inter_part_bytes + inter_pin_bytes;
+		if (inter_total >= direct_total) {
+			return;
 		}
 	}
-	return true;
+
+	while (gstate.sorted_runs.size() > max_fan_in) {
+		context.FastInterruptCheck();
+		// Merge smallest runs by byte size with short batch first (optimal k-ary Huffman merge order).
+		std::sort(gstate.sorted_runs.begin(), gstate.sorted_runs.end(),
+		          [](const unique_ptr<SortedRun> &lhs, const unique_ptr<SortedRun> &rhs) {
+			          return lhs->SizeInBytes() < rhs->SizeInBytes();
+		          });
+
+		const auto excess = gstate.sorted_runs.size() - max_fan_in;
+		const auto rem = excess % (max_fan_in - 1);
+		const auto batch_size = rem == 0 ? max_fan_in : rem + 1;
+		D_ASSERT(batch_size >= 2 && batch_size <= max_fan_in);
+
+		vector<unique_ptr<SortedRun>> batch_runs;
+		batch_runs.reserve(batch_size);
+		for (idx_t i = 0; i < batch_size; i++) {
+			batch_runs.push_back(std::move(gstate.sorted_runs[i]));
+		}
+		gstate.sorted_runs.erase(gstate.sorted_runs.begin(),
+		                         gstate.sorted_runs.begin() + static_cast<std::ptrdiff_t>(batch_size));
+
+		SortedRunMerger batch_merger(sort, std::move(batch_runs), inter_part_size, true, false);
+		auto merged = batch_merger.MaterializeSingleSortedRun(context);
+		// Release source runs synchronously so their blocks and temp space are freed before the next batch.
+		batch_merger.sorted_runs.clear();
+
+		if (merged && merged->Count() > 0) {
+			gstate.sorted_runs.push_back(std::move(merged));
+		}
+	}
 }
 
 SinkFinalizeType Sort::Finalize(ClientContext &context, OperatorSinkFinalizeInput &input) const {
@@ -393,12 +511,43 @@ SinkFinalizeType Sort::Finalize(ClientContext &context, OperatorSinkFinalizeInpu
 		gstate.partition_size = MinValue<idx_t>(gstate.total_count, DEFAULT_ROW_GROUP_SIZE);
 	}
 
-	// Amortize external boundary searches while keeping enough parallel work and estimated memory headroom.
+	// Adapt external merge partition size both upward (to amortize boundary searches) and downward (to keep pinned
+	// key/payload/merge-buffer footprint within per-worker budget), reduce excessive run counts via multi-level
+	// intermediate merges, and cap concurrent merge threads when K-way run pinning still exceeds the budget.
 	if (gstate.external && !is_index_sort && !ClientConfig::GetConfig(context).verify_parallelism) {
-		const auto partition_size = gstate.partition_size * 4;
-		if (gstate.total_count / gstate.num_threads >= partition_size &&
-		    CanUseLargerPartitions(gstate, partition_size)) {
-			gstate.partition_size = partition_size;
+		gstate.temporary_memory_state->UpdateReservation(context.GetContext());
+		const auto reservation = gstate.temporary_memory_state->GetReservation();
+		const auto max_row_size = ComputeMaxRunRowSize(gstate);
+		const auto block_alloc_size = BufferManager::GetBufferManager(context).GetBlockAllocSize();
+		const auto per_run_pin_bytes = EstimatePerRunPinBytes(gstate, block_alloc_size);
+		ReduceRunsByMultiLevelMerge(*this, context, gstate, reservation, max_row_size, per_run_pin_bytes);
+
+		const auto run_pin_overhead = EstimateRunPinOverhead(gstate, per_run_pin_bytes);
+		auto estimate_worker_bytes = [&](idx_t part_size) -> idx_t {
+			const auto data_bytes = EstimateMergePartitionBytes(gstate, part_size, max_row_size);
+			if (data_bytes > NumericLimits<idx_t>::Maximum() - run_pin_overhead) {
+				return NumericLimits<idx_t>::Maximum();
+			}
+			return data_bytes + run_pin_overhead;
+		};
+		// Leave half the worker's reservation share for block rounding, iterator pins and output.
+		const auto worker_budget = reservation / gstate.num_threads / 2;
+
+		const auto larger_partition_size = gstate.partition_size * 4;
+		if (gstate.total_count / gstate.num_threads >= larger_partition_size &&
+		    estimate_worker_bytes(larger_partition_size) <= worker_budget) {
+			gstate.partition_size = larger_partition_size;
+		} else {
+			while (gstate.partition_size > STANDARD_VECTOR_SIZE &&
+			       estimate_worker_bytes(gstate.partition_size) > worker_budget) {
+				gstate.partition_size = MaxValue<idx_t>(
+				    STANDARD_VECTOR_SIZE,
+				    ((gstate.partition_size / 2) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE);
+			}
+			const auto min_worker_bytes = estimate_worker_bytes(gstate.partition_size);
+			if (min_worker_bytes > worker_budget) {
+				gstate.max_merge_threads = MaxValue<idx_t>(1, (reservation / 2) / min_worker_bytes);
+			}
 		}
 	}
 
@@ -449,7 +598,14 @@ public:
 
 public:
 	idx_t MaxThreads() override {
-		return merger_global_state ? merger_global_state->MaxThreads() : 1;
+		if (!merger_global_state) {
+			return 1;
+		}
+		auto max_threads = merger_global_state->MaxThreads();
+		if (sink.max_merge_threads.IsValid()) {
+			max_threads = MinValue(max_threads, sink.max_merge_threads.GetIndex());
+		}
+		return max_threads;
 	}
 
 	void Destroy() {

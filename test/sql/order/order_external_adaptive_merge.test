@@ -1,0 +1,161 @@
+# name: test/sql/order/order_external_adaptive_merge.test
+# description: External sort adapts merge partition size, thread count, and multi-level run fan-in within tight memory limits
+# group: [order]
+
+# Tight memory budgets assume standard-sized vectors and 64-bit block/pointer sizing.
+require vector_size 2048
+
+require 64bit
+
+statement ok
+SET temp_directory = '{TEST_DIR}/order_external_adaptive_merge';
+
+statement ok
+SET max_temp_directory_size = '2GB';
+
+# Exercise production partition_size sizing even when the test runner enables verify_parallelism.
+statement ok
+PRAGMA disable_verify_parallelism;
+
+# 1. Tight-memory wide-payload external sort (32MB, 4 threads) via COPY (... ORDER BY ...):
+#    shrinks merge partition_size and caps concurrent merge threads within the memory limit,
+#    then verifies full pairwise sortedness and exact payload binding.
+statement ok
+SET memory_limit = '32MB';
+
+statement ok
+SET threads = 4;
+
+statement ok
+COPY (
+    SELECT i,
+           ((i * 6364136223846793005::UBIGINT + 1442695040888963407::UBIGINT) % 9223372036854775807::UBIGINT)::BIGINT AS k,
+           printf('%08d-%s', i, repeat('x', 240)) AS p
+    FROM range(300000) t(i)
+    ORDER BY k, i
+) TO '{TEST_DIR}/sorted_wide_payload.csv' (HEADER false);
+
+statement ok
+SET memory_limit = '256MB';
+
+query III
+SELECT count(*), sum(i),
+       bool_and((prev_k IS NULL OR prev_k < k OR (prev_k = k AND prev_i < i)) AND
+                p = printf('%08d-%s', i, repeat('x', 240)))
+FROM (
+    SELECT *, lag(k) OVER () AS prev_k, lag(i) OVER () AS prev_i
+    FROM read_csv('{TEST_DIR}/sorted_wide_payload.csv',
+                  columns={'i': 'BIGINT', 'k': 'BIGINT', 'p': 'VARCHAR'},
+                  header=false)
+);
+----
+300000	44999850000	true
+
+# 2. Many external runs with variable-size key + variable-size payload + NULLs under 8 threads:
+#    triggers multi-level intermediate run merging (Huffman order, single-segment materialization)
+#    and verifies exact pairwise key/payload association and NULL ordering.
+statement ok
+SET memory_limit = '48MB';
+
+statement ok
+SET threads = 8;
+
+statement ok
+SET debug_force_external = true;
+
+statement ok
+COPY (
+    SELECT i,
+           CASE WHEN i % 17 = 0 THEN NULL
+                ELSE repeat('k', 40) || lpad(((i * 9973) % 150000)::VARCHAR, 6, '0')
+           END AS k,
+           printf('%06d-%s', i, repeat('p', 220)) AS p
+    FROM range(150000) t(i)
+    ORDER BY k ASC NULLS FIRST, i ASC
+) TO '{TEST_DIR}/sorted_var_key_payload.csv' (HEADER false);
+
+statement ok
+SET memory_limit = '256MB';
+
+query IIII
+SELECT count(*), count(k), sum(i),
+       bool_and(
+           (prev_i IS NULL
+            OR (prev_k IS NULL AND k IS NULL AND prev_i < i)
+            OR (prev_k IS NULL AND k IS NOT NULL)
+            OR (prev_k IS NOT NULL AND k IS NOT NULL AND (prev_k < k OR (prev_k = k AND prev_i < i))))
+           AND p = printf('%06d-%s', i, repeat('p', 220))
+       )
+FROM (
+    SELECT *, lag(k) OVER () AS prev_k, lag(i) OVER () AS prev_i
+    FROM read_csv('{TEST_DIR}/sorted_var_key_payload.csv',
+                  columns={'i': 'BIGINT', 'k': 'VARCHAR', 'p': 'VARCHAR'},
+                  header=false)
+);
+----
+150000	141176	11249925000	true
+
+# 3. Key-only external sort without payload (HAS_PAYLOAD = false path in multi-level materialization).
+statement ok
+SET memory_limit = '24MB';
+
+statement ok
+SET threads = 4;
+
+statement ok
+COPY (
+    SELECT repeat('s', 80) || lpad(((i * 9973) % 100000)::VARCHAR, 6, '0') AS k
+    FROM range(100000) t(i)
+    ORDER BY k DESC
+) TO '{TEST_DIR}/sorted_key_only.csv' (HEADER false);
+
+statement ok
+SET memory_limit = '256MB';
+
+query II
+SELECT count(*),
+       bool_and(prev_k IS NULL OR prev_k >= k)
+FROM (
+    SELECT k, lag(k) OVER () AS prev_k
+    FROM read_csv('{TEST_DIR}/sorted_key_only.csv',
+                  columns={'k': 'VARCHAR'},
+                  header=false)
+);
+----
+100000	true
+
+# 4. verify_parallelism=true retains its default MaxThreads() and partition_size behavior.
+statement ok
+PRAGMA verify_parallelism;
+
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+SET threads = 4;
+
+query II
+SELECT count(*),
+       bool_and(prev_k IS NULL OR prev_k <= k)
+FROM (
+    SELECT k, lag(k) OVER () AS prev_k
+    FROM (
+        SELECT ((i * 9973) % 20000)::BIGINT AS k
+        FROM range(20000) t(i)
+        ORDER BY k
+    )
+);
+----
+20000	true
+
+statement ok
+PRAGMA disable_verify_parallelism;
+
+statement ok
+RESET debug_force_external;
+
+statement ok
+RESET threads;
+
+statement ok
+RESET memory_limit;
