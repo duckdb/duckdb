@@ -21,6 +21,10 @@ statement ok
 CREATE MACRO v15.quantified(x) AS TABLE SELECT list_transform([1], y -> y + x)[1] = ANY([2])
 
 statement ok
+CREATE MACRO v15.quantified_null(x) AS TABLE
+SELECT list_transform([1], y -> y + x)[1] = ANY(NULL::INT[])
+
+statement ok
 CREATE TABLE v15.quantified_inputs AS SELECT 1 AS i, 2 AS j
 
 statement ok
@@ -127,10 +131,16 @@ SELECT v15.m([10, 20])
 [11, 22]
 
 # Restoring the quantified definitions also restores the legacy arrow syntax.
+# The NULL list distinguishes the restored definition from the legacy subquery.
 query I
 SELECT * FROM v15.quantified(1)
 ----
 true
+
+query I
+SELECT * FROM v15.quantified_null(1)
+----
+NULL
 
 query II
 SELECT i, j FROM v15.quantified_columns
@@ -167,6 +177,10 @@ statement ok
 CREATE MACRO wal15.quantified(x) AS TABLE SELECT list_transform([1], y -> y + x)[1] = ANY([2])
 
 statement ok
+CREATE MACRO wal15.quantified_null(x) AS TABLE
+SELECT list_transform([1], y -> y + x)[1] = ANY(NULL::INT[])
+
+statement ok
 CREATE TABLE wal15.quantified_inputs AS SELECT 1 AS i, 2 AS j
 
 statement ok
@@ -195,6 +209,11 @@ query I
 SELECT * FROM wal15.quantified(1)
 ----
 true
+
+query I
+SELECT * FROM wal15.quantified_null(1)
+----
+NULL
 
 query II
 SELECT i, j FROM wal15.quantified_columns
