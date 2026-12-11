@@ -366,6 +366,10 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(FunctionExpression &a
 	auto original = std::move(expr_ptr);
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveAggregateOwner(aggregate, scope.GetIndex() + 1)) {
+		if (!ScopesPassAggregates(scope.GetIndex())) {
+			bind_error = BinderException(aggregate, "Aggregate of an enclosing query cannot be bound here");
+			break;
+		}
 		expr_ptr = original->Copy();
 		auto result = DispatchToScope(scope.GetIndex(), expr_ptr, depth);
 		if (!result.HasError()) {

@@ -27,6 +27,15 @@ ExpressionBinder &ExpressionBinder::ScopeAt(idx_t depth) {
 	return enclosing[enclosing.size() - depth];
 }
 
+bool ExpressionBinder::ScopesPassAggregates(idx_t scope) {
+	for (idx_t depth = 1; depth <= scope; depth++) {
+		if (!ScopeAt(depth).PassesEnclosingAggregates()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static QueryLocation ExtractLocation(const unordered_map<string, string> &info) {
 	auto pos_entry = info.find("position");
 	if (pos_entry == info.end()) {

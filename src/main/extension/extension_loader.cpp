@@ -137,12 +137,84 @@ void ExtensionLoader::RegisterFunction(ScalarFunctionSet function) {
 	RegisterFunction(std::move(info));
 }
 
+//! The schema a registration names under the loader's default-schema convention: the default schema for none, the
+//! schema itself for a single top-level one, and none for a nested path, which the loader never relocates
+static Identifier RegistrationSchema(const QualifiedName &name) {
+	auto schema_path = name.SchemaPath();
+	if (schema_path.empty()) {
+		return DEFAULT_SCHEMA;
+	}
+	if (schema_path.size() == 1) {
+		return schema_path[0];
+	}
+	return Identifier();
+}
+
+//! Place a registration in the extension's schema when it names the default schema, keep any other qualification
+static void PlaceInExtensionSchema(CreateInfo &info, const Identifier &extension_schema) {
+	if (RegistrationSchema(info.GetQualifiedName()) == DEFAULT_SCHEMA) {
+		info.SetQualifiedName(
+		    QualifiedName(info.GetQualifiedName().Catalog(), extension_schema, info.GetQualifiedName().Name()));
+	}
+}
+
+//! The scalar function entry of that name in a schema of the system catalog, if there is one
+static optional_ptr<ScalarFunctionCatalogEntry>
+TryGetScalarFunction(DatabaseInstance &db, const Identifier &schema_name, const Identifier &name) {
+	auto &system_catalog = Catalog::GetSystemCatalog(db);
+	auto data = CatalogTransaction::GetSystemTransaction(db);
+	// UseDefaultSchema does not create the schema, so it may not exist yet
+	auto schema = system_catalog.GetSchema(data, schema_name, OnEntryNotFound::RETURN_NULL);
+	if (!schema) {
+		return nullptr;
+	}
+	auto entry = schema->GetEntry(data, CatalogType::SCALAR_FUNCTION_ENTRY, name);
+	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return nullptr;
+	}
+	return &entry->Cast<ScalarFunctionCatalogEntry>();
+}
+
+//! Overloads an extension registered before declaring a language are in its own schema, where member calls never
+//! select them, so a declaration that comes after them is rejected
+static void CheckLanguageDeclarationOrder(DatabaseInstance &db, const Identifier &extension_schema,
+                                          const Identifier &extension_name, const Identifier &name) {
+	if (extension_schema == DEFAULT_SCHEMA) {
+		return;
+	}
+	auto earlier = TryGetScalarFunction(db, extension_schema, name);
+	if (earlier && earlier->extension_name == extension_name) {
+		throw InvalidInputException("Extension %s registered overloads of %s before declaring it a function language: "
+		                            "declare the language %s before registering its overloads",
+		                            extension_name, name, name);
+	}
+}
+
 void ExtensionLoader::RegisterFunction(CreateScalarFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
-	function.extension_name = GetRegisteredExtensionName();
-	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                        function.GetQualifiedName().Name()));
+	auto &extension_name = GetRegisteredExtensionName();
+	function.extension_name = extension_name;
+	auto name = function.GetQualifiedName().Name();
+	// only a registration in the extension's default schema is placed by the loader: an explicit other schema, nested
+	// ones included, is the caller's choice, which the catalog accepts or rejects
+	auto schema = RegistrationSchema(function.GetQualifiedName());
+	const bool default_schema = schema == DEFAULT_SCHEMA || schema == loader_info.extension_schema;
+	bool to_main = false;
+	if (default_schema && function.functions.IsLanguage()) {
+		CheckLanguageDeclarationOrder(db, loader_info.extension_schema, extension_name, name);
+		to_main = true;
+	} else if (default_schema) {
+		// an overload added without the declaration joins the language this extension declared instead of shadowing
+		// it. Another extension's function of that name stays in that extension's schema
+		auto language = TryGetScalarFunction(db, Identifier::DefaultSchema(), name);
+		to_main = language && language->functions.IsLanguage() && language->extension_name == extension_name;
+	}
+	if (to_main) {
+		// calls of a language's members look it up in the main schema, whatever the extension's own schema is
+		function.SetQualifiedName(
+		    QualifiedName(function.GetQualifiedName().Catalog(), Identifier::DefaultSchema(), name));
+	} else {
+		PlaceInExtensionSchema(function, loader_info.extension_schema);
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -165,10 +237,7 @@ void ExtensionLoader::RegisterFunction(AggregateFunctionSet function) {
 
 void ExtensionLoader::RegisterFunction(CreateAggregateFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
-	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                        function.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(function, loader_info.extension_schema);
 	function.extension_name = GetRegisteredExtensionName();
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -191,10 +260,7 @@ void ExtensionLoader::RegisterFunction(WindowFunctionSet function) {
 
 void ExtensionLoader::RegisterFunction(CreateWindowFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
-	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                        function.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(function, loader_info.extension_schema);
 	function.extension_name = GetRegisteredExtensionName();
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -225,10 +291,7 @@ void ExtensionLoader::RegisterFunction(TableFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreateTableFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateFunction(data, info);
@@ -249,10 +312,7 @@ void ExtensionLoader::RegisterFunction(PragmaFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreatePragmaFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreatePragmaFunction(data, info);
@@ -270,10 +330,7 @@ void ExtensionLoader::RegisterFunction(CopyFunction function) {
 
 void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	info.extension_name = GetRegisteredExtensionName();
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
+	PlaceInExtensionSchema(info, loader_info.extension_schema);
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateFunction(data, info);
@@ -293,12 +350,18 @@ void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
 void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLINT
 	D_ASSERT(!functions.name.empty());
 	auto &scalar_function = GetFunction(functions.name);
+	if (functions.IsLanguage()) {
+		CheckLanguageDeclarationOrder(db, loader_info.extension_schema, GetRegisteredExtensionName(), functions.name);
+	}
 	for (auto &function : functions.functions) {
 		function = scalar_function.FinalizeFunction(*function);
 	}
 	for (auto &function : functions.functions) {
 		scalar_function.functions.AddFunction(std::move(function));
 	}
+	scalar_function.extension_name =
+	    ScalarFunctionCatalogEntry::MergedExtensionName(scalar_function, functions, GetRegisteredExtensionName());
+	scalar_function.functions.MergeLanguageDeclaration(scalar_function.functions, functions);
 }
 
 void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLINT
