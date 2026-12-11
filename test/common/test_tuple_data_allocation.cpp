@@ -348,12 +348,12 @@ TEST_CASE("Out-of-memory pin during append does not leave counted rows", "[tuple
 
 	// Evict the row block and pin all remaining memory
 	vector<BufferHandle> fillers;
-	try {
+	auto exhaust_memory = [&]() {
 		while (true) {
 			fillers.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, buffer_manager.GetBlockSize()));
 		}
-	} catch (std::exception &) {
-	}
+	};
+	REQUIRE_THROWS_WITH(exhaust_memory(), Catch::Contains("could not allocate block"));
 	REQUIRE_THROWS_WITH(collection.Append(chunk), Catch::Contains("failed to pin block"));
 	REQUIRE(collection.ChunkCount() == 1);
 }
