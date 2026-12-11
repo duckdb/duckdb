@@ -10,6 +10,7 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/autovec.hpp"
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
@@ -18,27 +19,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
-namespace duckdb_bitpacking {
-namespace internal {
+namespace duckdb {
+namespace bitpacking {
 static constexpr const uint32_t BITPACKING_GROUP_SIZE = 32;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-static constexpr bool NARROW_WORDS = false; // 8/16-bit words of a 32-bit-word layout only line up little-endian
-#else
-static constexpr bool NARROW_WORDS = true;
-#endif
+//! The on-disk format uses native 8/16-bit words for narrow values and native 32-bit words otherwise.
+template <class T>
+using PackedWord = std::conditional_t<(sizeof(T) < sizeof(uint32_t)), T, uint32_t>;
 template <class T>
 static inline T LoadWord(const T *DUCKDB_BITPACKING_RESTRICT p) {
 	T v;
 	std::memcpy(&v, static_cast<const void *>(p), sizeof(T)); // unaligned-safe word load
 	return v;
-}
-template <class T>
-static inline void StoreWord(T *DUCKDB_BITPACKING_RESTRICT p, T v) {
-	std::memcpy(static_cast<void *>(p), &v, sizeof(T));
 }
 template <uint32_t WIDTH>
 static constexpr uint64_t Mask() {
@@ -54,10 +48,10 @@ template <uint32_t WIDTH, class OUT_T, std::size_t INDEX>
 static inline void UnpackValue(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
                                OUT_T frame) {
 	static_assert(WIDTH <= sizeof(OUT_T) * 8, "Bitpacking width exceeds output type width");
-	if constexpr (sizeof(OUT_T) <= 4 && NARROW_WORDS) {
-		constexpr std::size_t bits = 8 * sizeof(OUT_T);
-		constexpr std::size_t bit_position = INDEX * WIDTH;
-		constexpr std::size_t word_index = bit_position / bits;
+	if constexpr (sizeof(OUT_T) <= sizeof(uint32_t)) {
+		constexpr idx_t bits = 8 * sizeof(OUT_T);
+		constexpr idx_t bit_position = INDEX * WIDTH;
+		constexpr idx_t word_index = bit_position / bits;
 		constexpr uint32_t shift = bit_position % bits;
 		constexpr uint32_t mask = uint32_t(Mask<WIDTH>());
 		const OUT_T *DUCKDB_BITPACKING_RESTRICT r = reinterpret_cast<const OUT_T *>(in);
@@ -70,8 +64,8 @@ static inline void UnpackValue(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OU
 			                   frame);
 		}
 	} else {
-		constexpr std::size_t bit_position = INDEX * WIDTH;
-		constexpr std::size_t word_index = bit_position / 32;
+		constexpr idx_t bit_position = INDEX * WIDTH;
+		constexpr idx_t word_index = bit_position / 32;
 		constexpr uint32_t shift = bit_position % 32;
 		constexpr uint64_t mask = Mask<WIDTH>();
 		uint64_t value = uint64_t(LoadWord(in + word_index)) >> shift;
@@ -97,7 +91,8 @@ static inline void UnpackBlock(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OU
 		for (uint32_t i = 0; i < BITPACKING_GROUP_SIZE; i++) {
 			out[i] = frame;
 		}
-	} else if constexpr (WIDTH == 8 * sizeof(OUT_T)) {
+	} else if constexpr (WIDTH == 8 * sizeof(OUT_T) &&
+	                     (!DUCKDB_IS_BIG_ENDIAN || sizeof(OUT_T) == sizeof(PackedWord<OUT_T>))) {
 		// void casts: the word pointers carry no alignment guarantee at narrow-type offsets
 		std::memcpy(static_cast<void *>(out), static_cast<const void *>(in), BITPACKING_GROUP_SIZE * sizeof(OUT_T));
 		if (frame) {
@@ -111,61 +106,58 @@ static inline void UnpackBlock(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OU
 }
 template <uint32_t WIDTH, class OUT_T>
 static inline void UnpackBuffer(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
-                                std::size_t groups, OUT_T frame = 0) {
-	std::size_t start = 0; // groups already handled by the shuffle path
+                                idx_t groups, OUT_T frame = 0) {
+	idx_t start = 0; // groups already handled by the shuffle path
 #if DUCKDB_AUTOVEC
-	if constexpr (::duckdb::UseShuffleUnpack<WIDTH, OUT_T>()) {
-		if (::duckdb::CpuBenefitsFromAutoVec()) {
-			start = ::duckdb::ShuffleUnpack<WIDTH, OUT_T>(in, out, groups, frame);
+	if constexpr (UseShuffleUnpack<OUT_T>(WIDTH)) {
+		if (CpuBenefitsFromAutoVec()) {
+			start = ShuffleUnpack<WIDTH, OUT_T>(in, out, groups, frame);
 		}
 	}
 #endif
-	for (std::size_t group = start; group < groups; group++) {
+	for (idx_t group = start; group < groups; group++) {
 		UnpackBlock<WIDTH, OUT_T>(in + group * WIDTH, out + group * BITPACKING_GROUP_SIZE, frame);
 	}
 }
-template <uint32_t WIDTH, class IN_T, std::size_t INDEX>
-static inline void PackValue(const IN_T *DUCKDB_BITPACKING_RESTRICT in, uint32_t *DUCKDB_BITPACKING_RESTRICT out) {
-	static_assert(WIDTH <= sizeof(IN_T) * 8, "Bitpacking width exceeds input type width");
-	if constexpr (WIDTH > 0) {
-		constexpr std::size_t bit_position = INDEX * WIDTH;
-		constexpr std::size_t word_index = bit_position / 32;
-		constexpr uint32_t shift = bit_position % 32;
-		const uint64_t value = uint64_t(in[INDEX]) & Mask<WIDTH>();
-		StoreWord(out + word_index, LoadWord(out + word_index) | uint32_t(value << shift));
-		if constexpr (shift + WIDTH > 32) {
-			StoreWord(out + word_index + 1, LoadWord(out + word_index + 1) | uint32_t(value >> (32 - shift)));
-		}
-		if constexpr (shift + WIDTH > 64) {
-			StoreWord(out + word_index + 2, LoadWord(out + word_index + 2) | uint32_t(value >> (64 - shift)));
-		}
+template <uint32_t WIDTH, class T, std::size_t INDEX>
+static inline void PackValue(const T *DUCKDB_BITPACKING_RESTRICT in, uint8_t *DUCKDB_BITPACKING_RESTRICT out) {
+	using Word = PackedWord<T>;
+	constexpr auto WORD_BITS = sizeof(Word) * 8;
+	constexpr auto SHIFT = (INDEX * WIDTH) % WORD_BITS;
+	auto word = out + (INDEX * WIDTH / WORD_BITS) * sizeof(Word);
+	const uint64_t value = in[INDEX] & Mask<WIDTH>();
+	Word first = Word(value << SHIFT);
+	if constexpr (SHIFT != 0) {
+		first |= duckdb::Load<Word>(word);
+	}
+	duckdb::Store<Word>(first, word);
+	if constexpr (SHIFT + WIDTH > WORD_BITS) {
+		duckdb::Store<Word>(Word(value >> (WORD_BITS - SHIFT)), word + sizeof(Word));
+	}
+	if constexpr (SHIFT + WIDTH > 2 * WORD_BITS) {
+		duckdb::Store<Word>(Word(value >> (2 * WORD_BITS - SHIFT)), word + 2 * sizeof(Word));
 	}
 }
-template <uint32_t WIDTH, class IN_T, std::size_t... I>
-static inline void PackBlockUnrolled(const IN_T *DUCKDB_BITPACKING_RESTRICT in,
-                                     uint32_t *DUCKDB_BITPACKING_RESTRICT out, std::index_sequence<I...>) {
-	// expanded like UnpackBlockUnrolled, for the same reason: a [&] closure would drop the restrict
-	(PackValue<WIDTH, IN_T, I>(in, out), ...);
-}
-template <uint32_t WIDTH, class IN_T>
-static inline void PackBlock(const IN_T *DUCKDB_BITPACKING_RESTRICT in, uint32_t *DUCKDB_BITPACKING_RESTRICT out) {
-	if constexpr (WIDTH == 0) {
-		return;
-	} else if constexpr (WIDTH == 8 * sizeof(IN_T)) {
-		// void casts: the word pointers carry no alignment guarantee at narrow-type offsets
-		std::memcpy(static_cast<void *>(out), static_cast<const void *>(in), BITPACKING_GROUP_SIZE * sizeof(IN_T));
-	} else {
-		std::memset(out, 0, WIDTH * sizeof(uint32_t));
-		PackBlockUnrolled<WIDTH, IN_T>(in, out, std::make_index_sequence<BITPACKING_GROUP_SIZE> {});
+
+template <uint32_t WIDTH, class T, std::size_t... I>
+static inline void PackBlock(const T *DUCKDB_BITPACKING_RESTRICT in, uint8_t *DUCKDB_BITPACKING_RESTRICT out,
+                             std::index_sequence<I...>) {
+	if constexpr (WIDTH == 8 * sizeof(T) && (!DUCKDB_IS_BIG_ENDIAN || sizeof(T) == sizeof(PackedWord<T>))) {
+		std::memcpy(out, in, BITPACKING_GROUP_SIZE * sizeof(T));
+	} else if constexpr (WIDTH != 0) {
+		(PackValue<WIDTH, T, I>(in, out), ...);
 	}
 }
-template <uint32_t WIDTH, class IN_T>
-static inline void PackBuffer(const IN_T *DUCKDB_BITPACKING_RESTRICT in, uint32_t *DUCKDB_BITPACKING_RESTRICT out,
-                              std::size_t groups) {
-	for (std::size_t group = 0; group < groups; group++) {
-		PackBlock<WIDTH, IN_T>(in + group * BITPACKING_GROUP_SIZE, out + group * WIDTH);
+
+template <uint32_t WIDTH, class T>
+static inline void PackBuffer(const T *DUCKDB_BITPACKING_RESTRICT in, uint8_t *DUCKDB_BITPACKING_RESTRICT out,
+                              idx_t groups) {
+	for (idx_t group = 0; group < groups; group++) {
+		PackBlock<WIDTH>(in + group * BITPACKING_GROUP_SIZE, out + group * WIDTH * sizeof(uint32_t),
+		                 std::make_index_sequence<BITPACKING_GROUP_SIZE> {});
 	}
 }
+
 template <class FUNC, std::size_t... W>
 static inline bool DispatchWidthImpl(uint32_t width, FUNC &&func, std::index_sequence<W...>) { // width -> template
 	return ((width == W && (func(std::integral_constant<uint32_t, uint32_t(W)> {}), true)) || ...);
@@ -173,18 +165,16 @@ static inline bool DispatchWidthImpl(uint32_t width, FUNC &&func, std::index_seq
 template <uint32_t MAX_WIDTH, class FUNC>
 static inline void DispatchWidth(uint32_t width, FUNC &&func) {
 	if (!DispatchWidthImpl(width, std::forward<FUNC>(func), std::make_index_sequence<MAX_WIDTH + 1> {})) {
-		// std rather than InternalException, this namespace stays header-only/link-free to be benchmarked standalone
-		throw std::logic_error("Invalid bit width for bitpacking");
+		InternalException::Throw("Invalid bit width for bitpacking");
 	}
 }
 
-} // namespace internal
 //! Route a runtime width to T's compile-time kernel; false for types with no fast path (hugeint).
 template <class T, class FUNC>
 static inline bool DispatchIntegral(const uint32_t bit, FUNC &&func) {
 	if constexpr (std::is_integral<T>::value && !std::is_same<T, bool>::value) {
 		using U = typename std::make_unsigned<T>::type;
-		internal::DispatchWidth<sizeof(T) * 8>(bit, [&](auto width) { func(width, U {}); });
+		DispatchWidth<sizeof(T) * 8>(bit, [&](auto width) { func(width, U {}); });
 		return true;
 	} else {
 		return false;
@@ -192,25 +182,23 @@ static inline bool DispatchIntegral(const uint32_t bit, FUNC &&func) {
 }
 template <class T>
 inline bool TryFastPack(const T *DUCKDB_BITPACKING_RESTRICT in, void *DUCKDB_BITPACKING_RESTRICT out,
-                        const uint32_t bit, const std::size_t groups) {
+                        const uint32_t bit, const idx_t groups) {
 	return DispatchIntegral<T>(bit, [&](auto width, auto u) {
-		internal::PackBuffer<decltype(width)::value>(reinterpret_cast<const decltype(u) *>(in),
-		                                             reinterpret_cast<uint32_t *>(out), groups);
+		PackBuffer<decltype(width)::value>(reinterpret_cast<const decltype(u) *>(in), static_cast<data_ptr_t>(out),
+		                                   groups);
 	});
 }
 template <class T>
 inline bool TryFastUnpack(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out,
-                          const uint32_t bit, const std::size_t groups, const T frame = 0) {
+                          const uint32_t bit, const idx_t groups, const T frame = 0) {
 	return DispatchIntegral<T>(bit, [&](auto width, auto u) {
 		using U = decltype(u);
-		internal::UnpackBuffer<decltype(width)::value>(reinterpret_cast<const uint32_t *>(in),
-		                                               reinterpret_cast<U *>(out), groups, static_cast<U>(frame));
+		UnpackBuffer<decltype(width)::value>(reinterpret_cast<const uint32_t *>(in), reinterpret_cast<U *>(out), groups,
+		                                     static_cast<U>(frame));
 	});
 }
 
-} // namespace duckdb_bitpacking
-
-namespace duckdb {
+} // namespace bitpacking
 
 using bitpacking_width_t = uint8_t;
 
@@ -239,16 +227,18 @@ public:
 	template <class T, bool ASSUME_INPUT_ALIGNED = false>
 	inline static void PackBuffer(data_ptr_t dst, T *src, idx_t count, bitpacking_width_t width) {
 		idx_t misaligned_count = 0;
-		if (!ASSUME_INPUT_ALIGNED) { // input should be aligned to BITPACKING_ALGORITHM_GROUP_SIZE for good performance.
+		if (ASSUME_INPUT_ALIGNED) {
+			D_ASSERT(count % BITPACKING_ALGORITHM_GROUP_SIZE == 0);
+		} else {
 			misaligned_count = count % BITPACKING_ALGORITHM_GROUP_SIZE;
 			count -= misaligned_count;
 		}
-		const auto groups = static_cast<std::size_t>(count / BITPACKING_ALGORITHM_GROUP_SIZE);
-		if (!duckdb_bitpacking::TryFastPack<T>(src, dst, static_cast<uint32_t>(width), groups)) {
+		const auto groups = count / BITPACKING_ALGORITHM_GROUP_SIZE;
+		if (!bitpacking::TryFastPack<T>(src, dst, static_cast<uint32_t>(width), groups)) {
 			if (!std::is_same<T, hugeint_t>::value && !std::is_same<T, uhugeint_t>::value) {
 				throw InternalException("Unsupported type for bitpacking");
 			}
-			for (std::size_t group = 0; group < groups; group++) {
+			for (idx_t group = 0; group < groups; group++) {
 				HugeIntPacker::Pack(reinterpret_cast<const uhugeint_t *>(src) + group * BITPACKING_ALGORITHM_GROUP_SIZE,
 				                    reinterpret_cast<uint32_t *>(dst) + group * width, width);
 			}
@@ -264,12 +254,12 @@ public:
 	template <class T>
 	inline static void UnPackBuffer(data_ptr_t dst, const_data_ptr_t src, idx_t count, bitpacking_width_t width,
 	                                bool skip_sign_extension = false, T frame_of_reference = 0) { // adds frame inline
-		const auto rounded_count = RoundUpToAlgorithmGroupSize(count); // partial tail uses a full scratch group
-		const auto groups = static_cast<std::size_t>(rounded_count / BITPACKING_ALGORITHM_GROUP_SIZE);
-		if (!duckdb_bitpacking::TryFastUnpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups,
-		                                         frame_of_reference)) {
+		const auto rounded_count = RoundUpToAlgorithmGroupSize(count); // dst must hold the rounded count
+		const auto groups = rounded_count / BITPACKING_ALGORITHM_GROUP_SIZE;
+		if (!bitpacking::TryFastUnpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups,
+		                                  frame_of_reference)) {
 			if constexpr (std::is_same<T, hugeint_t>::value || std::is_same<T, uhugeint_t>::value) {
-				for (std::size_t group = 0; group < groups; group++) {
+				for (idx_t group = 0; group < groups; group++) {
 					HugeIntPacker::Unpack(reinterpret_cast<const uint32_t *>(src) + group * width,
 					                      reinterpret_cast<uhugeint_t *>(dst) + group * BITPACKING_ALGORITHM_GROUP_SIZE,
 					                      width);
