@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -136,7 +137,28 @@ static optional_ptr<const Expression> GetFilterColumn(ClientContext &context, co
 	return column;
 }
 
+static bool TrackFallibleJoinPredicates(StatisticsPropagationMode mode, const LogicalJoin &join) {
+	return mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION &&
+	       (join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	        join.type == LogicalOperatorType::LOGICAL_ANY_JOIN) &&
+	       (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT);
+}
+
+static unique_ptr<Expression> CopyFalliblePredicate(const Expression &predicate) {
+	return predicate.CanThrow() ? predicate.Copy() : nullptr;
+}
+
+static void PreserveRewrittenPredicate(optional_ptr<const Expression> original, unique_ptr<Expression> &predicate) {
+	if (original && predicate->CanThrow() && !original->Equals(*predicate) &&
+	    !ExpressionBarrier::Contains(*predicate)) {
+		// Keep the surviving predicate on candidate pairs during later pushdown and SQL rebinding.
+		predicate = ExpressionBarrier::WrapPredicate(std::move(predicate));
+	}
+}
+
 void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
+	const bool preserve_predicates = TrackFallibleJoinPredicates(mode, join);
+	vector<unique_ptr<Expression>> original_residuals;
 	// every condition is evaluated over the candidate pairs of the join inputs, so the verification statistics of
 	// the condition expressions are derived from the input statistics before any condition narrows them
 	for (auto &condition : join.conditions) {
@@ -144,17 +166,23 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 			PropagateExpression(condition.LeftReference());
 			PropagateExpression(condition.RightReference());
 		} else {
-			PropagateExpression(condition.JoinExpressionReference());
+			auto &predicate = condition.JoinExpressionReference();
+			if (preserve_predicates) {
+				original_residuals.push_back(CopyFalliblePredicate(*predicate));
+			}
+			PropagateExpression(predicate);
 		}
 	}
 	// below, the conditions are propagated again against statistics narrowed by the earlier conditions: these hold
 	// for the join output and the later conditions, but not for the vectors the conditions are evaluated on
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	idx_t residual_idx = 0;
 	for (idx_t i = 0; i < join.conditions.size(); i++) {
 		auto &condition = join.conditions[i];
 		if (!condition.IsComparison()) {
-			PropagateExpression(condition.JoinExpressionReference());
-			switch (ClassifyFilter(condition.GetJoinExpression())) {
+			auto &predicate = condition.JoinExpressionReference();
+			PropagateExpression(predicate);
+			switch (ClassifyFilter(*predicate)) {
 			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
 			case FilterPropagateResult::FILTER_FALSE_OR_NULL:
 				// a residual predicate that never passes: none of the join conditions matter
@@ -164,6 +192,9 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 				break;
 			default:
 				break;
+			}
+			if (preserve_predicates) {
+				PreserveRewrittenPredicate(original_residuals[residual_idx++].get(), predicate);
 			}
 			continue;
 		}
@@ -309,6 +340,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 void StatisticsPropagator::PropagateStatistics(LogicalAnyJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
 	// propagate the expression into the join condition
 	// note that a condition that is TRUE_OR_NULL does not always match: a NULL condition rejects the pair
+	auto original = TrackFallibleJoinPredicates(mode, join) ? CopyFalliblePredicate(*join.condition) : nullptr;
 	PropagateExpression(join.condition);
 	// the condition is evaluated over candidate pairs that repeat rows of either side and hold NULLs,
 	// so its verification statistics carry neither additive totals nor the absence of NULLs
@@ -322,6 +354,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalAnyJoin &join, unique_ptr<
 		HandleJoinNeverMatches(join, node_ptr);
 		break;
 	default:
+		PreserveRewrittenPredicate(original.get(), join.condition);
 		break;
 	}
 }

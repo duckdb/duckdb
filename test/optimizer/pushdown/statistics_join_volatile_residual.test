@@ -1,0 +1,30 @@
+# name: test/optimizer/pushdown/statistics_join_volatile_residual.test
+# description: Preserve volatile residual evaluation across join filter pushdown after statistics
+# group: [pushdown]
+
+statement ok
+CREATE TABLE lhs(k INTEGER);
+
+statement ok
+CREATE TABLE rhs(k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO lhs VALUES (1);
+
+statement ok
+INSERT INTO rhs VALUES (1, 1), (1, 2);
+
+statement ok
+CREATE SEQUENCE calls;
+
+# The surviving sequence predicate must run on each joined row.
+query I
+SELECT count(*) FROM lhs LEFT JOIN rhs USING (k)
+WHERE (rhs.v * rhs.v BETWEEN 1000 AND rhs.v) OR nextval('calls') <= lhs.k;
+----
+1
+
+query I
+SELECT currval('calls');
+----
+2

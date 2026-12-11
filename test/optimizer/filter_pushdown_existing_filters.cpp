@@ -15,6 +15,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_statistics.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
@@ -316,6 +317,48 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	    plan_mapped_hint(LogicalType::INTEGER, Value::INTEGER(42)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("input type does not match its scan column")));
 #endif
+	con.Rollback();
+}
+
+TEST_CASE("Early filter statistics request pushdown for surviving rewrites", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(price INTEGER, x INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (10, 1), (20, 2), (NULL, 3)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT 100 AS x"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto requests_pushdown = [&](const string &query) {
+		Parser parser(*con.context);
+		parser.ParseQuery(query);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		planner.plan = FilterPushdown(optimizer).Rewrite(std::move(planner.plan));
+		return FilterStatisticsOptimizer(optimizer).Optimize(planner.plan);
+	};
+	// The ordinary pushdown can already put the single-column disjunction on the scan.
+	CHECK_FALSE(requests_pushdown("SELECT * FROM t WHERE (x < 100 OR x = 1) AND price % 2 = x % 3"));
+	CHECK_FALSE(requests_pushdown("SELECT * FROM t WHERE price > 100 OR x < 0"));
+	// Native scans can also apply multi-column disjunctions directly.
+	CHECK_FALSE(requests_pushdown("SELECT * FROM t WHERE x > 100 OR price = 10"));
+	// The sample keeps both predicates together. The second predicate rejects NULL, so
+	// the first disjunction's TRUE-or-NULL replacement disappears during cleanup.
+	const string sampled = "(SELECT * FROM t USING SAMPLE 100 PERCENT (system, 42))";
+	CHECK_FALSE(requests_pushdown("SELECT * FROM " + sampled + " WHERE (price <= 100 OR x < 0) AND price > 15"));
+	const string rewritten = "SELECT x FROM " + sampled + " WHERE x > 100 OR price = 10";
+	const string unchanged = "SELECT x FROM " + sampled + " WHERE price % 2 = x % 3";
+	CHECK(requests_pushdown(rewritten));
+	const string discarded = "SELECT f.x FROM (" + rewritten + ") f JOIN u ON f.x = u.x";
+	// Disjoint join keys discard the only rewritten filter.
+	CHECK_FALSE(requests_pushdown(discarded));
+	CHECK_FALSE(requests_pushdown("SELECT u.x FROM u LEFT JOIN (" + rewritten + ") f ON f.x = u.x"));
+	CHECK_FALSE(requests_pushdown("SELECT u.x FROM u ANTI JOIN (" + rewritten + ") f ON f.x = u.x"));
+	// Only a rewrite in the retained UNION branch should request another pushdown.
+	CHECK_FALSE(requests_pushdown(discarded + " UNION ALL " + unchanged));
+	CHECK_FALSE(requests_pushdown(unchanged + " UNION ALL " + discarded));
+	CHECK(requests_pushdown(discarded + " UNION ALL " + rewritten));
+	CHECK(requests_pushdown(rewritten + " UNION ALL " + discarded));
 	con.Rollback();
 }
 

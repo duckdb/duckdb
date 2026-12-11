@@ -1,0 +1,61 @@
+# name: test/optimizer/pushdown/statistics_join_throwing_residual.test
+# description: Preserve throwing residual evaluation across join filter pushdown after statistics
+# group: [pushdown]
+
+statement ok
+CREATE TABLE lhs(k INTEGER, x INTEGER);
+
+statement ok
+CREATE TABLE rhs(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO lhs VALUES (1, 1), (3, 2), (5, NULL);
+
+statement ok
+INSERT INTO rhs VALUES (1, '1'), (1, '0'), (2, 'bad'), (3, '0');
+
+# The surviving cast only reads rows that reach the filter through the join.
+query I
+SELECT lhs.k FROM lhs LEFT JOIN rhs USING (k)
+WHERE (lhs.x * lhs.x BETWEEN 1000 AND lhs.x) OR CAST(rhs.payload AS INTEGER) = 1;
+----
+1
+
+# A safe null-rejecting predicate can convert the join without moving the cast.
+query I
+SELECT lhs.k FROM lhs LEFT JOIN rhs USING (k)
+WHERE (lhs.x > 1000 OR rhs.k < 3)
+  AND ((lhs.x * lhs.x BETWEEN 1000 AND lhs.x) OR CAST(rhs.payload AS INTEGER) = 1);
+----
+1
+
+statement ok
+UPDATE rhs SET payload = 'bad' WHERE k = 3;
+
+statement error
+SELECT lhs.k FROM lhs LEFT JOIN rhs USING (k)
+WHERE (lhs.x * lhs.x BETWEEN 1000 AND lhs.x) OR CAST(rhs.payload AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32
+
+statement ok
+SET asof_loop_join_threshold = 0;
+
+statement ok
+CREATE TABLE asof_lhs(k INTEGER, payload VARCHAR);
+
+statement ok
+CREATE TABLE asof_rhs(k INTEGER, g INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO asof_lhs VALUES (0, '0'), (1, '1'), (2, 'bad'), (3, '0');
+
+statement ok
+INSERT INTO asof_rhs VALUES (0, 0, 1), (1, 1, 1), (3, 3, 2);
+
+# An inner ASOF join can discard a left row even when its key overlaps the right-side range.
+query I
+SELECT l.k FROM asof_lhs l ASOF JOIN asof_rhs r ON l.k >= r.k AND l.k = r.g
+WHERE (r.x * r.x BETWEEN 1000 AND r.x) OR CAST(l.payload AS INTEGER) = 1;
+----
+1

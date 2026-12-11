@@ -1,0 +1,246 @@
+# name: test/optimizer/pushdown/statistics_filter_pushdown.test
+# description: Push scan-local predicates exposed by statistics propagation
+# group: [pushdown]
+
+statement ok
+CREATE TABLE t AS
+SELECT i::INTEGER AS id, (i % 100)::INTEGER AS top_val, (i % 10)::DOUBLE AS score
+FROM range(1000) tbl(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 2147483648 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE NOT (top_val <= 2147483648) OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+# Preserve the output projection when the scan uses score only for filtering.
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(id) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query I
+SELECT sum(id) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+49600
+
+# A scalar lookup has its own cardinality check. An independent predicate still reaches its scan.
+statement ok
+CREATE TABLE lookup(v INTEGER);
+
+statement ok
+INSERT INTO lookup VALUES (42);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT t.id, (SELECT v FROM lookup) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.t"[^}]*"Filters": "\(score = 1\.0\)".*
+
+statement ok
+INSERT INTO lookup VALUES (43);
+
+statement error
+SELECT t.id, (SELECT v FROM lookup) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+More than one row returned by a subquery used as an expression
+
+# An existing scan filter is preserved when the simplified predicate reaches the scan.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*\(id > 500\)[^}]*\(score = 1\.0\).*
+
+query II
+SELECT count(*), sum(id) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
+----
+50	37300
+
+# The scan applies the conjunction exposed by simplification.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
+WHERE top_val > 999 OR (score = 1.0 AND id > 500);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\((?:\(id > 500\) AND \(score = 1\.0\)|\(score = 1\.0\) AND \(id > 500\))\)".*
+
+query II
+SELECT count(*), sum(id) FROM t WHERE top_val > 999 OR (score = 1.0 AND id > 500);
+----
+50	37300
+
+# Simplify two disjunctions to separate scan predicates.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
+WHERE (top_val > 999 OR score = 1.0) AND (top_val < -1 OR id > 500);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*(?:\(id > 500\)[^}]*\(score = 1\.0\)|\(score = 1\.0\)[^}]*\(id > 500\)).*
+
+query II
+SELECT count(*), sum(id) FROM t
+WHERE (top_val > 999 OR score = 1.0) AND (top_val < -1 OR id > 500);
+----
+50	37300
+
+# A new parameter value can make the previously impossible branch live.
+statement ok
+PREPARE probe AS SELECT count(*) FROM t WHERE top_val > $1 OR score = $2;
+
+query I
+EXECUTE probe(999, 1.0);
+----
+100
+
+query I
+EXECUTE probe(89, 2.0);
+----
+190
+
+query I
+EXECUTE probe(999, 1.0);
+----
+100
+
+# Keep the live branch and the nullable truth table.
+query I
+SELECT count(*) FROM t WHERE top_val > 89 OR score = 1.0;
+----
+190
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Expression": "\(score = 1\.0\)".*
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+INSERT INTO t VALUES (1000, NULL, 1.0), (1001, NULL, 2.0), (1002, 1, NULL);
+
+query I
+SELECT id FROM t WHERE id >= 1000 AND (top_val > 999 OR score = 1.0);
+----
+1000
+
+# A throwing comparison exposed by the same simplification still raises an error.
+statement ok
+CREATE TABLE effects AS SELECT 1::INTEGER AS top_val, 'invalid'::VARCHAR AS payload;
+
+statement error
+SELECT count(*) FROM effects WHERE top_val > 999 OR CAST(payload AS INTEGER) = 1;
+----
+Conversion Error: Could not convert string 'invalid' to INT32
+
+statement ok
+CREATE TABLE preserved AS SELECT i::INTEGER AS id, (i % 10)::INTEGER AS y FROM range(100) r(i);
+
+statement ok
+CREATE TABLE measured AS SELECT i::INTEGER AS id, (i % 10 - 5)::INTEGER AS v FROM range(0, 100, 2) r(i);
+
+statement ok
+CHECKPOINT;
+
+# The nullable side's abs(v) cannot reach 200. Only the preserved-side equality can pass.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id)
+WHERE abs(s.v) > 200 OR a.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.preserved"[^}]*"Filters": "\(y = 1\)".*
+
+# Multiplication's statistics callback can also prove that its checked operands cannot overflow.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id)
+WHERE s.v * s.v > 200 OR a.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.preserved"[^}]*"Filters": "\(y = 1\)".*
+
+# A singleton range must reach the same proof even when the function result can be inferred as a constant.
+statement ok
+CREATE TABLE singleton AS SELECT (-5)::INTEGER AS v, (i % 10)::INTEGER AS y FROM range(100) r(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM singleton WHERE abs(v) > 200 OR y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.singleton"[^}]*"Filters": "\(y = 1\)".*
+
+query I
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 200 OR a.y = 1;
+----
+10
+
+# A live disjunct still participates, and an unmatched outer row retains its NULL in projection.
+query I
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 3 OR a.y = 1;
+----
+20
+
+query II
+SELECT count(*) FILTER (WHERE (abs(s.v) > 200) IS NULL), count(*) FILTER (WHERE NOT (abs(s.v) > 200))
+FROM preserved a LEFT JOIN measured s USING (id);
+----
+50	50
+
+# A reachable minimum signed integer still needs the checked implementation.
+statement ok
+UPDATE measured SET v = -2147483648 WHERE id = 0;
+
+statement error
+SELECT count(*) FROM preserved a LEFT JOIN measured s USING (id) WHERE abs(s.v) > 200 OR a.y = 1;
+----
+Overflow on abs(-2147483648)
+
+# A filter must stay above a seeded sample, even after the OR simplifies.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE sampled AS
+SELECT i::INTEGER AS id, (i % 100)::INTEGER AS top_val, (i // 122880)::DOUBLE AS score
+FROM range(368640) tbl(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(id) FROM (SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42)) s
+WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Expression": "\(score = 1\.0\)".*
+
+statement ok
+CREATE TEMP TABLE expected_sample AS SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42);
+
+query I
+WITH actual AS (
+    SELECT id FROM (SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42)) s
+    WHERE top_val > 999 OR score = 1.0
+), expected AS (
+    SELECT id FROM expected_sample WHERE score = 1.0
+)
+SELECT count(*) FROM (
+    (FROM actual EXCEPT ALL FROM expected) UNION ALL (FROM expected EXCEPT ALL FROM actual)
+);
+----
+0
+
+# An unchanged join condition still allows the exposed right-side predicate to reach the scan.
+statement ok
+CREATE TABLE r AS SELECT id, (id % 10)::INTEGER AS y FROM t;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t LEFT JOIN r ON t.id = r.id AND t.top_val + r.y >= 0
+WHERE (t.top_val * t.top_val BETWEEN 100000 AND 200000) OR r.y = 1;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*\.r"[^}]*"Filters": "\(y = 1\)".*

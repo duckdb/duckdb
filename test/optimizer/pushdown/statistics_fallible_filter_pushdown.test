@@ -1,0 +1,70 @@
+# name: test/optimizer/pushdown/statistics_fallible_filter_pushdown.test
+# description: Prune bounded fallible operands before join filter pushdown
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a AS SELECT i::INTEGER AS id, (i % 100)::INTEGER AS x FROM range(1000) r(i);
+
+statement ok
+CREATE TABLE b AS SELECT i::INTEGER AS id, (i % 10)::INTEGER AS y FROM range(1000) r(i);
+
+statement ok
+INSERT INTO a VALUES (1000, NULL);
+
+statement ok
+INSERT INTO b VALUES (1000, 1);
+
+statement ok
+CHECKPOINT;
+
+# The impossible branch leaves a scan filter on the nullable join side.
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id) WHERE abs(a.x - 50) > 1000 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id)
+WHERE (a.x + 1) * (a.x + 1) > 100000 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id)
+WHERE a.x * a.x * a.x > 10000000 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id)
+WHERE a.x * a.x BETWEEN 100000 AND 200000 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+query I
+SELECT count(*) FROM a LEFT JOIN b USING (id)
+WHERE a.x * a.x BETWEEN 100000 AND 200000 OR b.y = 1;
+----
+101
+
+query I
+SELECT count(*) FROM a LEFT JOIN b USING (id)
+WHERE a.x * a.x BETWEEN 9409 AND 9801 OR b.y = 1;
+----
+131
+
+# A disjoint lower bound cannot hide an error in the upper bound.
+statement error
+SELECT count(*) FROM a LEFT JOIN b USING (id)
+WHERE a.x * a.x BETWEEN 100000 AND a.x + 2147483647 OR b.y = 1;
+----
+Overflow in addition of INT32
+
+statement ok
+INSERT INTO a VALUES (0, -2147483648);
+
+# A failing inner operation cannot be discharged by the outer function's bounds.
+statement error
+SELECT count(*) FROM a LEFT JOIN b USING (id) WHERE abs(a.x - 50) > 1000 OR b.y = 1;
+----
+Overflow in subtraction of INT32

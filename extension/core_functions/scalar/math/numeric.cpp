@@ -217,6 +217,10 @@ static unique_ptr<BaseStatistics> PropagateAbsStats(ClientContext &context, Func
 		}
 		expr.FunctionMutable().SetFunctionCallback(
 		    ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		if (input.is_fallibility_probe) {
+			// The bounds describe selected rows, not every value in a dictionary.
+			expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		}
 	}
 	auto stats = NumericStats::CreateEmpty(expr.GetReturnType());
 	NumericStats::SetMin(stats, new_min);

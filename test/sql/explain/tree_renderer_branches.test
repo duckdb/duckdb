@@ -122,10 +122,10 @@ EXPLAIN ANALYZE
 SELECT count(*)
 FROM (
 	SELECT x, row_number() OVER (ORDER BY x) AS rn
-	FROM (SELECT sleep_ms(10) AS x FROM range(1))
+	FROM (SELECT sleep_ms(10) AS x FROM range(2))
 	QUALIFY rn <= 10
 	ORDER BY x
-	LIMIT 5
+	LIMIT 1
 )
 ----
 analyzed_plan	<REGEX>:(?s).*Ungrouped Aggregate.*Top N.*Projection.*

@@ -551,7 +551,7 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 	auto &numeric_stats = input.child_stats[0];
 	auto internal_type = numeric_stats.GetType().InternalType();
 	auto bounds = SumAccumulatorBounds::TryGet(input);
-	if (internal_type == PhysicalType::INT128) {
+	if (input.allow_function_rewrite && internal_type == PhysicalType::INT128) {
 		bool cannot_overflow = bounds.has_value();
 		if (cannot_overflow && expr.GetReturnType().id() == LogicalTypeId::DECIMAL) {
 			const auto decimal_limit = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_DECIMAL];
@@ -564,8 +564,9 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 		return nullptr;
 	}
 
-	// Replace with fast implementation when possible
-	if (bounds->min > NumericLimits<int64_t>::Minimum() && bounds->max < NumericLimits<int64_t>::Maximum()) {
+	// Keep SUM available to aggregate rewrites that follow early filter statistics.
+	if (input.allow_function_rewrite && bounds->min > NumericLimits<int64_t>::Minimum() &&
+	    bounds->max < NumericLimits<int64_t>::Maximum()) {
 		TryUseNoOverflowSum(expr.FunctionMutable(), false);
 	}
 

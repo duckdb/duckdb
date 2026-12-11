@@ -1,0 +1,21 @@
+diff --git a/test/sql/stats/filter_pushdown_unsupported_expressions.test b/test/sql/stats/filter_pushdown_unsupported_expressions.test
+index b41b5164..4d2b05a9 100644
+--- a/test/sql/stats/filter_pushdown_unsupported_expressions.test
++++ b/test/sql/stats/filter_pushdown_unsupported_expressions.test
+@@ -139,13 +139,13 @@ EXPLAIN ANALYZE SELECT i FROM dl.t WHERE (i = 1 AND b = '\x01'::BLOB) OR j = 30
+ ----
+ analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+ 
+-# no branch can match, so no file is read
++# Each branch is possible from table-wide bounds, but no file matches either branch.
+ query I
+-SELECT count(*) FROM dl.t WHERE (i = 1 AND i = 2) OR (j = 1 AND j = 2)
++SELECT count(*) FROM dl.t WHERE (i = 1 AND j = 20) OR (i = 2 AND j = 10)
+ ----
+ 0
+ 
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE (i = 1 AND i = 2) OR (j = 1 AND j = 2)
++EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE (i = 1 AND j = 20) OR (i = 2 AND j = 10)
+ ----
+ analyzed_plan	<REGEX>:.*Total Files Read: 0.*

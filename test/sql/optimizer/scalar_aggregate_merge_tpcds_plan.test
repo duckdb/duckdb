@@ -265,6 +265,10 @@ LIMIT 100
 ----
 physical_plan	<!REGEX>:[\s\S]*Table: (\S*\.)?store_sales\b[\s\S]*Table: (\S*\.)?store_sales\b[\s\S]*
 
+# Give the generated store the q88 name so statistics cannot eliminate its join.
+statement ok
+UPDATE store SET s_store_name = 'ese' WHERE s_store_sk = 1;
+
 # q88: eight count(*)s over the same join of four tables become one join: time_dim is read once, and the OR of the
 # eight time_dim predicates is factored into a t_hour filter on its scan (the merged OR goes through the rewriter)
 query II

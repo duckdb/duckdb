@@ -86,8 +86,10 @@ struct FunctionStatisticsPruneInput {
 
 struct FunctionStatisticsInput {
 	FunctionStatisticsInput(BoundFunctionExpression &expr_p, cow_ptr<FunctionData> &bind_data_p,
-	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p)
-	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p) {
+	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p,
+	                        bool is_fallibility_probe_p = false)
+	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p),
+	      is_fallibility_probe(is_fallibility_probe_p) {
 	}
 
 	BoundFunctionExpression &expr;
@@ -97,6 +99,8 @@ struct FunctionStatisticsInput {
 	//! Owning slot of the expression for statistics-based rewrites. Null when the callback is
 	//! invoked outside the statistics propagator (e.g. join-order cardinality estimation).
 	unique_ptr<Expression> *expr_ptr;
+	//! The expression is a disposable copy used to prove that it cannot throw on the current input.
+	bool is_fallibility_probe;
 };
 
 struct FunctionModifiedDatabasesInput {

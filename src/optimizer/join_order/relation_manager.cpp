@@ -522,11 +522,12 @@ static bool ContainsRecurringCTERef(const LogicalOperator &op) {
 }
 
 static bool HasStableJoinInputs(LogicalComparisonJoin &join) {
-	// Preserve the input rows on which volatile condition operands are evaluated.
+	// Preserve the input rows on which volatile and protected conditions are evaluated.
 	for (auto &cond : join.conditions) {
-		bool is_volatile = cond.IsComparison() ? cond.GetLHS().IsVolatile() || cond.GetRHS().IsVolatile()
-		                                       : cond.GetJoinExpression().IsVolatile();
-		if (is_volatile) {
+		const bool stable = cond.IsComparison() ? !cond.GetLHS().IsVolatile() && !cond.GetRHS().IsVolatile()
+		                                        : !cond.GetJoinExpression().IsVolatile() &&
+		                                              !ExpressionBarrier::Contains(cond.GetJoinExpression());
+		if (!stable) {
 			return false;
 		}
 	}
@@ -534,7 +535,7 @@ static bool HasStableJoinInputs(LogicalComparisonJoin &join) {
 	       !ContainsRecurringCTERef(*join.children[1]);
 }
 
-static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) {
+static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate, bool has_throwing_filter) {
 	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		return true;
 	}
@@ -542,6 +543,10 @@ static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) 
 	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (join.HasProjectionMap()) {
+			return false;
+		}
+		if (has_throwing_filter && (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT)) {
+			// A residual that can throw must see this join's output rows.
 			return false;
 		}
 		if (join.join_type == JoinType::MARK) {
@@ -736,7 +741,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	auto parent = relation.parent;
 	optional_ptr<LogicalOperator> op = &input_op;
 	vector<reference<LogicalOperator>> unary_filters;
-	auto has_throwing_predicate = relation.has_throwing_predicate;
+	bool has_throwing_filter = false;
 	// pass through single child operators (but never past a non-reorderable op such as a DML node, which
 	// must be preserved as its own relation rather than skipped over and dropped during reconstruction)
 	while (op->children.size() == 1 && !OperatorNeedsRelation(op->type) && !OperatorIsNonReorderable(*op)) {
@@ -756,7 +761,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			}
 			unary_filters.push_back(*op);
 			for (auto &expression : op->expressions) {
-				has_throwing_predicate |= expression->CanThrow();
+				has_throwing_filter |= expression->CanThrow();
 			}
 		}
 		op = op->children[0].get();
@@ -770,7 +775,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	}
 
 	// Filters inside a leaf are already priced by its statistics and stay with that relation.
-	if (JoinIsReorderable(*op, has_throwing_predicate)) {
+	auto has_throwing_predicate = relation.has_throwing_predicate || has_throwing_filter;
+	if (JoinIsReorderable(*op, has_throwing_predicate, has_throwing_filter)) {
 		filter_operators.insert(filter_operators.end(), unary_filters.begin(), unary_filters.end());
 		if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			filter_operators.push_back(*op);
@@ -810,9 +816,12 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &aggr = op->Cast<LogicalAggregate>();
-		RelationStatsExtractor extractor(context, optimizer.GetSourceStats(), [&optimizer](TableIndex index) {
-			return optimizer.GetMaterializedCTEDefinition(index);
-		});
+		RelationStatsExtractor extractor(
+		    context, optimizer.GetSourceStats(),
+		    [&optimizer](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); },
+		    [&optimizer](TableIndex index, const LogicalOperator &definition) {
+			    return optimizer.GetMaterializedCTEDefinitionStats(index, definition);
+		    });
 		auto operator_stats = RelationStatisticsHelper::ExtractAggregationStats(aggr, child_stats, extractor);
 		if (!operator_stats) {
 			stats_complete = false;

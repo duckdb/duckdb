@@ -255,7 +255,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		mark_simplifier.Optimize(plan);
 	});
 
-	bool filter_bindings_changed = false;
+	bool rewritten_filters = false;
 	if (!plan->CTEContainsDML()) {
 		RunOptimizer(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN, [&]() {
 			DuplicateEliminatedDomainOptimizer domain_optimizer(*this);
@@ -263,12 +263,12 @@ void Optimizer::RunBuiltInOptimizers() {
 		});
 
 		FilterStatisticsOptimizer filter_statistics(*this);
-		filter_bindings_changed = filter_statistics.Optimize(plan);
+		rewritten_filters = filter_statistics.Optimize(plan);
 	}
-	if (filter_bindings_changed ||
-	    (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+	if (rewritten_filters || (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
+			plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan), rewritten_filters);
+		});
 	}
 
 	// Add costed correlation-domain joins after scalar restrictions have reached the CTE producers.
@@ -283,6 +283,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		plan = regex_opt.Rewrite(std::move(plan));
 	});
 
+	// Disjunctions introduced here are only visible to the later statistics pass.
 	RunOptimizer(OptimizerType::IN_CLAUSE, [&]() {
 		InClauseRewriter ic_rewriter(context, *this);
 		plan = ic_rewriter.Rewrite(std::move(plan));
@@ -307,8 +308,9 @@ void Optimizer::RunBuiltInOptimizers() {
 
 	if (aggregate_rewriter.HasNewFilters()) {
 		// Branching exposes filters shared by all aggregates in each branch.
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
+			plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan), rewritten_filters);
+		});
 		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
 			CTEJoinFilterPusher cte_join_filter_pusher(*this);
 			cte_join_filter_pusher.Optimize(*plan);

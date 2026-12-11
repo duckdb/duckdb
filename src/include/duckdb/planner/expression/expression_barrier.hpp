@@ -26,6 +26,8 @@ struct ExpressionBarrier {
 	static bool Required(const Expression &expr);
 	//! Wrap the given expression in a barrier
 	static unique_ptr<Expression> Wrap(unique_ptr<Expression> expr);
+	//! Wrap a predicate that accepts only TRUE, preserving conjunction short-circuiting
+	static unique_ptr<Expression> WrapPredicate(unique_ptr<Expression> expr);
 };
 
 } // namespace duckdb
