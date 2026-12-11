@@ -20,12 +20,22 @@ class MacroFunction;
 class ParsedExpression;
 class ScalarFunctionSet;
 
+struct ForwardedLambdaBinding {
+	optional_idx positional_argument;
+	bool ambiguous = false;
+};
+
 struct LegacyNamedLambda {
 	static string ExpressionToSQL(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
 	static void Check(ClientContext &context, Catalog &catalog, CreateInfo &info);
 	static void Check(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
-	static void RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info);
+	static void RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info, bool for_export = false);
 	static void RewriteMacroForSQL(ClientContext &context, CatalogEntry &entry, MacroFunction &macro);
+
+	//! Find a positional lambda slot selected after substituting a macro argument.
+	static ForwardedLambdaBinding GetForwardedBinding(const ScalarFunctionSet &functions,
+	                                                  const FunctionExpression &function,
+	                                                  const vector<bool> &forwarded_arguments);
 
 	//! Whether a parsed call has the same lambda binding when read as a legacy call.
 	static bool PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,

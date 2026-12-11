@@ -36,7 +36,7 @@ static void WriteCatalogEntries(ClientContext &context, stringstream &ss, catalo
 		}
 		auto create_info = entry.get().GetInfo();
 		try {
-			LegacyNamedLambda::RewriteForSQL(context, entry.get(), *create_info);
+			LegacyNamedLambda::RewriteForSQL(context, entry.get(), *create_info, /*for_export=*/true);
 			// the catalog is implied by the database the export is imported into - keep only the schema path
 			create_info->StripCatalogQualification();
 			auto to_string = create_info->ToString();

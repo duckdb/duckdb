@@ -7,6 +7,7 @@
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/constraints/check_constraint.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -23,6 +24,9 @@
 namespace duckdb {
 
 namespace {
+
+template <class VISITOR>
+void VisitMacroExpressions(MacroFunction &macro, VISITOR &visitor);
 
 optional_ptr<StorageManager> LegacyLambdaStorage(Catalog &catalog, bool temporary) {
 	auto &db = catalog.GetAttached();
@@ -70,6 +74,10 @@ public:
 		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 		    query, [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); },
 		    /*include_table_function_calls=*/false);
+	}
+
+	void VisitMacro(MacroFunction &macro) {
+		VisitMacroExpressions(macro, *this);
 	}
 
 private:
@@ -199,7 +207,7 @@ void VisitStoredExpressions(CreateInfo &info, VISITOR &visitor) {
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			VisitMacroExpressions(*macro, visitor);
+			visitor.VisitMacro(*macro);
 		}
 		break;
 	case CatalogType::TABLE_ENTRY: {
@@ -260,8 +268,9 @@ namespace {
 
 class StoredLambdaSQLRewrite {
 public:
-	StoredLambdaSQLRewrite(ClientContext &context, Catalog &catalog, vector<Identifier> schema_path)
-	    : context(context), catalog(catalog), schema_path(std::move(schema_path)) {
+	StoredLambdaSQLRewrite(ClientContext &context, Catalog &catalog, vector<Identifier> schema_path,
+	                       bool for_export = false)
+	    : context(context), catalog(catalog), schema_path(std::move(schema_path)), for_export(for_export) {
 	}
 
 	void VisitExpression(ParsedExpression &expr) {
@@ -269,8 +278,9 @@ public:
 			VisitQuery(*expr.Cast<SubqueryExpression>().Subquery()->node);
 		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 			auto &function = expr.Cast<FunctionExpression>();
-			if (function.IsLambdaFunction()) {
-				VisitFunction(function);
+			const bool can_forward = MayForwardLambda(function);
+			if (function.IsLambdaFunction() || can_forward) {
+				VisitFunction(function, can_forward);
 				return;
 			}
 		}
@@ -284,11 +294,47 @@ public:
 		    [&](unique_ptr<ParsedExpression> &child) { VisitSelectItem(*child); });
 	}
 
+	void VisitMacro(MacroFunction &definition) {
+		macro = &definition;
+		VisitMacroExpressions(definition, *this);
+		macro = nullptr;
+	}
+
 	bool Rewritten() const {
 		return rewritten_calls != 0;
 	}
 
 private:
+	bool IsForwardedParameter(const FunctionArgument &argument) const {
+		auto &expression = argument.GetExpression();
+		if (expression.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			return false;
+		}
+		auto &column = expression.Cast<ColumnRefExpression>();
+		const auto &name = column.GetColumnName();
+		if (column.IsQualified() || LambdaExpression::IsLambdaParameter(lambda_params, name)) {
+			return false;
+		}
+		for (idx_t i = 0; i < macro->parameters.size(); i++) {
+			if (macro->parameters[i]->Cast<ColumnRefExpression>().GetColumnName() == name) {
+				// A typed parameter binds a cast around the supplied argument.
+				return macro->types[i].id() == LogicalTypeId::UNKNOWN;
+			}
+		}
+		return false;
+	}
+
+	bool MayForwardLambda(const FunctionExpression &function) const {
+		if (!macro || (!function.UsesPositionalLambdaArguments() && !function.IsLegacyFunctionCall())) {
+			return false;
+		}
+		auto &arguments = function.GetArguments();
+		return std::any_of(arguments.begin(), arguments.end(),
+		                   [](const FunctionArgument &arg) { return arg.HasName(); }) &&
+		       std::any_of(arguments.begin(), arguments.end(),
+		                   [&](const FunctionArgument &arg) { return IsForwardedParameter(arg); });
+	}
+
 	void VisitSelectItem(ParsedExpression &expr) {
 		if (expr.HasAlias() || expr.GetExpressionClass() == ExpressionClass::STAR) {
 			VisitExpression(expr);
@@ -302,7 +348,7 @@ private:
 		}
 	}
 
-	void VisitFunction(FunctionExpression &function) {
+	void VisitFunction(FunctionExpression &function, bool can_forward) {
 		if (!qualifier) {
 			binder = Binder::CreateBinder(context);
 			binder->SetSearchPath(catalog, schema_path);
@@ -313,7 +359,7 @@ private:
 			auto resolved = qualifier->ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS,
 			                                           OnAmbiguousQualifier::RETURN_UNRESOLVED);
 			if (resolved.entry && resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
-				scope = RewriteScalarCall(function, resolved);
+				scope = RewriteScalarCall(function, resolved, can_forward);
 			} else {
 				scope = ColumnQualifier::GetLambdaArgumentScope(function, resolved.entry);
 			}
@@ -322,7 +368,8 @@ private:
 		                                 [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); });
 	}
 
-	LambdaArgumentScope RewriteScalarCall(FunctionExpression &function, FunctionResolution &resolved) {
+	LambdaArgumentScope RewriteScalarCall(FunctionExpression &function, FunctionResolution &resolved,
+	                                      bool can_forward) {
 		// Resolve the lambda slot with the receiver present while keeping the original dot call.
 		const idx_t receiver_count = resolved.receiver ? 1 : 0;
 		unique_ptr<ParsedExpression> qualified;
@@ -334,24 +381,46 @@ private:
 		auto &functions = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
 		bool use_argument_names = true;
 		auto index = ExpressionBinder::GetLambdaArgumentIndex(functions, call, use_argument_names);
+		optional_idx forwarded_index;
+		if (can_forward) {
+			auto &call_args = call.GetArguments();
+			vector<bool> forwarded_arguments(call_args.size(), false);
+			for (idx_t i = receiver_count; i < call_args.size(); i++) {
+				forwarded_arguments[i] = IsForwardedParameter(call_args[i]);
+			}
+			const auto forwarded = LegacyNamedLambda::GetForwardedBinding(functions, call, forwarded_arguments);
+			if (forwarded.ambiguous) {
+				if (for_export) {
+					throw BinderException(
+					    function, "Cannot export a legacy macro whose forwarded argument can change function binding");
+				}
+				return {optional_idx(), true};
+			}
+			if (forwarded.positional_argument.IsValid()) {
+				forwarded_index = forwarded.positional_argument;
+				index = forwarded_index;
+				use_argument_names = false;
+			}
+		}
 		if (!index.IsValid() || index.GetIndex() < receiver_count) {
 			return {optional_idx(), false};
 		}
 		auto source_index = index.GetIndex() - receiver_count;
 		auto &args = function.GetArgumentsMutable();
 		auto &expression = *args[source_index].GetExpressionMutable();
-		if (expression.GetExpressionClass() != ExpressionClass::LAMBDA) {
-			return {source_index, false};
-		}
-		auto &syntax = expression.Cast<LambdaExpression>().GetLambdaSyntaxTypeMutable();
+		const bool literal_lambda = expression.GetExpressionClass() == ExpressionClass::LAMBDA;
 		const bool remove_names =
-		    !use_argument_names &&
+		    !use_argument_names && (literal_lambda || forwarded_index.IsValid()) &&
 		    std::any_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); });
-		const bool promote_syntax = syntax == LambdaSyntaxType::SINGLE_ARROW_STORAGE ||
-		                            (remove_names && syntax != LambdaSyntaxType::LAMBDA_KEYWORD);
-		if (promote_syntax) {
-			// Stored single arrows lose their storage-specific syntax permission when printed.
-			syntax = LambdaSyntaxType::LAMBDA_KEYWORD;
+		bool promote_syntax = false;
+		if (literal_lambda) {
+			auto &syntax = expression.Cast<LambdaExpression>().GetLambdaSyntaxTypeMutable();
+			promote_syntax = syntax == LambdaSyntaxType::SINGLE_ARROW_STORAGE ||
+			                 (remove_names && syntax != LambdaSyntaxType::LAMBDA_KEYWORD);
+			if (promote_syntax) {
+				// Stored single arrows lose their storage-specific syntax permission when printed.
+				syntax = LambdaSyntaxType::LAMBDA_KEYWORD;
+			}
 		}
 		if (remove_names) {
 			for (auto &arg : args) {
@@ -367,6 +436,8 @@ private:
 	ClientContext &context;
 	Catalog &catalog;
 	vector<Identifier> schema_path;
+	bool for_export;
+	optional_ptr<const MacroFunction> macro;
 	shared_ptr<Binder> binder;
 	unique_ptr<ColumnQualifier> qualifier;
 	vector<identifier_set_t> lambda_params;
@@ -386,11 +457,11 @@ string LegacyNamedLambda::ExpressionToSQL(ClientContext &context, CatalogEntry &
 	return copy->ToString();
 }
 
-void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info) {
+void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info, bool for_export) {
 	if (entry.internal) {
 		return;
 	}
-	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath());
+	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath(), for_export);
 	VisitStoredExpressions(info, rewrite);
 	if (info.type == CatalogType::VIEW_ENTRY && rewrite.Rewritten()) {
 		auto &view = info.Cast<CreateViewInfo>();
@@ -405,7 +476,7 @@ void LegacyNamedLambda::RewriteMacroForSQL(ClientContext &context, CatalogEntry 
 		return;
 	}
 	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), entry.ParentSchema().GetSchemaPath());
-	VisitMacroExpressions(macro, rewrite);
+	rewrite.VisitMacro(macro);
 }
 
 } // namespace duckdb

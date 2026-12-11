@@ -501,7 +501,8 @@ struct LambdaCallBinding {
 };
 
 optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                                            bool use_argument_names, ErrorData &error) {
+                                            bool use_argument_names, ErrorData &error,
+                                            optional_ptr<bool> ordinary_shape_match = nullptr) {
 	vector<FunctionCallArgument> arguments;
 	bool has_keyword_lambda = false;
 	bool seen_named = false;
@@ -544,6 +545,11 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 		auto &overload = *functions.functions[i];
 		auto callback = overload.GetBindLambdaCallback();
 		if (!callback) {
+			if (ordinary_shape_match) {
+				// A forwarded macro argument can become either a keyword lambda or a value.
+				*ordinary_shape_match = true;
+				continue;
+			}
 			// Arrow syntax can also be a JSON operator. Keyword lambdas require a lambda callback.
 			matched_without_lambda = matched_without_lambda || !has_keyword_lambda;
 			continue;
@@ -644,6 +650,62 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 }
 
 } // namespace
+
+ForwardedLambdaBinding LegacyNamedLambda::GetForwardedBinding(const ScalarFunctionSet &functions,
+                                                              const FunctionExpression &function,
+                                                              const vector<bool> &forwarded_arguments) {
+	D_ASSERT(forwarded_arguments.size() == function.GetArguments().size());
+	D_ASSERT(function.IsLegacyFunctionCall() || function.UsesPositionalLambdaArguments());
+	auto &args = function.GetArguments();
+	ForwardedLambdaBinding result;
+	if (std::any_of(args.begin(), args.end(), [](const FunctionArgument &arg) {
+		    auto &expression = arg.GetExpression();
+		    return expression.GetExpressionClass() == ExpressionClass::LAMBDA &&
+		           expression.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+	    })) {
+		// A literal keyword lambda already fixes the slot before substitution.
+		return result;
+	}
+	ErrorData error;
+	bool positional_ordinary = false;
+	auto positional = MatchLambdaCall(functions, function, false, error, &positional_ordinary);
+	if (!positional) {
+		return result;
+	}
+	const auto positional_index = positional->call_index;
+	const bool positional_forwarded = forwarded_arguments[positional_index];
+	bool named_ordinary = false;
+	error = ErrorData();
+	auto named = MatchLambdaCall(functions, function, true, error, &named_ordinary);
+	if (named && named->call_index == positional_index && named->callback_arguments == positional->callback_arguments &&
+	    named->overload_indices == positional->overload_indices) {
+		// The original spelling already selects the same lambda binding.
+		return result;
+	}
+	if (positional_forwarded && (positional_ordinary || named_ordinary)) {
+		// No single plain SQL call is guaranteed to preserve both lambda and value substitutions.
+		result.ambiguous = true;
+		return result;
+	}
+	if (function.UsesPositionalLambdaArguments()) {
+		result.positional_argument = positional_forwarded ? optional_idx(positional_index) : optional_idx();
+		return result;
+	}
+	const auto could_be_lambda = [&](idx_t index) {
+		return forwarded_arguments[index] ||
+		       args[index].GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA;
+	};
+	if (named && named->call_index != positional_index && could_be_lambda(positional_index) &&
+	    could_be_lambda(named->call_index) && (positional_forwarded || forwarded_arguments[named->call_index])) {
+		// Pre-v2 calls can select either slot after macro substitution.
+		result.ambiguous = true;
+		return result;
+	}
+	if (positional_forwarded) {
+		result.positional_argument = positional_index;
+	}
+	return result;
+}
 
 bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
                                          StorageVersion storage_version, bool can_forward_lambda) {

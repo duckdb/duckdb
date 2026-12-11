@@ -397,9 +397,9 @@ struct MacroExtractor {
 		if (entry.internal) {
 			return macro.expression->ToString();
 		}
-		ScalarMacroFunction copy(macro.expression->Copy());
-		LegacyNamedLambda::RewriteMacroForSQL(context, entry, copy);
-		return copy.expression->ToString();
+		auto copy = macro.Copy();
+		LegacyNamedLambda::RewriteMacroForSQL(context, entry, *copy);
+		return copy->Cast<ScalarMacroFunction>().expression->ToString();
 	}
 
 	static Value IsVolatile(ScalarMacroCatalogEntry &entry, idx_t offset) {
@@ -465,9 +465,9 @@ struct TableMacroExtractor {
 			if (entry.internal) {
 				return macro.query_node->ToString();
 			}
-			TableMacroFunction copy(macro.query_node->Copy());
-			LegacyNamedLambda::RewriteMacroForSQL(context, entry, copy);
-			return copy.query_node->ToString();
+			auto copy = macro.Copy();
+			LegacyNamedLambda::RewriteMacroForSQL(context, entry, *copy);
+			return copy->Cast<TableMacroFunction>().query_node->ToString();
 		}
 		return Value();
 	}
