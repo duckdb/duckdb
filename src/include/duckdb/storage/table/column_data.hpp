@@ -141,14 +141,14 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
-	//! Whether a checkpoint has to write this column: appended data, updates not yet on disk, or inexact statistics
+	//! Whether a checkpoint has to write this column, for appends, updates not on disk or inexact statistics
 	bool HasChanges() const;
 
 	//! Whether or not the column has ANY changes, including in child columns
 	virtual bool HasAnyChanges() const;
 	//! Whether updates may have widened the statistics of this column or of a column nested in it
 	virtual bool HasInexactStatistics() const;
-	//! A checkpoint reuses this column: clear the updates no transaction reads, or request another checkpoint
+	//! Called when a checkpoint reuses this column, to clear unread updates or to request another checkpoint
 	virtual void CheckpointReuse();
 	//! Whether or not the column has ANY updates, including in child columns
 	virtual bool HasAnyUpdates() const;
@@ -306,9 +306,9 @@ protected:
 	mutable mutex stats_lock;
 	//! Total transient allocation size
 	atomic<idx_t> allocation_size;
-	//! Whether updates widened the statistics; only a rewrite of the column makes them exact again
+	//! Whether updates widened the statistics, which only a rewrite of the column makes exact again
 	atomic<bool> stats_inexact;
-	//! The bound as of which a checkpoint wrote the base data: it holds every update committed below it
+	//! The bound as of which a checkpoint wrote the base data, which holds every update committed below it
 	atomic<VisibilityBound> base_bound;
 	//! The stats of the root segment
 	unique_ptr<SegmentStatistics> stats;

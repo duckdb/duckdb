@@ -252,7 +252,7 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	SelectionVector sel(tuples, info.N);
 	update_chunk->Slice(sel, info.N);
 
-	// construct the column index path: the top-level column, then the path down to the updated column
+	// the column index path starts at the top-level column and ends at the updated column
 	vector<column_t> column_indexes;
 	column_indexes.push_back(info.column_index);
 	auto &nested_column_path = segment.GetNestedColumnPath();

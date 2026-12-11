@@ -908,7 +908,7 @@ void UpdateSegment::CleanupUpdate(UpdateInfo &info) {
 	// obtain an exclusive lock
 	auto lock_handle = lock.GetExclusiveLock();
 	if (!info.HasPrev() && info.HasNext()) {
-		// a checkpoint replaced this update info by a copy with its base values: clean up the copy
+		// clean up the copy with base values that a checkpoint replaced this update info by
 		auto copy_pin = info.next.Pin();
 		CleanupUpdateInternal(*lock_handle, UpdateInfo::Get(copy_pin));
 		return;
@@ -1393,9 +1393,9 @@ idx_t TemplatedGetEffectiveUpdates(UnifiedVectorFormat &update, idx_t count, Sel
 		auto sel_idx = sel.get_index(i);
 		auto update_idx = update.sel->get_index(sel_idx);
 		if (!update.validity.RowIsValid(update_idx)) {
-			// a row updated to NULL needs an entry, so that older snapshots keep its value: a rewrite drops it
+			// a row updated to NULL needs an entry that keeps its value for older snapshots, as a rewrite drops it
 			if (!original_validity.RowIsValid(sel_idx)) {
-				// already NULL: there is no value to keep
+				// a row that was NULL already has no value to keep
 				continue;
 			}
 		} else if (original_validity.RowIsValid(sel_idx) && data[update_idx] == original_data[sel_idx]) {
@@ -1587,7 +1587,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		}
 	}
 	if (type.InternalType() != PhysicalType::BIT && !update_format.validity.CannotHaveNull()) {
-		// nothing reads the value below a NULL: store zeros, which are also a valid (empty) string
+		// store zeros below a NULL, which nothing reads and which are also a valid empty string
 		update_p.Flatten();
 		auto &update_validity = FlatVector::Validity(update_p);
 		auto update_data = FlatVector::GetDataMutable(update_p);
@@ -1939,7 +1939,7 @@ void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vect
 		if (!ReadsReplacedBase(info, visibility_bound)) {
 			continue;
 		}
-		// the copy lives in the segment: the undo buffer of the transaction only has room for the original
+		// the copy lives in the segment, as the transaction's undo buffer only has room for the original
 		auto handle = root->allocator.Allocate(UpdateInfo::GetAllocSize(type_size, info.N, info.N));
 		auto &copy = UpdateInfo::Get(handle);
 		UpdateInfo::Initialize(copy, *info.table, info.version_number.load(), info.row_group_start, info.N, info.N);
@@ -1949,7 +1949,7 @@ void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vect
 		store_base_values_function(info, base_data, string_heap, copy);
 		copy.Verify();
 
-		// replace the original in the chain - pin both neighbours before modifying either, as Pin can throw
+		// replace the original in the chain, pinning both neighbours before modifying either as Pin can throw
 		auto copy_pointer = handle.GetBufferPointer();
 		copy.prev = info.prev;
 		copy.next = info.next;

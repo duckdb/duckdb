@@ -74,7 +74,7 @@ ColumnData::ColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t c
 ColumnData::~ColumnData() {
 	unique_lock<mutex> guard(updates->lock);
 	if (updates->newest_column.get() == this) {
-		// the newest column goes away: older columns still read their versions from the segment
+		// older columns still read their versions from the segment after the newest column goes away
 		updates->newest_column = nullptr;
 		return;
 	}
@@ -85,7 +85,7 @@ ColumnData::~ColumnData() {
 		// the newest column now holds the segment alone
 		updates->segment->ClearIfUnused(updates->newest_column->base_bound);
 	} catch (...) {
-		// pinning the root entries can fail under memory pressure; the next checkpoint clears the segment then
+		// if pinning the root entries fails under memory pressure, the next checkpoint clears the segment
 	}
 }
 
@@ -122,7 +122,7 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
                                    const BaseStatistics &old_stats) {
 	auto update_segment = GetUpdates();
 	if (update_segment && &target != this) {
-		// the target's base data has newer values: updates that read their old values from the base keep this column's
+		// updates that read their old values from the base keep this column's, as the target's base is newer
 		for (auto vector_index : update_segment->GetVectorsReadingBase(visibility_bound)) {
 			auto vector_start = vector_index * STANDARD_VECTOR_SIZE;
 			vector<idx_t> offsets(MinValue<idx_t>(STANDARD_VECTOR_SIZE, count.load() - vector_start));
@@ -130,7 +130,7 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 				offsets[i] = vector_start + i;
 			}
 			auto &sel = *FlatVector::IncrementalSelectionVector();
-			// as in ValidityColumnData::UpdateWithBase: the data of the parent holds an empty segment's validity
+			// as in ValidityColumnData::UpdateWithBase, the parent's data holds the validity of an empty segment
 			auto &segment = data.GetSegment(vector_start)->GetNode();
 			bool validity_in_parent = segment.GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY;
 			Vector base_data(validity_in_parent ? parent->type : type);
@@ -147,8 +147,7 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 		D_ASSERT(!target.updates->segment && target.updates.use_count() == 1);
 		target.updates = updates;
 	}
-	// the target has every value as of the bound: once it alone holds the segment, the segment can be cleared (set
-	// before the checkpoint is durable, which is safe: a failed checkpoint invalidates the whole database)
+	// the target has every value as of the bound, so the segment can be cleared once the target holds it alone
 	if (visibility_bound != VisibilityBound::IncludingUncommitted()) {
 		// a write of uncommitted data, such as the optimistic writer's, serializes no commits
 		target.base_bound = visibility_bound;

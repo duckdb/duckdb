@@ -1875,7 +1875,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	}
 	CollectionCheckpointState checkpoint_state(*this, writer, global_stats, *row_groups, checkpointed_row_group_count);
 	{
-		// the checkpoint's statistics may miss updates made from here on: record those for the install
+		// record the updates made from here on for the install, as the checkpoint's statistics may miss them
 		auto stats_lock = stats.GetLock();
 		concurrent_update_stats.clear();
 		concurrent_update_stats.resize(types.size());
@@ -2253,7 +2253,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 
 void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, TableStatistics &checkpoint_stats) {
 	if (!result.row_groups) {
-		// an unchanged table keeps its live statistics; stop recording updates
+		// an unchanged table keeps its live statistics, so stop recording updates
 		auto lock = stats.GetLock();
 		concurrent_update_stats.clear();
 		return;

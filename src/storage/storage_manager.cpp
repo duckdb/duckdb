@@ -1444,7 +1444,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 				timer = profiler->StartTimer<MetricStorageCheckpointLatency>();
 			}
 
-			// Write the checkpoint; columns whose statistics stay widened mark them again.
+			// Write the checkpoint. Columns that keep updates or inexact statistics request the next one again.
 			inexact_statistics = false;
 			auto checkpointer = CreateCheckpointWriter(context, options, checkpoint_context);
 			checkpointer->CreateCheckpoint();

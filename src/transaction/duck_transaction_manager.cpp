@@ -239,7 +239,7 @@ DuckTransactionManager::GetCheckpointType(DuckTransaction &transaction, const Un
 	bool has_other_transactions = HasOtherTransactions(transaction);
 	if (has_other_transactions) {
 		if (undo_properties.has_dropped_entries) {
-			// dropped catalog entries: other transactions might still need the entries from before this one
+			// other transactions might still need the catalog entries this transaction dropped
 			string other_transactions;
 			for (auto &active_transaction : active_transactions) {
 				if (!RefersToSameObject(*active_transaction, transaction)) {

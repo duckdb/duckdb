@@ -32,13 +32,14 @@ class UpdateSegment;
 struct ColumnUpdates {
 	mutex lock;
 	unique_ptr<UpdateSegment> segment;
-	//! False lets readers skip the lock: set before the segment is created, never cleared
+	//! Set before the segment is created and never cleared, so readers that see false skip the lock
 	atomic<bool> may_exist {false};
-	//! The column a checkpoint last wrote the segment's values into; null once that column is gone
+	//! The column a checkpoint last wrote the segment's values into, or null once that column is gone
 	optional_ptr<ColumnData> newest_column;
 };
 
-//! The updates to one column of a row group: per vector, a root with the newest values and a chain of older ones
+//! The updates to one column of a row group
+//! Per vector, a root holds the newest values and a chain holds the older ones
 class UpdateSegment {
 public:
 	explicit UpdateSegment(ColumnData &column_data);
@@ -60,7 +61,7 @@ public:
 	bool HasUnserializedChanges(VisibilityBound base_bound) const;
 	//! Whether a column whose base data was written as of the bound no longer needs the contents
 	bool CanBeCleared(VisibilityBound base_bound) const;
-	//! Drops the contents unless the column still needs them; keeps the segment object, which undo entries point to
+	//! Drops the contents unless the column still needs them, but keeps the segment that undo entries point to
 	void ClearIfUnused(VisibilityBound base_bound);
 	void MarkCommitted(transaction_t commit_id);
 	//! The vectors with updates committed below the bound that take some of their old values from the base data
