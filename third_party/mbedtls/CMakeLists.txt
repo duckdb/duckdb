@@ -4,6 +4,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 add_library(duckdb_mbedtls STATIC
         mbedtls_wrapper.cpp
+        slh_dsa.cpp
         library/aes.cpp
         library/asn1parse.cpp
         library/asn1write.cpp
@@ -25,7 +26,8 @@ add_library(duckdb_mbedtls STATIC
         library/rsa.cpp
         library/rsa_alt_helpers.cpp
         library/sha1.cpp
-        library/sha256.cpp)
+        library/sha256.cpp
+        library/sha512.cpp)
 
 install(TARGETS duckdb_mbedtls
         EXPORT "${DUCKDB_EXPORT_SET}"

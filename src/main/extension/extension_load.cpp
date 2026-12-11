@@ -12,6 +12,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
+#include "duckdb/main/extension_signature.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "mbedtls_wrapper.hpp"
@@ -257,76 +258,108 @@ typedef void (*ext_init_fun_t)(ExtensionLoader &);
 // The C init function
 typedef bool (*ext_init_c_api_fun_t)(duckdb_extension_info info, duckdb_extension_access *access);
 
-static void ComputeSHA256Buffer(const char *buffer, const idx_t start, const idx_t end, string *res) {
-	// Invoke MbedTls function to actually compute sha256
-	char hash[duckdb_mbedtls::MbedTlsWrapper::SHA256_HASH_LENGTH_BYTES];
-	duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(buffer + start, end - start, hash);
-	*res = std::string(hash, duckdb_mbedtls::MbedTlsWrapper::SHA256_HASH_LENGTH_BYTES);
-}
+//! A range of the bytes of an extension, the end is exclusive
+struct ExtensionByteRange {
+	idx_t start;
+	idx_t end;
 
-static void ComputeSHA256String(const string &to_hash, string *res) {
-	ComputeSHA256Buffer(to_hash.data(), 0, to_hash.length(), res);
-}
+	bool operator==(const ExtensionByteRange &other) const {
+		return start == other.start && end == other.end;
+	}
+};
 
-static string ComputeFinalHash(const vector<string> &chunks) {
-	string hash_concatenation;
-	hash_concatenation.reserve(32 * chunks.size()); // 256 bits -> 32 bytes per chunk
+//! The bytes of an extension whose signature is checked: a file, or a buffer that holds a downloaded extension
+class ExtensionSignatureSource {
+public:
+	virtual ~ExtensionSignatureSource() = default;
 
-	for (auto &chunk : chunks) {
-		hash_concatenation += chunk;
+public:
+	virtual void Read(data_ptr_t target, idx_t size, idx_t offset) const = 0;
+	//! Adds a range of the bytes to a hash
+	virtual void AddToHash(duckdb_mbedtls::MbedTlsWrapper::SHA256State &state,
+	                       const ExtensionByteRange &range) const = 0;
+};
+
+class ExtensionBufferSource : public ExtensionSignatureSource {
+public:
+	explicit ExtensionBufferSource(const char *buffer_p) : buffer(const_data_ptr_cast(buffer_p)) {
 	}
 
-	string two_level_hash;
-	ComputeSHA256String(hash_concatenation, &two_level_hash);
-
-	return two_level_hash;
-}
-
-static void InitializeAncillaryData(vector<string> &hash_chunks, vector<idx_t> &splits, idx_t length) {
-	const idx_t maxLenChunks = 1024ULL * 1024ULL;
-	const idx_t numChunks = (length + maxLenChunks - 1) / maxLenChunks;
-	hash_chunks.resize(numChunks);
-	splits.resize(numChunks + 1);
-
-	for (idx_t i = 0; i < numChunks; i++) {
-		splits[i] = maxLenChunks * i;
+public:
+	void Read(data_ptr_t target, idx_t size, idx_t offset) const override {
+		memcpy(target, buffer + offset, size);
 	}
-	splits.back() = length;
-}
-
-static void ComputeSHA256FileSegment(FileHandle *handle, const idx_t start, const idx_t end, string *res) {
-	idx_t iter = start;
-	const idx_t segment_size = 1024ULL * 8ULL;
-
-	duckdb_mbedtls::MbedTlsWrapper::SHA256State state;
-
-	string to_hash;
-	while (iter < end) {
-		idx_t len = std::min(end - iter, segment_size);
-		to_hash.resize(len);
-		handle->Read((void *)to_hash.data(), len, iter);
-
-		state.AddString(to_hash);
-
-		iter += segment_size;
+	void AddToHash(duckdb_mbedtls::MbedTlsWrapper::SHA256State &state, const ExtensionByteRange &range) const override {
+		state.AddBytes(buffer + range.start, range.end - range.start);
 	}
 
-	*res = state.Finalize();
+private:
+	const_data_ptr_t buffer;
+};
+
+class ExtensionFileSource : public ExtensionSignatureSource {
+public:
+	explicit ExtensionFileSource(FileHandle &handle_p) : handle(handle_p) {
+	}
+
+public:
+	void Read(data_ptr_t target, idx_t size, idx_t offset) const override {
+		handle.Read(target, size, offset);
+	}
+	void AddToHash(duckdb_mbedtls::MbedTlsWrapper::SHA256State &state, const ExtensionByteRange &range) const override {
+		constexpr idx_t segment_size = 1024ULL * 8ULL;
+		data_t segment[segment_size];
+		for (idx_t offset = range.start; offset < range.end; offset += segment_size) {
+			const idx_t size = MinValue<idx_t>(range.end - offset, segment_size);
+			handle.Read(segment, size, offset);
+			state.AddBytes(const_data_ptr_cast(segment), size);
+		}
+	}
+
+private:
+	FileHandle &handle;
+};
+
+//! The bytes that a signature signs: one or more ranges of the extension, hashed as if they were one sequence
+typedef vector<ExtensionByteRange> ExtensionSignedBytes;
+
+//! Splits signed bytes into the chunks that are hashed separately. A chunk can span more than one range
+static vector<ExtensionSignedBytes> SplitIntoHashChunks(const ExtensionSignedBytes &signed_bytes) {
+	const idx_t max_chunk_size = 1024ULL * 1024ULL;
+
+	vector<ExtensionSignedBytes> chunks;
+	idx_t remaining_in_chunk = 0;
+	for (auto &range : signed_bytes) {
+		idx_t offset = range.start;
+		while (offset < range.end) {
+			if (remaining_in_chunk == 0) {
+				chunks.emplace_back();
+				remaining_in_chunk = max_chunk_size;
+			}
+			const idx_t size = MinValue<idx_t>(range.end - offset, remaining_in_chunk);
+			chunks.back().push_back({offset, offset + size});
+			offset += size;
+			remaining_in_chunk -= size;
+		}
+	}
+	return chunks;
 }
 
-//! Hashes one segment of an extension that is being checked for a valid signature
-template <typename T, typename F>
+//! Hashes one chunk of an extension that is being checked for a valid signature
 class ExtensionHashTask : public BaseExecutorTask {
 public:
-	ExtensionHashTask(TaskExecutor &executor, F compute_hash_fun_p, T handle_p, idx_t start_p, idx_t end_p,
-	                  string &hash_p)
-	    : BaseExecutorTask(executor), compute_hash_fun(compute_hash_fun_p), handle(handle_p), start(start_p),
-	      end(end_p), hash(hash_p) {
+	ExtensionHashTask(TaskExecutor &executor, const ExtensionSignatureSource &source_p,
+	                  const ExtensionSignedBytes &chunk_p, string &hash_p)
+	    : BaseExecutorTask(executor), source(source_p), chunk(chunk_p), hash(hash_p) {
 	}
 
 public:
 	void ExecuteTask() override {
-		compute_hash_fun(handle, start, end, &hash);
+		duckdb_mbedtls::MbedTlsWrapper::SHA256State state;
+		for (auto &range : chunk) {
+			source.AddToHash(state, range);
+		}
+		hash = state.Finalize();
 	}
 
 	string TaskType() const override {
@@ -334,26 +367,57 @@ public:
 	}
 
 private:
-	F compute_hash_fun;
-	T handle;
-	const idx_t start;
-	const idx_t end;
+	const ExtensionSignatureSource &source;
+	const ExtensionSignedBytes &chunk;
 	string &hash;
 };
 
-template <typename T, typename F>
-static void ComputeHashesOnSegments(DatabaseInstance &db, F compute_hash_fun, T handle, const vector<idx_t> &splits,
-                                    vector<string> &hash_chunks) {
-	// the segments are hashed by the worker threads of the scheduler and by this thread, which waits for all of them
+//! Computes the hash that a signature signs, for every one of `signed_bytes`: the SHA-256 hash of the concatenated
+//! SHA-256 hashes of its chunks. Signatures of different algorithms sign bytes that largely overlap, so a chunk that
+//! is the same for all of them is hashed once.
+static vector<string> ComputeSignedHashes(DatabaseInstance &db, const ExtensionSignatureSource &source,
+                                          const vector<ExtensionSignedBytes> &signed_bytes) {
+	// the chunks to hash, and for every one of signed_bytes the chunks it is made of
+	vector<ExtensionSignedBytes> chunks;
+	vector<vector<idx_t>> chunk_indexes;
+	for (auto &bytes : signed_bytes) {
+		vector<idx_t> indexes;
+		for (auto &chunk : SplitIntoHashChunks(bytes)) {
+			// the bytes that are signed only differ near the end of the extension, so a chunk that is shared sits
+			// at the same position in the first one
+			const idx_t position = indexes.size();
+			if (!chunk_indexes.empty() && position < chunk_indexes[0].size() &&
+			    chunks[chunk_indexes[0][position]] == chunk) {
+				indexes.push_back(chunk_indexes[0][position]);
+				continue;
+			}
+			indexes.push_back(chunks.size());
+			chunks.push_back(std::move(chunk));
+		}
+		chunk_indexes.push_back(std::move(indexes));
+	}
+
+	// the chunks are hashed by the worker threads of the scheduler and by this thread, which waits for all of them
+	vector<string> chunk_hashes(chunks.size());
 	TaskExecutor executor(TaskScheduler::GetScheduler(db));
 	vector<unique_ptr<BaseExecutorTask>> tasks;
-	tasks.reserve(hash_chunks.size());
-	for (idx_t i = 0; i < hash_chunks.size(); i++) {
-		tasks.push_back(make_uniq<ExtensionHashTask<T, F>>(executor, compute_hash_fun, handle, splits[i], splits[i + 1],
-		                                                   hash_chunks[i]));
+	tasks.reserve(chunks.size());
+	for (idx_t i = 0; i < chunks.size(); i++) {
+		tasks.push_back(make_uniq<ExtensionHashTask>(executor, source, chunks[i], chunk_hashes[i]));
 	}
 	executor.ScheduleTasks(std::move(tasks));
 	executor.WorkOnTasks();
+
+	vector<string> result;
+	for (auto &indexes : chunk_indexes) {
+		string hash_concatenation;
+		hash_concatenation.reserve(32 * indexes.size()); // 256 bits -> 32 bytes per chunk
+		for (auto &index : indexes) {
+			hash_concatenation += chunk_hashes[index];
+		}
+		result.push_back(duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(hash_concatenation));
+	}
+	return result;
 }
 
 static string FilterZeroAtEnd(string s) {
@@ -424,21 +488,101 @@ ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(FileHandle &hand
 	return ParseExtensionMetaData(metadata_segment.data());
 }
 
-static bool CheckKnownSignatures(DatabaseInstance &db, const string &two_level_hash, const string &signature,
-                                 ExtensionRepositoryType repository_type, const string &repository_name,
-                                 optional_ptr<string> signature_key_fingerprint = nullptr) {
-	for (auto &key : ExtensionHelper::GetTrustedPublicKeys(db, repository_type, repository_name)) {
-		if (duckdb_mbedtls::MbedTlsWrapper::IsValidSha256Signature(key, signature, two_level_hash)) {
-			if (signature_key_fingerprint) {
-				// report the fingerprint of the matching key in the same format as CREATE EXTENSION REPOSITORY
-				auto compact_key = ExtensionRepositoryManager::ToCompactPublicKey(key);
-				*signature_key_fingerprint = ExtensionRepositoryManager::GetPublicKeyFingerprint(compact_key);
-			}
-			return true;
+//! Reads the signature block of an extension, which ends where the metadata starts. Returns false if the extension
+//! has no signature block that this version can read
+static bool TryReadSignatureBlock(const ExtensionSignatureSource &source, idx_t block_end,
+                                  ExtensionSignatureBlock &block, idx_t &block_size) {
+	if (block_end < ExtensionSignatureBlock::TRAILER_SIZE) {
+		return false;
+	}
+	data_t trailer[ExtensionSignatureBlock::TRAILER_SIZE];
+	source.Read(trailer, ExtensionSignatureBlock::TRAILER_SIZE, block_end - ExtensionSignatureBlock::TRAILER_SIZE);
+	idx_t entry_count;
+	if (!ExtensionSignatureBlock::TryParseTrailer(trailer, block_size, entry_count) || block_size > block_end) {
+		return false;
+	}
+	auto block_data = make_unsafe_uniq_array<data_t>(block_size);
+	source.Read(block_data.get(), block_size, block_end - block_size);
+	return ExtensionSignatureBlock::TryParse(block_data.get(), block_size, entry_count, block);
+}
+
+//! Checks whether an extension has a valid signature of a key that is trusted for the repository. `signed_size` is
+//! the size of the extension without the RSA signature in its last 256 bytes.
+//!
+//! One valid signature of one trusted key is enough. An RSA key signs the last 256 bytes of the extension, any other
+//! key signs an entry of the signature block (see ExtensionSignatureBlock). Which signatures count is decided by the
+//! keys that the repository trusts, never by what the extension file holds: a repository that only trusts SLH-DSA
+//! keys does not accept an extension on its RSA signature.
+static bool CheckKnownSignatures(DatabaseInstance &db, const ExtensionSignatureSource &source, idx_t signed_size,
+                                 const string &rsa_signature, ExtensionRepositoryType repository_type,
+                                 const string &repository_name, optional_ptr<string> signature_key_fingerprint) {
+	vector<ExtensionSigningKey> rsa_keys;
+	vector<ExtensionSigningKey> block_keys;
+	for (auto &pem_key : ExtensionHelper::GetTrustedPublicKeys(db, repository_type, repository_name)) {
+		auto key = ExtensionSigningKey::FromPEM(pem_key);
+		if (key.UsesSignatureBlock()) {
+			block_keys.push_back(std::move(key));
+		} else {
+			rsa_keys.push_back(std::move(key));
 		}
 	}
 
-	return false;
+	// the bytes that the signatures sign: the RSA signature signs everything before it. The signatures in the
+	// signature block sign that without the signature block, so the extension binary and the metadata
+	vector<ExtensionSignedBytes> signed_bytes;
+	ExtensionSignatureBlock block;
+	if (!rsa_keys.empty()) {
+		signed_bytes.push_back({{0, signed_size}});
+	}
+	const idx_t metadata_size = ParsedExtensionMetaData::FOOTER_SIZE - ParsedExtensionMetaData::SIGNATURE_SIZE;
+	bool has_block = false;
+	if (!block_keys.empty() && signed_size >= metadata_size) {
+		const idx_t block_end = signed_size - metadata_size;
+		idx_t block_size;
+		has_block = TryReadSignatureBlock(source, block_end, block, block_size);
+		if (has_block) {
+			signed_bytes.push_back({{0, block_end - block_size}, {block_end, signed_size}});
+		}
+	}
+	if (signed_bytes.empty()) {
+		// no key is trusted, or only keys whose signatures the extension does not have
+		return false;
+	}
+	auto hashes = ComputeSignedHashes(db, source, signed_bytes);
+
+	optional_ptr<const ExtensionSigningKey> signing_key;
+	// the RSA signature is the cheapest to verify, so it goes first
+	for (auto &key : rsa_keys) {
+		if (key.Verify(hashes[0], rsa_signature)) {
+			signing_key = key;
+			break;
+		}
+	}
+	if (!signing_key && has_block) {
+		// a signature names its key, so it is only ever verified with that one key
+		for (auto &entry : block.entries) {
+			for (auto &key : block_keys) {
+				if (static_cast<uint16_t>(key.algorithm) != entry.algorithm || key.key_id != entry.key_id) {
+					continue;
+				}
+				if (key.Verify(hashes.back(), entry.signature)) {
+					signing_key = key;
+					break;
+				}
+			}
+			if (signing_key) {
+				break;
+			}
+		}
+	}
+	if (!signing_key) {
+		return false;
+	}
+	if (signature_key_fingerprint) {
+		// report the fingerprint of the matching key in the same format as CREATE EXTENSION REPOSITORY
+		*signature_key_fingerprint = signing_key->GetFingerprint();
+	}
+	return true;
 }
 
 bool ExtensionHelper::CheckExtensionSignature(DatabaseInstance &db, FileHandle &handle,
@@ -446,33 +590,19 @@ bool ExtensionHelper::CheckExtensionSignature(DatabaseInstance &db, FileHandle &
                                               ExtensionRepositoryType repository_type, const string &repository_name) {
 	auto signature_offset = handle.GetFileSize() - ParsedExtensionMetaData::SIGNATURE_SIZE;
 
-	vector<string> hash_chunks;
-	vector<idx_t> splits;
-	InitializeAncillaryData(hash_chunks, splits, signature_offset);
-
-	ComputeHashesOnSegments(db, ComputeSHA256FileSegment, &handle, splits, hash_chunks);
-
-	const string resulting_hash = ComputeFinalHash(hash_chunks);
-
-	// TODO maybe we should do a stream read / hash update here
 	handle.Read((void *)parsed_metadata.signature.data(), parsed_metadata.signature.size(), signature_offset);
 
-	return CheckKnownSignatures(db, resulting_hash, parsed_metadata.signature, repository_type, repository_name);
+	ExtensionFileSource source(handle);
+	return CheckKnownSignatures(db, source, signature_offset, parsed_metadata.signature, repository_type,
+	                            repository_name, nullptr);
 }
 
 bool ExtensionHelper::CheckExtensionBufferSignature(DatabaseInstance &db, const char *buffer, idx_t buffer_length,
                                                     const string &signature, ExtensionRepositoryType repository_type,
                                                     const string &repository_name,
                                                     optional_ptr<string> signature_key_fingerprint) {
-	vector<string> hash_chunks;
-	vector<idx_t> splits;
-	InitializeAncillaryData(hash_chunks, splits, buffer_length);
-
-	ComputeHashesOnSegments(db, ComputeSHA256Buffer, buffer, splits, hash_chunks);
-
-	const string resulting_hash = ComputeFinalHash(hash_chunks);
-
-	return CheckKnownSignatures(db, resulting_hash, signature, repository_type, repository_name,
+	ExtensionBufferSource source(buffer);
+	return CheckKnownSignatures(db, source, buffer_length, signature, repository_type, repository_name,
 	                            signature_key_fingerprint);
 }
 

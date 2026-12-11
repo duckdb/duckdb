@@ -303,7 +303,7 @@ void mbedtls_md_free(mbedtls_md_context_t *ctx)
 #endif
 #if defined(MBEDTLS_SHA512_C)
             case MBEDTLS_MD_SHA512:
-                mbedtls_sha512_free(ctx->md_ctx);
+                mbedtls_sha512_free((mbedtls_sha512_context *) ctx->md_ctx);
                 break;
 #endif
 #if defined(MBEDTLS_SHA3_C)
@@ -388,7 +388,7 @@ int mbedtls_md_clone(mbedtls_md_context_t *dst,
 #endif
 #if defined(MBEDTLS_SHA512_C)
         case MBEDTLS_MD_SHA512:
-            mbedtls_sha512_clone(dst->md_ctx, src->md_ctx);
+            mbedtls_sha512_clone((mbedtls_sha512_context *) dst->md_ctx, (mbedtls_sha512_context *) src->md_ctx);
             break;
 #endif
 #if defined(MBEDTLS_SHA3_C)
@@ -551,7 +551,7 @@ int mbedtls_md_starts(mbedtls_md_context_t *ctx)
 #endif
 #if defined(MBEDTLS_SHA512_C)
         case MBEDTLS_MD_SHA512:
-            return mbedtls_sha512_starts(ctx->md_ctx, 0);
+            return mbedtls_sha512_starts((mbedtls_sha512_context *) ctx->md_ctx, 0);
 #endif
 #if defined(MBEDTLS_SHA3_C)
         case MBEDTLS_MD_SHA3_224:
@@ -610,7 +610,7 @@ int mbedtls_md_update(mbedtls_md_context_t *ctx, const unsigned char *input, siz
 #endif
 #if defined(MBEDTLS_SHA512_C)
         case MBEDTLS_MD_SHA512:
-            return mbedtls_sha512_update(ctx->md_ctx, input, ilen);
+            return mbedtls_sha512_update((mbedtls_sha512_context *) ctx->md_ctx, input, ilen);
 #endif
 #if defined(MBEDTLS_SHA3_C)
         case MBEDTLS_MD_SHA3_224:
@@ -668,7 +668,7 @@ int mbedtls_md_finish(mbedtls_md_context_t *ctx, unsigned char *output)
 #endif
 #if defined(MBEDTLS_SHA512_C)
         case MBEDTLS_MD_SHA512:
-            return mbedtls_sha512_finish(ctx->md_ctx, output);
+            return mbedtls_sha512_finish((mbedtls_sha512_context *) ctx->md_ctx, output);
 #endif
 #if defined(MBEDTLS_SHA3_C)
         case MBEDTLS_MD_SHA3_224:

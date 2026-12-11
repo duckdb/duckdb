@@ -2,13 +2,16 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-	echo "Usage: $0 <signed_extensions_dir> <public_key_file>"
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+	echo "Usage: $0 <signed_extensions_dir> <public_key_file> [<pq_public_key_file>]"
+	echo "<pq_public_key_file> : (optional) The SLH-DSA public key of the signature in the signature block of the"
+	echo "                       extensions, which is verified as well when this is given"
 	exit 1
 fi
 
 signed_extensions_dir="$1"
 public_key_file="$2"
+pq_public_key_file="${3:-}"
 script_dir="$(dirname "$(readlink -f "$0")")"
 signature_size=256
 
@@ -27,6 +30,11 @@ fi
 
 if [ ! -f "$public_key_file" ]; then
 	echo "Public key file '$public_key_file' does not exist"
+	exit 1
+fi
+
+if [ -n "$pq_public_key_file" ] && [ ! -f "$pq_public_key_file" ]; then
+	echo "Public key file '$pq_public_key_file' does not exist"
 	exit 1
 fi
 
@@ -56,7 +64,8 @@ cat "$file_list" | xargs -0 -n 1 -P "${CI_CPU_COUNT:-1}" bash -c '
 	public_key_file="$3"
 	signature_size="$4"
 	work_dir="$5"
-	signed_extension="$6"
+	pq_public_key_file="$6"
+	signed_extension="$7"
 
 	get_file_size() {
 		if stat -c%s "$1" >/dev/null 2>&1; then
@@ -91,11 +100,21 @@ cat "$file_list" | xargs -0 -n 1 -P "${CI_CPU_COUNT:-1}" bash -c '
 		# from the output rather than from the exit code
 		verify_output=$(openssl pkeyutl -verify -pubin -inkey "$public_key_file" -sigfile "$signature_file" \
 			-in "$hash_file" -pkeyopt digest:sha256 2>&1) || true
+		verified=true
+		if [ "$verify_output" != "Signature Verified Successfully" ]; then
+			echo "Signature verification failed for $relative_path: $verify_output"
+			verified=false
+		fi
+		# WebAssembly extensions have no signature block (yet), see extension-upload-single.sh
+		if [ -n "$pq_public_key_file" ] && [[ "$signed_extension" != *.wasm ]]; then
+			if ! "$script_dir/verify-extension-signature-block.sh" "$signed_extension" "$pq_public_key_file"; then
+				verified=false
+			fi
+		fi
 		# the last command of the block decides its status: the caller prints the log and exits on failure
-		if [ "$verify_output" = "Signature Verified Successfully" ]; then
+		if [ "$verified" = true ]; then
 			echo "Verified signature: $relative_path"
 		else
-			echo "Signature verification failed for $relative_path: $verify_output"
 			false
 		fi
 	} >"$log_file" 2>&1; then
@@ -106,6 +125,6 @@ cat "$file_list" | xargs -0 -n 1 -P "${CI_CPU_COUNT:-1}" bash -c '
 	cat "$log_file"
 	rm -rf "$job_dir" "$log_file"
 	trap - EXIT
-' bash "$script_dir" "$signed_extensions_dir" "$public_key_file" "$signature_size" "$work_dir"
+' bash "$script_dir" "$signed_extensions_dir" "$public_key_file" "$signature_size" "$work_dir" "$pq_public_key_file"
 
 echo "Verified $verified_count signed extensions"

@@ -344,7 +344,7 @@ diff --git a/third_party/mbedtls/library/md.cpp b/third_party/mbedtls/library/md
 index c95846aa04..00addd62c3 100644
 --- a/third_party/mbedtls/library/md.cpp
 +++ b/third_party/mbedtls/library/md.cpp
-@@ -283,7 +283,7 @@ void mbedtls_md_free(mbedtls_md_context_t *ctx)
+@@ -283,7 +283,7 @@
  #endif
  #if defined(MBEDTLS_SHA1_C)
              case MBEDTLS_MD_SHA1:
@@ -353,7 +353,7 @@ index c95846aa04..00addd62c3 100644
                  break;
  #endif
  #if defined(MBEDTLS_SHA224_C)
-@@ -293,7 +293,7 @@ void mbedtls_md_free(mbedtls_md_context_t *ctx)
+@@ -293,7 +293,7 @@
  #endif
  #if defined(MBEDTLS_SHA256_C)
              case MBEDTLS_MD_SHA256:
@@ -362,7 +362,16 @@ index c95846aa04..00addd62c3 100644
                  break;
  #endif
  #if defined(MBEDTLS_SHA384_C)
-@@ -368,7 +368,7 @@ int mbedtls_md_clone(mbedtls_md_context_t *dst,
+@@ -303,7 +303,7 @@
+ #endif
+ #if defined(MBEDTLS_SHA512_C)
+             case MBEDTLS_MD_SHA512:
+-                mbedtls_sha512_free(ctx->md_ctx);
++                mbedtls_sha512_free((mbedtls_sha512_context *) ctx->md_ctx);
+                 break;
+ #endif
+ #if defined(MBEDTLS_SHA3_C)
+@@ -368,7 +368,7 @@
  #endif
  #if defined(MBEDTLS_SHA1_C)
          case MBEDTLS_MD_SHA1:
@@ -371,7 +380,7 @@ index c95846aa04..00addd62c3 100644
              break;
  #endif
  #if defined(MBEDTLS_SHA224_C)
-@@ -378,7 +378,7 @@ int mbedtls_md_clone(mbedtls_md_context_t *dst,
+@@ -378,7 +378,7 @@
  #endif
  #if defined(MBEDTLS_SHA256_C)
          case MBEDTLS_MD_SHA256:
@@ -380,7 +389,16 @@ index c95846aa04..00addd62c3 100644
              break;
  #endif
  #if defined(MBEDTLS_SHA384_C)
-@@ -411,7 +411,7 @@ int mbedtls_md_clone(mbedtls_md_context_t *dst,
+@@ -388,7 +388,7 @@
+ #endif
+ #if defined(MBEDTLS_SHA512_C)
+         case MBEDTLS_MD_SHA512:
+-            mbedtls_sha512_clone(dst->md_ctx, src->md_ctx);
++            mbedtls_sha512_clone((mbedtls_sha512_context *) dst->md_ctx, (mbedtls_sha512_context *) src->md_ctx);
+             break;
+ #endif
+ #if defined(MBEDTLS_SHA3_C)
+@@ -411,7 +411,7 @@
          ctx->md_ctx = mbedtls_calloc(1, sizeof(mbedtls_##type##_context)); \
          if (ctx->md_ctx == NULL)                                       \
          return MBEDTLS_ERR_MD_ALLOC_FAILED;                      \
@@ -389,7 +407,7 @@ index c95846aa04..00addd62c3 100644
      }                                                                   \
      while (0)
  
-@@ -535,7 +535,7 @@ int mbedtls_md_starts(mbedtls_md_context_t *ctx)
+@@ -535,7 +535,7 @@
  #endif
  #if defined(MBEDTLS_SHA1_C)
          case MBEDTLS_MD_SHA1:
@@ -398,7 +416,7 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA224_C)
          case MBEDTLS_MD_SHA224:
-@@ -543,7 +543,7 @@ int mbedtls_md_starts(mbedtls_md_context_t *ctx)
+@@ -543,7 +543,7 @@
  #endif
  #if defined(MBEDTLS_SHA256_C)
          case MBEDTLS_MD_SHA256:
@@ -407,7 +425,16 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA384_C)
          case MBEDTLS_MD_SHA384:
-@@ -594,7 +594,7 @@ int mbedtls_md_update(mbedtls_md_context_t *ctx, const unsigned char *input, siz
+@@ -551,7 +551,7 @@
+ #endif
+ #if defined(MBEDTLS_SHA512_C)
+         case MBEDTLS_MD_SHA512:
+-            return mbedtls_sha512_starts(ctx->md_ctx, 0);
++            return mbedtls_sha512_starts((mbedtls_sha512_context *) ctx->md_ctx, 0);
+ #endif
+ #if defined(MBEDTLS_SHA3_C)
+         case MBEDTLS_MD_SHA3_224:
+@@ -594,7 +594,7 @@
  #endif
  #if defined(MBEDTLS_SHA1_C)
          case MBEDTLS_MD_SHA1:
@@ -416,7 +443,7 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA224_C)
          case MBEDTLS_MD_SHA224:
-@@ -602,7 +602,7 @@ int mbedtls_md_update(mbedtls_md_context_t *ctx, const unsigned char *input, siz
+@@ -602,7 +602,7 @@
  #endif
  #if defined(MBEDTLS_SHA256_C)
          case MBEDTLS_MD_SHA256:
@@ -425,7 +452,16 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA384_C)
          case MBEDTLS_MD_SHA384:
-@@ -652,7 +652,7 @@ int mbedtls_md_finish(mbedtls_md_context_t *ctx, unsigned char *output)
+@@ -610,7 +610,7 @@
+ #endif
+ #if defined(MBEDTLS_SHA512_C)
+         case MBEDTLS_MD_SHA512:
+-            return mbedtls_sha512_update(ctx->md_ctx, input, ilen);
++            return mbedtls_sha512_update((mbedtls_sha512_context *) ctx->md_ctx, input, ilen);
+ #endif
+ #if defined(MBEDTLS_SHA3_C)
+         case MBEDTLS_MD_SHA3_224:
+@@ -652,7 +652,7 @@
  #endif
  #if defined(MBEDTLS_SHA1_C)
          case MBEDTLS_MD_SHA1:
@@ -434,7 +470,7 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA224_C)
          case MBEDTLS_MD_SHA224:
-@@ -660,7 +660,7 @@ int mbedtls_md_finish(mbedtls_md_context_t *ctx, unsigned char *output)
+@@ -660,7 +660,7 @@
  #endif
  #if defined(MBEDTLS_SHA256_C)
          case MBEDTLS_MD_SHA256:
@@ -443,6 +479,15 @@ index c95846aa04..00addd62c3 100644
  #endif
  #if defined(MBEDTLS_SHA384_C)
          case MBEDTLS_MD_SHA384:
+@@ -668,7 +668,7 @@
+ #endif
+ #if defined(MBEDTLS_SHA512_C)
+         case MBEDTLS_MD_SHA512:
+-            return mbedtls_sha512_finish(ctx->md_ctx, output);
++            return mbedtls_sha512_finish((mbedtls_sha512_context *) ctx->md_ctx, output);
+ #endif
+ #if defined(MBEDTLS_SHA3_C)
+         case MBEDTLS_MD_SHA3_224:
 diff --git a/third_party/mbedtls/library/oid.cpp b/third_party/mbedtls/library/oid.cpp
 index 1d6b1eb866..fdaa52deeb 100644
 --- a/third_party/mbedtls/library/oid.cpp
