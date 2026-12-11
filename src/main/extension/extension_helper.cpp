@@ -49,6 +49,11 @@ ExtensionLoadResult ExtensionHelper::LoadExtension(DuckDB &db, const std::string
 	return ExtensionLoadResult::NOT_LOADED;
 }
 
+bool ExtensionHelper::TryLoadLinkedExtension(DatabaseInstance &db, const string &extension_name) {
+	DuckDB db_wrapper(db);
+	return LoadExtension(db_wrapper, extension_name) == ExtensionLoadResult::LOADED_EXTENSION;
+}
+
 void ExtensionHelper::LoadAllExtensions(DuckDB &db) {
 	// registration order, so a binary loads its extensions the same way on every run
 	auto &config = DBConfig::GetConfig(*db.instance);
@@ -154,7 +159,10 @@ string ExtensionHelper::AddExtensionInstallHintToErrorMsg(DatabaseInstance &db, 
                                                           const string &extension_name) {
 	string install_hint;
 
-	if (!ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		install_hint = "Extensions cannot be loaded because external access is disabled through configuration "
+		               "(enable_external_access).";
+	} else if (!ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
 		install_hint = "Please try installing and loading the " + extension_name + " extension:\nINSTALL " +
 		               extension_name + ";\nLOAD " + extension_name + ";\n\n";
 	} else if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
@@ -183,13 +191,29 @@ static ExtensionLoadOptions AutoLoadOptions(const string &extension_name) {
 	return options;
 }
 
+// automatic installs run without an explicit user request, so they are gated on external access as well
+static bool AutoInstallAllowed(DatabaseInstance &db) {
+	return Settings::Get<AutoinstallKnownExtensionsSetting>(db) && Settings::Get<EnableExternalAccessSetting>(db);
+}
+
 bool ExtensionHelper::TryAutoLoadExtension(ClientContext &context, const string &extension_name) noexcept {
-	if (context.db->ExtensionIsLoaded(extension_name)) {
+	auto &db = DatabaseInstance::GetDatabase(context);
+	if (db.ExtensionIsLoaded(extension_name)) {
 		return true;
 	}
 	try {
-		if (Settings::Get<AutoinstallKnownExtensionsSetting>(context)) {
-			auto autoinstall_repo = GetAutoinstallRepository(*context.db);
+		if (!Settings::Get<AutoloadKnownExtensionsSetting>(context)) {
+			return false;
+		}
+		// a linked copy auto-loads even when it is not on the autoloadable list: it is part of this binary
+		if (TryLoadLinkedExtension(db, extension_name)) {
+			return true;
+		}
+		if (!CanAutoloadExtension(db, extension_name)) {
+			return false;
+		}
+		if (AutoInstallAllowed(db)) {
+			auto autoinstall_repo = GetAutoinstallRepository(db);
 			ExtensionInstallOptions options;
 			options.repository = autoinstall_repo;
 			ExtensionHelper::InstallExtension(context, extension_name, options);
@@ -218,18 +242,24 @@ bool ExtensionHelper::TryAutoLoadExtension(DatabaseInstance &instance, const str
 		return true;
 	}
 	try {
+		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
+			return false;
+		}
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
+		}
+		if (!CanAutoloadExtension(instance, extension_name)) {
+			return false;
+		}
 		auto &fs = FileSystem::GetFileSystem(instance);
-		if (Settings::Get<AutoinstallKnownExtensionsSetting>(instance)) {
+		if (AutoInstallAllowed(instance)) {
 			auto autoinstall_repo = GetAutoinstallRepository(instance);
 			ExtensionInstallOptions options;
 			options.repository = autoinstall_repo;
 			ExtensionHelper::InstallExtension(instance, fs, extension_name, options);
 		}
-		if (Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
-			ExtensionHelper::LoadExternalExtension(instance, fs, AutoLoadOptions(extension_name));
-			return true;
-		}
-		return false;
+		ExtensionHelper::LoadExternalExtension(instance, fs, AutoLoadOptions(extension_name));
+		return true;
 	} catch (...) {
 		return false;
 	}
@@ -241,6 +271,12 @@ bool ExtensionHelper::TryAutoLoadAvailableExtension(DatabaseInstance &instance, 
 	}
 	try {
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
+			return false;
+		}
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
+		}
+		if (!CanAutoloadExtension(instance, extension_name)) {
 			return false;
 		}
 		auto &fs = FileSystem::GetFileSystem(instance);
@@ -463,10 +499,16 @@ void ExtensionHelper::AutoLoadExtension(DatabaseInstance &db, const string &exte
 		// Avoid downloading again
 		return;
 	}
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
+		throw PermissionException(
+		    "The %s extension is required, and auto-loading extensions is disabled through configuration "
+		    "(autoload_known_extensions)",
+		    extension_name);
+	}
 	try {
 		auto &fs = FileSystem::GetLocal(db);
 #ifndef DUCKDB_WASM
-		if (Settings::Get<AutoinstallKnownExtensionsSetting>(db)) {
+		if (AutoInstallAllowed(db)) {
 			auto autoinstall_repo = GetAutoinstallRepository(db);
 			ExtensionInstallOptions options;
 			options.repository = autoinstall_repo;

@@ -1,0 +1,41 @@
+# name: test/sql/extensions/attach_autoload_settings.test
+# description: ATTACH by database type prefix must respect autoload_known_extensions and autoinstall_known_extensions
+# group: [extensions]
+
+require no_extension_autoloading "EXPECTED: this test asserts the errors raised when autoloading is refused"
+
+statement ok
+SET extension_directories=['{TEST_DIR}/attach_autoload_settings'];
+
+statement ok
+SET autoload_known_extensions=false;
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+# with autoloading disabled, attaching by type prefix must neither install nor load the extension
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_autoload1.db' AS s1;
+----
+<REGEX>:.*requires the sqlite_scanner extension.*autoload_known_extensions.*
+
+# the same holds for an explicit TYPE
+statement error
+ATTACH '{TEST_DIR}/attach_autoload2.db' AS s2 (TYPE sqlite);
+----
+<REGEX>:.*requires the sqlite_scanner extension.*autoload_known_extensions.*
+
+# with autoloading enabled but autoinstall disabled, the extension may not be installed
+statement ok
+SET autoload_known_extensions=true;
+
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_autoload3.db' AS s3;
+----
+<REGEX>:.*sqlite_scanner.duckdb_extension" not found.*
+
+# nothing was installed by any of the attempts above
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/attach_autoload_settings/*/*/sqlite_scanner.duckdb_extension');
+----
+0

@@ -1,0 +1,13 @@
+--- a/test/sql/issues/issue_1032_remote_data_path_separator.test
++++ b/test/sql/issues/issue_1032_remote_data_path_separator.test
+@@ -10,6 +10,10 @@
+ 
+ test-env DATA_PATH {TEST_DIR}
+ 
++# load ducklake explicitly: with autoload disabled, ATTACH may not load it implicitly
++statement ok
++LOAD ducklake
++
+ statement ok
+ SET autoload_known_extensions = false
+ 

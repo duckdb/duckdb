@@ -1,0 +1,57 @@
+# name: test/extension/autoloading_attach_type.test
+# description: ATTACH by database type prefix respects the autoinstall/autoload settings
+# group: [extension]
+
+# This test assumes sqlite_scanner to be available in the LOCAL_EXTENSION_REPO and NOT linked into duckdb statically
+require-env LOCAL_EXTENSION_REPO
+
+require sqlite_scanner
+
+# Ensure we have a clean extension directory without any preinstalled extensions
+statement ok
+SET extension_directories=['{TEST_DIR}/autoloading_attach_type'];
+
+statement ok
+SET autoload_known_extensions=false;
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+# with autoloading disabled, attaching by type prefix must neither install nor load the extension
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_type1.db' AS s1;
+----
+<REGEX>:.*requires the sqlite_scanner extension.*autoload_known_extensions.*
+
+# with autoloading enabled but autoinstall disabled, the extension may not be installed
+statement ok
+SET autoload_known_extensions=true;
+
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_type2.db' AS s2;
+----
+<REGEX>:.*sqlite_scanner.duckdb_extension" not found.*
+
+# none of the refused attempts installed anything
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/autoloading_attach_type/*/*/sqlite_scanner.duckdb_extension');
+----
+0
+
+# with both settings enabled and the autoinstall repository pointing at the local repository, ATTACH autoinstalls
+statement ok
+SET autoinstall_known_extensions=true;
+
+statement ok
+SET autoinstall_extension_repository='{LOCAL_EXTENSION_REPO}';
+
+statement ok
+ATTACH 'sqlite:{TEST_DIR}/attach_type3.db' AS s3;
+
+statement ok
+DETACH s3;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/autoloading_attach_type/*/*/sqlite_scanner.duckdb_extension');
+----
+1
