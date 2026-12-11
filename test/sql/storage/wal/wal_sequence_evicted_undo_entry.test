@@ -46,6 +46,11 @@ statement ok
 UPDATE t SET v = v + 1 WHERE id >= 10000
 
 query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'TRANSACTION'
+----
+true
+
+query I
 SELECT max(nextval('seq')) FROM range(1000)
 ----
 1001
