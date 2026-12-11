@@ -556,12 +556,11 @@ BoundStatement Binder::BindBoundPivot(PivotRef &ref) {
 	return result_statement;
 }
 
-static void BindPivotConstantInList(unique_ptr<ParsedExpression> &expr, vector<Value> &values, Binder &binder) {
-	Value val;
+static void BindPivotConstantInList(const ParsedExpression &expr, vector<Value> &values, Binder &binder) {
 	ConstantBinder const_binder(binder, binder.context, "PIVOT IN list");
 	auto bound_expr = const_binder.Bind(expr);
 	if (!bound_expr->IsFoldable()) {
-		throw BinderException(expr->GetQueryLocation(), "PIVOT IN list must contain constant expressions");
+		throw BinderException(expr.GetQueryLocation(), "PIVOT IN list must contain constant expressions");
 	}
 	auto folded_value = ExpressionExecutor::EvaluateScalar(binder.context, *bound_expr);
 	values.push_back(std::move(folded_value));
@@ -601,20 +600,20 @@ static bool TryExtractUnpivotList(ParsedExpression &expr, vector<Identifier> &co
 	}
 }
 
-static void BindPivotInList(unique_ptr<ParsedExpression> &expr, vector<Value> &values, Binder &binder) {
-	switch (expr->GetExpressionType()) {
+static void BindPivotInList(const ParsedExpression &expr, vector<Value> &values, Binder &binder) {
+	switch (expr.GetExpressionType()) {
 	case ExpressionType::COLUMN_REF: {
-		auto &colref = expr->Cast<ColumnRefExpression>();
+		auto &colref = expr.Cast<ColumnRefExpression>();
 		if (colref.IsQualified()) {
-			throw BinderException(expr->GetQueryLocation(), "PIVOT IN list cannot contain qualified column references");
+			throw BinderException(expr.GetQueryLocation(), "PIVOT IN list cannot contain qualified column references");
 		}
 		values.emplace_back(colref.GetColumnName());
 	} break;
 	case ExpressionType::FUNCTION: {
-		auto &function = expr->Cast<FunctionExpression>();
+		auto &function = expr.Cast<FunctionExpression>();
 		if (function.FunctionName() == "row") {
-			for (auto &child : function.GetArgumentsMutable()) {
-				BindPivotInList(child.GetExpressionMutable(), values, binder);
+			for (auto &child : function.GetArguments()) {
+				BindPivotInList(child.GetExpression(), values, binder);
 			}
 		} else {
 			BindPivotConstantInList(expr, values, binder);
@@ -666,7 +665,7 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 				throw BinderException("PIVOT IN list - expected an expression or value");
 			}
 
-			BindPivotInList(pivot_entry.expr, pivot_entry.values, *this);
+			BindPivotInList(*pivot_entry.expr, pivot_entry.values, *this);
 
 			// check that we have the expected number of values
 			const auto expected_size = pivot_column.pivot_expressions.size();
@@ -799,8 +798,7 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 		vector<Identifier> column_list;
 		if (TryExtractUnpivotList(*entry.expr, column_list)) {
 			try {
-				auto expr_copy = entry.expr->Copy();
-				BindPivotInList(expr_copy, entry.values, child_binder);
+				BindPivotInList(*entry.expr, entry.values, child_binder);
 				// successfully bound as values - clear the expression
 				entry.expr = nullptr;
 			} catch (...) {

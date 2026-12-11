@@ -339,8 +339,7 @@ public:
 	}
 
 protected:
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) override {
-		auto &expr = *expr_ptr;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override {
 		switch (expr.GetExpressionClass()) {
 		case ExpressionClass::WINDOW:
 			return BindResult(BinderException::Unsupported(expr, "window functions are not allowed in PARTITION_PATH"));
@@ -349,11 +348,11 @@ protected:
 		case ExpressionClass::COLUMN_REF:
 			return BindColumnReference(expr.Cast<ColumnRefExpression>());
 		default:
-			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+			return ExpressionBinder::BindExpression(expr, depth, root_expression);
 		}
 	}
 
-	BindResult BindLambdaFunction(FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
+	BindResult BindLambdaFunction(const FunctionExpression &expr, ScalarFunctionCatalogEntry &function,
 	                              idx_t depth) override {
 		return BindResult(BinderException::Unsupported(expr, "lambda functions are not allowed in PARTITION_PATH"));
 	}
@@ -363,7 +362,7 @@ protected:
 	}
 
 private:
-	BindResult BindColumnReference(ColumnRefExpression &col_ref) {
+	BindResult BindColumnReference(const ColumnRefExpression &col_ref) {
 		if (col_ref.ColumnNames().size() == 1) {
 			auto &column_name = col_ref.GetColumnName();
 			for (idx_t i = 0; i < partition_columns.size(); i++) {
@@ -584,7 +583,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	if (resolved_options.partition_path) {
 		PartitionPathBinder partition_path_binder(*this, context, select_node.names, select_node.types,
 		                                          resolved_options.partition_cols);
-		partition_path_expression = partition_path_binder.Bind(resolved_options.partition_path);
+		partition_path_expression = partition_path_binder.Bind(*resolved_options.partition_path);
 		if (partition_path_expression->HasParameter()) {
 			throw ParameterNotResolvedException();
 		}
@@ -733,7 +732,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 }
 
 vector<Value> BindCopyOption(ClientContext &context, Binder &binder, const Identifier &name,
-                             unique_ptr<ParsedExpression> &expr,
+                             optional_ptr<const ParsedExpression> expr,
                              TableFunctionBinder::IdentifierConversionPolicy conversion_policy) {
 	vector<Value> result;
 	if (!expr) {
@@ -749,7 +748,7 @@ vector<Value> BindCopyOption(ClientContext &context, Binder &binder, const Ident
 		}
 	}
 	TableFunctionBinder option_binder(binder, context, "Copy", "Copy options", conversion_policy);
-	auto bound_expr = option_binder.Bind(expr);
+	auto bound_expr = option_binder.Bind(*expr);
 	if (bound_expr->HasParameter()) {
 		throw ParameterNotResolvedException();
 	}
@@ -786,7 +785,7 @@ string ExtractFormat(const string &file_path) {
 void Binder::BindCopyFormat(CopyInfo &info) {
 	const auto conversion_policy = TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
 	if (info.file_path_expression) {
-		auto inputs = BindCopyOption(context, *this, "filename", info.file_path_expression, conversion_policy);
+		auto inputs = BindCopyOption(context, *this, "filename", info.file_path_expression.get(), conversion_policy);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {
 			throw BinderException("Unsupported parameter type for filename: expected e.g. TARGET 'file.parquet'");
 		}
@@ -799,7 +798,7 @@ void Binder::BindCopyFormat(CopyInfo &info) {
 	}
 	auto format_entry = info.parsed_options.find("format");
 	if (format_entry != info.parsed_options.end()) {
-		auto inputs = BindCopyOption(context, *this, "format", format_entry->second, conversion_policy);
+		auto inputs = BindCopyOption(context, *this, "format", format_entry->second.get(), conversion_policy);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {
 			throw ParserException("Unsupported parameter type for FORMAT: expected e.g. FORMAT 'csv', 'parquet'");
 		}
@@ -831,7 +830,7 @@ void Binder::BindCopyOptions(CopyInfo &info, const CopyFunction &function) {
 		    copy_option != copy_options.end() && copy_option->second.type == LogicalType::LIST(LogicalType::VARCHAR);
 		auto conversion_policy = is_column_list ? TableFunctionBinder::IdentifierConversionPolicy::ALLOW
 		                                        : TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
-		info.options[option_name] = BindCopyOption(context, *this, option_name, option_expr, conversion_policy);
+		info.options[option_name] = BindCopyOption(context, *this, option_name, option_expr.get(), conversion_policy);
 	}
 	info.parsed_options.clear();
 	if (partition_path) {

@@ -60,13 +60,12 @@ BoundLimitNode Binder::BindLimitValue(OrderBinder &order_binder, unique_ptr<Pars
 	bool is_percentage = value_type == LimitValueType::PERCENTAGE;
 	auto target_type = is_percentage ? LogicalType::DOUBLE : LogicalType::BIGINT;
 	expr_binder.target_type = target_type;
-	auto original_limit = limit_val->Copy();
-	auto expr = expr_binder.Bind(limit_val);
+	auto expr = expr_binder.Bind(*limit_val);
 	if (expr->HasSubquery()) {
 		if (!order_binder.HasExtraList()) {
 			throw BinderException("Subquery in LIMIT/OFFSET not supported in set operation");
 		}
-		auto bound_limit = order_binder.CreateExtraReference(std::move(original_limit));
+		auto bound_limit = order_binder.CreateExtraReference(std::move(limit_val));
 		if (is_percentage) {
 			return BoundLimitNode::ExpressionPercentage(std::move(bound_limit));
 		} else {
@@ -616,7 +615,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		ColumnAliasBinder alias_binder(bind_state);
 		WhereBinder where_binder(*this, context, alias_binder);
 		unique_ptr<ParsedExpression> condition = std::move(statement.where_clause);
-		auto where_clause = where_binder.Bind(condition);
+		auto where_clause = where_binder.Bind(*condition);
 		result.from_table.plan = PlanFilter(std::move(where_clause), std::move(result.from_table.plan));
 	}
 
@@ -648,15 +647,13 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
 			LogicalType group_type;
-			// bound subqueries cannot be copied, so keep the parsed expression in case we need to bind it again
-			auto parsed_copy = group_expressions[i]->Copy();
-			auto bound_expr = group_binder.Bind(group_expressions[i], &group_type);
+			auto bound_expr = group_binder.Bind(*group_expressions[i], &group_type);
 			if (bound_expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {
 				throw BinderException("UNNEST of struct cannot be used in GROUP BY clause");
 			}
 			D_ASSERT(bound_expr->GetReturnType().id() != LogicalTypeId::INVALID);
 
-			bind_state.RegisterCaseGroup(*parsed_copy, *bound_expr, ProjectionIndex(i));
+			bind_state.RegisterCaseGroup(*group_expressions[i], *bound_expr, ProjectionIndex(i));
 
 			// the group and the first(x) aggregate below are separate expression trees, so we need our own
 			// copy - it must be made before pushing the collation, which can replace the expression
@@ -666,7 +663,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// push a potential collation, if necessary
 			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
 			if (requires_collation && contains_subquery) {
-				uncollated_expr = group_binder.Bind(parsed_copy);
+				// bound subqueries cannot be copied, so bind the group a second time
+				uncollated_expr = group_binder.Bind(*group_expressions[i]);
 			}
 			if (requires_collation) {
 				// if there is a collation on a group x, we should group by the collated expr,
@@ -688,7 +686,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			throw BinderException("Combining QUALIFY with GROUP BY ALL is not supported yet");
 		}
 		QualifyBinder qualify_binder(*this, context, result);
-		result.qualify = qualify_binder.Bind(statement.qualify);
+		result.qualify = qualify_binder.Bind(*statement.qualify);
 		if (qualify_binder.HasBoundColumns()) {
 			if (qualify_binder.BoundAggregates()) {
 				throw BinderException("Cannot mix aggregates with non-aggregated columns!");
@@ -715,7 +713,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// where the flag would have no consumer, so such items bind as plain subqueries
 		select_binder.SetTransportTryErrors(i == 0 && IsBindingTrySubquery() &&
 		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
-		auto expr = select_binder.Bind(statement.select_list[i], &result_type, true);
+		auto expr = select_binder.Bind(*statement.select_list[i], &result_type, true);
 		select_binder.SetTransportTryErrors(false);
 		bool is_original_column = i < result.column_count;
 		bool can_group_by_all =
@@ -797,9 +795,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			if (ExpressionBinder::PushCollation(context, expr, return_type)) {
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
-					auto parsed_copy = bind_state.original_expressions[group_by_all_index]->Copy();
 					auto bound_column_count = select_binder.GetBoundColumns().size();
-					uncollated_expr = select_binder.Bind(parsed_copy);
+					uncollated_expr = select_binder.Bind(*bind_state.original_expressions[group_by_all_index]);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}
 				uncollated_first = BindUncollatedFirst(*this, std::move(uncollated_expr));
@@ -832,7 +829,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	if (statement.having) {
 		HavingBinder having_binder(*this, context, result, statement.aggregate_handling);
 		ExpressionBinder::QualifyColumnNames(having_binder, statement.having);
-		result.having = having_binder.Bind(statement.having);
+		result.having = having_binder.Bind(*statement.having);
 	}
 	set<ProjectionIndex> group_by_all_indexes_set;
 	if (!group_by_all_indexes.empty()) {

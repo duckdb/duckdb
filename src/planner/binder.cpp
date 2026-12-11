@@ -667,7 +667,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
 		LogicalType result_type;
-		auto expr = returning_binder.Bind(returning_expr, &result_type);
+		auto expr = returning_binder.Bind(*returning_expr, &result_type);
 		result.names.push_back(expr->GetName());
 		result.types.push_back(std::move(result_type));
 		projection_expressions.push_back(std::move(expr));
