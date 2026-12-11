@@ -1401,6 +1401,10 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDat
 
 	auto column_ids = get.GetColumnIds();
 	ClearUnusedExpressions(column_ids, get.table_index);
+	if (column_ids.empty() && !get.chunk_types.empty()) {
+		// keep a column like LogicalGet does, operators generally don't expect chunks without any columns
+		column_ids.push_back(0);
+	}
 	ApplySecureViewReplacements();
 	get.SetColumnIds(std::move(column_ids));
 }

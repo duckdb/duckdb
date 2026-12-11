@@ -153,8 +153,8 @@ SET disabled_optimizers='';
 statement ok
 SET debug_verify_statement='none';
 
-# These NULL tuples confirm that unused materialized columns are still pruned.
+# Only the first materialized column is kept, the other unused ones are still pruned.
 query TT
 EXPLAIN (SQL) SELECT count(*) FROM (DESCRIBE SELECT 1 AS a, 2 AS b);
 ----
-sql	<REGEX>:.*VALUES[[:space:]]+[(]NULL[)],[[:space:]]+[(]NULL[)].*
+sql	<REGEX>:.*VALUES[[:space:]]+[(]CAST[(]'a' AS VARCHAR[)][)],[[:space:]]+[(]CAST[(]'b' AS VARCHAR[)][)][[:space:]]+[)] AS r0[(]c0[)].*
