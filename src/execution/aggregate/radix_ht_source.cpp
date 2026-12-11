@@ -221,11 +221,12 @@ static void ReplayRawInput(ClientContext &context, GroupedAggregateHashTable &ht
 	const auto hash_column = ht.GetLayout().ColumnCount() - 1;
 	const auto &types = input.data->Types();
 	D_ASSERT(hash_column < types.size() && types[hash_column] == LogicalType::HASH);
+	const auto hash_type = types.begin() + NumericCast<vector<LogicalType>::difference_type>(hash_column);
 
 	DataChunk groups;
 	DataChunk payload;
-	groups.InitializeEmpty(vector<LogicalType>(types.begin(), types.begin() + hash_column));
-	payload.InitializeEmpty(vector<LogicalType>(types.begin() + hash_column + 1, types.end()));
+	groups.InitializeEmpty(vector<LogicalType>(types.begin(), hash_type));
+	payload.InitializeEmpty(vector<LogicalType>(hash_type + 1, types.end()));
 
 	ColumnDataScanState state;
 	DataChunk chunk;
