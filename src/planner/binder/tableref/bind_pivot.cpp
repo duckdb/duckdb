@@ -849,7 +849,18 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	}
 }
 
-void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result) {
+void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, const vector<unique_ptr<ParsedExpression>> &all_columns,
+                                      vector<Identifier> &result) {
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+		for (auto &column : all_columns) {
+			if (column->GetExpressionType() != ExpressionType::OPERATOR_COALESCE || !expr.Equals(*column)) {
+				continue;
+			}
+			// the merged USING column of the source counts as a single column
+			result.push_back(GetResolvedColumnExpression(expr)->Cast<ColumnRefExpression>().GetColumnName());
+			return;
+		}
+	}
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		result.push_back(colref.GetColumnName());
@@ -859,7 +870,7 @@ void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier>
 		throw BinderException(expr, "UNPIVOT list cannot contain subqueries");
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { ExtractUnpivotColumnName(child, result); });
+	    expr, [&](ParsedExpression &child) { ExtractUnpivotColumnName(child, all_columns, result); });
 }
 
 unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
@@ -888,7 +899,7 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 	for (auto &entry : unpivot_entries) {
 		for (auto &unpivot_expr : entry.expressions) {
 			vector<Identifier> result;
-			ExtractUnpivotColumnName(*unpivot_expr, result);
+			ExtractUnpivotColumnName(*unpivot_expr, all_columns, result);
 			if (result.empty()) {
 				throw BinderException(
 				    *unpivot_expr,
@@ -908,11 +919,11 @@ unique_ptr<SelectNode> Binder::BindUnpivot(Binder &child_binder, PivotRef &ref,
 
 	vector<Identifier> select_names;
 	for (auto &col_expr : all_columns) {
-		if (col_expr->GetExpressionType() != ExpressionType::COLUMN_REF) {
+		auto column_entry = Binder::GetResolvedColumnExpression(*col_expr);
+		if (!column_entry) {
 			throw InternalException("Unexpected child of pivot source - not a ColumnRef");
 		}
-		auto &columnref = col_expr->Cast<ColumnRefExpression>();
-		auto &column_name = columnref.GetColumnName();
+		auto &column_name = column_entry->Cast<ColumnRefExpression>().GetColumnName();
 		auto entry = handled_columns.find(column_name);
 		if (entry == handled_columns.end()) {
 			// not handled - add to the set of regularly selected columns
