@@ -780,7 +780,7 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
 		if (struct_values[i].type() != child_types[i].second) {
 			struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
