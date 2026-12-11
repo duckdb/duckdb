@@ -411,7 +411,7 @@ TEST_CASE("Rows written to a table that another connection of the transaction dr
 	REQUIRE_NO_FAIL(*statement);
 	REQUIRE_NO_FAIL(con2.Query("COMMIT"));
 	if (!renamed.empty()) {
-		// a rename is not a drop: the commit may fail, but it must not discard the rows
+		// a rename is not a drop, so the commit may fail but must not discard the rows
 		auto commit = con1.Query("COMMIT");
 		if (!commit->HasError()) {
 			RequireValue(con1, "SELECT count(*) FROM " + renamed, 1001);

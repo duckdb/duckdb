@@ -82,8 +82,6 @@ public:
 
 	//! Get the catalog set for the specified type
 	CatalogSet &GetCatalogSet(CatalogType type);
-	//! Discards the transaction-local appends to a dropped table
-	void OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry);
 
 private:
 	//! Drop an entry and remove the foreign key references to it from its referenced tables

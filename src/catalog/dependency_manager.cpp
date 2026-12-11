@@ -684,10 +684,6 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 	for (auto &entry : to_drop) {
 		auto set = entry.get().set;
 		D_ASSERT(set);
-		if (entry.get().type == CatalogType::TABLE_ENTRY) {
-			// A cascading drop does not go through DuckSchemaEntry::DropEntry, so mark the table's storage here
-			entry.get().ParentSchema().Cast<DuckSchemaEntry>().OnDropEntry(transaction, entry.get());
-		}
 		set->DropEntry(transaction, entry.get().name, cascade);
 	}
 }
