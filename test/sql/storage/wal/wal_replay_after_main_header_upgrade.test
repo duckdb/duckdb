@@ -12,9 +12,11 @@ PRAGMA disable_checkpoint_on_shutdown;
 statement ok
 SET wal_autocheckpoint='1TB';
 
+foreach io_mode BUFFERED_IO MMAP
+
 # v1.1.3 is the newest storage version with main header version 64
 statement ok
-ATTACH '{TEST_DIR}/main_header_upgrade.db' AS db (STORAGE_VERSION 'v1.1.3');
+ATTACH '{TEST_DIR}/main_header_upgrade_{io_mode}.db' AS db (STORAGE_VERSION 'v1.1.3');
 
 statement ok
 CREATE TABLE db.upgraded(i INTEGER);
@@ -29,7 +31,7 @@ statement ok
 DETACH db;
 
 statement ok
-ATTACH '{TEST_DIR}/main_header_upgrade.db' AS db (STORAGE_VERSION 'v1.3.0');
+ATTACH '{TEST_DIR}/main_header_upgrade_{io_mode}.db' AS db (STORAGE_VERSION 'v1.3.0', IO_MODE '{io_mode}');
 
 statement ok
 INSERT INTO db.upgraded VALUES (2);
@@ -52,7 +54,7 @@ statement ok
 DETACH db;
 
 statement ok
-ATTACH '{TEST_DIR}/main_header_upgrade.db' AS db;
+ATTACH '{TEST_DIR}/main_header_upgrade_{io_mode}.db' AS db (IO_MODE '{io_mode}');
 
 query I
 SELECT i FROM db.upgraded ORDER BY i;
@@ -66,3 +68,8 @@ query I
 SELECT tags FROM duckdb_databases() WHERE database_name = 'db';
 ----
 {storage_version=v1.3.0+}
+
+statement ok
+DETACH db;
+
+endloop

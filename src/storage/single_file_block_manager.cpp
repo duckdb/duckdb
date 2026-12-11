@@ -868,12 +868,15 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 }
 
 MainHeader SingleFileBlockManager::ReadMainHeader(Context &context) {
-	ReadAndChecksum(context, header_buffer, 0, true);
+	// not header_buffer: with MMAP it would point into the mapping, which the later header writes then overwrite
+	FileBuffer main_header_buffer(BlockAllocator::Get(db), FileBufferType::MANAGED_BUFFER,
+	                              Storage::FILE_HEADER_SIZE - GetBlockHeaderSize(), GetBlockHeaderSize());
+	ReadAndChecksum(context, main_header_buffer, 0, true);
 	uint64_t delta = 0;
 	if (GetBlockHeaderSize() > DEFAULT_BLOCK_HEADER_STORAGE_SIZE) {
 		delta = GetBlockHeaderSize() - DEFAULT_BLOCK_HEADER_STORAGE_SIZE;
 	}
-	return DeserializeMainHeader(header_buffer.GetDataMutable() - delta);
+	return DeserializeMainHeader(main_header_buffer.GetDataMutable() - delta);
 }
 
 void SingleFileBlockManager::WriteMainHeader(Context &context, const MainHeader &main_header) {
@@ -883,8 +886,7 @@ void SingleFileBlockManager::WriteMainHeader(Context &context, const MainHeader 
 }
 
 void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
-	// only the version number changes: the WAL is checked against the database identifier, and encrypted databases
-	// need their flags, salt and canary
+	// keep the stored database identifier, which the WAL is checked against, and the flags and encryption fields
 	auto main_header = ReadMainHeader(context);
 	main_header.version_number = static_cast<idx_t>(version_number);
 	WriteMainHeader(context, main_header);
