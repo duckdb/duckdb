@@ -37,12 +37,12 @@ JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k IS NOT DIS
 ----
 logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE|IS NOT NULL).*
 
-# Every group compared, each side with its own HAVING.
+# Every group compared.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT x.k, x.g, x.total, y.largest
-FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
-JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y
   ON x.k = y.k AND x.g = y.g;
 ----
 logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE).*
@@ -65,7 +65,7 @@ SELECT * FROM (SELECT sum(a) total FROM grouped_plan WHERE g = 1) x,
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*CROSS_PRODUCT.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
 
-# Other joins read one shared aggregate: an outer join, a join on some of the groups, groups compared crosswise.
+# Other joins read one shared aggregate: an outer join, a join on some of the groups.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT x.k, x.total, y.largest
@@ -87,14 +87,6 @@ EXPLAIN (FORMAT JSON)
 SELECT x.k, x.g, y.g, x.total, y.largest
 FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
 JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y ON x.k = y.k;
-----
-logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
-
-query II
-EXPLAIN (FORMAT JSON)
-SELECT x.k, x.g, x.total, y.largest
-FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
-JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y ON x.k = y.g AND x.g = y.k;
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
 
@@ -240,9 +232,9 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT count(*), sum(l.h::HUGEINT)
 FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
-       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k HAVING sum(a) > 0)))) l
+       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k)))) l
 JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
-       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k HAVING max(b) > 0)))) r
+       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k)))) r
 ON l.k = r.k;
 ----
 logical_opt	<REGEX>:.*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"PROJECTION".*"Groups": "k".*
@@ -251,9 +243,9 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT count(*), sum(l.h::HUGEINT)
 FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
-       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k HAVING sum(a) > 0)))) l
+       (SELECT k, sum(a) AS h FROM grouped_plan GROUP BY k)))) l
 JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
-       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k HAVING max(b) > 0)))) r
+       (SELECT k, max(b) AS h FROM grouped_plan GROUP BY k)))) r
 ON l.k = r.k;
 ----
 logical_opt	<!REGEX>:.*(JOIN|CTE|hash\(hash|"Groups": "k".*"Groups": "k").*
@@ -313,21 +305,28 @@ SELECT count(*), sum(v) FROM (
 ----
 logical_opt	<REGEX>:.*"CTE".*TOP_N.*"AGGREGATE".*TOP_KEY_FILTER.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
 
-# A filter that can throw between the join and the reader keeps the join.
+# A filter that can throw between the join and the reader keeps the join. The filtered side is the probe side here:
+# on the build side, the filter would keep its keys from covering the other aggregate (see the join filters below).
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
 query II
 EXPLAIN (FORMAT JSON)
 SELECT x.k, x.total, y.largest
-FROM (SELECT k, sum(a) total FROM grouped_plan WHERE a < 12 GROUP BY k) x
-JOIN (SELECT k, max(b) largest FROM grouped_plan WHERE a < 12 GROUP BY k HAVING sum(a)::TINYINT > 0) y ON x.k = y.k;
+FROM (SELECT k, max(b) largest FROM grouped_plan WHERE a < 12 GROUP BY k HAVING sum(a)::TINYINT > 0) y
+JOIN (SELECT k, sum(a) total FROM grouped_plan WHERE a < 12 GROUP BY k) x ON x.k = y.k;
 ----
-logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*FILTER.*CTE_SCAN.*__common_subplan_.*
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*FILTER.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+statement ok
+SET disabled_optimizers='';
 
 # A volatile projection between the join and the reader keeps the join as well.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT count(*), count(x.n)
 FROM (SELECT k, total, nextval('grouped_plan_calls') AS n FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k)) x
-JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 9000) y ON x.k = y.k;
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k;
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
 
@@ -336,7 +335,7 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT count(*), count(x.n)
 FROM (SELECT k, total, random() AS n FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k)) x
-JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k HAVING max(b) > 9000) y ON x.k = y.k;
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k;
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*COMPARISON_JOIN.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
 
@@ -469,6 +468,42 @@ SELECT y.k, y.largest FROM (SELECT k, max(b) largest FROM grouped_plan GROUP BY 
 JOIN (SELECT g FROM grouped_plan GROUP BY g) w ON y.k <= w.g;
 ----
 logical_opt	<!REGEX>:.*__common_subplan_2.*
+
+# The same groups compared crosswise: another group of the sibling does not cover the probed group either.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y ON x.k = y.g AND x.g = y.k;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y ON x.k = y.g AND x.g = y.k;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+# A HAVING between the join and the sibling drops groups, so its keys do not cover the probed group.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
+  ON x.k = y.k AND x.g = y.g;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g HAVING sum(a) > 100) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g HAVING max(b) < 9000) y
+  ON x.k = y.k AND x.g = y.g;
+----
+logical_opt	<!REGEX>:.*CTE.*
 
 # Equal aggregates are shared as a whole, as before.
 query II

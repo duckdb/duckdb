@@ -494,6 +494,34 @@ ORDER BY ALL;
 2	37
 2	149
 
+# The same groups compared crosswise.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g) y ON x.k = y.g AND x.g = y.k
+ORDER BY ALL;
+----
+0	0	45	300.00
+0	1	35	360.00
+0	2	25	270.00
+1	0	42	250.00
+1	1	48	310.00
+1	2	26	370.00
+2	0	39	200.00
+2	1	37	260.00
+2	2	51	320.00
+
+# A HAVING between the join and one of the aggregates.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g HAVING max(b) < 250) y ON x.k = y.k AND x.g = y.g
+ORDER BY ALL;
+----
+0	2	25	200.00
+3	0	21	180.00
+3	1	13	130.00
+
 # Stacked projections between the join and the readers.
 query III
 SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)

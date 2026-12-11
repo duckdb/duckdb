@@ -1115,8 +1115,10 @@ public:
 	}
 
 private:
-	//! The signature of the grouped aggregate whose group a join key is, read through projections and filters only
-	optional_ptr<const PlanSignature> GroupKeySignature(unique_ptr<LogicalOperator> &op, const Expression &key) {
+	//! The signature of the grouped aggregate whose group a join key is, and the index of that group.
+	//! Only projections and sorts are read through: a filter in between can drop groups.
+	optional_ptr<const PlanSignature> GroupKeySignature(unique_ptr<LogicalOperator> &op, const Expression &key,
+	                                                    idx_t &group_index) {
 		JoinFilterPushdownColumn column;
 		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(key, column)) {
 			return nullptr;
@@ -1134,13 +1136,13 @@ private:
 				}
 				break;
 			}
-			case LogicalOperatorType::LOGICAL_FILTER:
 			case LogicalOperatorType::LOGICAL_ORDER_BY:
 				break;
 			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 				if (binding.table_index != current.get()->Cast<LogicalAggregate>().group_index) {
 					return nullptr;
 				}
+				group_index = binding.column_index.GetIndex();
 				auto entry = operator_infos.find(current);
 				return entry == operator_infos.end() ? nullptr : entry->second.signature;
 			}
@@ -1149,6 +1151,35 @@ private:
 			}
 			current = current.get()->children[0];
 		}
+	}
+
+	//! Whether a group of the aggregate reaches one of the scan columns the join filter reaches
+	static bool GroupReachesTarget(LogicalOperator &aggregate_op, idx_t group_index,
+	                               const vector<PushdownFilterTarget> &targets) {
+		auto &aggregate = aggregate_op.Cast<LogicalAggregate>();
+		vector<JoinFilterPushdownColumn> columns(1);
+		if (group_index >= aggregate.groups.size() ||
+		    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(*aggregate.groups[group_index], columns[0])) {
+			return false;
+		}
+		vector<PushdownFilterTarget> group_targets;
+		JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*aggregate.children[0], columns, group_targets,
+		                                                      EqualityPropagation::ENABLED, true);
+		for (auto &group_target : group_targets) {
+			for (auto &target : targets) {
+				if (!RefersToSameObject(group_target.get, target.get)) {
+					continue;
+				}
+				for (auto &group_column : group_target.columns) {
+					for (auto &column : target.columns) {
+						if (group_column.probe_column_index == column.probe_column_index) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	//! The grouped aggregates through whose groups a join filter reaches one of the scans
@@ -1212,7 +1243,8 @@ private:
 			if (aggregates.empty()) {
 				continue;
 			}
-			auto key_signature = GroupKeySignature(join.children[1], condition.GetRHS());
+			idx_t key_group_index = 0;
+			auto key_signature = GroupKeySignature(join.children[1], condition.GetRHS(), key_group_index);
 			for (auto &aggregate : aggregates) {
 				auto info = operator_infos.find(aggregate);
 				if (info == operator_infos.end() || !info->second.signature) {
@@ -1222,8 +1254,9 @@ private:
 				if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate.get())) {
 					continue;
 				}
-				// The keys are the groups of a sibling with the same input and groups, leaving nothing to filter
-				if (key_signature && RefersToSameObject(*key_signature, *info->second.signature)) {
+				// The keys are the same group of a sibling with the same input and groups, leaving nothing to filter
+				if (key_signature && RefersToSameObject(*key_signature, *info->second.signature) &&
+				    GroupReachesTarget(*aggregate.get(), key_group_index, targets)) {
 					continue;
 				}
 				probed.insert(*info->second.signature);
