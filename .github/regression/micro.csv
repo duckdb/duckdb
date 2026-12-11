@@ -77,3 +77,5 @@ benchmark/micro/optimizer/or_of_ranges_predicate_factoring.benchmark
 benchmark/micro/optimizer/physical_plan_many_ctes.benchmark
 benchmark/micro/arithmetic/float_division_statistics.benchmark
 benchmark/micro/filter/native_filter_only_column.benchmark
+benchmark/micro/optimizer/union_aggregate_merge.benchmark
+benchmark/micro/optimizer/union_aggregate_merge_clustered.benchmark
