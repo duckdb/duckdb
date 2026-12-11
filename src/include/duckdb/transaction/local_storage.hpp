@@ -20,9 +20,11 @@ namespace duckdb {
 class AttachedDatabase;
 class Allocator;
 class BoundConstraint;
+class BoundIndex;
 class Catalog;
 class CollectionScanState;
 class ColumnDefinition;
+class ConflictManager;
 class DataChunk;
 class DataTable;
 class DuckTableEntry;
@@ -265,9 +267,24 @@ public:
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
 
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
-	//! Gives an index that the transaction added after it changed the table the transaction-local indexes it would
-	//! have had, which hold the rows the transaction appended and the keys it deleted
-	void InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry);
+	//! Verifies the transaction-local unique indexes of the table for an append
+	void VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
+	                         optional_ptr<ConflictManager> manager);
+	//! Waits until a new index of the transaction holds the rows the transaction appended and the keys it deleted
+	unique_ptr<StorageLockKey> LockNewIndexShared();
+
+	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized
+	struct NewIndexState {
+		shared_ptr<LocalTableStorage> storage;
+		unique_ptr<StorageLockKey> append_key;
+		unique_ptr<StorageLockKey> index_key;
+	};
+	//! Locks the storage of the table for a constraint index the transaction adds, before the index is published
+	NewIndexState PrepareIndexesOfNewIndex(ClientContext &context, DataTable &table, const BoundIndex &index);
+	//! Gives the published index the transaction-local indexes it would have had if the table had carried it, which
+	//! hold the rows the transaction appended and the keys it deleted
+	void InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry,
+	                                 NewIndexState &state);
 
 	DuckTransaction &GetTransaction() const {
 		return transaction;
@@ -288,6 +305,10 @@ private:
 	DuckTransaction &transaction;
 	LocalTableManager table_manager;
 	bool synced_flushed_blocks = false;
+	//! Held exclusively while a constraint index the transaction adds is published and gets its transaction-local
+	//! indexes, shared by the statements that verify unique constraints or delete rows. It follows the append lock of
+	//! a storage and precedes its flush lock.
+	StorageLock new_index_lock;
 
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it

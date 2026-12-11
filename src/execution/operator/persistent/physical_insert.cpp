@@ -416,13 +416,11 @@ static void VerifyOnConflictCondition(ExecutionContext &context, DataChunk &comb
 
 	// Verify and throw.
 	if (GLOBAL) {
-		data_table.VerifyAppendConstraints(constraint_state, context.client, combined_chunk, nullptr, nullptr);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, combined_chunk, nullptr);
 		throw InternalException("VerifyAppendConstraints was expected to throw but didn't");
 	}
 
-	auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-	auto storage = local_storage.GetStorage(data_table);
-	indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, nullptr);
+	local_storage.VerifyUniqueIndexes(context.client.GetContext(), data_table, tuples, nullptr);
 	throw InternalException("VerifyUniqueIndexes was expected to throw but didn't");
 }
 
@@ -438,13 +436,11 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 
 	ConflictInfo conflict_info(conflict_target);
 	ConflictManager conflict_manager(VerifyExistenceType::APPEND, tuples.size(), &conflict_info);
-	auto storage = local_storage.GetStorage(data_table);
 	if (GLOBAL) {
 		auto &constraint_state = lstate.GetConstraintState(data_table, table);
-		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, storage, &conflict_manager);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, &conflict_manager);
 	} else {
-		auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-		indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, &conflict_manager);
+		local_storage.VerifyUniqueIndexes(context.client.GetContext(), data_table, tuples, &conflict_manager);
 	}
 
 	if (!conflict_manager.HasConflicts()) {
@@ -521,8 +517,7 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 
 	if (action_type == OnConflictAction::THROW) {
 		auto &constraint_state = lstate.GetConstraintState(data_table, table);
-		auto storage = local_storage.GetStorage(data_table);
-		data_table.VerifyAppendConstraints(constraint_state, context.client, insert_chunk, storage, nullptr);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, insert_chunk, nullptr);
 		return 0;
 	}
 

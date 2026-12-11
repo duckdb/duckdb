@@ -7,7 +7,6 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/index.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
@@ -495,170 +494,121 @@ TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fa
 	}
 }
 
-static atomic<bool> hold_inserts {false};
-static atomic<bool> insert_held {false};
-static atomic<bool> release_inserts {false};
+//! A hook that holds the statement evaluating it, once per arming, until the test releases it
+struct Hold {
+	atomic<bool> armed {false};
+	atomic<bool> held {false};
+	atomic<bool> released {false};
 
-//! A CHECK constraint that holds the statement verifying it until the test releases it
-static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
-	if (hold_inserts) {
-		insert_held = true;
-		while (!release_inserts) {
+	void Arm() {
+		held = false;
+		released = false;
+		armed = true;
+	}
+	void Enter() {
+		if (!armed.exchange(false)) {
+			return;
+		}
+		held = true;
+		while (!released) {
 			std::this_thread::yield();
 		}
 	}
-	result.SetVectorType(VectorType::CONSTANT_VECTOR);
-	ConstantVector::GetData<bool>(result)[0] = true;
-}
-
-//! The time the test waits for a schedule it cannot force before it goes on without it
-static constexpr int64_t SCHEDULE_TIMEOUT_MS = 60000;
-//! The time a call runs without returning before it counts as blocked
-static constexpr idx_t BLOCKED_CALL_WAIT_MS = 1000;
-
-//! Polls the condition until it holds or the schedule timeout passes
-static void WaitUntil(const std::function<bool()> &condition) {
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
-	while (!condition() && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	void Release() {
+		released = true;
 	}
-}
-
-//! Runs a call on its own thread to tell whether the call blocks
-class BlockedCall {
-public:
-	explicit BlockedCall(std::function<void()> call)
-	    : worker([this, call]() {
-		      started = true;
-		      call();
-		      done = true;
-	      }) {
-	}
-	~BlockedCall() {
-		worker.join();
-	}
-
-	//! Whether the call ran for the given time without returning
-	bool Blocks(idx_t wait_ms) {
-		while (!started) {
-			std::this_thread::yield();
-		}
-		for (idx_t i = 0; i < wait_ms && !done; i++) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		}
-		return !done;
-	}
-
-private:
-	atomic<bool> started {false};
-	atomic<bool> done {false};
-	thread worker;
 };
 
-//! Repeats the call until one of them blocks, giving up after the schedule timeout
-static unique_ptr<BlockedCall> WaitUntilBlocked(const std::function<void()> &call) {
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
-	while (true) {
-		auto probe = make_uniq<BlockedCall>(call);
-		if (probe->Blocks(BLOCKED_CALL_WAIT_MS) || std::chrono::steady_clock::now() > deadline) {
-			return probe;
-		}
-	}
+static Hold insert_hold;
+static Hold build_hold;
+
+//! Returns its argument after passing the hold, as a generated column of the inserted rows or as an index key
+static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
+	insert_hold.Enter();
+	result.Reference(args.data[0]);
 }
 
-// The schedule below cannot be forced with hooks alone, so the test waits for every step it needs. A step that is
-// not reached in time is skipped. The test then still passes on the fixed code, but it may no longer catch the bug.
-TEST_CASE("CREATE UNIQUE INDEX does not index again the rows of a storage created after the index was published",
+static void HoldBuild(DataChunk &args, ExpressionState &state, Vector &result) {
+	build_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+static void RegisterHolds(Connection &con) {
+	CreateScalarFunctionInfo insert_info(
+	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldInsert));
+	con.context->RegisterFunction(insert_info);
+	CreateScalarFunctionInfo build_info(
+	    ScalarFunction("hold_build", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldBuild));
+	con.context->RegisterFunction(build_info);
+}
+
+//! The time the test waits for a step of its schedule
+static constexpr int64_t SCHEDULE_TIMEOUT_MS = 20000;
+
+//! Polls the condition until it holds and returns whether it did before the deadline
+static bool WaitUntil(const std::function<bool()> &condition) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
+	while (!condition()) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
+
+static DataTable &GetTable(Connection &con, const string &name) {
+	return Catalog::GetEntry<TableCatalogEntry>(*con.context,
+	                                            QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(name)))
+	    .GetStorage();
+}
+
+// The schedules below hold a statement at a point they need with the functions above and wait for every other step
+// with a deadline. The results of the steps are checked after the threads were joined.
+TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a joined connection checks them",
           "[api][transaction]") {
 	DuckDB db(nullptr);
 	Connection owner(db);
 	Connection writer(db);
-	// a single thread keeps the index build long enough to catch its entry
-	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
-	CreateScalarFunctionInfo hold_info(
-	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BOOLEAN, HoldInsert));
-	owner.context->RegisterFunction(hold_info);
-	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, j BIGINT, CHECK (hold_insert(i)))"));
-	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(1000000)"));
-	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX uj ON t(j)"));
+	RegisterHolds(owner);
+	// the generated column holds an insert before its unique constraints are checked
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100000)"));
 	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000)"));
 	auto share_id = ShareTransaction(owner);
 	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
-	auto &table =
-	    Catalog::GetEntry<TableCatalogEntry>(*owner.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
-	        .GetStorage();
-	auto &indexes = table.GetDataTableInfo()->GetIndexes();
-	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
-	shared_ptr<IndexEntry> uj_entry;
-	for (auto entry : indexes.IndexEntries()) {
-		uj_entry = entry;
-	}
-	REQUIRE(uj_entry);
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
 
-	// the first insert of the joined connection is held while it verifies the constraints, before it creates its
-	// transaction-local storage
-	hold_inserts = true;
-	insert_held = false;
-	release_inserts = false;
+	// the insert of a deleted key is held before it checks the unique indexes
+	insert_hold.Arm();
 	unique_ptr<QueryResult> insert_result;
-	thread inserts([&]() { insert_result = writer.Query("INSERT INTO t VALUES (1000000, 1000000)"); });
-	WaitUntil([&]() { return insert_held.load(); });
-	hold_inserts = false;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99999)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
 
-	// the entry of the new index is in the index list while the build scans the table
+	// the insert goes on as soon as the new index is published, while the deleted keys are being collected for it
 	unique_ptr<QueryResult> index_result;
-	thread index([&]() { index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)"); });
-	shared_ptr<IndexEntry> ux_entry;
-	WaitUntil([&]() {
-		for (auto entry : indexes.IndexEntries()) {
-			if (entry->IsBuilding()) {
-				ux_entry = entry;
-			}
-		}
-		return ux_entry != nullptr;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+		index_done = true;
 	});
-	if (!ux_entry) {
-		// the build ended before its entry was seen, let both statements finish and report their results
-		release_inserts = true;
-		inserts.join();
-		index.join();
-		REQUIRE_NO_FAIL(*index_result);
-		REQUIRE(ux_entry);
-		return;
-	}
-	// the build publishes the index under the write handle of its entry, so it stops before publishing
-	auto ux_lock = make_uniq<IndexWriteHandle<Index>>(ux_entry->GetWriteHandle<Index>());
-	// the storage of the insert initializes its indexes in creation order, so it stops at the existing index
-	auto uj_lock = make_uniq<IndexWriteHandle<Index>>(uj_entry->GetWriteHandle<Index>());
-	// the build is complete once the index thread holds the commit lock, waiting for the write handle of its entry
-	auto &storage_manager = table.db.GetStorageManager();
-	unique_ptr<BlockedCall> commit_lock;
-	if (ux_entry->IsBuilding()) {
-		commit_lock = WaitUntilBlocked([&]() { storage_manager.GetCommitLock(); });
-	}
-
-	// the insert creates its storage and stops inside it, holding the storage lookup lock
-	release_inserts = true;
-	auto lookup = WaitUntilBlocked([&]() { local_storage.GetStorage(table); });
-
-	// the index is published, its helper then waits for the storage lookup lock
-	ux_lock.reset();
-	WaitUntil([&]() { return !ux_entry->IsBuilding(); });
-	// The storage sees the published index and indexes its row itself. It takes its append lock as soon as it
-	// releases the lookup lock, before the helper wakes up to take the same lock and look at the rows.
-	uj_lock.reset();
-	inserts.join();
+	bool index_published = WaitUntil([&]() { return index_done || indexes.CountBuiltIndexes() == 1; });
+	insert_hold.Release();
+	insert.join();
 	index.join();
-	lookup.reset();
-	commit_lock.reset();
-	REQUIRE_NO_FAIL(*insert_result);
+	REQUIRE(insert_held);
+	REQUIRE(index_published);
 	REQUIRE_NO_FAIL(*index_result);
-	RequireValue(owner, "SELECT count(*) FROM t", 1000001);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
 	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
 	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
-	// the row is in the index once and the index is enforced
-	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (1000000, 1000001)"));
-	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1000001, 1000001)"));
-	RequireValue(owner, "SELECT count(*) FROM t", 1000002);
+	// the deleted keys left the index, the inserted keys are enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99999)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 3);
 }
 #endif

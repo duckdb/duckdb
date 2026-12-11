@@ -1022,7 +1022,6 @@ void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_
 }
 
 void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
-                                        optional_ptr<LocalTableStorage> storage,
                                         optional_ptr<ConflictManager> manager) {
 	auto &table = constraint_state.table;
 	if (table.HasGeneratedColumns()) {
@@ -1042,7 +1041,12 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 	}
 
+	auto &local_storage = LocalStorage::Get(context, db);
+	shared_ptr<LocalTableStorage> storage;
 	if (HasUniqueIndexes()) {
+		// a new index of the transaction is checked once it holds the keys the transaction deleted
+		auto index_key = local_storage.LockNewIndexShared();
+		storage = local_storage.GetStorage(*this);
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
 
@@ -1143,7 +1147,7 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 	// This happens only for the global indexes.
 	if (!unsafe) {
 		auto &constraint_state = *state.constraint_state;
-		VerifyAppendConstraints(constraint_state, context, chunk, *state.storage, nullptr);
+		VerifyAppendConstraints(constraint_state, context, chunk, nullptr);
 	}
 
 	// Append to the transaction-local data.

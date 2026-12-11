@@ -986,9 +986,44 @@ void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, cons
 	storage->GetCollection().VerifyNewConstraint(context, transaction, parent, constraint);
 }
 
-void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry) {
-	if (!index_entry.IsUnique()) {
+unique_ptr<StorageLockKey> LocalStorage::LockNewIndexShared() {
+	return new_index_lock.GetSharedLock();
+}
+
+void LocalStorage::VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
+                                       optional_ptr<ConflictManager> manager) {
+	auto index_key = LockNewIndexShared();
+	auto storage = table_manager.GetOrCreateStorage(context, table);
+	storage->GetAppendIndexes().VerifyUniqueIndexes(&storage->GetDeleteIndexes(), chunk, manager);
+}
+
+LocalStorage::NewIndexState LocalStorage::PrepareIndexesOfNewIndex(ClientContext &context, DataTable &table,
+                                                                   const BoundIndex &index) {
+	NewIndexState state;
+	if (!index.IsUnique()) {
 		// only constraint indexes have transaction-local indexes
+		return state;
+	}
+	// The storage exists before the index is published, so no other connection creates one later. Appends wait until
+	// the new indexes hold every appended row. Constraint checks and deletes wait until they hold every key.
+	state.storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
+	state.append_key = state.storage->LockAppend();
+	state.index_key = new_index_lock.GetExclusiveLock();
+	return state;
+}
+
+void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry,
+                                               NewIndexState &state) {
+	if (!state.storage) {
+		return;
+	}
+	auto &storage = *state.storage;
+	const auto index_oid = index_entry.GetIndexOid();
+	D_ASSERT(!storage.GetDeleteIndexes().FindEntry(index_oid));
+	index_entry.InitializeLocalIndexes(storage.GetDeleteIndexes(), storage.GetAppendIndexes());
+	auto delete_entry = storage.GetDeleteIndexes().FindEntry(index_oid);
+	if (!delete_entry) {
+		// the index does not keep transaction-local indexes
 		return;
 	}
 	vector<column_t> column_ids;
@@ -1009,50 +1044,21 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 			table_chunk.data[column_ids[i]].Reference(chunk.data[i]);
 		}
 	};
-	const auto index_oid = index_entry.GetIndexOid();
-	auto storage = table_manager.GetStorage(table);
-	// Appends of other connections that share the transaction wait until the new indexes hold every appended row.
-	// An append that ran earlier is scanned below, a later one indexes its rows itself.
-	unique_ptr<StorageLockKey> append_key;
-	bool created_local_indexes = false;
-	auto initialize_local_indexes = [&]() {
-		if (!append_key) {
-			append_key = storage->LockAppend();
-		}
-		if (!storage->GetDeleteIndexes().FindEntry(index_oid)) {
-			index_entry.InitializeLocalIndexes(storage->GetDeleteIndexes(), storage->GetAppendIndexes());
-			created_local_indexes = true;
-		}
-	};
-
 	// the keys of the committed rows that the transaction deleted
 	if (transaction.DeletedFrom(table)) {
 		table.ScanTransactionDeletes(transaction, storage_ids, [&](DataChunk &chunk, Vector &row_ids) {
-			if (!storage) {
-				storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
-			}
-			initialize_local_indexes();
-			auto delete_entry = storage->GetDeleteIndexes().FindEntry(index_oid);
 			reference_columns(chunk);
 			delete_entry->AppendToDeleteIndexes(table_chunk, row_ids);
 		});
 	}
-	if (!storage) {
-		return;
-	}
-	initialize_local_indexes();
-	if (!created_local_indexes) {
-		// a storage created after the index was published indexed its rows as they were appended
-		return;
-	}
 
-	// the rows the transaction appended, unless the constraint is deferred and has no append index
-	auto append_entry = storage->GetAppendIndexes().FindEntry(index_oid);
-	auto &collection = storage->GetCollection();
+	// the rows the transaction appended so far, unless the constraint is deferred and has no append index
+	auto append_entry = storage.GetAppendIndexes().FindEntry(index_oid);
+	auto &collection = storage.GetCollection();
 	if (!append_entry || collection.GetTotalRows() == 0) {
 		return;
 	}
-	auto flush_key = storage->LockShared();
+	auto flush_key = storage.LockShared();
 	auto scan_ids = storage_ids;
 	scan_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	vector<LogicalType> scan_types;
