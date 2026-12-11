@@ -83,12 +83,6 @@ shared_ptr<DynamicFilterData> TopN::PushDynamicFilterIntoScans(ClientContext &co
 			// order-preserving (an explicit TRY_CAST, or a cast that can throw) - bail out
 			return nullptr;
 		}
-		bool preserves_cast_errors = false;
-		RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, pushed_column, preserves_cast_errors);
-		if (preserves_cast_errors) {
-			// the reconstructed expression can raise an error for a row that the filter would otherwise skip
-			return nullptr;
-		}
 	}
 	// found pushdown targets! generate dynamic filters
 	Value minimum_value = type.InternalType() == PhysicalType::VARCHAR ? Value("") : Value::MinimumValue(type);
