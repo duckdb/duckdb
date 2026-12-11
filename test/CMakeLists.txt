@@ -33,7 +33,10 @@ if(TARGET parquet_extension)
   duckdb_link_extensions(static_link_explicit_smoke EXPLICIT parquet)
 endif()
 
-if(MSVC AND ENABLE_UNITTEST_CPP_TESTS AND NOT DISABLE_THREADS AND TARGET duckdb)
+if(MSVC
+   AND ENABLE_UNITTEST_CPP_TESTS
+   AND NOT DISABLE_THREADS
+   AND TARGET duckdb)
   # Use the embedding executable's default thread stack.
   add_executable(quantified_macro_embedding api/quantified_macro_embedding.cpp)
   target_link_libraries(quantified_macro_embedding PRIVATE duckdb)
