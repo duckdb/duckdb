@@ -1363,6 +1363,10 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		// if we have a struct with only a single type, pull up
 		result = std::move(child_schemas[0]);
 		result.name = s_ele.name;
+		if (is_list || is_map) {
+			// the collapsed LIST or MAP group gives the field id, also when it becomes a list element below
+			result.parent_schema_index = this_idx;
+		}
 	}
 	if (is_repeated) {
 		auto list_type = LogicalType::LIST(result.type);
@@ -1448,13 +1452,15 @@ MultiFileColumnDefinition ParquetReader::ParseColumnDefinition(const FileMetaDat
 	D_ASSERT(element.schema_index.IsValid());
 	auto &column_schema = file_meta_data.schema[element.schema_index.GetIndex()];
 
-	if (column_schema.__isset.field_id) {
+	// the field id of a collapsed LIST or MAP group, with the id of its child as the fallback
+	optional_ptr<const SchemaElement> parent_column_schema;
+	if (element.parent_schema_index.IsValid()) {
+		parent_column_schema = file_meta_data.schema[element.parent_schema_index.GetIndex()];
+	}
+	if (parent_column_schema && parent_column_schema->__isset.field_id) {
+		result.identifier = Value::INTEGER(parent_column_schema->field_id);
+	} else if (column_schema.__isset.field_id) {
 		result.identifier = Value::INTEGER(column_schema.field_id);
-	} else if (element.parent_schema_index.IsValid()) {
-		auto &parent_column_schema = file_meta_data.schema[element.parent_schema_index.GetIndex()];
-		if (parent_column_schema.__isset.field_id) {
-			result.identifier = Value::INTEGER(parent_column_schema.field_id);
-		}
 	}
 	// A GEOMETRY column is a leaf at the logical level - it only wraps an inner BLOB child internally so that the
 	// reader can validate/transform the WKB. Exposing that child here would make the column definition diverge from
