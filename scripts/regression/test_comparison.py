@@ -138,6 +138,47 @@ class TestPlanCostComparison(unittest.TestCase):
                     self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
                     self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
 
+    def test_bimodal_samples_with_medians_in_different_modes(self):
+        def costs(low, high, high_count):
+            result = []
+            for index in range(plan_cost_runner.PROFILE_RUNS):
+                cost = PlanCost()
+                cost.total, cost.build_side = 52994, 26398
+                cost.probe_side = high if index < high_count else low
+                result.append(cost)
+            return result
+
+        for old_high, new_high, expected in ((4, 6, True), (3, 6, True), (4, 7, True), (2, 6, False), (2, 9, False)):
+            with self.subTest(old_high=old_high, new_high=new_high):
+                old, new = costs(80813, 89262, old_high), costs(80813, 89262, new_high)
+                self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
+    def test_shift_of_every_sample_is_still_compared(self):
+        def costs(values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                cost.probe_side = value
+                result.append(cost)
+            return result
+
+        spread = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
+        for old_values, new_values in (
+            (spread, [value + 150 for value in spread]),
+            ([200000] * 7 + [100000] * 3, [220000] * 3 + [110000] * 7),
+            # only the upper end moves
+            ([80813] * 5 + [89262] * 5, [80813] * 4 + [89262] * 4 + [95000] * 2),
+            # only the lower end moves
+            ([80813] * 4 + [89262] * 6, [75000] * 2 + [80813] * 4 + [89262] * 4),
+            # a middle mode moves while both ends stay
+            ([80000] + [82000] * 5 + [90000] * 4, [80000] + [87000] * 5 + [90000] * 4),
+        ):
+            with self.subTest(old_values=old_values, new_values=new_values):
+                old, new = costs(old_values), costs(new_values)
+                self.assertFalse(plan_cost_runner.within_run_variation(old, new))
+                self.assertFalse(plan_cost_runner.within_run_variation(new, old))
+
     def test_runner_confirms_hot_regression_for_small_work_increase(self):
         old, new = PlanCost(), PlanCost()
         old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
@@ -652,6 +693,9 @@ for run in range(1, runs + 1):
             order_log = temp_path / "order.log"
             summary_path = temp_path / "summary.md"
             env = os.environ.copy()
+            # The job's own CI flag and step summary must not reach the runner under test.
+            env.pop("CI", None)
+            env.pop("GITHUB_STEP_SUMMARY", None)
             env["BENCHMARK_ORDER_LOG"] = str(order_log)
             env["BENCHMARK_COUNTER_DIR"] = str(temp_path)
             env["BENCHMARK_NEW_TIMING"] = new_timing

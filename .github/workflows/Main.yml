@@ -988,7 +988,7 @@ jobs:
     - name: Test runner regressions
       env:
         DUCKDB_TEST_BINARY: build/release/duckdb
-      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load
+      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load scripts.regression.test_comparison
 
     - name: Tools Tests
       run: python -m pytest tools/shell/tests --shell-binary build/release/duckdb
