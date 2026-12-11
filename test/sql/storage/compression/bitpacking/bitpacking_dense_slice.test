@@ -1,0 +1,70 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_dense_slice.test
+# description: A dense selection slices a bitpacked column; a sparse one and per-value decoders gather
+# group: [bitpacking]
+
+require block_size 262144
+
+# legacy storage still writes FSST, the per-value string decoder
+require no_latest_storage
+
+statement ok
+ATTACH '{TEST_DIR}/bitpacking_dense_slice.db' AS db (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+USE db
+
+# forced row fetching, other block or vector sizes, vector verification and a disabled optimizer (no pushed filter)
+# change the observed vector layout
+statement ok
+CREATE MACRO check_representation() AS
+    NOT current_setting('debug_force_fetch_row')
+    AND NOT current_setting('debug_disable_optimizer')
+    AND current_setting('default_block_size') = 262144
+    AND current_setting('standard_vector_size') = 2048
+    AND current_setting('debug_verify_vector') = 'NONE'
+
+statement ok
+CREATE TABLE input(i INTEGER, k BIGINT USING COMPRESSION BITPACKING, s VARCHAR USING COMPRESSION FSST)
+
+statement ok
+INSERT INTO input SELECT i, i % 1000, 'string number ' || (i % 100) FROM range(100000) t(i)
+
+statement ok
+CHECKPOINT
+
+# a column whose transient segments were just checkpointed counts as mixed and never selects: reopen the file
+statement ok
+ATTACH ':memory:' AS scratch
+
+statement ok
+USE scratch
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/bitpacking_dense_slice.db' AS db (READ_ONLY)
+
+statement ok
+USE db
+
+# half of every vector: the bitpacked column is sliced, the FSST column decompresses only the selected strings
+query II
+SELECT NOT check_representation() OR bool_and(vector_type(i) = 'DICTIONARY_VECTOR'),
+       NOT check_representation() OR bool_and(vector_type(s) = 'FLAT_VECTOR')
+FROM input WHERE k < 500
+----
+true	true
+
+# a sparse selection gathers both
+query II
+SELECT NOT check_representation() OR bool_and(vector_type(i) = 'FLAT_VECTOR'),
+       NOT check_representation() OR bool_and(vector_type(s) = 'FLAT_VECTOR')
+FROM input WHERE k < 10
+----
+true	true
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s) FROM input WHERE k < 500
+----
+50000	2487475000	100
