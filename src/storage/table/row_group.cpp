@@ -751,21 +751,22 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
-	for (const auto &filter : filters.GetPruningFilters()) {
+static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientContext> context,
+                                const vector<ScanFilterPruningState> &filters, idx_t row_start) {
+	for (const auto &filter : filters) {
 		vector<BaseStatistics> input_stats;
 		input_stats.reserve(filter.column_ids.size());
 		bool supported = true;
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				input_stats.push_back(CreateRowIdStats(row_start, row_start + count));
+				input_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
 				supported = false;
 				break;
 			}
-			auto column_stats = GetStatistics(storage_index);
+			auto column_stats = row_group.GetStatistics(storage_index);
 			if (!column_stats) {
 				supported = false;
 				break;
@@ -782,6 +783,10 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			return false;
 		}
 	}
+	return true;
+}
+
+bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
 	auto &filter_list = filters.GetFilterList();
 	// new row group - label all filters as up for grabs again
 	filters.CheckAllFilters();
@@ -810,7 +815,8 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			filters.SetFilterAlwaysTrue(i);
 		}
 	}
-	return true;
+	// A single column can rule out the group before we collect statistics for a multi-column predicate.
+	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start);
 }
 
 bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {
