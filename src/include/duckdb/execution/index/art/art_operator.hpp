@@ -139,7 +139,7 @@ public:
 
 			// status is GATE_SET, if we've passed a gate in the previous iteration.
 			// In that case, we have not adjusted the reference.
-			if (status == GateStatus::GATE_NOT_SET && active_node.GetGateStatus() == GateStatus::GATE_SET) {
+			if (status == GateStatus::GATE_NOT_SET && active_node.IsGate(art)) {
 				if (!art.IsUnique()) {
 					// Enter a gate.
 					active_key_ref = row_id;
@@ -236,7 +236,7 @@ public:
 
 		while (current_ref.get().HasMetadata()) {
 			// Enter gate.
-			if (status == GateStatus::GATE_NOT_SET && current_ref.get().GetGateStatus() == GateStatus::GATE_SET) {
+			if (status == GateStatus::GATE_NOT_SET && current_ref.get().IsGate(art)) {
 				status = GateStatus::GATE_SET;
 				current_key_ref = row_id;
 				depth = 0;

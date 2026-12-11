@@ -200,8 +200,8 @@ void ExpressionExecutor::Execute(const BoundOperatorExpression &expr, Expression
 		DataChunk intermediate;
 		intermediate.Initialize(GetAllocator(), {result.GetType()}, STANDARD_VECTOR_SIZE);
 		for (idx_t i = 0; i < count; i++) {
+			// the reset vector is empty: a CASE/COALESCE result only covers the row it writes, not the rows below it
 			intermediate.Reset();
-			intermediate.SetChildCardinality(1);
 
 			// Make sure to clear any dictionary states in the child expression, so that it actually
 			// gets executed anew for every row

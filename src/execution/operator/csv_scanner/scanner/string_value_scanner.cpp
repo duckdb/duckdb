@@ -214,10 +214,12 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		result.first_line_is_comment = true;
 	}
 	result.comment = false;
-	if (result.state_machine.dialect_options.state_machine_options.new_line.GetValue() != NewLineIdentifier::CARRY_ON) {
-		result.last_position.buffer_pos = buffer_pos + 1;
-	} else {
+	// The next line starts behind the line break that ended the comment
+	if (result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
+	    result.states.states[1] != CSVState::RECORD_SEPARATOR) {
 		result.last_position.buffer_pos = buffer_pos + 2;
+	} else {
+		result.last_position.buffer_pos = buffer_pos + 1;
 	}
 	LinePosition current_line_start = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos,
 	                                   result.buffer_size};
@@ -994,6 +996,17 @@ void StringValueResult::InvalidState(StringValueResult &result) {
 	}
 }
 
+void StringValueResult::StartLineAfterEmptyLine() {
+	// The empty lines before a row are not part of its size: the next line starts at the last byte of this line break
+	idx_t line_break_pos = iterator.pos.buffer_pos;
+	if (states.IsCarriageReturn() &&
+	    state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
+		line_break_pos++;
+	}
+	current_line_position.begin = current_line_position.end;
+	current_line_position.end = {iterator.pos.buffer_idx, line_break_pos, buffer_size};
+}
+
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
 	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
@@ -1001,6 +1014,7 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 	    result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
 		result.last_position.buffer_pos++;
 	}
+	result.StartLineAfterEmptyLine();
 	if (result.number_of_columns == 1) {
 		bool empty_is_null = false;
 		for (idx_t i = 0; i < result.null_str_count && !empty_is_null; i++) {
@@ -1455,7 +1469,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 	if (over_buffer_string.empty() &&
 	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
 		if (!iterator.IsBoundarySet()) {
-			if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n') {
+			// Skip the line feed of a \r\n that the buffer end split, a line feed of its own ends a line
+			if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' && previous_buffer_handle->actual_size > 0 &&
+			    previous_buffer[previous_buffer_handle->actual_size - 1] == '\r') {
 				iterator.pos.buffer_pos++;
 			}
 		} else {
@@ -1503,6 +1519,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 		if (states.EmptyLine()) {
 			if (state_machine->dialect_options.num_cols == 1) {
 				break;
+			}
+			if (result.cur_col_id == 0) {
+				result.StartLineAfterEmptyLine();
 			}
 			continue;
 		}
@@ -1721,6 +1740,14 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		result.current_line_position.begin = result.current_line_position.end;
 		result.current_line_position.end = current_line_start;
 		result.InvalidState(result);
+		if (!iterator.IsBoundarySet()) {
+			// without a boundary there is no FinishBoundaryScan to handle the error of this row
+			const auto chunk_col_id_before = result.chunk_col_id;
+			if (result.current_errors.HandleErrors(result)) {
+				result.InvalidateUnwrittenColumns(chunk_col_id_before);
+				result.number_of_rows++;
+			}
+		}
 	} else {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);

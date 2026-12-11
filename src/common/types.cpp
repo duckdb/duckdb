@@ -695,6 +695,19 @@ string LogicalType::ToString() const {
 			result += StringUtil::Format("GEOMETRY(%s)", SQLString(crs.GetDefinition()));
 			break;
 		}
+		case LogicalTypeId::VARCHAR: {
+			// a collation is part of the type's identity: the constructor form parses in type position
+			auto &string_type_info = type.GetTypeInfo();
+			if (string_type_info.type == LogicalTypeInfoType::STRING_TYPE_INFO) {
+				auto &string_info = string_type_info.Cast<StringTypeInfo>();
+				if (!string_info.collation.empty()) {
+					result += StringUtil::Format("VARCHAR(%s)", SQLString(string_info.collation));
+					break;
+				}
+			}
+			result += "VARCHAR";
+			break;
+		}
 		default:
 			result += EnumUtil::ToString(type.id());
 			break;
@@ -870,6 +883,26 @@ bool LogicalType::IsComplete() const {
 
 bool LogicalType::IsTemplated() const {
 	return TypeVisitor::Contains(*this, LogicalTypeId::TEMPLATE);
+}
+
+bool LogicalType::HasPhysicalType() const {
+	return !TypeVisitor::Contains(*this, [](const LogicalType &type) {
+		switch (type.InternalType()) {
+		case PhysicalType::INVALID:
+			return true;
+		case PhysicalType::LIST:
+		case PhysicalType::STRUCT:
+		case PhysicalType::ARRAY:
+			if (!type.HasParameters()) {
+				return true;
+			}
+			// the visitor does not look at the child types of a VARIANT, which are those of its storage layout
+			return type.id() == LogicalTypeId::VARIANT &&
+			       StructType::GetChildTypes(type) != StructType::GetChildTypes(LogicalType::VARIANT());
+		default:
+			return false;
+		}
+	});
 }
 
 bool LogicalType::SupportsRegularUpdate() const {
@@ -1440,6 +1473,21 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
 }
 
+//! Whether a type cannot be used without its type info (the info holds the child types / members)
+static bool RequiresTypeInfo(LogicalTypeId id) {
+	switch (id) {
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+	case LogicalTypeId::ARRAY:
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION:
+	case LogicalTypeId::ENUM:
+		return true;
+	default:
+		return false;
+	}
+}
+
 LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 	auto id = deserializer.ReadProperty<LogicalTypeId>(100, "id");
 	deserializer.CheckAllowed(id);
@@ -1468,6 +1516,10 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 	    !result.HasParameters()) {
 		throw SerializationException("Failed to deserialize type %s: type info %s does not match the type",
 		                             EnumUtil::ToString(id), EnumUtil::ToString(info_type));
+	}
+	if (RequiresTypeInfo(id) && !result.HasParameters()) {
+		// the child types of these types are looked up in the type info without checking that it is there
+		throw SerializationException("Failed to deserialize type %s: missing type info", EnumUtil::ToString(id));
 	}
 	if (Geometry::IsSpatialGeometryType(result)) {
 		// This is a legacy geometry type, deserialize as geometry

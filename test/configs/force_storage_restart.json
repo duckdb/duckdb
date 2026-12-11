@@ -96,7 +96,8 @@
         "test/sql/storage/prefetch/async_native_scan_pool.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead.test",
         "test/sql/storage/prefetch/prefetch_run_size_cap.test",
-        "test/sql/progress/test_verify_progress.test"
+        "test/sql/progress/test_verify_progress.test",
+        "test/parquet/parquet_schema_time_of_day_cast.test"
       ]
     },
     {
@@ -172,7 +173,8 @@
     {
       "reason": "A temporary secret must still be there at the next statement, which a restart in between prevents.",
       "paths": [
-        "test/sql/extensions/extension_repository_from_host_httpfs.test"
+        "test/sql/extensions/extension_repository_from_host_httpfs.test",
+        "test/sql/extensions/extension_repository_url_httpfs.test"
       ]
     },
     {

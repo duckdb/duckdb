@@ -279,6 +279,8 @@ public:
 	void NullPaddingQuotedNewlineCheck() const;
 	//! Handles EmptyLine states
 	static inline bool EmptyLine(StringValueResult &result, const idx_t buffer_pos);
+	//! Moves the start of the current line behind an empty line
+	void StartLineAfterEmptyLine();
 	inline bool AddRowInternal();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);

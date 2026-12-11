@@ -1,0 +1,138 @@
+# name: test/sql/sql_export/scan_filter_collation_icu.test
+# description: A pushed scan filter over a column of a collation that is not combinable
+# group: [sql_export]
+
+require icu
+
+statement ok
+CREATE TABLE german(k INTEGER, d VARCHAR COLLATE de);
+
+statement ok
+INSERT INTO german VALUES (1, 'a'), (2, 'A'), (3, 'Ab'), (4, NULL), (5, 'bA'), (6, 'ä');
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+statement ok
+SET debug_verify_serializer=true;
+
+# A function that pushes combinable collations pushes nothing for de: the call is exported as it is.
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE d LIKE '%A%';
+----
+sql	<!REGEX>:(?s).*COLLATE.*
+
+query I
+SELECT k FROM german WHERE d LIKE '%A%' ORDER BY k;
+----
+2
+3
+5
+
+query I
+SELECT k FROM german WHERE suffix(d, 'A') ORDER BY k;
+----
+2
+5
+
+query I
+SELECT k FROM german WHERE list_position(['A'], d) = 1;
+----
+2
+
+query I
+SELECT k FROM german WHERE hash(d, 'A') = hash('A', 'A');
+----
+2
+
+query I
+SELECT k FROM german WHERE length(concat(d, 'x')) > 2 ORDER BY k;
+----
+3
+5
+
+# read under another collation, the operands of the call are stated under the one the column declares
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
+----
+sql	<REGEX>:(?s).*contains\(r0\.column1, CAST\('A' COLLATE de AS VARCHAR\)\).*
+
+query I
+SELECT k FROM german WHERE contains(d COLLATE "C", 'A') ORDER BY k;
+----
+2
+3
+5
+
+# a function that propagates collations pushes nothing either: its arguments are stated under de as well
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2;
+----
+sql	<REGEX>:(?s).*concat\(r0\.column1, CAST\('x' COLLATE de AS VARCHAR\)\).*
+
+query I
+SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2 ORDER BY k;
+----
+3
+5
+
+# a comparison pushes the key function of de: its operands are stated as binary where it compares bytes
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE "C" > 'a';
+----
+sql	<REGEX>:(?s).*column1 COLLATE "binary" > CAST\('a' COLLATE "binary" AS VARCHAR\).*
+
+query I
+SELECT k FROM german WHERE d COLLATE "C" > 'a' ORDER BY k;
+----
+5
+6
+
+query I
+SELECT k FROM german WHERE d > 'a' ORDER BY k;
+----
+2
+3
+5
+6
+
+query I
+SELECT k FROM german WHERE d = 'A';
+----
+2
+
+# de as the default collation of a column that declares none
+statement ok
+CREATE TABLE strings(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'ab'), (6, 'Ab');
+
+statement ok
+SET default_collation='de';
+
+query I
+SELECT k FROM strings WHERE s COLLATE "C" > 'a' ORDER BY k;
+----
+3
+5
+
+query I
+SELECT k FROM strings WHERE starts_with(s COLLATE "C", 'a') ORDER BY k;
+----
+1
+5
+
+query I
+SELECT k FROM strings WHERE s > 'a' ORDER BY k;
+----
+2
+3
+5
+6
+
+query I
+SELECT k FROM strings WHERE s LIKE '%A%' ORDER BY k;
+----
+2
+6
