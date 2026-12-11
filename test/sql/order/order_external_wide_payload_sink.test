@@ -1,0 +1,184 @@
+# name: test/sql/order/order_external_wide_payload_sink.test
+# description: External sort bounds Sink and ReorderForExternal memory for wide variable-size payloads
+# group: [order]
+
+# Tight memory budgets assume standard-sized vectors and 64-bit block/pointer sizing.
+require vector_size 2048
+
+require 64bit
+
+require skip_reload
+
+load {TEST_DIR}/order_external_wide_payload_sink.db
+
+statement ok
+SET temp_directory = '{TEST_DIR}/order_external_wide_payload_sink';
+
+statement ok
+SET max_temp_directory_size = '2GB';
+
+# Exercise production single-thread memory budgets even when verify_parallelism is enabled.
+statement ok
+PRAGMA disable_verify_parallelism;
+
+# 1. Wide-string payload (8 KB, 10k rows) under tight 96MB memory limit (#30189 Sink/Reorder path).
+statement ok
+SET memory_limit = '512MB';
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE wide_8k AS
+SELECT (i * 7919) % 10000 AS k,
+       repeat(md5(((i * 7919) % 10000)::VARCHAR), 250) AS s
+FROM range(10000) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '96MB';
+
+statement ok
+CREATE TABLE sorted_8k AS SELECT * FROM wide_8k ORDER BY k;
+
+statement ok
+SET memory_limit = '512MB';
+
+query II
+SELECT count(*),
+       bool_and(k = rn - 1 AND length(s) = 8000 AND s = repeat(md5(k::VARCHAR), 250))
+FROM (
+    SELECT k, s, row_number() OVER () AS rn
+    FROM sorted_8k
+);
+----
+10000	true
+
+statement ok
+DROP TABLE sorted_8k;
+
+statement ok
+DROP TABLE wide_8k;
+
+# 2. Scattered 64 KB payloads that cluster into the same sorted output batches during ReorderForExternal:
+#    each 2048-row input chunk has only ~8 MB of wide strings, but sorting places all 2560 wide rows
+#    consecutively (~131 MB per 2048-row batch), requiring byte-bounded output unpinning during reorder.
+statement ok
+CREATE TABLE clustered_64k AS
+SELECT CASE WHEN i % 16 = 0 THEN i ELSE 1000000 + i END AS k,
+       CASE WHEN i % 16 = 0 THEN repeat(md5(i::VARCHAR), 2000) ELSE 'x' END AS s
+FROM range(40960) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '220MB';
+
+statement ok
+CREATE TABLE sorted_64k AS SELECT * FROM clustered_64k ORDER BY k;
+
+statement ok
+SET memory_limit = '512MB';
+
+query III
+SELECT count(*),
+       sum(CASE WHEN k < 1000000 THEN 1 ELSE 0 END),
+       bool_and((prev_k IS NULL OR prev_k < k) AND
+                (CASE WHEN k < 1000000 THEN length(s) = 64000 AND s = repeat(md5(k::VARCHAR), 2000)
+                      ELSE s = 'x' END))
+FROM (
+    SELECT k, s, lag(k) OVER () AS prev_k
+    FROM sorted_64k
+);
+----
+40960	2560	true
+
+statement ok
+DROP TABLE sorted_64k;
+
+statement ok
+DROP TABLE clustered_64k;
+
+# 3. Uncompressed 15 KB strings (overflow block references in scan chunks) under tight 96MB limit.
+statement ok
+PRAGMA force_compression = 'uncompressed';
+
+statement ok
+CREATE TABLE uncomp_15k AS
+SELECT (i * 7919) % 4000 AS k,
+       repeat(md5(((i * 7919) % 4000)::VARCHAR), 470) AS s
+FROM range(4000) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '96MB';
+
+statement ok
+CREATE TABLE sorted_uncomp_15k AS SELECT * FROM uncomp_15k ORDER BY k;
+
+statement ok
+SET memory_limit = '512MB';
+
+statement ok
+PRAGMA force_compression = 'auto';
+
+query II
+SELECT count(*),
+       bool_and(k = rn - 1 AND length(s) = 15040 AND s = repeat(md5(k::VARCHAR), 470))
+FROM (
+    SELECT k, s, row_number() OVER () AS rn
+    FROM sorted_uncomp_15k
+);
+----
+4000	true
+
+statement ok
+DROP TABLE sorted_uncomp_15k;
+
+statement ok
+DROP TABLE uncomp_15k;
+
+# 4. Fixed-size key without payload stays in-memory without premature external spill under tight per-thread budget.
+statement ok
+CREATE TABLE narrow_keys AS
+SELECT (i * 7919) % 100000 AS k
+FROM range(100000) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '16MB';
+
+statement ok
+SET threads = 16;
+
+statement ok
+SET max_temp_directory_size = '1KB';
+
+query II
+SELECT count(*), last(k)
+FROM (
+    SELECT k
+    FROM narrow_keys
+    ORDER BY k
+);
+----
+100000	99999
+
+statement ok
+DROP TABLE narrow_keys;
+
+statement ok
+RESET max_temp_directory_size;
+
+statement ok
+RESET threads;
+
+statement ok
+RESET memory_limit;
