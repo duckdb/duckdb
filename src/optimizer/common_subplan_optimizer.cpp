@@ -3,18 +3,23 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/arena_containers/arena_unordered_map.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 
@@ -107,6 +112,63 @@ static bool CanShareSubplanExpression(const Expression &expr) {
 		unsafe |= ExpressionFilter::IsOptionalExpression(function);
 	});
 	return !unsafe;
+}
+
+//! Types of which two values are equal only when they are the same value, collated strings excluded
+static bool EqualityIsIdentity(const LogicalType &type) {
+	if (!BoundComparisonExpression::EqualityPreservesValueRepresentation(type)) {
+		return false;
+	}
+	return !TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty();
+	});
+}
+
+//! The expression as a plain reference to a column of the current scope, nullptr for anything else
+static optional_ptr<const BoundColumnRefExpression> AsColumnRef(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return nullptr;
+	}
+	auto &column_ref = expression.Cast<BoundColumnRefExpression>();
+	return column_ref.Depth() == 0 ? &column_ref : nullptr;
+}
+
+//! Whether Expression::Equals tells the expression from one that differs only in a constant
+static bool HasOnlyIdentityConstants(const Expression &expr) {
+	bool result = true;
+	ExpressionIterator::VisitExpression<BoundConstantExpression>(expr, [&](const BoundConstantExpression &constant) {
+		result = result && EqualityIsIdentity(constant.GetReturnType());
+	});
+	return result;
+}
+
+//! The same for the projections of a plan, whose expressions are matched with Expression::Equals as well
+static bool ProjectionsHaveOnlyIdentityConstants(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		for (auto &expression : op.expressions) {
+			if (!HasOnlyIdentityConstants(*expression)) {
+				return false;
+			}
+		}
+	}
+	for (auto &child : op.children) {
+		if (!ProjectionsHaveOnlyIdentityConstants(*child)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool ContainsGroupedAggregate(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !op.Cast<LogicalAggregate>().groups.empty()) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (ContainsGroupedAggregate(*child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool CanCombineAggregateState(const BoundAggregateExpression &aggregate) {
@@ -623,7 +685,8 @@ private:
 public:
 	static optional_ptr<const PlanSignature> Create(PlanSignatureCreateState &state, LogicalOperator &op,
 	                                                vector<reference<const PlanSignature>> &&child_signatures,
-	                                                const vector<vector<ColumnBinding>> &positional_inputs = {});
+	                                                const vector<vector<ColumnBinding>> &positional_inputs = {},
+	                                                bool expanded_expressions = false);
 
 	PlanSignature(PlanSignature &&) = default;
 	PlanSignature(const PlanSignature &) = delete;
@@ -824,7 +887,8 @@ private:
 
 optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState &state, LogicalOperator &op,
                                                         vector<reference<const PlanSignature>> &&child_signatures,
-                                                        const vector<vector<ColumnBinding>> &positional_inputs) {
+                                                        const vector<vector<ColumnBinding>> &positional_inputs,
+                                                        bool expanded_expressions) {
 	if (!OperatorIsSupported(op)) {
 		return nullptr;
 	}
@@ -835,6 +899,8 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 	const auto offset = state.stream.GetPosition();
 	state.serializer.Begin();
 	state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
+	// Tells an aggregate matched as a whole from the expanded form of one without aggregate functions
+	state.serializer.WriteProperty(101, "expanded_expressions", expanded_expressions);
 	state.serializer.End();
 	can_materialize = state.SerializeOperator(op) && can_materialize;
 	const auto length = state.stream.GetPosition() - offset;
@@ -922,7 +988,9 @@ private:
 //===--------------------------------------------------------------------===//
 class CommonSubplanFinder {
 public:
-	explicit CommonSubplanFinder(ClientContext &context) : state(context) {
+	explicit CommonSubplanFinder(ClientContext &context,
+	                             reference_set_t<const LogicalOperator> unexpanded_aggregates_p = {})
+	    : state(context), unexpanded_aggregates(std::move(unexpanded_aggregates_p)) {
 	}
 
 private:
@@ -1028,13 +1096,292 @@ private:
 
 public:
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
+		MarkLimitedAggregates(*root.get());
 		// Filtering does not change the tree. Discard its statistics before CTE extraction starts.
 		subplan_stats_map_t subplan_stats;
 		CollectCommonSubplans(root, subplan_stats);
 		FilterSubplans(subplan_stats);
 	}
 
+	//! Grouped aggregates that would be shared although a join filters their scan with keys from outside the siblings
+	reference_set_t<const LogicalOperator> FindProbedAggregates(unique_ptr<LogicalOperator> &root) {
+		reference_map_t<const PlanSignature, idx_t> occurrences;
+		for (auto &entry : operator_infos) {
+			if (entry.second.signature) {
+				occurrences[*entry.second.signature]++;
+			}
+		}
+		reference_set_t<const PlanSignature> probed;
+		reference_map_t<LogicalRecursiveCTE, vector<bool>> invariant_columns;
+		CollectProbedAggregates(root, occurrences, probed, invariant_columns);
+		// Every aggregate of a probed signature is matched as a whole, so that equal ones still match
+		reference_set_t<const LogicalOperator> result;
+		for (auto &entry : operator_infos) {
+			if (entry.second.signature && probed.find(*entry.second.signature) != probed.end()) {
+				result.insert(*entry.first.get());
+			}
+		}
+		return result;
+	}
+
 private:
+	//! A join key that is a group of a grouped aggregate with a signature
+	struct GroupKey {
+		optional_ptr<const PlanSignature> signature;
+		optional_ptr<LogicalOperator> aggregate;
+		idx_t group_index = 0;
+	};
+
+	//! The operators between a join and the aggregate whose group its key is. A filter in between can drop groups,
+	//! so UNFILTERED reads through projections and sorts only. READER reads what SharedAggregateJoins stacks, the
+	//! projections and filters whose expressions neither vary nor throw, and only through plain column references.
+	enum class KeyPath { UNFILTERED, READER };
+
+	//! The column that a key or a projected expression on the path reads. A join filter passes casts and struct
+	//! fields (PushdownJoinFilterExpression), the reader merge (ReferenceColumn) does not.
+	static bool KeyColumn(const Expression &expression, KeyPath path, ColumnBinding &binding) {
+		if (path == KeyPath::READER) {
+			auto column_ref = AsColumnRef(expression);
+			if (!column_ref) {
+				return false;
+			}
+			binding = column_ref->Binding();
+			return true;
+		}
+		JoinFilterPushdownColumn column;
+		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expression, column)) {
+			return false;
+		}
+		binding = column.probe_column_index;
+		return true;
+	}
+
+	GroupKey FindGroupKey(unique_ptr<LogicalOperator> &op, const Expression &key, KeyPath path) {
+		GroupKey result;
+		ColumnBinding binding;
+		if (!KeyColumn(key, path, binding)) {
+			return result;
+		}
+		reference<unique_ptr<LogicalOperator>> current = op;
+		while (true) {
+			switch (current.get()->type) {
+			case LogicalOperatorType::LOGICAL_PROJECTION: {
+				auto &projection = current.get()->Cast<LogicalProjection>();
+				if (binding.table_index != projection.table_index) {
+					return result;
+				}
+				auto &expression = projection.GetExpression(binding);
+				if (!KeyColumn(expression, path, binding)) {
+					return result;
+				}
+				break;
+			}
+			case LogicalOperatorType::LOGICAL_ORDER_BY:
+				if (path != KeyPath::UNFILTERED) {
+					return result;
+				}
+				break;
+			case LogicalOperatorType::LOGICAL_FILTER:
+				if (path != KeyPath::READER) {
+					return result;
+				}
+				break;
+			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+				if (binding.table_index != current.get()->Cast<LogicalAggregate>().group_index) {
+					return result;
+				}
+				auto entry = operator_infos.find(current);
+				if (entry == operator_infos.end() || !entry->second.signature) {
+					return result;
+				}
+				result.signature = entry->second.signature;
+				result.aggregate = current.get().get();
+				result.group_index = binding.column_index.GetIndex();
+				return result;
+			}
+			default:
+				return result;
+			}
+			if (path == KeyPath::READER) {
+				for (auto &expression : current.get()->expressions) {
+					if (expression->IsVolatile() || expression->CanThrow()) {
+						return result;
+					}
+				}
+			}
+			current = current.get()->children[0];
+		}
+	}
+
+	//! Whether the join compares every group of two readers of one aggregate with itself. Sharing the aggregate then
+	//! replaces the join by one reader (SharedAggregateJoins), and no join filter is generated for it.
+	bool JoinRemovedBySharing(LogicalComparisonJoin &join) {
+		if (join.join_type != JoinType::INNER || !join.expressions.empty() || join.conditions.empty()) {
+			return false;
+		}
+		optional_ptr<LogicalOperator> aggregate;
+		vector<ColumnBinding> compared;
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison()) {
+				return false;
+			}
+			const auto comparison = condition.GetComparisonType();
+			if (comparison != ExpressionType::COMPARE_EQUAL &&
+			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+				return false;
+			}
+			auto left = FindGroupKey(join.children[0], condition.GetLHS(), KeyPath::READER);
+			auto right = FindGroupKey(join.children[1], condition.GetRHS(), KeyPath::READER);
+			if (!left.signature || !right.signature || !RefersToSameObject(*left.signature, *right.signature) ||
+			    left.group_index != right.group_index) {
+				return false;
+			}
+			if (aggregate && !RefersToSameObject(*aggregate, *left.aggregate)) {
+				return false;
+			}
+			aggregate = left.aggregate;
+			auto &group = aggregate->Cast<LogicalAggregate>();
+			auto &type = group.groups[left.group_index]->GetReturnType();
+			if (!EqualityIsIdentity(type) ||
+			    (comparison == ExpressionType::COMPARE_EQUAL && type.id() == LogicalTypeId::UNION)) {
+				return false;
+			}
+			compared.emplace_back(group.group_index, ProjectionIndex(left.group_index));
+		}
+		return LogicalAggregate::KeysAreUnique(*aggregate, std::move(compared));
+	}
+
+	//! Whether a group of the aggregate reaches one of the scan columns the join filter reaches
+	static bool GroupReachesTarget(LogicalOperator &aggregate_op, idx_t group_index,
+	                               const vector<PushdownFilterTarget> &targets,
+	                               reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
+		auto &aggregate = aggregate_op.Cast<LogicalAggregate>();
+		vector<JoinFilterPushdownColumn> columns(1);
+		if (group_index >= aggregate.groups.size() ||
+		    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(*aggregate.groups[group_index], columns[0])) {
+			return false;
+		}
+		vector<PushdownFilterTarget> group_targets;
+		JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*aggregate.children[0], columns, group_targets,
+		                                                      invariant_columns);
+		for (auto &group_target : group_targets) {
+			for (auto &target : targets) {
+				if (!RefersToSameObject(group_target.get, target.get)) {
+					continue;
+				}
+				for (auto &group_column : group_target.columns) {
+					for (auto &column : target.columns) {
+						if (group_column.probe_column_index == column.probe_column_index) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	//! The grouped aggregates through whose groups a join filter reaches one of the scans
+	static bool CollectAggregatesOverScans(unique_ptr<LogicalOperator> &op,
+	                                       const reference_set_t<const LogicalOperator> &scans,
+	                                       vector<reference<unique_ptr<LogicalOperator>>> &aggregates) {
+		if (op->type == LogicalOperatorType::LOGICAL_GET) {
+			return scans.find(*op) != scans.end();
+		}
+		bool found = false;
+		for (auto &child : op->children) {
+			found |= CollectAggregatesOverScans(child, scans, aggregates);
+		}
+		if (found && op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			aggregates.push_back(op);
+		}
+		return found;
+	}
+
+	void CollectProbedAggregates(unique_ptr<LogicalOperator> &op,
+	                             const reference_map_t<const PlanSignature, idx_t> &occurrences,
+	                             reference_set_t<const PlanSignature> &probed,
+	                             reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
+		for (auto &child : op->children) {
+			CollectProbedAggregates(child, occurrences, probed, invariant_columns);
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return;
+		}
+		auto &join = op->Cast<LogicalComparisonJoin>();
+		if (!JoinFilterPushdownOptimizer::CanGenerateJoinFilters(join) || JoinRemovedBySharing(join)) {
+			return;
+		}
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison()) {
+				continue;
+			}
+			switch (condition.GetComparisonType()) {
+			case ExpressionType::COMPARE_EQUAL:
+			case ExpressionType::COMPARE_LESSTHAN:
+			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			case ExpressionType::COMPARE_GREATERTHAN:
+			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+				break;
+			default:
+				continue;
+			}
+			vector<JoinFilterPushdownColumn> columns(1);
+			if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(condition.GetLHS(), columns[0])) {
+				continue;
+			}
+			vector<PushdownFilterTarget> targets;
+			JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*join.children[0], columns, targets,
+			                                                      invariant_columns);
+			reference_set_t<const LogicalOperator> scans;
+			for (auto &target : targets) {
+				scans.insert(target.get);
+			}
+			vector<reference<unique_ptr<LogicalOperator>>> aggregates;
+			CollectAggregatesOverScans(join.children[0], scans, aggregates);
+			if (aggregates.empty()) {
+				continue;
+			}
+			auto key = FindGroupKey(join.children[1], condition.GetRHS(), KeyPath::UNFILTERED);
+			for (auto &aggregate : aggregates) {
+				auto info = operator_infos.find(aggregate);
+				if (info == operator_infos.end() || !info->second.signature) {
+					continue;
+				}
+				auto count = occurrences.find(*info->second.signature);
+				if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate.get())) {
+					continue;
+				}
+				// The keys are the same group of a sibling with the same input and groups, leaving nothing to filter
+				if (key.signature && RefersToSameObject(*key.signature, *info->second.signature) &&
+				    GroupReachesTarget(*aggregate.get(), key.group_index, targets, invariant_columns)) {
+					continue;
+				}
+				probed.insert(*info->second.signature);
+			}
+		}
+	}
+
+private:
+	//! GroupByTopKey needs the LIMIT or Top-N right over the aggregate, with projections and the ORDER BY between
+	void MarkLimitedAggregates(const LogicalOperator &op) {
+		for (auto &child : op.children) {
+			MarkLimitedAggregates(*child);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_LIMIT && op.type != LogicalOperatorType::LOGICAL_TOP_N) {
+			return;
+		}
+		reference<const LogicalOperator> child = *op.children[0];
+		while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		       child.get().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			child = *child.get().children[0];
+		}
+		if (child.get().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			unexpanded_aggregates.insert(child);
+		}
+	}
+
 	void CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root, subplan_stats_map_t &subplan_stats) {
 		// Find first operator with more than 1 child
 		while (root.get()->children.size() == 1) {
@@ -1178,7 +1525,6 @@ public:
 		const auto sorted_subplans = GetSortedSubplans();
 		CommonSubplanCTEPlacement placement;
 		BindingReplacementGraph pending_replacements;
-		TableIndex first_cte_index;
 		idx_t index = 1;
 		for (auto &entry : sorted_subplans) {
 			auto &subplan_info = entry.get().second;
@@ -1338,17 +1684,36 @@ private:
 	bool CanExpandExpressionOutputs(const LogicalOperator &op) {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
+			// A constant that Expression::Equals equates with another (0.0 and -0.0) is read from one branch only
+			for (const auto &expression : op.expressions) {
+				if (!HasOnlyIdentityConstants(*expression) && ContainsGroupedAggregate(*op.children[0])) {
+					return false;
+				}
+			}
 			break;
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 			auto &aggregate = op.Cast<LogicalAggregate>();
-			if (!aggregate.groups.empty() || !aggregate.grouping_sets.empty() ||
-			    !aggregate.grouping_functions.empty()) {
+			// The groups stay in the signature, so matching aggregates return the same groups
+			if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
 				return false;
 			}
+			// Readers that order or limit the groups keep the Top-N over the aggregate itself, and a join whose
+			// keys come from elsewhere keeps filtering the scan of the aggregate it probes
+			if (!aggregate.groups.empty() && unexpanded_aggregates.find(op) != unexpanded_aggregates.end()) {
+				return false;
+			}
+			// Equal aggregates of one node are computed once, which holds for aggregates over groups too
+			const auto over_groups = !aggregate.groups.empty() || ContainsGroupedAggregate(*op.children[0]);
 			for (const auto &expression : aggregate.expressions) {
 				if (!CanCombineAggregateState(expression->Cast<BoundAggregateExpression>())) {
 					return false;
 				}
+				if (over_groups && !HasOnlyIdentityConstants(*expression)) {
+					return false;
+				}
+			}
+			if (!aggregate.groups.empty() && !ProjectionsHaveOnlyIdentityConstants(*op.children[0])) {
+				return false;
 			}
 			break;
 		}
@@ -1433,7 +1798,7 @@ private:
 		if (CanExpandExpressionOutputs(*op)) {
 			// Match the row domain separately from the expandable expression outputs.
 			auto expressions = std::move(op->expressions);
-			auto signature = PlanSignature::Create(state, *op, std::move(child_signatures), positional_inputs);
+			auto signature = PlanSignature::Create(state, *op, std::move(child_signatures), positional_inputs, true);
 			op->expressions = std::move(expressions);
 			return signature;
 		}
@@ -1658,6 +2023,11 @@ private:
 	}
 
 public:
+	//! The first CTE this finder generated, from which on every CTE is one of its shared subplans
+	TableIndex FirstGeneratedCTE() const {
+		return first_cte_index;
+	}
+
 	static bool IsSelectiveMultiTablePlan(const LogicalOperator &op, idx_t cardinality) {
 		return IsSelectiveMultiTablePlan(GetSubplanStats(op), cardinality);
 	}
@@ -1689,6 +2059,10 @@ private:
 	column_binding_map_t<ColumnBinding> generated_binding_map;
 	//! Output expressions in canonical input bindings, indexed by canonical output column.
 	unordered_map<TableIndex, vector<unique_ptr<Expression>>> canonical_expressions;
+	//! Grouped aggregates that are matched only as a whole
+	reference_set_t<const LogicalOperator> unexpanded_aggregates;
+	//! The first CTE generated by this optimizer
+	TableIndex first_cte_index;
 };
 
 //===--------------------------------------------------------------------===//
@@ -1928,6 +2302,369 @@ private:
 };
 
 //===--------------------------------------------------------------------===//
+// Joins between the readers of one shared aggregate
+//===--------------------------------------------------------------------===//
+//! Replaces the INNER join of two readers of one shared aggregate on all of its groups by a single reader
+class SharedAggregateJoins {
+	//! [projection | filter]* over a reference to a shared subplan
+	struct Reader {
+		//! The operators between the join and the reference, from the top down
+		vector<reference<LogicalOperator>> operators;
+		optional_ptr<LogicalCTERef> ref;
+
+		//! The slot that holds the reference, given the slot of the topmost operator
+		unique_ptr<LogicalOperator> &RefSlot(unique_ptr<LogicalOperator> &top) const {
+			return operators.empty() ? top : operators.back().get().children[0];
+		}
+	};
+
+public:
+	SharedAggregateJoins(Optimizer &optimizer, TableIndex first_generated_cte)
+	    : optimizer(optimizer), first_generated_cte(first_generated_cte) {
+	}
+
+	void Optimize(unique_ptr<LogicalOperator> &plan) {
+		if (!first_generated_cte.IsValid()) {
+			return;
+		}
+		FindSharedSubplans(*plan);
+		MergeReaders(plan, plan);
+		for (auto &cte_index : merged) {
+			if (CountReferences(*plan, cte_index) == 1) {
+				Inline(plan, cte_index);
+			}
+		}
+	}
+
+private:
+	void FindSharedSubplans(LogicalOperator &op) {
+		for (auto &child : op.children) {
+			FindSharedSubplans(*child);
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			if (cte.table_index >= first_generated_cte) {
+				shared_subplans.emplace(cte.table_index, cte);
+			}
+		}
+	}
+
+	//! An expression that both readers' rows can share wherever it sits
+	static bool IsDeterministic(const Expression &expression) {
+		return !expression.IsVolatile() && !expression.CanThrow();
+	}
+
+	//! Collects the operators between a side of the join and a reference to a shared subplan
+	bool ReadShared(LogicalOperator &op, Reader &reader) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_CTE_REF: {
+			auto &ref = op.Cast<LogicalCTERef>();
+			if (ref.is_recurring || shared_subplans.find(ref.cte_index) == shared_subplans.end()) {
+				return false;
+			}
+			reader.ref = &ref;
+			return true;
+		}
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+			for (auto &expression : op.expressions) {
+				if (!IsDeterministic(*expression)) {
+					return false;
+				}
+			}
+			reader.operators.push_back(op);
+			return ReadShared(*op.children[0], reader);
+		default:
+			return false;
+		}
+	}
+
+	//! The column of the reader's reference that `expression` (over the outputs of the reader) passes through
+	static optional_idx ReferenceColumn(const Expression &expression, const Reader &reader) {
+		auto column_ref = AsColumnRef(expression);
+		if (!column_ref) {
+			return optional_idx();
+		}
+		auto binding = column_ref->Binding();
+		// a filter returns the columns of its child
+		for (auto &op : reader.operators) {
+			if (op.get().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				continue;
+			}
+			auto &projection = op.get().Cast<LogicalProjection>();
+			if (binding.table_index != projection.table_index ||
+			    binding.column_index.GetIndex() >= projection.expressions.size()) {
+				return optional_idx();
+			}
+			auto output = AsColumnRef(*projection.expressions[binding.column_index.GetIndex()]);
+			if (!output) {
+				return optional_idx();
+			}
+			binding = output->Binding();
+		}
+		if (binding.table_index != reader.ref->table_index) {
+			return optional_idx();
+		}
+		return binding.column_index.GetIndex();
+	}
+
+	//! Makes `columns` of the operator below the reader reach its top, and returns their bindings there
+	static vector<ColumnBinding> Forward(Reader &reader, vector<ColumnBinding> columns,
+	                                     const vector<LogicalType> &types) {
+		for (auto it = reader.operators.rbegin(); it != reader.operators.rend(); ++it) {
+			auto &op = it->get();
+			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				auto &projection_map = op.Cast<LogicalFilter>().projection_map;
+				if (projection_map.empty()) {
+					continue;
+				}
+				const auto child_bindings = op.children[0]->GetColumnBindings();
+				for (auto &column : columns) {
+					auto entry = std::find(child_bindings.begin(), child_bindings.end(), column);
+					D_ASSERT(entry != child_bindings.end());
+					ProjectionIndex index(NumericCast<idx_t>(entry - child_bindings.begin()));
+					if (std::find(projection_map.begin(), projection_map.end(), index) == projection_map.end()) {
+						projection_map.push_back(index);
+					}
+				}
+				continue;
+			}
+			auto &projection = op.Cast<LogicalProjection>();
+			for (idx_t i = 0; i < columns.size(); i++) {
+				idx_t index = 0;
+				for (; index < projection.expressions.size(); index++) {
+					auto output = AsColumnRef(*projection.expressions[index]);
+					if (output && output->Binding() == columns[i]) {
+						break;
+					}
+				}
+				if (index == projection.expressions.size()) {
+					projection.expressions.push_back(make_uniq<BoundColumnRefExpression>(types[i], columns[i]));
+				}
+				columns[i] = ColumnBinding(projection.table_index, ProjectionIndex(index));
+			}
+		}
+		return columns;
+	}
+
+	void MergeReaders(unique_ptr<LogicalOperator> &plan, unique_ptr<LogicalOperator> &op) {
+		for (auto &child : op->children) {
+			MergeReaders(plan, child);
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return;
+		}
+		auto &join = op->Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::INNER || !join.expressions.empty()) {
+			return;
+		}
+		Reader left;
+		Reader right;
+		if (!ReadShared(*op->children[0], left) || !ReadShared(*op->children[1], right) ||
+		    left.ref->cte_index != right.ref->cte_index) {
+			return;
+		}
+		const auto cte_index = left.ref->cte_index;
+		auto &definition = *shared_subplans.at(cte_index).get().children[0];
+		// Every condition compares a column of the shared subplan with itself
+		const auto definition_bindings = definition.GetColumnBindings();
+		vector<ColumnBinding> compared;
+		// The columns of the reference that a condition written with = requires to be non-NULL
+		vector<idx_t> not_null_columns;
+		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison()) {
+				return;
+			}
+			const auto comparison = condition.GetComparisonType();
+			if (comparison != ExpressionType::COMPARE_EQUAL &&
+			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+				return;
+			}
+			auto left_column = ReferenceColumn(condition.GetLHS(), left);
+			auto right_column = ReferenceColumn(condition.GetRHS(), right);
+			if (!left_column.IsValid() || !right_column.IsValid() ||
+			    left_column.GetIndex() != right_column.GetIndex()) {
+				return;
+			}
+			const auto column = left_column.GetIndex();
+			if (column >= definition_bindings.size() || !EqualityIsIdentity(left.ref->chunk_types[column])) {
+				return;
+			}
+			compared.push_back(definition_bindings[column]);
+			if (comparison != ExpressionType::COMPARE_EQUAL) {
+				continue;
+			}
+			if (left.ref->chunk_types[column].id() == LogicalTypeId::UNION) {
+				// An active NULL member fails equality but passes IS NOT NULL on the union.
+				return;
+			}
+			if (std::find(not_null_columns.begin(), not_null_columns.end(), column) == not_null_columns.end()) {
+				not_null_columns.push_back(column);
+			}
+		}
+		// ... and the shared subplan is an aggregate that returns one row per value of the compared columns
+		if (!LogicalAggregate::KeysAreUnique(definition, std::move(compared))) {
+			return;
+		}
+		const auto old_bindings = op->GetColumnBindings();
+		if (old_bindings.empty()) {
+			return;
+		}
+
+		// A row of the aggregate only meets itself, so the right reader reads the left reader in place of the reference
+		auto &left_ref = *left.ref;
+		const auto right_index = right.ref->table_index;
+		const auto left_bindings = op->children[0]->GetColumnBindings();
+		auto right_bindings = op->children[1]->GetColumnBindings();
+		auto left_top = std::move(op->children[0]);
+		auto right_top = std::move(op->children[1]);
+		if (!not_null_columns.empty()) {
+			auto filter = make_uniq<LogicalFilter>();
+			for (auto &column : not_null_columns) {
+				filter->expressions.push_back(make_uniq<BoundOperatorExpression>(
+				    ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+				    make_uniq<BoundColumnRefExpression>(left_ref.chunk_types[column],
+				                                        ColumnBinding(left_ref.table_index, ProjectionIndex(column)))));
+			}
+			auto &slot = left.RefSlot(left_top);
+			filter->children.push_back(std::move(slot));
+			slot = std::move(filter);
+		}
+		// The left reader forwards the columns of the reference, which a projection lays out as the reference did
+		const auto forwarded = Forward(left, left_ref.GetColumnBindings(), left_ref.chunk_types);
+		left_top->ResolveOperatorTypes();
+		vector<LogicalType> left_types(left_top->types.begin(),
+		                               left_top->types.begin() + NumericCast<int64_t>(left_bindings.size()));
+		vector<unique_ptr<Expression>> bridge_columns;
+		for (idx_t i = 0; i < forwarded.size(); i++) {
+			bridge_columns.push_back(make_uniq<BoundColumnRefExpression>(left_ref.chunk_types[i], forwarded[i]));
+		}
+		for (idx_t i = 0; i < left_bindings.size(); i++) {
+			bridge_columns.push_back(make_uniq<BoundColumnRefExpression>(left_types[i], left_bindings[i]));
+		}
+		auto bridge = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(bridge_columns));
+		const auto bridge_index = bridge->table_index;
+		bridge->children.push_back(std::move(left_top));
+		right.RefSlot(right_top) = std::move(bridge);
+		auto to_bridge = [&](const ColumnBinding &binding) {
+			return binding.table_index == right_index ? ColumnBinding(bridge_index, binding.column_index) : binding;
+		};
+		for (auto &reader_op : right.operators) {
+			for (auto &expression : reader_op.get().expressions) {
+				expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+				    std::move(expression), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+					    if (ref.Binding().table_index != right_index) {
+						    return nullptr;
+					    }
+					    return ref.WithBinding(to_bridge(ref.Binding()));
+				    });
+			}
+		}
+		for (auto &binding : right_bindings) {
+			binding = to_bridge(binding);
+		}
+		// The right reader forwards the columns of the left side
+		vector<ColumnBinding> left_at_bridge;
+		for (idx_t i = 0; i < left_bindings.size(); i++) {
+			left_at_bridge.emplace_back(bridge_index, ProjectionIndex(forwarded.size() + i));
+		}
+		const auto left_at_top = Forward(right, std::move(left_at_bridge), left_types);
+		right_top->ResolveOperatorTypes();
+
+		// The columns of the join, in the order the join returned them
+		vector<unique_ptr<Expression>> columns;
+		const auto left_count =
+		    join.left_projection_map.empty() ? left_bindings.size() : join.left_projection_map.size();
+		for (idx_t i = 0; i < left_count; i++) {
+			const auto index = join.left_projection_map.empty() ? i : join.left_projection_map[i].GetIndex();
+			columns.push_back(make_uniq<BoundColumnRefExpression>(left_types[index], left_at_top[index]));
+		}
+		const auto right_count =
+		    join.right_projection_map.empty() ? right_bindings.size() : join.right_projection_map.size();
+		for (idx_t i = 0; i < right_count; i++) {
+			const auto index = join.right_projection_map.empty() ? i : join.right_projection_map[i].GetIndex();
+			columns.push_back(make_uniq<BoundColumnRefExpression>(right_top->types[index], right_bindings[index]));
+		}
+		D_ASSERT(old_bindings.size() == columns.size());
+		auto projection = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(columns));
+		projection->children.push_back(std::move(right_top));
+		if (op->has_estimated_cardinality) {
+			projection->SetEstimatedCardinality(op->estimated_cardinality);
+		}
+		projection->ResolveOperatorTypes();
+
+		ColumnBindingReplacer replacer;
+		for (idx_t i = 0; i < old_bindings.size(); i++) {
+			replacer.replacement_bindings.emplace_back(old_bindings[i],
+			                                           ColumnBinding(projection->table_index, ProjectionIndex(i)));
+		}
+		op = std::move(projection);
+		// Only the operators above the join read its columns
+		replacer.stop_operator = op.get();
+		replacer.VisitOperator(*plan);
+		if (std::find(merged.begin(), merged.end(), cte_index) == merged.end()) {
+			merged.push_back(cte_index);
+		}
+	}
+
+	static idx_t CountReferences(const LogicalOperator &op, TableIndex cte_index) {
+		idx_t count =
+		    op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().cte_index == cte_index;
+		for (auto &child : op.children) {
+			count += CountReferences(*child, cte_index);
+		}
+		return count;
+	}
+
+	static optional_ptr<unique_ptr<LogicalOperator>> Find(unique_ptr<LogicalOperator> &op, LogicalOperatorType type,
+	                                                      TableIndex cte_index) {
+		if (op->type == type) {
+			const auto index = type == LogicalOperatorType::LOGICAL_CTE_REF
+			                       ? op->Cast<LogicalCTERef>().cte_index
+			                       : op->Cast<LogicalMaterializedCTE>().table_index;
+			if (index == cte_index) {
+				return op;
+			}
+		}
+		for (auto &child : op->children) {
+			auto result = Find(child, type, cte_index);
+			if (result) {
+				return result;
+			}
+		}
+		return nullptr;
+	}
+
+	//! Puts the definition of a shared aggregate with one reader in the place of that reader
+	static void Inline(unique_ptr<LogicalOperator> &plan, TableIndex cte_index) {
+		auto cte = Find(plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE, cte_index);
+		D_ASSERT(cte);
+		auto ref_slot = Find(cte->get()->children[1], LogicalOperatorType::LOGICAL_CTE_REF, cte_index);
+		D_ASSERT(ref_slot);
+		auto definition = std::move(cte->get()->children[0]);
+		const auto old_bindings = ref_slot->get()->GetColumnBindings();
+		const auto new_bindings = definition->GetColumnBindings();
+		D_ASSERT(old_bindings.size() == new_bindings.size());
+		ColumnBindingReplacer replacer;
+		for (idx_t i = 0; i < old_bindings.size(); i++) {
+			replacer.replacement_bindings.emplace_back(old_bindings[i], new_bindings[i]);
+		}
+		*ref_slot = std::move(definition);
+		auto query = std::move(cte->get()->children[1]);
+		*cte = std::move(query);
+		replacer.VisitOperator(*plan);
+	}
+
+private:
+	Optimizer &optimizer;
+	const TableIndex first_generated_cte;
+	//! The CTEs the finder generated
+	unordered_map<TableIndex, reference<LogicalMaterializedCTE>> shared_subplans;
+	//! The shared aggregates that lost a reader
+	vector<TableIndex> merged;
+};
+
+//===--------------------------------------------------------------------===//
 // CommonSubplanOptimizer
 //===--------------------------------------------------------------------===//
 CommonSubplanOptimizer::CommonSubplanOptimizer(Optimizer &optimizer_p) : optimizer(optimizer_p) {
@@ -1937,9 +2674,18 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalO
 	CommonJoinFilters join_filters(optimizer.context);
 	join_filters.Normalize(op);
 	// Bottom-up identification of identical subplans
-	CommonSubplanFinder finder(optimizer.context);
-	finder.FindCommonSubplans(op);
-	finder.ConvertSubplansToCTEs(optimizer, op);
+	auto finder = make_uniq<CommonSubplanFinder>(optimizer.context);
+	finder->FindCommonSubplans(op);
+	// Join filters do not reach the scan of a shared aggregate, so probed aggregates are matched only as a whole
+	auto probed_aggregates = finder->FindProbedAggregates(op);
+	if (!probed_aggregates.empty()) {
+		finder = make_uniq<CommonSubplanFinder>(optimizer.context, std::move(probed_aggregates));
+		finder->FindCommonSubplans(op);
+	}
+	finder->ConvertSubplansToCTEs(optimizer, op);
+	// Readers of one shared aggregate that are joined on its groups read it once
+	SharedAggregateJoins shared_aggregate_joins(optimizer, finder->FirstGeneratedCTE());
+	shared_aggregate_joins.Optimize(op);
 	return op;
 }
 

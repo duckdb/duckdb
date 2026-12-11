@@ -1,0 +1,676 @@
+# name: test/sql/optimizer/test_common_subplan_grouped_aggregates.test
+# description: Aggregates over the same input that are grouped by the same keys are computed once
+# group: [optimizer]
+
+statement ok
+CREATE TABLE grouped_input AS
+SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 5)::INTEGER END AS k,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (i % 3)::INTEGER END AS g,
+       i::INTEGER AS a, (i * 10)::DECIMAL(12,2) AS b, (i % 4)::DOUBLE AS d, 'v' || (i % 2) AS s
+FROM range(40) t(i);
+
+statement ok
+CREATE TABLE grouped_empty AS SELECT * FROM grouped_input LIMIT 0;
+
+# Joined on the group with =: the NULL group of either side finds no partner.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+
+# IS NOT DISTINCT FROM keeps the NULL group.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k IS NOT DISTINCT FROM y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+NULL	105	350.00
+
+query IIR
+SELECT k, total, largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y USING (k)
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+
+# Two groups, one compared with =, the other with IS NOT DISTINCT FROM.
+query IIII
+SELECT x.k, x.g, x.total, y.rows
+FROM (SELECT k, g, sum(a) total FROM grouped_input WHERE a < 20 GROUP BY k, g) x
+JOIN (SELECT k, g, count(*) rows FROM grouped_input WHERE a < 20 GROUP BY k, g) y
+  ON x.k = y.k AND x.g IS NOT DISTINCT FROM y.g
+ORDER BY ALL;
+----
+0	0	15	1
+0	1	10	1
+0	2	5	1
+1	0	6	1
+1	1	17	2
+1	NULL	11	1
+2	0	12	1
+2	2	19	2
+3	0	21	2
+3	1	13	1
+3	2	8	1
+4	0	9	1
+4	1	23	2
+
+# Each side keeps its own HAVING.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k HAVING sum(a) > 100) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k HAVING max(b) < 390) y ON x.k IS NOT DISTINCT FROM y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+NULL	105	350.00
+
+# Three aggregates joined in a chain.
+query IIRI
+SELECT x.k, x.total, y.largest, z.rows
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+JOIN (SELECT k, count(*) rows FROM grouped_input GROUP BY k) z ON y.k = z.k
+ORDER BY ALL;
+----
+0	105	300.00	6
+1	127	360.00	7
+2	149	370.00	7
+3	136	380.00	7
+4	158	390.00	7
+
+# Outer joins keep the rows without a partner.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+LEFT JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+NULL	105	NULL
+
+query IIIR
+SELECT x.k, x.total, y.k, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k HAVING sum(a) > 150) x
+FULL JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k HAVING max(b) < 390) y ON x.k = y.k
+ORDER BY ALL;
+----
+4	158	NULL	NULL
+NULL	NULL	0	300.00
+NULL	NULL	1	360.00
+NULL	NULL	2	370.00
+NULL	NULL	3	380.00
+NULL	NULL	NULL	350.00
+
+# A join on some of the groups pairs every group with all groups of the same key.
+query IIIIR
+SELECT x.k, x.g, y.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input WHERE a < 12 GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input WHERE a < 12 GROUP BY k, g) y ON x.k = y.k
+WHERE x.k = 1
+ORDER BY ALL;
+----
+1	0	0	6	60.00
+1	0	1	6	10.00
+1	0	NULL	6	110.00
+1	1	0	1	60.00
+1	1	1	1	10.00
+1	1	NULL	1	110.00
+1	NULL	0	11	60.00
+1	NULL	1	11	10.00
+1	NULL	NULL	11	110.00
+
+# The groups compared crosswise.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input WHERE a < 12 GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input WHERE a < 12 GROUP BY k, g) y ON x.k = y.g AND x.g = y.k
+ORDER BY ALL;
+----
+0	1	10	60.00
+1	0	6	100.00
+1	1	1	10.00
+2	2	2	20.00
+
+# Set operations and subqueries read the shared aggregate too.
+query IT
+SELECT k, sum(a)::VARCHAR FROM grouped_input GROUP BY k
+UNION ALL
+SELECT k, max(b)::VARCHAR FROM grouped_input GROUP BY k
+ORDER BY ALL;
+----
+0	105
+0	300.00
+1	127
+1	360.00
+2	149
+2	370.00
+3	136
+3	380.00
+4	158
+4	390.00
+NULL	105
+NULL	350.00
+
+query I
+SELECT k FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+WHERE k IN (SELECT k FROM (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y WHERE largest > 370)
+ORDER BY ALL;
+----
+3
+4
+
+# A grouped aggregate over no rows has no groups, an ungrouped one returns one row.
+query IIIR
+SELECT * FROM (SELECT k, sum(a) total FROM grouped_empty GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_empty GROUP BY k) y ON x.k IS NOT DISTINCT FROM y.k;
+----
+
+query II
+SELECT * FROM (SELECT sum(a) total FROM grouped_empty) x, (SELECT count(*) rows FROM grouped_empty) y;
+----
+NULL	0
+
+query IR
+SELECT * FROM (SELECT sum(a) total FROM grouped_input WHERE k = 1) x,
+              (SELECT max(b) largest FROM grouped_input WHERE k = 1) y;
+----
+127	360.00
+
+# A DOUBLE group.
+query RIR
+SELECT x.d, x.total, y.largest
+FROM (SELECT d, sum(a) total FROM grouped_input GROUP BY d) x
+JOIN (SELECT d, max(b) largest FROM grouped_input GROUP BY d) y ON x.d = y.d
+ORDER BY ALL;
+----
+0.0	180	360.00
+1.0	190	370.00
+2.0	200	380.00
+3.0	210	390.00
+
+# Expressions over the aggregates and a filter above the join.
+query IRR
+SELECT x.k, x.total / x.rows, y.largest
+FROM (SELECT k, sum(a) total, count(*) rows FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+WHERE y.largest > 370
+ORDER BY ALL;
+----
+3	19.428571428571427	380.00
+4	22.571428571428573	390.00
+
+# A LIMIT on one side.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k ORDER BY k LIMIT 2) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+
+# The same aggregate twice.
+query III
+SELECT x.k, x.total, y.total
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, sum(a) total FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	105	105
+1	127	127
+2	149	149
+3	136	136
+4	158	158
+
+# A DISTINCT aggregate next to a plain one.
+query IIR
+SELECT x.k, x.n, y.largest
+FROM (SELECT k, count(DISTINCT s) n FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	2	300.00
+1	2	360.00
+2	2	370.00
+3	2	380.00
+4	2	390.00
+
+# Both aggregates joined to a third relation on the group.
+query IIR
+SELECT u.k, x.total, y.largest
+FROM (SELECT DISTINCT k FROM grouped_input) u
+JOIN (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x ON u.k = x.k
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON u.k = y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+
+# Volatile aggregates and volatile inputs are evaluated once per reader.
+statement ok
+CREATE SEQUENCE grouped_calls;
+
+query III
+SELECT x.k, x.n, y.n
+FROM (SELECT k, count(nextval('grouped_calls')) n FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, count(nextval('grouped_calls')) n FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	6	6
+1	7	7
+2	7	7
+3	7	7
+4	7	7
+
+query I
+SELECT nextval('grouped_calls');
+----
+81
+
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input WHERE nextval('grouped_calls') > 0 GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input WHERE nextval('grouped_calls') > 0 GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+4	158	390.00
+
+query I
+SELECT nextval('grouped_calls');
+----
+162
+
+# An aggregate that throws keeps throwing.
+statement ok
+CREATE TABLE grouped_guarded AS
+SELECT (i % 3)::INTEGER AS k, i::INTEGER AS a, CASE WHEN i < 5 THEN i::VARCHAR ELSE 'invalid' END AS v
+FROM range(10) t(i);
+
+statement error
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_guarded GROUP BY k) x
+JOIN (SELECT k, max(v::INTEGER) largest FROM grouped_guarded GROUP BY k) y ON x.k = y.k;
+----
+Could not convert string 'invalid'
+
+query III
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_guarded WHERE a < 5 GROUP BY k) x
+JOIN (SELECT k, max(v::INTEGER) largest FROM grouped_guarded WHERE a < 5 GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	3	3
+1	5	4
+2	2	2
+
+# Every execution binds its own parameters: equal inputs, different inputs, no rows.
+statement ok
+PREPARE grouped_p AS
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input WHERE a < $1 GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input WHERE a < $2 GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+
+query IIR
+EXECUTE grouped_p(10, 10);
+----
+0	5	50.00
+1	7	60.00
+2	2	20.00
+3	11	80.00
+4	13	90.00
+
+query IIR
+EXECUTE grouped_p(10, 20);
+----
+0	5	150.00
+1	7	160.00
+2	2	170.00
+3	11	180.00
+4	13	190.00
+
+query IIR
+EXECUTE grouped_p(0, 0);
+----
+
+query IIR
+EXECUTE grouped_p(10, 10);
+----
+0	5	50.00
+1	7	60.00
+2	2	20.00
+3	11	80.00
+4	13	90.00
+
+# Inside a correlated subquery.
+query IR
+SELECT o.k, (SELECT x.total + y.largest
+             FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+             JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+             WHERE x.k = o.k)
+FROM (SELECT DISTINCT k FROM grouped_input) o
+ORDER BY ALL;
+----
+0	405.00
+1	487.00
+2	519.00
+3	516.00
+4	548.00
+NULL	NULL
+
+# Constants that are equal but not the same value (0.0 and -0.0) keep their own aggregate and their own label.
+query IRR
+SELECT x.k, x.m, y.m
+FROM (SELECT k, max(CASE WHEN a < 0 THEN 1 ELSE '0'::DOUBLE END) m FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(CASE WHEN a < 0 THEN 1 ELSE '-0'::DOUBLE END) m FROM grouped_input GROUP BY k) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	0.0	-0.0
+1	0.0	-0.0
+2	0.0	-0.0
+3	0.0	-0.0
+4	0.0	-0.0
+
+query IRI
+SELECT k, '0'::FLOAT AS label, count(*) AS m FROM grouped_input WHERE k < 2 GROUP BY k
+UNION ALL
+SELECT k, '-0'::FLOAT AS label, min(a) AS m FROM grouped_input WHERE k < 2 GROUP BY k
+ORDER BY k, m;
+----
+0	-0.0	5
+0	0.0	6
+1	-0.0	1
+1	0.0	7
+
+# The label of a projection over the same grouped aggregate: every branch keeps its own sign.
+statement ok
+CREATE TABLE grouped_labels(k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO grouped_labels VALUES (1, 10), (NULL, 20);
+
+query RIII
+SELECT label, signbit(label), k, m
+FROM (
+	SELECT '0'::DOUBLE AS label, k, max(v) AS m FROM grouped_labels GROUP BY k
+	UNION ALL
+	SELECT '-0'::DOUBLE, k, max(v) FROM grouped_labels GROUP BY k
+)
+ORDER BY k, signbit(label);
+----
+0.0	false	1	10
+-0.0	true	1	10
+0.0	false	NULL	20
+-0.0	true	NULL	20
+
+# An ungrouped aggregate over shared grouped aggregates keeps its own constant as well.
+query II
+SELECT signbit(label) AS negative_zero, s FROM (
+  SELECT max(CASE WHEN m < 0 THEN 1 ELSE '0'::DOUBLE END) AS label, sum(n) AS s
+  FROM (SELECT k, max(v) AS m, min(v) AS n FROM grouped_labels GROUP BY k)
+  UNION ALL
+  SELECT max(CASE WHEN m < 0 THEN 1 ELSE '-0'::DOUBLE END), sum(c)
+  FROM (SELECT k, max(v) AS m, count(*) AS c FROM grouped_labels GROUP BY k)
+) ORDER BY s;
+----
+true	2
+false	30
+
+query IIII
+SELECT signbit(x.label), x.s, signbit(y.label), y.s FROM
+  (SELECT max(CASE WHEN m < 0 THEN 1 ELSE '0'::FLOAT END) AS label, sum(n) AS s
+   FROM (SELECT k, max(v) AS m, min(v) AS n FROM grouped_labels GROUP BY k) WHERE m > 0) x,
+  (SELECT max(CASE WHEN m < 0 THEN 1 ELSE '-0'::FLOAT END) AS label, sum(c) AS s
+   FROM (SELECT k, max(v) AS m, count(*) AS c FROM grouped_labels GROUP BY k) WHERE m > 0) y;
+----
+false	30	true	2
+
+# Input projections that differ only in the sign of zero keep their own aggregate when the aggregates differ too.
+statement ok
+CREATE TABLE grouped_signs(k INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO grouped_signs VALUES (1, 10), (2, 20);
+
+query IIII
+SELECT x.k, signbit(x.m), signbit(y.m), y.n
+FROM (SELECT k, max(c) m FROM (SELECT k, CASE WHEN a < 0 THEN 1 ELSE '0'::DOUBLE END AS c FROM grouped_signs) GROUP BY k) x
+JOIN (SELECT k, max(c) m, count(*) n FROM (SELECT k, CASE WHEN a < 0 THEN 1 ELSE '-0'::DOUBLE END AS c FROM grouped_signs) GROUP BY k) y
+  ON x.k = y.k
+ORDER BY ALL;
+----
+1	false	true	1
+2	false	true	1
+
+# Joined with the groups of an aggregate over the same input grouped by other keys.
+query II
+SELECT x.k, x.total FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT g FROM grouped_input GROUP BY g) u ON x.k = u.g
+UNION ALL
+SELECT y.k, y.largest FROM (SELECT k, max(a) largest FROM grouped_input GROUP BY k) y
+JOIN (SELECT g FROM grouped_input GROUP BY g) w ON y.k <= w.g
+ORDER BY ALL;
+----
+0	30
+0	30
+0	30
+0	105
+1	36
+1	36
+1	127
+2	37
+2	149
+
+# The same groups compared crosswise.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g) y ON x.k = y.g AND x.g = y.k
+ORDER BY ALL;
+----
+0	0	45	300.00
+0	1	35	360.00
+0	2	25	270.00
+1	0	42	250.00
+1	1	48	310.00
+1	2	26	370.00
+2	0	39	200.00
+2	1	37	260.00
+2	2	51	320.00
+
+# A HAVING between the join and one of the aggregates.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g HAVING max(b) < 250) y ON x.k = y.k AND x.g = y.g
+ORDER BY ALL;
+----
+0	2	25	200.00
+3	0	21	180.00
+3	1	13	130.00
+
+# Each side with its own HAVING.
+query IIIR
+SELECT x.k, x.g, x.total, y.largest
+FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g HAVING sum(a) > 20) x
+JOIN (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g HAVING max(b) < 300) y ON x.k = y.k AND x.g = y.g
+ORDER BY ALL;
+----
+0	1	35	250.00
+0	2	25	200.00
+1	2	26	260.00
+2	0	39	270.00
+3	0	21	180.00
+4	2	29	290.00
+
+# A HAVING on one side with the keys compared through a cast: the join stays, with its filter.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k HAVING max(b) < 390) y ON x.k::BIGINT = y.k::BIGINT
+ORDER BY ALL;
+----
+0	105	300.00
+1	127	360.00
+2	149	370.00
+3	136	380.00
+
+# An aggregate in the seed of a recursive CTE whose scan a join filters, with a sibling outside the CTE.
+statement ok
+CREATE TABLE seed_facts AS SELECT (i // 10)::INTEGER AS root, i::INTEGER AS v FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE seed_wanted AS SELECT i::INTEGER AS root, i = 7 AS keep FROM range(100) t(i);
+
+query II
+WITH RECURSIVE w(root, s, depth) AS (
+    SELECT root, sum(v), 0 FROM seed_facts GROUP BY root
+    UNION ALL
+    SELECT root, s, depth + 1 FROM w WHERE depth < 3
+)
+SELECT (SELECT count(*) || '/' || sum(s) FROM w JOIN seed_wanted b ON w.root = b.root WHERE b.keep) AS joined,
+       (SELECT count(*) || '/' || sum(m) FROM (SELECT root, max(v) AS m FROM seed_facts GROUP BY root)) AS siblings;
+----
+4/2980	100/50400
+
+# Stacked projections between the join and the readers.
+query III
+SELECT count(*), sum(l.h::HUGEINT), sum(r.h::HUGEINT)
+FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, sum(a) AS h FROM grouped_input GROUP BY k HAVING sum(a) > 110)))) l
+JOIN (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM (SELECT k, hash(h, h) AS h FROM
+       (SELECT k, max(a) AS h FROM grouped_input GROUP BY k HAVING max(a) > 35)))) r
+ON l.k = r.k;
+----
+4	41910874957954689714	45496527321509012843
+
+# A HAVING that can throw or a projection that is volatile between the join and the reader keeps the join,
+# with and without common subplans.
+statement ok
+CREATE TABLE volatile_t AS
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE (i % 50)::INTEGER END AS k, i::INTEGER AS a FROM range(5000) r(i);
+
+# A UNION whose active member is NULL is not NULL itself, but is not equal to itself either.
+statement ok
+CREATE TABLE union_keyed (u UNION(a INTEGER, b VARCHAR), v INTEGER);
+
+statement ok
+INSERT INTO union_keyed VALUES (union_value(a := NULL::INTEGER), 1), (union_value(b := 'x'), 2);
+
+statement ok
+CREATE TABLE union_in_struct AS SELECT {'u': u, 'n': v % 2} AS s, v FROM union_keyed;
+
+foreach disabled common_subplan regex_range
+
+statement ok
+SET disabled_optimizers='{disabled}';
+
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input WHERE a < 12 GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input WHERE a < 12 GROUP BY k HAVING sum(a)::TINYINT > 0) y ON x.k = y.k
+ORDER BY ALL;
+----
+0	15	100.00
+1	18	110.00
+2	2	20.00
+3	11	80.00
+4	13	90.00
+
+# nextval runs for every group of its reader, not only for the groups the other reader keeps.
+statement ok
+CREATE OR REPLACE SEQUENCE volatile_seq;
+
+query II
+SELECT count(*), count(x.n)
+FROM (SELECT k, s, nextval('volatile_seq') AS n FROM (SELECT k, sum(a) s FROM volatile_t GROUP BY k)) x
+JOIN (SELECT k, max(a) mx FROM volatile_t GROUP BY k HAVING max(a) > 4970) y ON x.k = y.k;
+----
+27	27
+
+query I
+SELECT currval('volatile_seq');
+----
+51
+
+# A nullable aggregate compared with = keeps the groups where it is not NULL.
+query IIII
+SELECT x.k, x.f, y.k, y.f
+FROM (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, sum(a) FILTER (WHERE k = 1) AS f FROM grouped_input GROUP BY k) y
+  ON x.k IS NOT DISTINCT FROM y.k AND x.f = y.f;
+----
+1	127	1	127
+
+# Joined with = on a UNION group: the group with the NULL member finds no partner.
+query III
+SELECT x.u, x.s, y.m
+FROM (SELECT u, sum(v) AS s FROM union_keyed GROUP BY u) x
+JOIN (SELECT u, max(v) AS m FROM union_keyed GROUP BY u) y ON x.u = y.u;
+----
+x	2	2
+
+query IIII
+SELECT x.u, x.v, x.s, y.m
+FROM (SELECT u, v, sum(v) AS s FROM union_keyed GROUP BY u, v) x
+JOIN (SELECT u, v, max(v) AS m FROM union_keyed GROUP BY u, v) y ON x.u = y.u AND x.v = y.v;
+----
+x	2	2	2
+
+# IS NOT DISTINCT FROM keeps it.
+query III
+SELECT x.u, x.s, y.m
+FROM (SELECT u, sum(v) AS s FROM union_keyed GROUP BY u) x
+JOIN (SELECT u, max(v) AS m FROM union_keyed GROUP BY u) y ON x.u IS NOT DISTINCT FROM y.u
+ORDER BY ALL;
+----
+NULL	1	1
+x	2	2
+
+# Nested in a STRUCT, the NULL member compares equal, as NULLs within nested values do.
+query III
+SELECT x.s, x.total, y.m
+FROM (SELECT s, sum(v) AS total FROM union_in_struct GROUP BY s) x
+JOIN (SELECT s, max(v) AS m FROM union_in_struct GROUP BY s) y ON x.s = y.s
+ORDER BY ALL;
+----
+{'u': NULL, 'n': 1}	1	1
+{'u': x, 'n': 0}	2	2
+
+endloop
+
+statement ok
+SET disabled_optimizers='';
