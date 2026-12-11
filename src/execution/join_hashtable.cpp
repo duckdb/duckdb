@@ -2624,15 +2624,19 @@ void ScanStructure::NextSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data, D
 		return;
 	}
 
-	SelectionVector sel;
 	const bool full_identity = result_count == keys.size();
 	if (!full_identity) {
-		sel.Initialize(keys.size());
+		// SEMI/ANTI need no deferred matches, so use last_sel_vector as a spare while downstream holds the last result.
+		std::swap(lhs_sel_vector, last_sel_vector);
+		if (lhs_sel_vector.Capacity() < keys.size() ||
+		    lhs_sel_vector.sel_data().use_count(std::memory_order_acquire) != 1) {
+			lhs_sel_vector.Initialize(keys.size());
+		}
 		optional<array_ptr<sel_t>> true_sel, false_sel;
-		(MATCH ? true_sel : false_sel) = array_ptr<sel_t>(sel.data(), sel.Capacity());
+		(MATCH ? true_sel : false_sel) = array_ptr<sel_t>(lhs_sel_vector.data(), lhs_sel_vector.Capacity());
 		SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
 	}
-	ProjectProbeColumns(probe_data, sel, result_count, result, full_identity);
+	ProjectProbeColumns(probe_data, lhs_sel_vector, result_count, result, full_identity);
 }
 
 void ScanStructure::NextSemiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
