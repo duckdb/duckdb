@@ -103,8 +103,24 @@ bool StatisticsPropagator::IsRemovable(const Expression &expr) {
 FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatistics &lstats,
                                                                 const BaseStatistics &rstats,
                                                                 ExpressionType comparison) {
-	if (lstats.GetStatsType() == StatisticsType::STRING_STATS &&
-	    rstats.GetStatsType() == StatisticsType::STRING_STATS) {
+	const auto lstats_type = lstats.GetStatsType();
+	if (lstats_type != rstats.GetStatsType()) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	switch (lstats_type) {
+	case StatisticsType::NUMERIC_STATS: {
+		const bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
+		if (lstats.GetType() == rstats.GetType()) {
+			return NumericStats::PropagateComparison(lstats, rstats, comparison, has_null);
+		}
+		if (!NumericStats::HasMinMax(lstats) || !NumericStats::HasMinMax(rstats)) {
+			// no stats available: nothing to prune
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		return PropagateValueComparison(NumericStats::Min(lstats), NumericStats::Max(lstats), NumericStats::Min(rstats),
+		                                NumericStats::Max(rstats), comparison, has_null);
+	}
+	case StatisticsType::STRING_STATS: {
 		if (lstats.GetType() != rstats.GetType()) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
@@ -127,9 +143,7 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
 		return PropagateValueComparison(lmin, lmax, rmin, rmax, comparison, has_null);
 	}
-
-	if (lstats.GetStatsType() == StatisticsType::BIGNUM_STATS &&
-	    rstats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+	case StatisticsType::BIGNUM_STATS: {
 		if (lstats.GetType() != rstats.GetType() || !BignumStats::HasMinMax(lstats) ||
 		    !BignumStats::HasMinMax(rstats)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
@@ -138,33 +152,9 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 		return PropagateValueComparison(BignumStats::Min(lstats), BignumStats::Max(lstats), BignumStats::Min(rstats),
 		                                BignumStats::Max(rstats), comparison, has_null);
 	}
-
-	switch (lstats.GetType().InternalType()) {
-	case PhysicalType::BOOL:
-	case PhysicalType::UINT8:
-	case PhysicalType::UINT16:
-	case PhysicalType::UINT32:
-	case PhysicalType::UINT64:
-	case PhysicalType::UINT128:
-	case PhysicalType::INT8:
-	case PhysicalType::INT16:
-	case PhysicalType::INT32:
-	case PhysicalType::INT64:
-	case PhysicalType::INT128:
-	case PhysicalType::FLOAT:
-	case PhysicalType::DOUBLE:
-	case PhysicalType::INTERVAL:
-		break;
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!NumericStats::HasMinMax(lstats) || !NumericStats::HasMinMax(rstats)) {
-		// no stats available: nothing to prune
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-	return PropagateValueComparison(NumericStats::Min(lstats), NumericStats::Max(lstats), NumericStats::Min(rstats),
-	                                NumericStats::Max(rstats), comparison, has_null);
 }
 
 ExpressionType StatisticsPropagator::SimplifyDistinctComparison(ExpressionType comparison,
