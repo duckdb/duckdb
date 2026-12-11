@@ -515,6 +515,19 @@ vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientCo
 	}
 }
 
+//! Of the statements an expansion produces, only the last can take parameters: the earlier ones run before it binds
+static bool ParametersOutsideLastStatement(const vector<unique_ptr<SQLStatement>> &statements, idx_t parameter_count) {
+	if (statements.size() <= 1) {
+		return false;
+	}
+	for (idx_t i = 0; i + 1 < statements.size(); i++) {
+		if (!statements[i]->named_param_map.empty()) {
+			return true;
+		}
+	}
+	return statements.back()->named_param_map.size() < parameter_count;
+}
+
 //! Snapshot the metadata that the PreparedStatement handle exposes to the user
 static PreparedStatementInfo GetPreparedStatementInfo(PreparedStatementData &data) {
 	PreparedStatementInfo info;
@@ -559,7 +572,7 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	auto expanded = PreprocessStatementInternal(lock, std::move(statement));
 	if (expanded.statements.size() != 1) {
 		D_ASSERT(written_statement);
-		if (!written_statement->named_param_map.empty()) {
+		if (ParametersOutsideLastStatement(expanded.statements, written_statement->named_param_map.size())) {
 			throw InvalidInputException(EXPANDING_PARAMETERS_ERROR);
 		}
 		return make_uniq<PreparedStatement>(shared_from_this(), std::move(written_statement));
@@ -617,24 +630,27 @@ StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> stateme
 		    try {
 			    // Expanded inside this transaction, so an expansion error leaves the caller's transaction as a bind
 			    // error does
-			    const bool has_parameters = !statement->named_param_map.empty();
+			    auto named_param_map = statement->named_param_map;
 			    auto expanded = StatementPreprocessor(*this).ExpandStatement(std::move(statement));
 			    if (expanded.statements.empty()) {
 				    signature.properties.return_type = StatementReturnType::NOTHING;
 				    return;
 			    }
 			    if (expanded.statements.size() > 1) {
-				    if (has_parameters) {
+				    if (ParametersOutsideLastStatement(expanded.statements, named_param_map.size())) {
 					    throw InvalidInputException(EXPANDING_PARAMETERS_ERROR);
 				    }
 				    // The placeholder the planner reports for a result known only at execution
 				    signature.names = {"unknown"};
 				    signature.types = {LogicalTypeId::UNKNOWN};
 				    signature.metadata_deferred = true;
+				    for (auto &entry : named_param_map) {
+					    signature.parameters.push_back({entry.first, entry.second, LogicalTypeId::UNKNOWN});
+				    }
 				    return;
 			    }
 			    auto bound = std::move(expanded.statements[0]);
-			    auto named_param_map = bound->named_param_map;
+			    named_param_map = bound->named_param_map;
 			    Planner planner(*this, PlanningMode::BIND_ONLY);
 			    planner.CreatePlan(std::move(bound));
 			    signature.names = planner.names;
@@ -796,13 +812,13 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	// the statement is moved into the query - keep the source text for error reporting
 	auto query = statement->query;
 	const auto statement_type = statement->type;
-	const bool has_parameters =
-	    !statement->named_param_map.empty() || (parameters.statement_args && !parameters.statement_args->empty());
+	const idx_t parameter_count = MaxValue<idx_t>(statement->named_param_map.size(),
+	                                              parameters.statement_args ? parameters.statement_args->size() : 0);
 	PreprocessedStatement preprocessed;
 	try {
 		preprocessed = PreprocessStatementInternal(lock, std::move(statement));
 		auto &statements = preprocessed.statements;
-		if (statements.size() > 1 && has_parameters) {
+		if (ParametersOutsideLastStatement(statements, parameter_count)) {
 			throw InvalidInputException(EXPANDING_PARAMETERS_ERROR);
 		}
 		if (verify) {
@@ -834,6 +850,9 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 		return ErrorResult<QueryResult>(std::move(error), query);
 	}
 	active_query->outside_local_transaction = outside_local_transaction;
+	if (expands && parameters.statement_args) {
+		active_query->statement_args = *parameters.statement_args;
+	}
 
 	unique_ptr<QueryResult> handle;
 	unique_ptr<QueryResult> result;
@@ -847,7 +866,8 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 		}
 		auto statement = active_query->TakeNextStatement();
 		NotifyStatementBeginInternal(lock);
-		result = SubmitStatementInternal(lock, std::move(statement), parameters);
+		result = SubmitStatementInternal(lock, std::move(statement),
+		                                 expands ? QueryParameters(parameters.format) : parameters);
 		if (!result && ClientConfig::GetConfig(*this).get_result_collector) {
 			result = RunToResultStatementInternal(lock, *handle);
 		}

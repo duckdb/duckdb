@@ -894,13 +894,7 @@ TEST_CASE("Parameters on a statement that expands are refused", "[api][expanding
 	CreateNumbers(con, 10);
 	vector<Value> values {Value::INTEGER(1)};
 
-	unique_ptr<QueryResult> handle;
-	SECTION("a PIVOT") {
-		handle = con.Submit("PIVOT sales ON year USING sum(amount + $1)", values);
-	}
-	SECTION("an ALTER") {
-		handle = con.Submit("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT ((random() * 0)::INTEGER + $1)", values);
-	}
+	auto handle = con.Submit("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT ((random() * 0)::INTEGER + $1)", values);
 	REQUIRE(handle->HasError());
 	REQUIRE(StringUtil::Contains(handle->GetError(), "parameters are not supported for a statement that expands"));
 	REQUIRE(PivotEnumCount(con) == 0);
@@ -1539,8 +1533,14 @@ TEST_CASE("BindStatement on a statement that expands reports deferred metadata",
 		REQUIRE(Names(signature.names) == vector<string> {"unknown"});
 		REQUIRE(signature.types == vector<LogicalType> {LogicalTypeId::UNKNOWN});
 	}
-	SECTION("with a parameter") {
-		REQUIRE_THROWS_WITH(con.context->BindStatement(ParseOne(con, "PIVOT sales ON year USING sum(amount + $1)")),
+	SECTION("with a parameter in its last statement") {
+		auto signature = con.context->BindStatement(ParseOne(con, "PIVOT sales ON year USING sum(amount + $1)"));
+		REQUIRE(signature.metadata_deferred);
+		REQUIRE(signature.parameters.size() == 1);
+	}
+	SECTION("with a parameter in an earlier statement") {
+		REQUIRE_THROWS_WITH(con.context->BindStatement(ParseOne(
+		                        con, "ALTER TABLE t ADD COLUMN c INTEGER DEFAULT ((random() * 0)::INTEGER + $1)")),
 		                    Catch::Contains("parameters are not supported for a statement that expands"));
 	}
 	REQUIRE(PivotEnumCount(con) == 0);
@@ -1633,6 +1633,22 @@ TEST_CASE("Executing a prepared statement that expands runs it", "[api][expandin
 		REQUIRE(CHECK_COLUMN(result, 0, {"ams", "rtm"}));
 		REQUIRE(CHECK_COLUMN(result, 1, {10, 30}));
 		REQUIRE(CHECK_COLUMN(result, 2, {20, 40}));
+	}
+	SECTION("a PIVOT with a parameter outside its source") {
+		auto prepared = PrepareGroup(con, "PIVOT sales ON year USING sum(amount + $1) ORDER BY city");
+		REQUIRE(prepared->GetParameterCount() == 1);
+		auto result = prepared->Execute(1);
+		REQUIRE(CHECK_COLUMN(result, 1, {11, 31}));
+		REQUIRE(CHECK_COLUMN(result, 2, {21, 41}));
+		result = prepared->Execute(2);
+		REQUIRE(CHECK_COLUMN(result, 1, {12, 32}));
+		REQUIRE(CHECK_COLUMN(result, 2, {22, 42}));
+
+		prepared =
+		    PrepareGroup(con, "SELECT b.i, p.* FROM (SELECT i FROM range(5) t(i) WHERE i < ?) b "
+		                      "CROSS JOIN (PIVOT (VALUES ('g0'), ('g1')) t(g) ON g USING count(*)) p ORDER BY b.i");
+		result = prepared->Execute(2);
+		REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
 	}
 	SECTION("a parsed PIVOT") {
 		auto result = con.Prepare(ParseOne(con, SALES_PIVOT))->Execute();
@@ -1753,17 +1769,14 @@ TEST_CASE("Parameters on a prepared statement that expands are refused", "[api][
 	Connection con(db);
 	CreateSales(con);
 	CreateNumbers(con, 10);
-	constexpr const char *PARAMETER_PIVOT = "PIVOT sales ON year USING sum(amount + $1)";
+	constexpr const char *PARAMETER_ALTER = "ALTER TABLE t ADD COLUMN c INTEGER DEFAULT ((random() * 0)::INTEGER + $1)";
 
 	unique_ptr<PreparedStatement> prepared;
-	SECTION("a PIVOT") {
-		prepared = con.Prepare(PARAMETER_PIVOT);
-	}
-	SECTION("a parsed PIVOT") {
-		prepared = con.Prepare(ParseOne(con, PARAMETER_PIVOT));
-	}
 	SECTION("an ALTER") {
-		prepared = con.Prepare("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT ((random() * 0)::INTEGER + $1)");
+		prepared = con.Prepare(PARAMETER_ALTER);
+	}
+	SECTION("a parsed ALTER") {
+		prepared = con.Prepare(ParseOne(con, PARAMETER_ALTER));
 	}
 	REQUIRE(prepared->HasError());
 	REQUIRE(StringUtil::Contains(prepared->GetError(), "parameters are not supported for a statement that expands"));

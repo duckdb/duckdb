@@ -43,6 +43,8 @@ public:
 	bool collector_built_result = false;
 	//! The format every statement of the query is submitted in; null is the chunk format
 	shared_ptr<ResultFormat> format;
+	//! The parameter values of a statement that expands into several, for its last statement
+	identifier_map_t<BoundParameterData> statement_args;
 	//! The consumer's retention decision, applied to the result statement's buffer when it is created
 	ResultLifetime retention = ResultLifetime::UNDECIDED;
 	//! Whether the statement whose rows the result carries has started
