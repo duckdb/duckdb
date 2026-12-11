@@ -12,6 +12,7 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -271,52 +272,60 @@ bool TryGetGroupKeyDistinctUpperBound(const Expression &group, optional_ptr<Base
 	}
 }
 
-// Tighten a plain GROUP BY's estimated cardinality using an upper bound on the number of distinct
-// group-key combinations: the saturating product over the group keys of each key's distinct-value
-// upper bound (see TryGetGroupKeyDistinctUpperBound). The estimate is only ever lowered - we take the
-// min of the bound, the existing estimate and the input's maximum cardinality when that is known.
-void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_ptr<NodeStatistics> input_stats) {
-	if (aggr.groups.empty()) {
-		return; // ungrouped aggregate: handled separately (always one row)
+bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefinitionScope> cte_scope, hugeint_t ceiling,
+                            hugeint_t &bound) {
+	if (aggr.groups.size() == 1) {
+		return TryGetGroupKeyDistinctUpperBound(*aggr.groups[0], aggr.group_stats[0].get(), bound);
 	}
-	if (aggr.grouping_sets.size() > 1) {
-		// multiple grouping sets emit a key combination per set - the simple product bound does not apply
-		return;
-	}
-	if (aggr.group_stats.size() != aggr.groups.size()) {
-		return;
-	}
-
-	// saturate the product at the maximum idx_t so it can never overflow or raise the estimate.
-	// NB: hugeint_t's implicit constructor takes int64_t, so build UINT64_MAX via the {upper, lower} form -
-	// passing the uint64 value directly would wrap to -1.
-	const hugeint_t ceiling(0, NumericLimits<idx_t>::Maximum());
-	hugeint_t domain_bound = 1;
-	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+	vector<hugeint_t> bounds;
+	bounds.reserve(aggr.groups.size());
+	idx_t column_refs = 0;
+	bool can_tighten = false;
+	for (idx_t i = 0; i < aggr.groups.size(); i++) {
 		hugeint_t key_bound;
-		if (!TryGetGroupKeyDistinctUpperBound(*aggr.groups[group_idx], aggr.group_stats[group_idx].get(), key_bound)) {
-			// one key with an unbounded domain makes the whole product unbounded: no useful cap
-			return;
+		if (!TryGetGroupKeyDistinctUpperBound(*aggr.groups[i], aggr.group_stats[i].get(), key_bound)) {
+			return false;
 		}
-		if (key_bound > ceiling) {
-			key_bound = ceiling;
-		}
-		if (!Hugeint::TryMultiply(domain_bound, key_bound, domain_bound) || domain_bound > ceiling) {
-			domain_bound = ceiling;
+		bounds.push_back(key_bound);
+		column_refs += aggr.groups[i]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		can_tighten |= key_bound < ceiling;
+	}
+	// Even if every key is an alias, the domain product cannot be smaller than the smallest bound.
+	if (can_tighten && column_refs >= 2) {
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, nullptr, cte_scope);
+		for (auto merge : properties.GetDirectColumnAliases(*aggr.children[0], aggr.groups)) {
+			bounds[merge.representative] = MinValue(bounds[merge.representative], bounds[merge.alias]);
+			bounds[merge.alias] = 1;
 		}
 	}
 
-	idx_t bound;
-	if (!Hugeint::TryCast<idx_t>(domain_bound, bound)) {
+	bound = 1;
+	for (auto &key_bound : bounds) {
+		if (!Hugeint::TryMultiply(bound, key_bound, bound) || bound >= ceiling) {
+			bound = ceiling;
+			break;
+		}
+	}
+	return true;
+}
+
+void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_ptr<NodeStatistics> input_stats,
+                                               optional_ptr<const CTEDefinitionScope> cte_scope) {
+	// Multiple grouping sets can emit the same combination once per set.
+	if (aggr.groups.empty() || aggr.grouping_sets.size() > 1 || aggr.group_stats.size() != aggr.groups.size()) {
 		return;
 	}
-	// the result of an aggregate can never have more rows than its input: clamp with the input's maximum
-	// cardinality, not its estimate - an estimate is not an upper bound (a cross product is estimated as the
-	// larger of its inputs, not their product)
+	// An input maximum caps the number of groups. Its estimated row count need not be an upper bound.
+	idx_t bound = aggr.has_estimated_cardinality ? aggr.estimated_cardinality : NumericLimits<idx_t>::Maximum();
 	if (input_stats && input_stats->has_max_cardinality) {
 		bound = MinValue<idx_t>(bound, input_stats->max_cardinality);
 	}
-	// only ever tighten the estimate
+	const hugeint_t ceiling(0, bound);
+	hugeint_t domain_bound;
+	if (!TryGetGroupDomainBound(aggr, cte_scope, ceiling, domain_bound)) {
+		return;
+	}
+	bound = Hugeint::Cast<idx_t>(MinValue(domain_bound, ceiling));
 	if (!aggr.has_estimated_cardinality || bound < aggr.estimated_cardinality) {
 		aggr.SetEstimatedCardinality(bound);
 	}
@@ -631,7 +640,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggr
 	// back to an input-proportional guess. Now that the propagated group statistics are available, tighten the
 	// estimate by an upper bound on the number of distinct group-key combinations - the same group-key domain the
 	// physical perfect-hash-aggregate path derives from min/max and type.
-	CapGroupedAggregateCardinalityByKeyDomain(aggr, node_stats.get());
+	CapGroupedAggregateCardinalityByKeyDomain(aggr, node_stats.get(), cte_scope);
 	if (node_stats && node_stats->has_max_cardinality && !aggr.grouping_sets.empty()) {
 		idx_t max_cardinality = 0;
 		for (const auto &grouping_set : aggr.grouping_sets) {

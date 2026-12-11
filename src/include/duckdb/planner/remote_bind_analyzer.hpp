@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/optimizer/remote_pushdown_optimizer.hpp
+// duckdb/planner/remote_bind_analyzer.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -83,25 +83,24 @@ struct RemotePushdownState {
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
 };
 
-class RemotePushdownOptimizer {
+class RemoteBindAnalyzer {
 public:
-	explicit RemotePushdownOptimizer(Binder &binder);
-	explicit RemotePushdownOptimizer(optional_ptr<RemotePushdownOptimizer> parent);
+	explicit RemoteBindAnalyzer(Binder &binder);
+	explicit RemoteBindAnalyzer(optional_ptr<RemoteBindAnalyzer> parent);
 
 	void Rewrite(unique_ptr<SQLStatement> &statement);
 
-	//! Drop the given catalog qualifier from every name in the tree. A two-part name (e.g. "db1.t") parses as
-	//! schema.name, so the catalog can sit in either slot
-	static void StripCatalogName(SQLStatement &statement, const Identifier &catalog_name);
-	static void StripCatalogName(QueryNode &node, const Identifier &catalog_name);
-	static void StripCatalogName(TableRef &ref, const Identifier &catalog_name);
-	static void StripCatalogName(CreateInfo &info, const Identifier &catalog_name);
-	static void StripCatalogName(AlterInfo &info, const Identifier &catalog_name);
-	//! Strip catalog prefix from expression column refs. When strip_subquery_bodies=false, leaves subquery
-	//! bodies untouched (used for partial pushdown where inner subqueries are not being pushed).
-	static void StripCatalogName(ParsedExpression &expr, const Identifier &catalog_name);
+	//! Entry points for the binder. Table references are resolved through Binder::ResolveRemoteTable
+	//! Analyze a statement, rewriting what is pushed down (e.g. constant-folded expressions, a query pushed down on
+	//! its own) in place. A statement that is not covered is Unknown
+	CatalogPushdownResult AnalyzeStatement(SQLStatement &statement);
+	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr
+	unique_ptr<SQLStatement> PushdownStatement(const SQLStatement &statement, CatalogPushdownResult result);
 
 private:
+	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
+	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
+	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
 	void FindRemoteCatalogsInSearchPath();
 	CatalogPushdownResult Rewrite(QueryNode &node);
 	//! The per-type query node handlers are deliberately NOT overloads of Rewrite: calling
@@ -118,7 +117,7 @@ private:
 	//! The two resolve differently when the statement's name carries no explicit catalog qualifier
 	enum class DDLTarget { NEW_ENTRY, EXISTING_ENTRY };
 	//! The per-statement DDL handlers. Like the query node handlers above these are deliberately not
-	//! overloads of Rewrite - they are only ever reached from Rewrite(unique_ptr<SQLStatement> &)
+	//! overloads of Rewrite - they are only reached through AnalyzeStatement
 	CatalogPushdownResult RewriteStatement(CreateStatement &statement);
 	CatalogPushdownResult RewriteStatement(DropStatement &statement);
 	CatalogPushdownResult RewriteStatement(AlterStatement &statement);
@@ -193,10 +192,6 @@ private:
 
 	void FinishPushdown(unique_ptr<SQLStatement> &statement, CatalogPushdownResult result);
 	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
-	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
-	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
-
-	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
 	bool RefersToLocalTable(const ColumnRefExpression &col_ref) const;
 
@@ -204,7 +199,7 @@ private:
 
 private:
 	Binder &binder;
-	optional_ptr<RemotePushdownOptimizer> parent;
+	optional_ptr<RemoteBindAnalyzer> parent;
 	unique_ptr<RemotePushdownState> owned_pushdown_state;
 	RemotePushdownState &pushdown_state;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries

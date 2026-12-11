@@ -376,4 +376,27 @@ vector<ColumnAlias> RelationProperties::GetColumnAliases(LogicalOperator &input,
 	return resolver.Resolve(input, columns);
 }
 
+vector<ColumnAlias> RelationProperties::GetDirectColumnAliases(LogicalOperator &input,
+                                                               const vector<unique_ptr<Expression>> &expressions) {
+	auto layout = layouts.Get(input);
+	vector<idx_t> columns;
+	vector<idx_t> expression_indices;
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		auto position = layout->GetDirectColumnPosition(*expressions[i]);
+		if (position.IsValid()) {
+			columns.push_back(position.GetIndex());
+			expression_indices.push_back(i);
+		}
+	}
+	if (columns.size() < 2) {
+		return {};
+	}
+	auto aliases = GetColumnAliases(input, columns);
+	for (auto &merge : aliases) {
+		merge.representative = expression_indices[merge.representative];
+		merge.alias = expression_indices[merge.alias];
+	}
+	return aliases;
+}
+
 } // namespace duckdb
