@@ -179,6 +179,9 @@ public:
 	bool IsInitialDatabase() const;
 	void SetInitialDatabase();
 	void SetReadOnlyDatabase();
+	//! For a database an extension installs as ClientData::temporary_objects, before installing it. It commits last,
+	//! so if it fails to commit, the changes to the other database stay committed.
+	void SetTemporaryDatabase();
 	void OnDetach(ClientContext &context);
 	RecoveryMode GetRecoveryMode() const {
 		return recovery_mode;
