@@ -15,6 +15,9 @@ SET temp_directory='{TEST_DIR}/temp.tmp'
 statement ok
 SET asof_loop_join_threshold = 0;
 
+statement ok
+SET asof_probe_threshold = 0;
+
 query II
 WITH build AS (
 	SELECT k, ('2021-01-01'::TIMESTAMP + INTERVAL (i) SECOND) AS t, i % 37 AS v

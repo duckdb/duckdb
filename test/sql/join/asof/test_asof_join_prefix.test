@@ -8,6 +8,9 @@ SET debug_asof_iejoin=False
 statement ok
 SET asof_loop_join_threshold = 0;
 
+statement ok
+SET asof_probe_threshold = 0;
+
 #
 # INTEGERs
 #

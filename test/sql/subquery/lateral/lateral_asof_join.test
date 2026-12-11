@@ -37,7 +37,12 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 1	2
 2	2
 
-# cover the loop join and the sorted ASOF operator
+# cover the loop join, the probe and the sorted ASOF operator
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 foreach threshold 0 32
 
 statement ok
@@ -232,8 +237,13 @@ SELECT count(*) FROM (
 
 endloop
 
+endloop
+
 statement ok
 RESET asof_loop_join_threshold;
+
+statement ok
+RESET asof_probe_threshold;
 
 # the window-based debug strategy partitions per domain for orderable key types
 statement ok

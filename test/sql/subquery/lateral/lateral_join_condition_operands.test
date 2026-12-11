@@ -8,6 +8,9 @@ CREATE TABLE probes AS SELECT range % 7 AS k, range AS x FROM range(200);
 statement ok
 CREATE TABLE prices AS SELECT range * 3 AS ts, range AS p FROM range(50);
 
+statement ok
+SET asof_probe_threshold = 0;
+
 # run the comparison blocks under both ASOF strategies
 foreach threshold 0 64
 

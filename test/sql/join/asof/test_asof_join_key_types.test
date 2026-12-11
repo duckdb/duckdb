@@ -8,6 +8,11 @@ CREATE TABLE l AS SELECT i AS g, i - 1 AS ts FROM range(2000) r(i);
 statement ok
 CREATE TABLE r AS SELECT i AS g, i AS ts FROM range(2000) r(i);
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 # every left row precedes the right row of its group, so nothing matches
 query I
 SELECT count(*) FROM l ASOF JOIN r ON l.g = r.g AND l.ts >= r.ts;
@@ -51,7 +56,7 @@ SELECT count(*) FROM l ASOF JOIN r ON l.g::BIT = r.g::BIT AND l.ts >= r.ts;
 
 # with matches: every right row precedes the left row of its group
 statement ok
-CREATE TABLE l2 AS SELECT i AS g, i + 1 AS ts FROM range(2000) r(i);
+CREATE OR REPLACE TABLE l2 AS SELECT i AS g, i + 1 AS ts FROM range(2000) r(i);
 
 query II
 SELECT count(*), count(*) FILTER (l2.g <> r.g) FROM l2 ASOF JOIN r ON row(l2.g, 1) = row(r.g, 1) AND l2.ts >= r.ts;
@@ -72,3 +77,5 @@ query II
 SELECT count(*), count(*) FILTER (l2.g <> r.g) FROM l2 ASOF JOIN r ON l2.g::VARIANT = r.g::VARIANT AND l2.ts >= r.ts;
 ----
 2000	0
+
+endloop

@@ -1,0 +1,344 @@
+# name: test/sql/join/asof/test_asof_probe.test
+# description: An ASOF join probes a small right side instead of sorting the left side
+# group: [asof]
+
+statement ok
+SET asof_loop_join_threshold = 0;
+
+statement ok
+CREATE TABLE prices (k INTEGER, t INTEGER, price INTEGER);
+
+statement ok
+INSERT INTO prices VALUES (1, 1, 10), (1, 5, 50), (2, 2, 20), (NULL, 0, 90), (1, NULL, 99), (3, 9, 30);
+
+statement ok
+CREATE TABLE trades (id INTEGER, k INTEGER, t INTEGER);
+
+statement ok
+INSERT INTO trades VALUES (1, 1, 0), (2, 1, 1), (3, 1, 4), (4, 1, 7), (5, 2, 3), (6, 2, NULL), (7, NULL, 3), (8, 4, 3);
+
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
+query II
+SELECT t.id, p.price FROM trades t ASOF JOIN prices p ON t.k = p.k AND t.t >= p.t ORDER BY ALL;
+----
+2	10
+3	10
+4	50
+5	20
+
+query II
+SELECT t.id, p.price FROM trades t ASOF LEFT JOIN prices p ON t.k = p.k AND t.t > p.t ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	10
+4	50
+5	20
+6	NULL
+7	NULL
+8	NULL
+
+query II
+SELECT t.id, p.price FROM trades t ASOF RIGHT JOIN prices p ON t.k = p.k AND t.t <= p.t ORDER BY ALL;
+----
+1	10
+2	10
+3	50
+NULL	20
+NULL	30
+NULL	90
+NULL	99
+
+query II
+SELECT t.id, p.price FROM trades t ASOF FULL JOIN prices p ON t.k = p.k AND t.t < p.t ORDER BY ALL;
+----
+1	10
+2	50
+3	50
+4	NULL
+5	NULL
+6	NULL
+7	NULL
+8	NULL
+NULL	20
+NULL	30
+NULL	90
+NULL	99
+
+# NULL keys match under IS NOT DISTINCT FROM
+query II
+SELECT t.id, p.price FROM trades t ASOF JOIN prices p ON t.k IS NOT DISTINCT FROM p.k AND t.t >= p.t ORDER BY ALL;
+----
+2	10
+3	10
+4	50
+5	20
+7	90
+
+# No equality
+query II
+SELECT t.id, p.price FROM trades t ASOF JOIN prices p ON t.t >= p.t ORDER BY ALL;
+----
+1	90
+2	10
+3	20
+4	50
+5	20
+7	20
+8	20
+
+# An empty right side
+query II
+SELECT t.id, p.price FROM trades t ASOF FULL JOIN (FROM prices WHERE price < 0) p ON t.k = p.k AND t.t >= p.t ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+7	NULL
+8	NULL
+
+endloop
+
+# Probe mode against the ASOF operator, by value type and key layout
+statement ok
+CREATE TABLE r AS SELECT
+	CASE WHEN i % 7 = 0 THEN NULL ELSE i % 3 END AS k_int,
+	CASE WHEN i % 7 = 0 THEN NULL ELSE 's' || (i % 3) END AS k_varchar,
+	CASE WHEN i % 5 = 0 THEN '-0.0'::DOUBLE WHEN i % 5 = 1 THEN 'nan'::DOUBLE ELSE i % 3 END AS k_double,
+	{'x': i % 3} AS k_struct,
+	i % 2 AS k2,
+	CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 37) % 100 - 50 END AS v_int,
+	CASE WHEN i % 11 = 0 THEN NULL WHEN i % 9 = 0 THEN 'nan'::DOUBLE WHEN i % 9 = 1 THEN '-0.0'::DOUBLE WHEN i % 9 = 2 THEN 'inf' ELSE ((i * 37) % 100) / 3.0 END AS v_double,
+	((i * 37) % 100 / 7.0)::FLOAT AS v_float,
+	TIMESTAMP '2020-01-01' + INTERVAL ((i * 37) % 100) HOUR AS v_ts,
+	((i * 37) % 100)::UTINYINT AS v_utinyint,
+	((i * 37) % 100)::HUGEINT * 100000000000000000000::HUGEINT AS v_hugeint,
+	lpad(((i * 37) % 100)::VARCHAR, 3, '0') AS v_varchar,
+	INTERVAL ((i * 37) % 100) HOUR AS v_interval,
+	{'a': (i * 37) % 10, 'b': (i * 37) % 100} AS v_struct,
+	i AS price
+FROM range(60) t(i);
+
+statement ok
+CREATE TABLE l AS SELECT
+	CASE WHEN i % 13 = 0 THEN NULL ELSE i % 4 END AS k_int,
+	CASE WHEN i % 13 = 0 THEN NULL ELSE 's' || (i % 4) END AS k_varchar,
+	CASE WHEN i % 6 = 0 THEN 0.0 WHEN i % 6 = 1 THEN 'nan'::DOUBLE ELSE i % 4 END AS k_double,
+	{'x': i % 4} AS k_struct,
+	i % 3 AS k2,
+	CASE WHEN i % 17 = 0 THEN NULL ELSE (i * 7919) % 110 - 55 END AS v_int,
+	CASE WHEN i % 17 = 0 THEN NULL WHEN i % 23 = 0 THEN 'nan'::DOUBLE WHEN i % 23 = 1 THEN 0.0 WHEN i % 23 = 2 THEN '-inf' ELSE ((i * 7919) % 110) / 3.0 END AS v_double,
+	((i * 7919) % 110 / 7.0)::FLOAT AS v_float,
+	TIMESTAMP '2020-01-01' + INTERVAL ((i * 7919) % 110) HOUR + INTERVAL 30 MINUTE AS v_ts,
+	((i * 7919) % 110)::UTINYINT AS v_utinyint,
+	((i * 7919) % 110)::HUGEINT * 100000000000000000000::HUGEINT AS v_hugeint,
+	lpad(((i * 7919) % 110)::VARCHAR, 3, '0') AS v_varchar,
+	INTERVAL ((i * 7919) % 110) HOUR + INTERVAL 30 MINUTE AS v_interval,
+	{'a': (i * 7919) % 11, 'b': (i * 7919) % 110} AS v_struct,
+	i AS id
+FROM range(1000) t(i);
+
+# Every value type under every comparison
+foreach val int double float ts utinyint hugeint varchar interval struct
+
+foreach cmp >= > <= <
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val};
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val})
+	UNION ALL
+	(SELECT l.id, r.v_{val} FROM l ASOF FULL JOIN r ON l.k_int = r.k_int AND l.v_{val} {cmp} r.v_{val} EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+endloop
+
+# Every key layout under every join type, for a fixed-width and a string value
+foreach val int varchar
+
+foreach key int varchar double struct
+
+foreach jt INNER LEFT RIGHT FULL
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val};
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val})
+	UNION ALL
+	(SELECT l.id, r.v_{val} FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.v_{val} >= r.v_{val} EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+# Two keys
+foreach key int varchar
+
+foreach jt INNER LEFT RIGHT FULL
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.k2 = r.k2 AND l.v_ts >= r.v_ts;
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.k2 = r.k2 AND l.v_ts >= r.v_ts)
+	UNION ALL
+	(SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} = r.k_{key} AND l.k2 = r.k2 AND l.v_ts >= r.v_ts EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+endloop
+
+# NULL-safe keys
+foreach key int varchar
+
+foreach jt INNER LEFT RIGHT FULL
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} IS NOT DISTINCT FROM r.k_{key} AND l.v_ts >= r.v_ts;
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} IS NOT DISTINCT FROM r.k_{key} AND l.v_ts >= r.v_ts)
+	UNION ALL
+	(SELECT l.id, r.price FROM l ASOF {jt} JOIN r ON l.k_{key} IS NOT DISTINCT FROM r.k_{key} AND l.v_ts >= r.v_ts EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+endloop
+
+# A right side of several chunks, with more than a chunk of unmatched right rows, around the threshold
+statement ok
+CREATE TABLE big_r AS SELECT i % 5 AS k, i * 3 AS t, i AS price FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE big_l AS SELECT i % 7 AS k, (i * 7919) % 20000 AS t, i AS id FROM range(3000) t(i);
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.price FROM big_l l ASOF FULL JOIN big_r r ON l.k = r.k AND l.t >= r.t;
+
+foreach probe_threshold 4999 5000 10000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.price FROM big_l l ASOF FULL JOIN big_r r ON l.k = r.k AND l.t >= r.t)
+	UNION ALL
+	(SELECT l.id, r.price FROM big_l l ASOF FULL JOIN big_r r ON l.k = r.k AND l.t >= r.t EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+# String keys and values too long to inline, over several chunks of right rows
+statement ok
+CREATE TABLE str_r AS SELECT
+	'key-with-a-long-name-' || (i % 300) AS k,
+	i % 2 AS k2,
+	'value-with-a-long-name-' || lpad((i * 3)::VARCHAR, 6, '0') AS t,
+	i AS price
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE str_l AS SELECT
+	'key-with-a-long-name-' || (i % 320) AS k,
+	i % 3 AS k2,
+	'value-with-a-long-name-' || lpad(((i * 7919) % 20000)::VARCHAR, 6, '0') AS t,
+	i AS id
+FROM range(3000) t(i);
+
+foreach keys l.k=r.k row(l.k,l.k2)=row(r.k,r.k2)
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t;
+
+statement ok
+RESET asof_probe_threshold;
+
+query I
+SELECT count(*) FROM (
+	(FROM expected EXCEPT ALL SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t)
+	UNION ALL
+	(SELECT l.id, r.price FROM str_l l ASOF FULL JOIN str_r r ON {keys} AND l.t >= r.t EXCEPT ALL FROM expected)
+);
+----
+0
+
+endloop
+
+# Collated keys compare by their collation
+statement ok
+RESET asof_probe_threshold;
+
+query II
+SELECT t.id, p.price
+FROM (VALUES (1, 'A', 5), (2, 'b', 5)) t(id, k, ts)
+ASOF JOIN (VALUES ('a', 1, 10), ('B', 1, 20)) p(k, ts, price)
+ON t.k COLLATE NOCASE = p.k AND t.ts >= p.ts
+ORDER BY ALL;
+----
+1	10
+2	20

@@ -7,9 +7,12 @@
 #include "duckdb/common/sorting/sorted_run.hpp"
 #include "duckdb/common/types/row/block_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/operator/join/asof_probe_table.hpp"
 #include "duckdb/execution/operator/join/outer_join_marker.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 
@@ -48,6 +51,9 @@ PhysicalAsOfJoin::PhysicalAsOfJoin(PhysicalPlan &physical_plan, LogicalCompariso
 			break;
 		case ExpressionType::COMPARE_EQUAL:
 			null_sensitive.emplace_back(join_key_idx);
+			if (cond.GetLHS().GetReturnType().id() == LogicalTypeId::UNION) {
+				union_keys.emplace_back(join_key_idx);
+			}
 			DUCKDB_EXPLICIT_FALLTHROUGH;
 		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 			lhs_partitions.emplace_back(std::move(left_cond));
@@ -71,6 +77,29 @@ PhysicalAsOfJoin::PhysicalAsOfJoin(PhysicalPlan &physical_plan, LogicalCompariso
 	if (!lhs_partition_cols.empty()) {
 		partition_infos.emplace_back(std::move(lhs_partition_cols));
 		partition_infos.emplace_back(std::move(rhs_partition_cols));
+	}
+}
+
+void PhysicalAsOfJoin::MaskUnmatchableKeys(DataChunk &keys, ValidityMask &valid) const {
+	const auto count = keys.size();
+	valid.Reset();
+
+	// A UNION key whose member is NULL does not equal itself, so it matches nothing
+	SelectionVector unequal_sel;
+	if (!union_keys.empty()) {
+		unequal_sel.Initialize(count);
+	}
+	for (auto col_idx : union_keys) {
+		const auto &col = keys.data[col_idx];
+		const auto unequal_count = count - VectorOperations::Equals(col, col, nullptr, count, nullptr, &unequal_sel);
+		for (idx_t i = 0; i < unequal_count; ++i) {
+			valid.SetInvalid(unequal_sel.get_index(i));
+		}
+	}
+
+	// Combine the NULLs
+	for (auto col_idx : null_sensitive) {
+		valid.Combine(keys.data[col_idx], count);
 	}
 }
 
@@ -116,6 +145,35 @@ public:
 	array<SortStrategyPtr, 2> sort_strategies;
 	//! The child's partitioning buffer
 	array<SortStrategySinkPtr, 2> strategy_sinks;
+	//! A small right side that the left side probes instead of being sorted
+	unique_ptr<AsOfProbeTable> probe_table;
+
+	//! Is the left side probing a small right side?
+	optional_ptr<AsOfProbeTable> ActiveProbeTable() const {
+		return probe_table && probe_table->IsActive() ? probe_table.get() : nullptr;
+	}
+
+	//! Finalize a side the probe handles, so the operator skips sorting it
+	bool FinalizeProbe(ClientContext &client) {
+		if (!probe_table) {
+			return false;
+		}
+		if (child == 1) {
+			if (!probe_table->CanBuild()) {
+				probe_table.reset();
+				return false;
+			}
+			//	The probe kept every right row, so the right side's sort is empty
+			strategy_sinks[1].reset();
+			probe_table->Build(client);
+			//	The left side is next, and is probed instead of sorted
+			child = 0;
+			return true;
+		}
+		//	The left side was probed, so leave child as sorting both sides would
+		child = 1;
+		return true;
+	}
 };
 
 AsOfGlobalSinkState::AsOfGlobalSinkState(ClientContext &client, const PhysicalAsOfJoin &op) : op(op), child(op.child) {
@@ -135,6 +193,11 @@ AsOfGlobalSinkState::AsOfGlobalSinkState(ClientContext &client, const PhysicalAs
 
 	GetOrCreatePartition(client, 0);
 	GetOrCreatePartition(client, 1);
+
+	const auto probe_threshold = Settings::Get<AsofProbeThresholdSetting>(client);
+	if (probe_threshold && AsOfProbeTable::CanProbe(op)) {
+		probe_table = make_uniq<AsOfProbeTable>(client, op, probe_threshold);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -147,9 +210,28 @@ public:
 	AsOfLocalSinkState(ExecutionContext &context, AsOfGlobalSinkState &gsink) {
 		auto &sort_strategy = *gsink.sort_strategies[gsink.child];
 		local_partition = sort_strategy.GetLocalSinkState(context);
+		InitializeProbe(context, gsink);
+	}
+
+	void InitializeProbe(ExecutionContext &context, AsOfGlobalSinkState &gsink) {
+		probe.reset();
+		right_probe.reset();
+		auto &probe_table = gsink.probe_table;
+		if (!probe_table) {
+			return;
+		}
+		if (gsink.child == 1) {
+			right_probe = make_uniq<AsOfProbeRightState>(context.client, *probe_table);
+		} else if (probe_table->IsActive()) {
+			probe = make_uniq<AsOfProbeLocalState>(context.client, *probe_table);
+		}
 	}
 
 	LocalStatePtr local_partition;
+	//! Encodes the right rows for the probe while it keeps them
+	unique_ptr<AsOfProbeRightState> right_probe;
+	//! Joins the left rows when the left side probes a small right side
+	unique_ptr<AsOfProbeLocalState> probe;
 
 	bool SupportsReuse() const override {
 		return true;
@@ -163,6 +245,7 @@ public:
 		} else {
 			local_partition.reset();
 		}
+		InitializeProbe(context, gstate);
 	}
 };
 
@@ -221,10 +304,28 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 	auto &gstate = sink.global_state.Cast<AsOfGlobalSinkState>();
 	auto &lstate = sink.local_state.Cast<AsOfLocalSinkState>();
 
+	if (lstate.probe) {
+		lstate.probe->Sink(chunk);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	auto &sort_strategy = *gstate.sort_strategies[gstate.child];
 	auto &strategy_sink = *gstate.strategy_sinks[gstate.child];
-
 	OperatorSinkInput hsink {strategy_sink, *lstate.local_partition, sink.interrupt_state};
+
+	if (lstate.right_probe) {
+		unique_ptr<ColumnDataCollection> released;
+		if (gstate.probe_table->SinkRight(*lstate.right_probe, chunk, released)) {
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+		//	The right side is too large to probe, so the rows the probe kept are sorted, this chunk included
+		if (released) {
+			for (auto &kept : released->Chunks()) {
+				sort_strategy.Sink(context, kept, hsink);
+			}
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+	}
+
 	return sort_strategy.Sink(context, chunk, hsink);
 }
 
@@ -234,6 +335,11 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 SinkCombineResultType PhysicalAsOfJoin::Combine(ExecutionContext &context, OperatorSinkCombineInput &combine) const {
 	auto &gstate = combine.global_state.Cast<AsOfGlobalSinkState>();
 	auto &lstate = combine.local_state.Cast<AsOfLocalSinkState>();
+
+	if (lstate.probe) {
+		lstate.probe->Combine();
+		return SinkCombineResultType::FINISHED;
+	}
 
 	auto &sort_strategy = *gstate.sort_strategies[gstate.child];
 	auto &strategy_sink = *gstate.strategy_sinks[gstate.child];
@@ -248,6 +354,12 @@ SinkCombineResultType PhysicalAsOfJoin::Combine(ExecutionContext &context, Opera
 SinkFinalizeType PhysicalAsOfJoin::Finalize(Pipeline &pipeline, Event &event, ClientContext &client,
                                             OperatorSinkFinalizeInput &finalize) const {
 	auto &gstate = finalize.global_state.Cast<AsOfGlobalSinkState>();
+
+	//	A right side small enough to keep whole is probed by the left side, which is then never sorted
+	if (gstate.FinalizeProbe(client)) {
+		return SinkFinalizeType::READY;
+	}
+
 	auto &sort_strategy = *gstate.sort_strategies[gstate.child];
 
 	// The data is all in so we can synchronise the two partitionings.
@@ -1119,13 +1231,7 @@ void AsOfProbeBuffer::ScanLeft() {
 	lhs_keys.Reset();
 	lhs_executor.Execute(lhs_payload, lhs_keys);
 
-	// Combine the NULLs
-	const auto count = lhs_payload.size();
-	lhs_valid_mask.Reset();
-	for (auto col_idx : op.null_sensitive) {
-		const auto &col = lhs_keys.data[col_idx];
-		lhs_valid_mask.Combine(col, count);
-	}
+	op.MaskUnmatchableKeys(lhs_keys, lhs_valid_mask);
 
 	// Filter out NULL matches
 	if (lhs_valid_mask.CanHaveNull()) {
@@ -1349,6 +1455,10 @@ void AsOfProbeBuffer::GetData(ExecutionContext &context, DataChunk &chunk) {
 }
 
 unique_ptr<GlobalSourceState> PhysicalAsOfJoin::GetGlobalSourceState(ClientContext &client) const {
+	auto probe_table = sink_state->Cast<AsOfGlobalSinkState>().ActiveProbeTable();
+	if (probe_table) {
+		return make_uniq<AsOfProbeGlobalSourceState>(*probe_table);
+	}
 	return make_uniq<AsOfGlobalSourceState>(client, *this);
 }
 
@@ -1476,6 +1586,9 @@ void AsOfLocalSourceState::EndRightScan() {
 
 unique_ptr<LocalSourceState> PhysicalAsOfJoin::GetLocalSourceState(ExecutionContext &context,
                                                                    GlobalSourceState &gstate) const {
+	if (sink_state->Cast<AsOfGlobalSinkState>().ActiveProbeTable()) {
+		return make_uniq<AsOfProbeLocalSourceState>(gstate.Cast<AsOfProbeGlobalSourceState>());
+	}
 	auto &gsource = gstate.Cast<AsOfGlobalSourceState>();
 	return make_uniq<AsOfLocalSourceState>(context, gsource, *this);
 }
@@ -1673,6 +1786,9 @@ void AsOfLocalSourceState::ExecuteLeftTask(ExecutionContext &context, DataChunk 
 }
 
 ProgressData PhysicalAsOfJoin::GetProgress(ClientContext &context, GlobalSourceState &gsource_p) const {
+	if (sink_state->Cast<AsOfGlobalSinkState>().ActiveProbeTable()) {
+		return gsource_p.Cast<AsOfProbeGlobalSourceState>().GetProgress();
+	}
 	auto &gsource = gsource_p.Cast<AsOfGlobalSourceState>();
 	const auto count = gsource.total_tasks;
 	if (!count) {
@@ -1685,6 +1801,11 @@ ProgressData PhysicalAsOfJoin::GetProgress(ClientContext &context, GlobalSourceS
 
 SourceResultType PhysicalAsOfJoin::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                    OperatorSourceInput &input) const {
+	if (sink_state->Cast<AsOfGlobalSinkState>().ActiveProbeTable()) {
+		auto &gsource = input.global_state.Cast<AsOfProbeGlobalSourceState>();
+		auto &lsource = input.local_state.Cast<AsOfProbeLocalSourceState>();
+		return lsource.GetData(gsource, chunk);
+	}
 	auto &gsource = input.global_state.Cast<AsOfGlobalSourceState>();
 	auto &lsource = input.local_state.Cast<AsOfLocalSourceState>();
 
