@@ -541,8 +541,7 @@ SinkFinalizeType Sort::Finalize(ClientContext &context, OperatorSinkFinalizeInpu
 			while (gstate.partition_size > STANDARD_VECTOR_SIZE &&
 			       estimate_worker_bytes(gstate.partition_size) > worker_budget) {
 				gstate.partition_size = MaxValue<idx_t>(
-				    STANDARD_VECTOR_SIZE,
-				    ((gstate.partition_size / 2) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE);
+				    STANDARD_VECTOR_SIZE, ((gstate.partition_size / 2) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE);
 			}
 			const auto min_worker_bytes = estimate_worker_bytes(gstate.partition_size);
 			if (min_worker_bytes > worker_budget) {
