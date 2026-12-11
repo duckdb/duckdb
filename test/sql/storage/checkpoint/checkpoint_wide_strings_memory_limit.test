@@ -1,0 +1,44 @@
+# name: test/sql/storage/checkpoint/checkpoint_wide_strings_memory_limit.test
+# description: A checkpoint of wide uncompressed strings keeps only one segment of them pinned at a time
+# group: [checkpoint]
+
+load {TEST_DIR}/checkpoint_wide_strings_memory_limit.db
+
+statement ok
+SET threads=1
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+SET force_compression='uncompressed'
+
+statement ok
+CREATE TABLE t AS SELECT i, repeat('x', 4000) || i AS s FROM range(10000) r(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE t SET s = 'changed' WHERE i = 0
+
+statement ok
+SET memory_limit='8MB'
+
+statement ok
+CHECKPOINT
+
+statement ok
+RESET memory_limit
+
+query III
+SELECT count(*), count(*) FILTER (WHERE s = 'changed'), count(*) FILTER (WHERE s = repeat('x', 4000) || i) FROM t
+----
+10000	1	9999
+
+restart
+
+query III
+SELECT count(*), count(*) FILTER (WHERE s = 'changed'), count(*) FILTER (WHERE s = repeat('x', 4000) || i) FROM t
+----
+10000	1	9999
