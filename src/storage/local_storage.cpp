@@ -687,8 +687,9 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
 
-	// like an append, a delete waits until a new index of another connection holds every appended row
-	auto append_key = storage->LockAppend();
+	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
+	// other.
+	auto index_key = LockNewIndexShared();
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
