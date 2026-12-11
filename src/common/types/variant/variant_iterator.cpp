@@ -73,6 +73,30 @@ bool ShreddedIsValid(const ShreddedVariantIterator &node, idx_t index) {
 	return node.unified.validity.RowIsValid(node.unified.sel->get_index(index));
 }
 
+//! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
+void CombineShreddedValidity(ValidityMask &rows, const ShreddedVariantIterator &layer, idx_t count) {
+	auto &format = layer.unified;
+	if (format.validity.CannotHaveNull()) {
+		return;
+	}
+	if (!rows.IsMaskSet()) {
+		rows.Initialize(count);
+	}
+	if (!format.sel->IsSet()) {
+		auto rows_data = rows.GetData();
+		auto layer_data = format.validity.GetData();
+		for (idx_t entry_idx = 0; entry_idx < ValidityMask::EntryCount(count); entry_idx++) {
+			rows_data[entry_idx] &= layer_data[entry_idx];
+		}
+		return;
+	}
+	for (idx_t row = 0; row < count; row++) {
+		if (!format.validity.RowIsValid(format.sel->get_index(row))) {
+			rows.SetInvalid(row);
+		}
+	}
+}
+
 //! Resolve the type_id of a shredded layer up-front - it is the same for every value of the layer,
 //! except for BOOLEAN (which is BOOL_TRUE or BOOL_FALSE per value) and the layers that are never read
 //! as a scalar value (LIST/ARRAY/STRUCT), which are handled structurally by the iterator.
@@ -217,6 +241,44 @@ VariantNode VariantIterator::Root(idx_t row) const {
 	}
 	//! The unshredded root value lives at values[0]
 	return VariantNode::MakeUnshredded(*this, row, 0);
+}
+
+VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const {
+	VariantTypedPath result;
+	if (!is_shredded || path.empty()) {
+		return result;
+	}
+	//! A SQL NULL row is resolved from the root
+	CombineShreddedValidity(result.typed_rows, shredded_format, count);
+	reference<const ShreddedVariantIterator> layer(shredded_format);
+	for (auto &component : path) {
+		auto &object = layer.get();
+		if (component.lookup_mode != VariantChildLookupMode::BY_KEY ||
+		    object.logical_type.id() != LogicalTypeId::STRUCT || object.children.empty()) {
+			return VariantTypedPath();
+		}
+		auto &typed_value = object.children[TYPED_VALUE_INDEX];
+		if (typed_value.logical_type.id() != LogicalTypeId::STRUCT) {
+			return VariantTypedPath();
+		}
+		const string_t key(component.key.c_str(), NumericCast<uint32_t>(component.key.size()));
+		auto &names = typed_value.field_names;
+		auto field = std::find(names.begin(), names.end(), key);
+		if (field == names.end()) {
+			return VariantTypedPath();
+		}
+		//! The fields of an object that is not typed in a row are in the unshredded component
+		CombineShreddedValidity(result.typed_rows, typed_value, count);
+		layer = typed_value.children[NumericCast<idx_t>(field - names.begin())];
+	}
+	result.target = layer.get();
+	return result;
+}
+
+VariantNode VariantIterator::GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
+	D_ASSERT(path.IsTypedRow(row));
+	//! Struct fields share the index of their parent, which is the row for the fields of the root
+	return VariantNode::ResolveShredded(*this, *path.target, row, row);
 }
 
 bool VariantIterator::RowIsValid(idx_t row) const {

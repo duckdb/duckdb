@@ -108,6 +108,24 @@ public:
 
 class VariantNode;
 
+//! A path of object keys resolved against the typed (shredded) schema of a vector, see
+//! VariantIterator::ResolveTypedPath
+class VariantTypedPath {
+public:
+	//! Whether the value of the path in this row is in the typed layer the path ends in
+	bool IsTypedRow(idx_t row) const {
+		return target && typed_rows.RowIsValid(row);
+	}
+
+private:
+	//! The layer the path ends in, if every key of the path is a typed field
+	optional_ptr<const ShreddedVariantIterator> target;
+	//! The rows that are not NULL and have every object on the path typed
+	ValidityMask typed_rows;
+
+	friend class VariantIterator;
+};
+
 //! Shared state required to iterate a single VARIANT vector. Owns the vector iterators / flattened
 //! vectors that the individual VariantNode cursors point into - so it must outlive any cursor.
 class VariantIterator {
@@ -122,6 +140,11 @@ public:
 	bool RowIsValid(idx_t row) const;
 	//! Returns a cursor pointing at the root value of the given row
 	VariantNode Root(idx_t row) const;
+	//! Resolves a path of object keys against the typed schema, and finds the rows whose value is in its typed layer.
+	//! There are none if the vector is not shredded, or the path is empty, has an index or a key that is not typed.
+	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const;
+	//! The value at a typed path in a typed row (MISSING if absent)
+	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const;
 
 private:
 	//! The "core": the unshredded component reader (plain vector iterators)
@@ -417,6 +440,14 @@ public:
 	//! Whether the row is a valid (non-NULL) variant
 	bool RowIsValid(idx_t row) const {
 		return state.RowIsValid(row);
+	}
+	//! See VariantIterator::ResolveTypedPath
+	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path) const {
+		return state.ResolveTypedPath(path, count);
+	}
+	//! See VariantIterator::GetTypedPathValue
+	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
+		return state.GetTypedPathValue(path, row);
 	}
 	idx_t size() const {
 		return count;

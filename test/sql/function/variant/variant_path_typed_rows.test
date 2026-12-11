@@ -1,0 +1,106 @@
+# name: test/sql/function/variant/variant_path_typed_rows.test
+# description: Test the path functions on a partially shredded VARIANT, which read a typed path from the typed column
+# group: [variant]
+
+load {TEST_DIR}/variant_path_typed_rows.db readwrite v1.5.0
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'STRUCT(h INTEGER, obj STRUCT(x INTEGER, y VARCHAR))';
+
+# more than one vector, with every case in each validity entry
+
+statement ok
+CREATE TABLE t AS SELECT i AS id, CASE i % 9
+	-- SQL NULL
+	WHEN 0 THEN NULL::VARIANT
+	-- typed fields and a leftover key
+	WHEN 1 THEN {'h': i::INTEGER, 'obj': {'x': i::INTEGER, 'y': 'a'}, 'extra': i}::VARIANT
+	-- VARIANT_NULL typed fields
+	WHEN 2 THEN {'h': NULL, 'obj': NULL}::VARIANT
+	-- missing typed fields
+	WHEN 3 THEN {'extra': 'only a leftover key'}::VARIANT
+	-- roots with a different type than the shredded schema
+	WHEN 4 THEN 42::VARIANT
+	WHEN 5 THEN [1, 2, 3]::VARIANT
+	-- typed fields with a different type than the shredded schema
+	WHEN 6 THEN {'h': 'not an integer', 'obj': 'not an object'}::VARIANT
+	WHEN 7 THEN {'h': i::INTEGER, 'obj': {'x': 'not an integer', 'z': 1}}::VARIANT
+	ELSE {'obj': {'y': 'b'}}::VARIANT
+END AS v FROM range(5000) t(i);
+
+statement ok
+CHECKPOINT;
+
+# the same values, unshredded
+
+statement ok
+SET variant_minimum_shredding_size = -1;
+
+statement ok
+RESET force_variant_shredding;
+
+statement ok
+CREATE TABLE u AS SELECT * FROM t;
+
+statement ok
+CHECKPOINT;
+
+# keep the paths from being pushed into the scan, so the functions read the shredded vector
+
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query I
+SELECT DISTINCT vector_type(v) FROM t
+----
+SHREDDED_VECTOR
+
+query IIIIII
+SELECT id, variant_value(v, 'h'), variant_exists(v, 'h'), variant_type(v, 'h'), variant_extract_string(v, 'h'),
+	variant_type(v, 'obj')
+FROM t WHERE id < 9 ORDER BY id
+----
+0	NULL	NULL	NULL	NULL	NULL
+1	1	true	INT32	1	OBJECT
+2	NULL	true	VARIANT_NULL	NULL	VARIANT_NULL
+3	NULL	false	NULL	NULL	NULL
+4	NULL	false	NULL	NULL	NULL
+5	NULL	false	NULL	NULL	NULL
+6	not an integer	true	VARCHAR	not an integer	VARCHAR
+7	7	true	INT32	7	OBJECT
+8	NULL	false	NULL	NULL	OBJECT
+
+query III
+SELECT id, variant_keys(v, 'obj'), variant_array_length(v, 'obj') FROM t WHERE id < 9 ORDER BY id
+----
+0	NULL	NULL
+1	[x, y]	0
+2	[]	0
+3	NULL	NULL
+4	NULL	NULL
+5	NULL	NULL
+6	[]	0
+7	[x, z]	0
+8	[y]	0
+
+# every row reads the same values as from the unshredded copy
+
+query I
+SELECT count(*) FROM (
+	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
+		variant_extract_string(v, 'h'), variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
+		variant_keys(v, 'obj'), variant_array_length(v, 'obj'), variant_value(v, 'extra')::VARCHAR,
+		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR
+	FROM t
+	EXCEPT
+	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
+		variant_extract_string(v, 'h'), variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
+		variant_keys(v, 'obj'), variant_array_length(v, 'obj'), variant_value(v, 'extra')::VARCHAR,
+		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR
+	FROM u
+)
+----
+0
