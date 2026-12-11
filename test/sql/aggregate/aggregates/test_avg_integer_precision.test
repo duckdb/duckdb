@@ -51,7 +51,7 @@ SELECT avg(x) = 2147483647 FROM (SELECT 2147483647::INTEGER AS x FROM range(4194
 true
 
 query II
-SELECT g, avg(x) = 2147483647 FROM (SELECT 2147483647::INTEGER AS x, i % 2 AS g FROM range(4194305) t(i)) GROUP BY g
+SELECT g, avg(x) = 2147483647 FROM (SELECT 2147483647::INTEGER AS x, i % 2 AS g FROM range(8388610) t(i)) GROUP BY g
 ORDER BY g
 ----
 0	true
@@ -95,6 +95,27 @@ NULL
 
 query I
 SELECT __internal_avg_divide(5::HUGEINT, -1) = -5
+----
+true
+
+# the internal division only takes a sum that fits a HUGEINT-backed DECIMAL
+statement error
+SELECT __internal_avg_divide(1::UHUGEINT, 1)
+----
+Binder Error
+
+statement error
+SELECT __internal_avg_divide(1::DECIMAL(40,39), 1)
+----
+Binder Error
+
+query I
+SELECT __internal_avg_divide(15::DECIMAL(38,1), 10) = 1.5
+----
+true
+
+query I
+SELECT __internal_avg_divide(170141183460469231731687303715884105727::HUGEINT, 1) = 1.7014118346046923e+38
 ----
 true
 

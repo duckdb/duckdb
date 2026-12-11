@@ -583,8 +583,9 @@ struct BignumAverageOperation : BignumAvgOperation {
 		}
 		auto &bind_data = finalize_data.input.bind_data->Cast<AverageDecimalBindData>();
 		hugeint_t hugeint_sum;
-		if (TryBignumSumToHugeint(state.value, hugeint_sum)) {
-			// the same division as the fixed-size tier, so that equal values average to equal results
+		if (bind_data.decimal_scale <= Decimal::MAX_WIDTH_INT128 && TryBignumSumToHugeint(state.value, hugeint_sum)) {
+			// the same division as the fixed-size tier, so that equal values average to equal results. A larger scale
+			// has no fixed-size tier to agree with and is divided exactly below
 			target = DivideHugeintToDouble(hugeint_sum, state.count, bind_data.decimal_scale);
 			return;
 		}

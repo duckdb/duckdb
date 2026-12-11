@@ -68,6 +68,10 @@ inline bool TryDivide(uint64_t num_upper, uint64_t num_lower, uint64_t div_upper
 //! The largest DECIMAL scale whose 5^scale fits 64 bits
 constexpr uint32_t EXACT_DIVISION_MAX_SCALE = 27;
 
+//! The largest scale DivideHugeintToDouble accepts: that of a HUGEINT-backed DECIMAL. 10^38 * 2^64 is finite in a
+//! 64-bit long double too
+constexpr uint32_t EXACT_DIVISION_MAX_LONG_DOUBLE_SCALE = 38;
+
 //! numerator / (count * 10^scale) rounded to double once. Precondition: count is not zero.
 //! 10^scale is 5^scale * 2^scale, so the divisor is count * 5^scale and the exponent of the result moves by -scale.
 //! The single rounding covers every divisor below 2^73, that is a DECIMAL scale of up to 27 and a count below
@@ -93,19 +97,9 @@ inline double DivideHugeintToDouble(hugeint_t numerator, uint64_t count, uint32_
 			return negative ? -result : result;
 		}
 	}
+	D_ASSERT(scale <= EXACT_DIVISION_MAX_LONG_DOUBLE_SCALE);
 	const auto divisor = std::pow(10.0L, static_cast<long double>(scale));
-	const auto max_divisor = std::numeric_limits<long double>::max() / static_cast<long double>(count);
-	if (std::isfinite(divisor) && divisor <= max_divisor) {
-		return static_cast<double>(Hugeint::Cast<long double>(numerator) / (static_cast<long double>(count) * divisor));
-	}
-	auto quotient = Hugeint::Cast<long double>(numerator) / static_cast<long double>(count);
-	// 10^scale overflows long double (it is a 64-bit double on MSVC): divide by powers of ten that fit, one at a time
-	for (auto remaining = scale; remaining > 0;) {
-		const auto step = std::min<uint32_t>(remaining, 300);
-		quotient /= std::pow(10.0L, static_cast<long double>(step));
-		remaining -= step;
-	}
-	return static_cast<double>(quotient);
+	return static_cast<double>(Hugeint::Cast<long double>(numerator) / (static_cast<long double>(count) * divisor));
 }
 
 } // namespace duckdb

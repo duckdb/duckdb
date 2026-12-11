@@ -185,6 +185,18 @@ SELECT avg(v) FROM (VALUES ('1e308'::DECIMAL(618,309)), ('-1e308'), ('0.5'), ('1
 ----
 0.5
 
+# above scale 38 there is no fixed-size tier: the exact sum is divided once, near ties and subnormals included
+query I
+SELECT avg(x) = 3.6544998201840903e-273
+FROM (VALUES ('3.654499820184090467556998919302891859e-273'::DECIMAL(400,309))) t(x);
+----
+true
+
+query I
+SELECT avg(x) = 5e-324 FROM (VALUES ('24703282292062328e-340'::DECIMAL(340,340))) t(x);
+----
+true
+
 # a non-integral average of a scale beyond the DOUBLE range
 query I
 SELECT avg(v) FROM (VALUES ('1.5'::DECIMAL(618,309)), ('2.0'), ('2.75')) t(v);

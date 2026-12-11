@@ -26,17 +26,29 @@ struct AvgDivideBindData : public FunctionData {
 };
 
 unique_ptr<FunctionData> AvgDivideBind(BindScalarFunctionInput &input) {
-	auto &sum_type = input.GetArguments()[0]->GetReturnType();
-	return make_uniq<AvgDivideBindData>(sum_type.id() == LogicalTypeId::DECIMAL ? DecimalType::GetScale(sum_type) : 0);
+	uint32_t width, scale;
+	input.GetArguments()[0]->GetReturnType().GetDecimalProperties(width, scale);
+	return make_uniq<AvgDivideBindData>(scale);
 }
 
-// every DECIMAL sum is widened to the HUGEINT-backed DECIMAL(38, s)
+// every sum is widened to the HUGEINT-backed DECIMAL(38, s), the scale is kept
 void AvgDivideResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &sum_type = input.GetArgumentType(0);
-	if (sum_type.id() == LogicalTypeId::DECIMAL) {
-		input.GetBoundFunction().GetArguments()[0] =
-		    LogicalType::DECIMAL(Decimal::MAX_WIDTH_INT128, DecimalType::GetScale(sum_type));
+	uint32_t width, scale;
+	// UHUGEINT does not fit a DECIMAL(38, 0), and a scale above 38 does not fit a HUGEINT-backed DECIMAL
+	if (sum_type.id() == LogicalTypeId::UHUGEINT || !sum_type.GetDecimalProperties(width, scale)) {
+		throw BinderException("%s: unsupported sum type %s, expected HUGEINT or DECIMAL", AvgDivideFun::Name,
+		                      sum_type.ToString());
 	}
+	if (scale > Decimal::MAX_WIDTH_INT128) {
+		throw BinderException("%s: the scale %d of the sum exceeds the maximum scale %d", AvgDivideFun::Name, scale,
+		                      Decimal::MAX_WIDTH_INT128);
+	}
+	if (sum_type.id() == LogicalTypeId::HUGEINT) {
+		// a HUGEINT sum keeps its type: it may exceed the 38 digits of a DECIMAL(38, 0)
+		return;
+	}
+	input.GetBoundFunction().GetArguments()[0] = LogicalType::DECIMAL(Decimal::MAX_WIDTH_INT128, scale);
 }
 
 void AvgDivideExecute(DataChunk &args, ExpressionState &state, Vector &result) {
