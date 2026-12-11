@@ -22,12 +22,21 @@ class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
 struct AggregatePartition;
 
+enum class RadixHTSharedPressure : uint8_t { NONE, DENY_GROWTH, COMPACT };
+
 //! Counts and charges local hash tables, including those retained by parked tasks.
 struct RadixHTLiveMemory {
 	atomic<idx_t> tables {0};
-	atomic<idx_t> bytes {0};
-	//! Live arena bytes that survive abandoning the lookup tables.
-	atomic<idx_t> unspillable_bytes {0};
+	//! Bytes in aggregate arenas that survive abandonment.
+	atomic<idx_t> arena_bytes {0};
+	//! All other live demand, including projected growth.
+	atomic<idx_t> spillable_bytes {0};
+	//! Estimated bytes unpinned or released minus arena bytes recreated by compacting.
+	atomic<int64_t> compaction_savings {0};
+
+	idx_t GetDemand() const {
+		return spillable_bytes.load() + arena_bytes.load();
+	}
 };
 
 class RadixHTGlobalSinkState : public GlobalSinkState {
@@ -133,7 +142,7 @@ public:
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
 	bool NeedsSpillPreparation(idx_t capacity) const;
 	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
-	bool ReserveLiveGrowth(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
+	RadixHTSharedPressure CheckSharedPressure(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
 	void PublishLiveMemory(const RadixHTGlobalSinkState &gstate);
 	void ReleaseLiveMemory();
 
@@ -169,10 +178,12 @@ public:
 	unique_ptr<RadixHTContribution> contribution;
 
 private:
-	idx_t UpdateLiveMemory(idx_t size, idx_t unspillable_bytes);
+	int64_t EstimateCompactionSavings(idx_t arena_size) const;
+	void UpdateLiveMemory(idx_t spillable_size, idx_t arena_size, int64_t savings = 0);
 	shared_ptr<RadixHTLiveMemory> live_memory;
-	idx_t live_memory_bytes = 0;
-	idx_t live_unspillable_bytes = 0;
+	idx_t live_arena_bytes = 0;
+	idx_t live_spillable_bytes = 0;
+	int64_t live_compaction_savings = 0;
 	optional_idx spill_capacity;
 
 	//! Native rows detached during in-memory partition growth.

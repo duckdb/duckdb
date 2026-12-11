@@ -92,7 +92,7 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	if (next_capacity < minimum_capacity) {
 		return false;
 	}
-	if (lstate.ReserveLiveGrowth(gstate, next_capacity * sizeof(ht_entry_t))) {
+	if (lstate.CheckSharedPressure(gstate, next_capacity * sizeof(ht_entry_t)) != RadixHTSharedPressure::NONE) {
 		return false;
 	}
 

@@ -134,50 +134,77 @@ bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
 	return false;
 }
 
-idx_t RadixHTLocalSinkState::UpdateLiveMemory(idx_t size, idx_t unspillable_bytes) {
-	if (unspillable_bytes > live_unspillable_bytes) {
-		live_memory->unspillable_bytes.fetch_add(unspillable_bytes - live_unspillable_bytes);
-	} else if (unspillable_bytes < live_unspillable_bytes) {
-		live_memory->unspillable_bytes.fetch_sub(live_unspillable_bytes - unspillable_bytes);
+template <class T>
+static void UpdatePublishedBytes(atomic<T> &total, T &previous, T current) {
+	if (current > previous) {
+		total.fetch_add(current - previous);
+	} else if (current < previous) {
+		total.fetch_sub(previous - current);
 	}
-	live_unspillable_bytes = unspillable_bytes;
-	const auto previous = live_memory_bytes;
-	live_memory_bytes = size;
-	if (size >= previous) {
-		const auto growth = size - previous;
-		return live_memory->bytes.fetch_add(growth) + growth;
+	previous = current;
+}
+
+int64_t RadixHTLocalSinkState::EstimateCompactionSavings(idx_t arena_size) const {
+	const auto groups = ht->Count();
+	const auto &state = ht->GetAdaptivityState();
+	if (!groups || state.LookupsSkipped()) {
+		return 0;
 	}
-	const auto released = previous - size;
-	return live_memory->bytes.fetch_sub(released) - released;
+	const auto input = state.GetCycleInputCount();
+	D_ASSERT(input >= groups);
+	const auto compact = GroupedAggregateHashTable::InitialCapacity();
+	idx_t evictable = 0;
+	if (groups + STANDARD_VECTOR_SIZE >= GroupedAggregateHashTable::ResizeThreshold(compact)) {
+		// Indexed rows can be unpinned. Older materialized rows may already be evictable.
+		evictable = groups * ht->GetLayout().GetRowWidth() +
+		            (ht->Capacity() - MinValue(ht->Capacity(), compact)) * sizeof(ht_entry_t);
+	}
+	if (!arena_size || input == groups) {
+		return NumericCast<int64_t>(evictable);
+	}
+	// Estimate distinct states recreated in the next vector from this lookup cycle's hit rate.
+	const auto hits_per_vector =
+	    static_cast<double>(input - groups) / static_cast<double>(input) * STANDARD_VECTOR_SIZE;
+	const auto recreated = MinValue(static_cast<double>(groups), hits_per_vector);
+	const auto arena_cost = recreated / static_cast<double>(GetMaterializedCount()) * static_cast<double>(arena_size);
+	return NumericCast<int64_t>(evictable) - LossyNumericCast<int64_t>(arena_cost);
+}
+
+void RadixHTLocalSinkState::UpdateLiveMemory(idx_t spillable_size, idx_t arena_size, int64_t savings) {
+	UpdatePublishedBytes(live_memory->arena_bytes, live_arena_bytes, arena_size);
+	UpdatePublishedBytes(live_memory->spillable_bytes, live_spillable_bytes, spillable_size);
+	UpdatePublishedBytes(live_memory->compaction_savings, live_compaction_savings, savings);
 }
 
 void RadixHTLocalSinkState::PublishLiveMemory(const RadixHTGlobalSinkState &gstate) {
 	if (live_memory) {
 		const auto total = gstate.IsExternal() ? 0 : GetSizeInBytes();
-		const auto unspillable = total && !gstate.spill_plan ? total - gstate.SpillableSize(*this) : 0;
-		UpdateLiveMemory(total, unspillable);
+		const auto native_states = total && !gstate.spill_plan && !ht->GetLayout().GetAggregates().empty();
+		const auto arena = native_states ? ht->GetAggregateAllocator()->AllocationSize() : 0;
+		UpdateLiveMemory(total - arena, arena, native_states ? EstimateCompactionSavings(arena) : 0);
 	}
 }
 
-bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes) {
+RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGlobalSinkState &gstate,
+                                                                 idx_t additional_bytes) {
 	if (!live_memory || gstate.IsExternal()) {
-		return false;
+		return RadixHTSharedPressure::NONE;
 	}
 
 	auto &memory = *gstate.temporary_memory_state;
-	const auto under_pressure = [&](idx_t demand) {
+	const auto usable_reservation = [&]() {
 		const auto grant = memory.GetReservation();
 		const auto retained = gstate.retained_arena_size.load();
-		const auto usable = (grant - MinValue(grant, retained)) / 10 * 8;
-		return live_memory->tables > gstate.number_of_threads && demand > usable;
+		return (grant - MinValue(grant, retained)) / 10 * 8;
 	};
-	if (!under_pressure(UpdateLiveMemory(live_memory_bytes + additional_bytes, live_unspillable_bytes))) {
-		return false;
+	UpdatePublishedBytes(live_memory->spillable_bytes, live_spillable_bytes, live_spillable_bytes + additional_bytes);
+	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable_reservation()) {
+		return RadixHTSharedPressure::NONE;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	const auto demand = live_memory->bytes.load();
-	if (gstate.IsExternal() || !under_pressure(demand)) {
-		return false;
+	const auto demand = live_memory->GetDemand();
+	if (gstate.IsExternal() || live_memory->tables <= gstate.number_of_threads || demand <= usable_reservation()) {
+		return RadixHTSharedPressure::NONE;
 	}
 
 	const auto retained = gstate.retained_arena_size.load();
@@ -188,10 +215,14 @@ bool RadixHTLocalSinkState::ReserveLiveGrowth(const RadixHTGlobalSinkState &gsta
 		memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                            MaxValue(request, memory.GetRemainingSize()));
 	}
-	// Keep arenas charged above. Abandoning lookups cannot reclaim these bytes.
-	const auto charged = live_memory->bytes.load();
-	const auto unspillable = live_memory->unspillable_bytes.load();
-	return under_pressure(charged - MinValue(charged, unspillable));
+	const auto usable = usable_reservation();
+	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable) {
+		return RadixHTSharedPressure::NONE;
+	}
+	if (live_memory->spillable_bytes.load() > usable || live_memory->compaction_savings.load() > 0) {
+		return RadixHTSharedPressure::COMPACT;
+	}
+	return RadixHTSharedPressure::DENY_GROWTH;
 }
 
 void RadixHTLocalSinkState::ReleaseLiveMemory() {
@@ -512,7 +543,8 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	auto &gstate = input.global_state.Cast<RadixHTGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
 	if (lstate.TrackLiveMemory(gstate) &&
-	    lstate.ReserveLiveGrowth(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()))) {
+	    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size())) ==
+	        RadixHTSharedPressure::COMPACT) {
 		gstate.config.SetRadixBitsToExternal(RadixHTSpillReason::SHARED_PRESSURE);
 		if (lstate.ht) {
 			lstate.PrepareForSpill(gstate);
