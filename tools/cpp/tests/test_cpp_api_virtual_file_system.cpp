@@ -136,6 +136,8 @@ auto MemOpen(VirtualFileSystem::OpenInput &input) -> std::unique_ptr<VirtualFile
 			NotFound(path);
 		}
 		store.files[path] = "";
+	} else if (input.HasFlag(FileFlags::EXCLUSIVE_CREATE)) {
+		throw FileExistsException("IO Error: mem: file already exists: " + path);
 	} else if (input.HasFlag(FileFlags::FILE_CREATE_NEW)) {
 		existing->second.clear();
 	}
@@ -416,6 +418,16 @@ TEST_CASE("Stable C++ API: virtual file system callback errors and open values",
 	REQUIRE_THROWS_MATCHES(fs.OpenFile("mem://missing.csv", {FileFlags::READ}), Exception,
 	                       HasErrorCode(DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND));
 	REQUIRE_THROWS_WITH(fs.OpenFile("mem://missing.csv", {FileFlags::READ}), Catch::Contains("mem: no such file"));
+
+	// An exclusive create of an existing file is a typed exception of its own.
+	REQUIRE_THROWS_AS(
+	    fs.OpenFile("mem://v.txt", {FileFlags::WRITE, FileFlags::FILE_CREATE, FileFlags::EXCLUSIVE_CREATE}),
+	    FileExistsException);
+	REQUIRE_THROWS_MATCHES(
+	    fs.OpenFile("mem://v.txt", {FileFlags::WRITE, FileFlags::FILE_CREATE, FileFlags::EXCLUSIVE_CREATE}), Exception,
+	    HasErrorCode(DUCKDB_V2_ERROR_IO_FILE_EXISTS));
+	REQUIRE_NOTHROW(
+	    fs.OpenFile("mem://fresh.txt", {FileFlags::WRITE, FileFlags::FILE_CREATE, FileFlags::EXCLUSIVE_CREATE}));
 
 	// Values attached to an open reach the callback; without one the lookup comes back empty.
 	auto metadata = FileMetadata::Create();
