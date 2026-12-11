@@ -56,6 +56,16 @@ class UnshreddedVariantIterator {
 	using UnshreddedVariantLayout =
 	    VectorStructType<VectorListType<string_t>, VectorListType<VectorStructType<uint32_t, uint32_t>>,
 	                     VectorListType<VectorStructType<uint8_t, uint32_t>>, string_t>;
+	//! Child indices into the unshredded layout
+	static constexpr idx_t KEYS_INDEX = 0;
+	static constexpr idx_t CHILDREN_INDEX = 1;
+	static constexpr idx_t VALUES_INDEX = 2;
+	static constexpr idx_t DATA_INDEX = 3;
+	//! Child indices within the children / values structs
+	static constexpr idx_t KEY_ID_INDEX = 0;
+	static constexpr idx_t VALUE_ID_INDEX = 1;
+	static constexpr idx_t TYPE_ID_INDEX = 0;
+	static constexpr idx_t BYTE_OFFSET_INDEX = 1;
 
 public:
 	explicit UnshreddedVariantIterator(const Vector &unshredded);
@@ -71,11 +81,25 @@ public:
 	//! would otherwise dangle once the temporary is destroyed.
 	const string_t &GetBlob(idx_t row) const;
 	//! The key string of keys[key_index]
-	string_t GetKey(idx_t row, idx_t key_index) const;
+	string_t GetKey(idx_t row, idx_t key_index) const {
+		return data[row].GetChildValue<KEYS_INDEX>().GetChildValue(key_index).GetValueUnsafe();
+	}
 	//! The key_id of children[child_index]
-	uint32_t GetKeysIndex(idx_t row, idx_t child_index) const;
+	uint32_t GetKeysIndex(idx_t row, idx_t child_index) const {
+		return data[row]
+		    .GetChildValue<CHILDREN_INDEX>()
+		    .GetChildValue(child_index)
+		    .GetChildValue<KEY_ID_INDEX>()
+		    .GetValueUnsafe();
+	}
 	//! The value_id of children[child_index]
-	uint32_t GetValuesIndex(idx_t row, idx_t child_index) const;
+	uint32_t GetValuesIndex(idx_t row, idx_t child_index) const {
+		return data[row]
+		    .GetChildValue<CHILDREN_INDEX>()
+		    .GetChildValue(child_index)
+		    .GetChildValue<VALUE_ID_INDEX>()
+		    .GetValueUnsafe();
+	}
 
 private:
 	VectorIterator<UnshreddedVariantLayout> data;
@@ -241,6 +265,15 @@ private:
 	friend struct VariantNodeStorageAccess;
 };
 
+inline VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx_t row, uint32_t value_index) {
+	VariantNode result;
+	result.state = &state;
+	result.kind = Kind::UNSHREDDED;
+	result.row = row;
+	result.value_index = value_index;
+	return result;
+}
+
 //! Lazily iterates the element values of an ARRAY VariantNode. Random-access: no child cursor is
 //! materialized until it is dereferenced.
 class VariantArrayIterator {
@@ -360,6 +393,8 @@ public:
 	VariantObjectEntry RawEntry(idx_t raw_pos) const;
 	//! The key of the entry at the given raw position, without materializing its value
 	string_t RawKey(idx_t raw_pos) const;
+	//! The value of the entry at the given raw position, without reading its key
+	VariantNode RawValue(idx_t raw_pos) const;
 	//! The typed fields of a shredded object, the same for every row of a vector. Null for an unshredded object.
 	optional_ptr<const ShreddedVariantIterator> GetTypedFields() const {
 		return content;
@@ -401,6 +436,25 @@ private:
 
 	friend class Iterator;
 };
+
+inline string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
+	if (shredded && raw_pos < typed_field_count) {
+		return content->field_names[raw_pos];
+	}
+	auto &unshredded = state.get().unshredded;
+	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
+	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx));
+}
+
+inline VariantNode VariantObjectIterator::RawValue(idx_t raw_pos) const {
+	auto &state_ref = state.get();
+	if (shredded && raw_pos < typed_field_count) {
+		return VariantNode::ResolveShredded(state_ref, content->children[raw_pos], shredded_index, row);
+	}
+	auto &unshredded = state_ref.unshredded;
+	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
+	return VariantNode::MakeUnshredded(state_ref, row, unshredded.GetValuesIndex(row, child_idx));
+}
 
 //! Specialization of VectorIterator for VectorVariantType.
 //! Iterates over a VARIANT vector, handing out a VariantNode cursor per row via operator[].
