@@ -124,6 +124,12 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 		info.path = fs.CanonicalizePath(info.path);
 	}
 
+	// strip the database's own name from the default table qualification
+	auto default_table_schema_path = options.default_table.Parent().Path();
+	if (default_table_schema_path.size() > 1 && default_table_schema_path[0] == info.name) {
+		default_table_schema_path.erase(default_table_schema_path.begin());
+	}
+
 	// for IGNORE / REPLACE ON CONFLICT - first look for an existing entry
 	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT ||
 	    info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
@@ -139,7 +145,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				                      info.name, existing_mode_str, attached_mode);
 			}
 			if (!options.default_table.Name().empty()) {
-				existing_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+				existing_db->GetCatalog().SetDefaultTable(default_table_schema_path, options.default_table.Name());
 			}
 			if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 				// we require the vacuuming threshold for indexed tables to be the same as the already attached db
@@ -216,7 +222,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	} else {
 		attached_db->Initialize(context);
 		if (!options.default_table.Name().empty()) {
-			attached_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+			attached_db->GetCatalog().SetDefaultTable(default_table_schema_path, options.default_table.Name());
 		}
 		attached_db->FinalizeLoad(context);
 	}
