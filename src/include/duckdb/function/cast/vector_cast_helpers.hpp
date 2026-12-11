@@ -34,8 +34,8 @@ struct VectorTryCastOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -47,8 +47,8 @@ struct VectorTryCastStrictOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters.strict))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -60,10 +60,9 @@ struct VectorTryCastErrorOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters))) {
 			return output;
 		}
-		bool has_error = data.parameters.error_message && !data.parameters.error_message->empty();
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    has_error ? *data.parameters.error_message : CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask, idx,
-		    data);
+		// the operation may have recorded its own message, in which case the generic one is not built
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -76,8 +75,8 @@ struct VectorTryCastStringOperator {
 		        OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.result, data.parameters))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.result.GetType()), mask, idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE>(input, data.result.GetType()); });
 	}
 };
 
