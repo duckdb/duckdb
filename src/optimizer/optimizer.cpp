@@ -51,6 +51,7 @@
 #include "duckdb/optimizer/unnest_rewriter.hpp"
 #include "duckdb/optimizer/late_materialization.hpp"
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
+#include "duckdb/optimizer/union_aggregate_merge.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/window_join_pushdown.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
@@ -347,6 +348,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	} else {
 		lower_set_operations();
 	}
+
+	// Computes the branches of a UNION ALL that are the same aggregate over the same input, restricted to a different
+	// value of a column each, with one aggregate that groups by the column
+	RunOptimizer(OptimizerType::UNION_AGGREGATE_MERGE, [&]() {
+		UnionAggregateMerger union_aggregate_merger(*this);
+		plan = union_aggregate_merger.Optimize(std::move(plan));
+	});
 
 	// Replaces some window computations with self-joins
 	RunOptimizer(OptimizerType::WINDOW_SELF_JOIN, [&]() {
