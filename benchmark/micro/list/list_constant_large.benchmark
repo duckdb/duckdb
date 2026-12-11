@@ -1,0 +1,13 @@
+# name: benchmark/micro/list/list_constant_large.benchmark
+# description: Constant folding of a large list into a nested Value
+# group: [list]
+
+name List Constant Large
+group micro
+subgroup list
+
+run
+SELECT len(list_concat(range(1000000), [(random() * 0)::BIGINT]));
+
+result I
+1000001

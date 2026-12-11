@@ -780,9 +780,11 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
-		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
+		if (struct_values[i].type() != child_types[i].second) {
+			struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(struct_values));
 	result.type_ = type;
@@ -925,7 +927,9 @@ Value Value::LIST(const LogicalType &child_type, vector<Value> values) {
 	result.type_ = LogicalType::LIST(child_type);
 	result.is_null = false;
 	for (auto &val : values) {
-		val = val.DefaultCastAs(child_type);
+		if (val.type() != child_type) {
+			val = val.DefaultCastAs(child_type);
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	return result;
@@ -944,7 +948,9 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 	Value result;
 	result.type_ = LogicalType::ARRAY(child_type, values.size());
 	for (auto &val : values) {
-		val = val.DefaultCastAs(child_type);
+		if (val.type() != child_type) {
+			val = val.DefaultCastAs(child_type);
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	result.is_null = false;
@@ -2191,6 +2197,9 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 }
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
+	if (type_ == target_type) {
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return TryCastAs(set, get_input, target_type, error_message, strict);
@@ -2220,6 +2229,9 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 }
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
+	if (type_ == target_type) {
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
