@@ -197,3 +197,53 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_1.parquet', schema = 
 WHERE file_row_number < 10;
 ----
 10
+
+# NaN sorts above every number, but a writer's max covers only the non-NaN values: a nan_count above zero makes the max NaN
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN 'nan'::DOUBLE ELSE i END AS d FROM range(1000) t(i))
+TO '{TEST_DIR}/column_stats_nan.parquet' (FORMAT parquet);
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_nan.parquet',
+    column_statistics := MAP {'d': MAP {'min': '1', 'max': '999', 'nan_count': '500'}})
+WHERE d > 5000;
+----
+500
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_nan.parquet',
+    column_statistics := MAP {'d': MAP {'nan_count': '500', 'min': '1', 'max': '999'}})
+WHERE isnan(d);
+----
+500
+
+query II
+EXPLAIN SELECT d FROM read_parquet('{TEST_DIR}/column_stats_nan.parquet',
+    column_statistics := MAP {'d': MAP {'min': '1', 'max': '999', 'nan_count': '0'}})
+WHERE d > 5000;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# the statistics COPY ... (RETURN_STATS) reports read back as they are, here for a FLOAT column whose second row
+# group is all NaN
+statement ok
+SET threads=1;
+
+statement ok
+COPY (
+    WITH written AS (
+        COPY (SELECT CASE WHEN i >= 2048 THEN 'nan'::FLOAT ELSE i END AS f FROM range(4096) t(i))
+        TO '{TEST_DIR}/column_stats_nan_group.parquet' (ROW_GROUP_SIZE 2048, RETURN_STATS)
+    )
+    SELECT column_statistics FROM written
+) TO '{TEST_DIR}/column_stats_nan_group_stats.parquet';
+
+statement ok
+SET VARIABLE nan_group_stats = (SELECT column_statistics FROM '{TEST_DIR}/column_stats_nan_group_stats.parquet');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE isnan(f)) FROM read_parquet('{TEST_DIR}/column_stats_nan_group.parquet',
+    column_statistics := getvariable('nan_group_stats'))
+WHERE f > 3000;
+----
+2048	2048
