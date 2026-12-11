@@ -2,10 +2,9 @@
 
 #include "collation_data.hpp"
 #include "collation_normalizer.hpp"
-#include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "icu_common.hpp"
 
-namespace duckdb {
+namespace duckdb_icu {
 namespace collation {
 
 //===--------------------------------------------------------------------===//
@@ -991,6 +990,7 @@ bool Collator::HasCollation(const string &collation) {
 
 vector<string> Collator::GetCollations() {
 	vector<string> result;
+	result.reserve(collation_count);
 	for (uint32_t i = 0; i < collation_count; i++) {
 		result.emplace_back(collation_infos[i].name);
 	}
@@ -1359,4 +1359,4 @@ void Collator::GetSortKey(const char *data, idx_t size, CollationBuffer &buffer)
 }
 
 } // namespace collation
-} // namespace duckdb
+} // namespace duckdb_icu

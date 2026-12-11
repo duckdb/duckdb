@@ -508,6 +508,10 @@ bool ListColumnData::HasAnyChanges() const {
 	return ColumnData::HasAnyChanges() || validity->HasAnyChanges() || child_column->HasAnyChanges();
 }
 
+bool ListColumnData::HasAnyUpdates() const {
+	return ColumnData::HasAnyUpdates() || validity->HasAnyUpdates() || child_column->HasAnyUpdates();
+}
+
 //! Resolves the statistics of a column from the statistics of its root column
 //! A nested column can hold its own statistics (e.g. when it was created by a checkpoint), but those are not updated:
 //! the statistics of nested columns are tracked in the statistics of the root column

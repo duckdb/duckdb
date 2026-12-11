@@ -64,8 +64,9 @@ struct StatementProperties;
 struct FunctionStatisticsPruneInput {
 	FunctionStatisticsPruneInput(const BoundFunctionExpression &function_p,
 	                             optional_ptr<const FunctionData> bind_data_p,
-	                             const vector<optional_ptr<const BaseStatistics>> &child_stats_p)
-	    : function(function_p), bind_data(bind_data_p), child_stats(child_stats_p) {
+	                             const vector<optional_ptr<const BaseStatistics>> &child_stats_p,
+	                             optional_ptr<ClientContext> context_p = nullptr)
+	    : function(function_p), bind_data(bind_data_p), child_stats(child_stats_p), context(context_p) {
 	}
 
 	//! The bound function expression being checked (gives access to the argument expressions)
@@ -74,6 +75,8 @@ struct FunctionStatisticsPruneInput {
 
 	//! Statistics for each function argument (an entry is null if it could not be derived for that argument)
 	const vector<optional_ptr<const BaseStatistics>> &child_stats;
+	//! Available when pruning through expressions whose statistics callbacks require a client context.
+	optional_ptr<ClientContext> context;
 
 	//! Convenience accessor: statistics of the i-th argument, or null if absent / not derivable
 	optional_ptr<const BaseStatistics> ChildStats(idx_t i) const {
@@ -91,6 +94,8 @@ struct FunctionStatisticsInput {
 	//! The bind data of the function - use write() to modify it
 	cow_ptr<FunctionData> &bind_data;
 	vector<BaseStatistics> &child_stats;
+	//! Owning slot of the expression for statistics-based rewrites. Null when the callback is
+	//! invoked outside the statistics propagator (e.g. join-order cardinality estimation).
 	unique_ptr<Expression> *expr_ptr;
 };
 

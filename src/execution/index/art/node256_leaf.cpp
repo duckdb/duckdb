@@ -53,33 +53,14 @@ bool Node256Leaf::HasByte(const uint8_t byte) const {
 	return ValidityMask::RowIsValid(mask[entry_idx], idx_in_entry);
 }
 
-array_ptr<uint8_t> Node256Leaf::GetBytes(ArenaAllocator &arena) {
-	auto mem = arena.AllocateAligned(sizeof(uint8_t) * count);
-	array_ptr<uint8_t> bytes(mem, count);
-
-	ValidityMask v_mask(&mask[0], Node256::CAPACITY);
-	uint16_t ptr_idx = 0;
+idx_t Node256Leaf::GetBytes(array_ptr<uint8_t> bytes) const {
+	idx_t ptr_idx = 0;
 	for (uint16_t i = 0; i < CAPACITY; i++) {
-		if (v_mask.RowIsValid(i)) {
+		if (HasByte(UnsafeNumericCast<uint8_t>(i))) {
 			bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(i);
 		}
 	}
-
-	return bytes;
-}
-
-bool Node256Leaf::GetNextByte(uint8_t &byte) const {
-	for (uint16_t i = byte; i < CAPACITY; i++) {
-		idx_t entry_idx = 0;
-		idx_t idx_in_entry = 0;
-		ValidityMask::GetEntryIndex(i, entry_idx, idx_in_entry);
-		if (ValidityMask::RowIsValid(mask[entry_idx], idx_in_entry)) {
-			byte = UnsafeNumericCast<uint8_t>(i);
-			return true;
-		}
-	}
-
-	return false;
+	return ptr_idx;
 }
 
 void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr) {

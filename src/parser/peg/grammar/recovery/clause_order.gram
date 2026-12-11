@@ -1,0 +1,74 @@
+# Clauses in the wrong place, where a more helpful message than the generic "X must come before Y" exists.
+
+# fires: SELECT a, count(*) FROM t GROUP BY a WHERE a > 1
+# valid: SELECT a, count(*) FROM t WHERE a > 1 GROUP BY a
+MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression => "WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY"
+
+# fires: SELECT a FROM t ORDER BY a UNION SELECT a FROM t2
+# valid: SELECT a FROM t UNION SELECT a FROM t2 ORDER BY a
+OrderByInsideSetOperation <- 'ORDER' 'BY' OrderByExpressions LimitOffset? @ ('UNION' / 'EXCEPT' / 'INTERSECT') ('ALL' / 'DISTINCT')? ('BY' 'NAME')? ('SELECT' / 'FROM' / 'VALUES' / '(')? => "ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses"
+
+# fires: SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t2
+# valid: SELECT a FROM t UNION ALL SELECT a FROM t2 LIMIT 1
+LimitInsideSetOperation <- 'LIMIT' LimitValue OffsetClause? @ ('UNION' / 'EXCEPT' / 'INTERSECT') ('ALL' / 'DISTINCT')? ('BY' 'NAME')? ('SELECT' / 'FROM' / 'VALUES' / '(')? => "ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses"
+
+# fires: SELECT a DISTINCT FROM t
+# valid: SELECT DISTINCT a FROM t
+DistinctAfterSelectList <- 'SELECT' TargetList @ 'DISTINCT' ('FROM' / RecoveryEnd) => "DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)"
+
+# fires: SELECT a FROM t GROUP BY a AS x
+# valid: SELECT a AS x FROM t GROUP BY x
+GroupByWithAlias <- 'GROUP' 'BY' GroupByExpressions @ 'AS' ReservedIdentifier (',' / RecoveryClauseEnd) => "an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it"
+
+# fires: SELECT a FROM t GROUP BY ALL a
+# valid: SELECT a FROM t GROUP BY ALL
+GroupByAllWithExpressions <- 'GROUP' 'BY' 'ALL' @ (Identifier / ',') => "GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions"
+
+# fires: SELECT sum(a) OVER () FILTER (WHERE a > 1) FROM t
+# valid: SELECT sum(a) FILTER (WHERE a > 1) OVER () FROM t
+FilterAfterOver <- 'OVER' WindowFrame @ 'FILTER' '(' => "FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)"
+
+# fires: SELECT count(*) OVER PARTITION BY a FROM t
+# valid: SELECT count(*) OVER (PARTITION BY a) FROM t
+OverWithoutParentheses <- 'OVER' @ ('PARTITION' / 'ORDER') 'BY' => "a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)"
+
+# fires: SELECT row_number() (PARTITION BY a ORDER BY b) FROM t
+# fires: SELECT sum(a) FILTER (WHERE a > 1) (ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+# valid: SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t
+WindowWithoutOver <- FunctionIdentifier FunctionExpressionArguments WithinGroupClause? FilterClause? ExportClause? @ '(' & (WindowPartition / OrderByClause? FrameClause) => "OVER is missing between the function call and its window definition" -> "OVER ("
+
+# fires: SELECT rank() (ORDER BY a) FROM t
+# valid: SELECT rank() OVER (ORDER BY a) FROM t
+OrderedCallWithoutKeyword <- FunctionIdentifier FunctionExpressionArguments FilterClause? ExportClause? @ '(' OrderByClause ')' => "an ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER (ORDER BY ...) makes it the order of a window, WITHIN GROUP (ORDER BY ...) the order of an ordered-set aggregate"
+
+# fires: SELECT sum(a) PARTITION BY b FROM t
+# valid: SELECT sum(a) OVER (PARTITION BY b) FROM t
+PartitionByWithoutOver <- FunctionIdentifier FunctionExpressionArguments WithinGroupClause? FilterClause? ExportClause? @ 'PARTITION' 'BY' => "PARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER (PARTITION BY ... ORDER BY ...)"
+
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND 1 FOLLOWING) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND CURRENT) FROM t
+# valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+FrameCurrentWithoutRow <- RecoveryFrameStart ('BETWEEN' (FrameBound 'AND')?)? @ 'CURRENT' & ('AND' (FrameBound / 'CURRENT' / 'UNBOUNDED') (')' / 'EXCLUDE') / ')' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW"
+
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND UNBOUNDED) FROM t
+# valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+FrameUnboundedWithoutDirection <- RecoveryFrameStart 'BETWEEN' @ 'UNBOUNDED' & 'AND' (FrameBound / 'CURRENT' / 'UNBOUNDED') (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED PRECEDING"
+
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
+# valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
+FrameUnboundedWithoutDirectionAtEnd <- RecoveryFrameStart 'BETWEEN' FrameBound 'AND' @ 'UNBOUNDED' & (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED FOLLOWING"
+
+# fires: SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+# valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+FrameWithoutUnit <- '(' WindowPartition? OrderByClause? 'BETWEEN' OtherOperatorExpression @ ('PRECEDING' / 'FOLLOWING') => "a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ..."
+
+# fires: SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a
+# valid: SELECT a FROM t JOIN u ON t.a = u.a WHERE a > 1
+JoinAfterWhere <- 'WHERE' Expression @ ('NATURAL'? 'ASOF'? JoinType? 'JOIN') => "JOIN must come before WHERE: joins are part of the FROM clause"
+
+# fires: DELETE FROM t WHERE t.a = u.a USING u
+# valid: DELETE FROM t USING u WHERE t.a = u.a
+DeleteUsingAfterWhere <- 'DELETE' 'FROM' TargetOptAlias 'WHERE' Expression @ 'USING' => "USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ..."

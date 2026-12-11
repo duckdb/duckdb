@@ -11,6 +11,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -18,11 +19,30 @@
 
 namespace duckdb {
 
-enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT };
+class BaseStatistics;
+
+enum class DistinctCountSource : uint8_t {
+	CARDINALITY,
+	MIN_MAX,
+	HLL,
+	EXACT,
+	//! Combined domains estimate equality denominators without establishing value coverage.
+	COMBINED
+};
 
 struct DistinctCount {
 public:
 	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+
+public:
+	//! Counts obtained from observations or exact expressions, excluding range estimates.
+	bool IsObserved() const {
+		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT;
+	}
+
+	bool CanEstimateCoverage() const {
+		return IsObserved() || source == DistinctCountSource::MIN_MAX;
+	}
 
 public:
 	CardinalityValue distinct_count;
@@ -59,7 +79,15 @@ public:
 	DistinctCount current_domain;
 	//! Structural evidence that permits using current_domain for SEMI/ANTI joins.
 	SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+	//! For list columns: type-level statistics carrying the estimated total element count
+	//! (ListStats), produced by aggregate and scalar statistics callbacks and consumed by
+	//! UNNEST estimation. Shared, treated as immutable: rescaling replaces the pointer.
+	shared_ptr<BaseStatistics> list_stats;
+	//! Immutable source bounds for non-NULL values; these do not describe output nullability.
+	shared_ptr<const BaseStatistics> value_bounds;
 	Identifier name;
+	//! Base column statistics from the scan, used to bound keys derived from this column
+	shared_ptr<BaseStatistics> base_stats;
 };
 
 struct RelationStats {
@@ -87,7 +115,7 @@ public:
 	//! Cumulative estimated fraction of rows retained from the most recent statistics source.
 	//! Aggregation and DISTINCT establish a new source.
 	CardinalityValue row_retention = 1;
-	//! Alternative unique keys from Distinctness, expressed as column indexes in this relation.
+	//! Alternative unique keys from RelationProperties, expressed as column indexes in this relation.
 	vector<vector<idx_t>> unique_keys;
 	bool stats_initialized = false;
 	Identifier table_name;

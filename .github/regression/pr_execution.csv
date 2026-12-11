@@ -1,0 +1,6 @@
+benchmark/micro/cast/cast_int_string.benchmark
+benchmark/micro/cast/cast_string_int.benchmark
+benchmark/micro/string/lpad.benchmark
+benchmark/micro/update/upsert_select_cast_key.benchmark
+benchmark/micro/functions/nested_macros.benchmark
+benchmark/micro/optimizer/topn_window_elimination.benchmark

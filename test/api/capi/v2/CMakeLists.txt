@@ -19,12 +19,14 @@ add_library_unity(
   test_capi_v2_expression.cpp
   test_capi_v2_extension_footer.cpp
   test_capi_v2_factory.cpp
+  test_capi_v2_file_compression.cpp
   test_capi_v2_file_system.cpp
   test_capi_v2_identifier.cpp
   test_capi_v2_log_sink.cpp
   test_capi_v2_query_metrics.cpp
   test_capi_v2_logging.cpp
   test_capi_v2_logical_type.cpp
+  test_capi_v2_multi_file_function.cpp
   test_capi_v2_operator.cpp
   test_capi_v2_option.cpp
   test_capi_v2_pragma_function.cpp
@@ -39,15 +41,18 @@ add_library_unity(
   test_capi_v2_scalar_function.cpp
   test_capi_v2_secret.cpp
   test_capi_v2_object_cache.cpp
+  test_capi_v2_context_state.cpp
   test_capi_v2_statement_collection.cpp
   test_capi_v2_statement.cpp
   test_capi_v2_stats.cpp
   test_capi_v2_table_function.cpp
+  test_capi_v2_vcatalog.cpp
   test_capi_v2_tokenizer.cpp
   test_capi_v2_static_extension.cpp
   test_capi_v2_value.cpp
   test_capi_v2_vector_cast.cpp
-  test_capi_v2_vector_write.cpp)
+  test_capi_v2_vector_write.cpp
+  test_capi_v2_virtual_file_system.cpp)
 # The tests cover the whole surface, the unstable functions included.
 target_compile_definitions(test_sql_capi_v2
                            PRIVATE DUCKDB_V2_API_ALLOW_UNSTABLE=1)

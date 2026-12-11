@@ -23,10 +23,6 @@
 
 namespace duckdb {
 
-optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
-	return AggregateRewriteHelper::GetDirectReferenceIndex(expression, input);
-}
-
 struct AggregateJoinCandidate {
 	idx_t owner_child;
 	idx_t probe_child;
@@ -34,87 +30,6 @@ struct AggregateJoinCandidate {
 	idx_t probe_key;
 	vector<ColumnBinding> owner_groups;
 };
-
-optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input) {
-	auto result = GetDirectReferenceIndex(expression, input);
-	if (result.IsValid() || !BoundCastExpression::IsCast(expression)) {
-		return result;
-	}
-	auto &cast = expression.Cast<BoundFunctionExpression>();
-	if (!BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast),
-	                                           BoundCastExpression::TargetType(cast))) {
-		return optional_idx();
-	}
-	return GetInvertibleReferenceIndex(BoundCastExpression::Child(cast), input);
-}
-
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx, bool allow_filtered) {
-	if (output_idx >= op.GetColumnBindings().size()) {
-		return nullopt;
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		auto &projection = op.Cast<LogicalProjection>();
-		if (projection.children.size() != 1 || output_idx >= projection.expressions.size()) {
-			return nullopt;
-		}
-		auto child_idx = allow_filtered
-		                     ? GetInvertibleReferenceIndex(*projection.expressions[output_idx], *projection.children[0])
-		                     : GetDirectReferenceIndex(*projection.expressions[output_idx], *projection.children[0]);
-		return child_idx.IsValid() ? GetTableColumnOrigin(*projection.children[0], child_idx.GetIndex(), allow_filtered)
-		                           : nullopt;
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		if (!allow_filtered) {
-			return nullopt;
-		}
-		auto &filter = op.Cast<LogicalFilter>();
-		if (filter.children.size() != 1) {
-			return nullopt;
-		}
-		if (!filter.projection_map.empty()) {
-			if (output_idx >= filter.projection_map.size()) {
-				return nullopt;
-			}
-			output_idx = filter.projection_map[output_idx].GetIndex();
-		}
-		return GetTableColumnOrigin(*filter.children[0], output_idx, allow_filtered);
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		if (!allow_filtered) {
-			return nullopt;
-		}
-		auto binding = op.GetColumnBindings()[output_idx];
-		for (auto &child : op.children) {
-			auto bindings = child->GetColumnBindings();
-			auto entry = std::find(bindings.begin(), bindings.end(), binding);
-			if (entry != bindings.end()) {
-				return GetTableColumnOrigin(*child, NumericCast<idx_t>(entry - bindings.begin()), allow_filtered);
-			}
-		}
-		return nullopt;
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_GET) {
-		return nullopt;
-	}
-	auto &get = op.Cast<LogicalGet>();
-	auto table = get.GetTable();
-	if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
-	    (!allow_filtered &&
-	     (get.table_filters.HasFilters() || (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
-		return nullopt;
-	}
-	return TableColumnOrigin {*table, get.GetColumnIndex(ProjectionIndex(output_idx))};
-}
-
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
-                                                 bool allow_filtered) {
-	auto output_idx = GetDirectReferenceIndex(expression, op);
-	return output_idx.IsValid() ? GetTableColumnOrigin(op, output_idx.GetIndex(), allow_filtered) : nullopt;
-}
-
-bool SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right) {
-	return &left.table.get() == &right.table.get() && left.column == right.column;
-}
 
 static optional_idx GetJoinOutputReference(const Expression &expression, LogicalComparisonJoin &join,
                                            idx_t &child_index) {
@@ -136,7 +51,7 @@ static optional_idx GetJoinOutputReference(const Expression &expression, Logical
 		return optional_idx();
 	}
 	for (idx_t side = 0; side < 2; side++) {
-		auto index = GetDirectReferenceIndex(expression, *join.children[side]);
+		auto index = ColumnOriginHelper::GetDirectReferenceIndex(expression, *join.children[side]);
 		if (index.IsValid()) {
 			child_index = side;
 			return index;
@@ -175,8 +90,8 @@ static optional<AggregateJoinCandidate> GetCandidate(LogicalAggregate &aggregate
 	    condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
 		return nullopt;
 	}
-	auto left_key = GetDirectReferenceIndex(condition.GetLHS(), *join.children[0]);
-	auto right_key = GetDirectReferenceIndex(condition.GetRHS(), *join.children[1]);
+	auto left_key = ColumnOriginHelper::GetDirectReferenceIndex(condition.GetLHS(), *join.children[0]);
+	auto right_key = ColumnOriginHelper::GetDirectReferenceIndex(condition.GetRHS(), *join.children[1]);
 	if (!left_key.IsValid() || !right_key.IsValid()) {
 		return nullopt;
 	}
@@ -191,7 +106,8 @@ static optional<AggregateJoinCandidate> GetCandidate(LogicalAggregate &aggregate
 	}
 	for (idx_t owner_child = 0; owner_child < 2; owner_child++) {
 		const auto probe_child = 1 - owner_child;
-		if (!GetDirectReferenceIndex(*outer_aggregate.GetChildren()[0], *join.children[probe_child]).IsValid()) {
+		if (!ColumnOriginHelper::GetDirectReferenceIndex(*outer_aggregate.GetChildren()[0], *join.children[probe_child])
+		         .IsValid()) {
 			continue;
 		}
 		const auto owner_key = owner_child == 0 ? left_key.GetIndex() : right_key.GetIndex();
@@ -247,7 +163,8 @@ static optional_idx FindTracedOutput(LogicalOperator &op, const ColumnBinding &t
 		return optional_idx();
 	}
 	for (idx_t output_idx = 0; output_idx < projection.expressions.size(); output_idx++) {
-		auto child_idx = GetInvertibleReferenceIndex(*projection.expressions[output_idx], *projection.children[0]);
+		auto child_idx = ColumnOriginHelper::GetInvertibleReferenceIndex(*projection.expressions[output_idx],
+		                                                                 *projection.children[0]);
 		if (child_idx == traced) {
 			return optional_idx(output_idx);
 		}
@@ -349,9 +266,9 @@ static bool SameReusableAggregate(const BoundAggregateExpression &outer, Logical
 	    !FunctionData::Equals(outer.BindInfo().get(), inner.BindInfo().get())) {
 		return false;
 	}
-	auto outer_origin = GetTableColumnOrigin(outer_input, *outer.GetChildren()[0]);
-	auto inner_origin = GetTableColumnOrigin(inner_input, *inner.GetChildren()[0]);
-	return outer_origin && inner_origin && SameOrigin(*outer_origin, *inner_origin);
+	auto outer_origin = ColumnOriginHelper::GetTableColumnOrigin(outer_input, *outer.GetChildren()[0]);
+	auto inner_origin = ColumnOriginHelper::GetTableColumnOrigin(inner_input, *inner.GetChildren()[0]);
+	return outer_origin && inner_origin && ColumnOriginHelper::SameOrigin(*outer_origin, *inner_origin);
 }
 
 static optional<ColumnBinding> PromoteReusableAggregate(Optimizer &optimizer, unique_ptr<LogicalOperator> &op,
@@ -367,7 +284,8 @@ static optional<ColumnBinding> PromoteReusableAggregate(Optimizer &optimizer, un
 			return nullopt;
 		}
 		auto key_idx = NumericCast<idx_t>(key_entry - bindings.begin());
-		auto child_idx = GetDirectReferenceIndex(*projection.expressions[key_idx], *projection.children[0]);
+		auto child_idx =
+		    ColumnOriginHelper::GetDirectReferenceIndex(*projection.expressions[key_idx], *projection.children[0]);
 		if (!child_idx.IsValid()) {
 			return nullopt;
 		}
@@ -425,8 +343,8 @@ static optional<ColumnBinding> PromoteReusableAggregate(Optimizer &optimizer, un
 		    join.children[1]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			return nullopt;
 		}
-		auto left_key = GetDirectReferenceIndex(join.conditions[0].GetLHS(), *join.children[0]);
-		auto right_key = GetDirectReferenceIndex(join.conditions[0].GetRHS(), *join.children[1]);
+		auto left_key = ColumnOriginHelper::GetDirectReferenceIndex(join.conditions[0].GetLHS(), *join.children[0]);
+		auto right_key = ColumnOriginHelper::GetDirectReferenceIndex(join.conditions[0].GetRHS(), *join.children[1]);
 		if (!left_key.IsValid() || !right_key.IsValid() ||
 		    join.children[0]->GetColumnBindings()[left_key.GetIndex()] != key_binding) {
 			return nullopt;
@@ -444,13 +362,14 @@ static optional<ColumnBinding> PromoteReusableAggregate(Optimizer &optimizer, un
 		}
 		auto group_binding = ColumnBinding(inner_aggregate->group_index, ProjectionIndex(0));
 		auto traced_group = FindTracedOutput(*right_projection.children[0], group_binding);
-		auto projected_key = GetInvertibleReferenceIndex(*right_projection.expressions[right_key.GetIndex()],
-		                                                 *right_projection.children[0]);
+		auto projected_key = ColumnOriginHelper::GetInvertibleReferenceIndex(
+		    *right_projection.expressions[right_key.GetIndex()], *right_projection.children[0]);
 		if (!traced_group.IsValid() || projected_key != traced_group) {
 			return nullopt;
 		}
-		auto right_key_origin = GetTableColumnOrigin(*inner_aggregate->children[0], *inner_aggregate->groups[0]);
-		if (!right_key_origin || !SameOrigin(*right_key_origin, outer_key_origin)) {
+		auto right_key_origin =
+		    ColumnOriginHelper::GetTableColumnOrigin(*inner_aggregate->children[0], *inner_aggregate->groups[0]);
+		if (!right_key_origin || !ColumnOriginHelper::SameOrigin(*right_key_origin, outer_key_origin)) {
 			return nullopt;
 		}
 		idx_t aggregate_idx = DConstants::INVALID_INDEX;
@@ -569,7 +488,7 @@ bool AggregateReuseOptimizer::TryReuseSemiAggregate(unique_ptr<LogicalOperator> 
 	auto &owner = join.children[candidate->owner_child];
 	auto &probe = join.children[candidate->probe_child];
 	auto owner_bindings = owner->GetColumnBindings();
-	auto outer_key_origin = GetTableColumnOrigin(*probe, candidate->probe_key);
+	auto outer_key_origin = ColumnOriginHelper::GetTableColumnOrigin(*probe, candidate->probe_key);
 	if (!outer_key_origin || candidate->owner_key >= owner_bindings.size()) {
 		return false;
 	}

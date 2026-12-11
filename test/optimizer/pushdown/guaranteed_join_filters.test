@@ -1,0 +1,143 @@
+# name: test/optimizer/pushdown/guaranteed_join_filters.test
+# description: Predicates guaranteed below a right-side LIMIT restrict matching left join keys
+# group: [pushdown]
+
+statement ok
+CREATE TABLE lhs AS SELECT range AS i FROM range(20);
+
+statement ok
+CREATE TABLE rhs AS SELECT range AS i FROM range(20);
+
+# LIMIT prevents ordinary filter pullup, but every output still satisfies i != 7.
+query II
+SELECT count(*), sum(lhs.i) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
+----
+10	48
+
+query II
+SELECT count(*), sum(i) FROM lhs WHERE i IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10);
+----
+10	48
+
+# Both predicates must hold for a matching row. Combining them gives an empty result.
+query I
+SELECT count(*) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i <> 7 LIMIT 10) r USING (i) WHERE lhs.i = 7;
+----
+0
+
+# Aliases and nested filtering joins retain the same guarantees.
+query II
+SELECT count(*), sum(l.i) FROM lhs l SEMI JOIN (
+    SELECT r.i AS k FROM rhs r SEMI JOIN (SELECT i FROM rhs WHERE i <> 8 LIMIT 20) s USING (i)
+    WHERE r.i <> 7 ORDER BY r.i LIMIT 10
+) r ON l.i = r.k;
+----
+10	51
+
+# ANTI, output-only MARK, negation and OR must keep nonmatching left rows.
+query II
+SELECT count(*), sum(lhs.i) FROM lhs ANTI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
+----
+10	142
+
+query II
+SELECT count(*), count(*) FILTER (WHERE m) FROM (
+    SELECT i IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) AS m FROM lhs
+);
+----
+20	10
+
+query II
+SELECT count(*), sum(i) FROM lhs WHERE i NOT IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10);
+----
+10	142
+
+query II
+SELECT count(*), sum(i) FROM lhs WHERE i IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) OR i = 7;
+----
+11	55
+
+statement ok
+INSERT INTO lhs VALUES (NULL);
+
+statement ok
+INSERT INTO rhs VALUES (NULL);
+
+# A NULL on the right prevents NOT IN from accepting any row and preserves UNKNOWN output markers.
+query I
+SELECT count(*) FROM lhs WHERE i NOT IN (
+    SELECT i FROM rhs WHERE i <> 7 OR i IS NULL ORDER BY i NULLS FIRST LIMIT 10
+);
+----
+0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE m), count(*) FILTER (WHERE m IS NULL) FROM (
+    SELECT i IN (
+        SELECT i FROM rhs WHERE i <> 7 OR i IS NULL ORDER BY i NULLS FIRST LIMIT 10
+    ) AS m FROM lhs
+);
+----
+21	9	12
+
+# NULL-safe equality transfers a NULL test; ordinary equality does not make NULLs match.
+query I
+SELECT count(*) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i IS NULL LIMIT 1) r ON lhs.i IS NOT DISTINCT FROM r.i;
+----
+1
+
+query I
+SELECT count(*) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i IS NULL LIMIT 1) r ON lhs.i = r.i;
+----
+0
+
+# Null-extended join columns and grouping sets do not inherit the input's filter.
+query I
+SELECT count(*) FROM lhs SEMI JOIN (
+    SELECT b.i FROM rhs a LEFT JOIN (SELECT i FROM rhs WHERE i <> 7) b USING (i) LIMIT 21
+) r ON lhs.i IS NOT DISTINCT FROM r.i;
+----
+20
+
+query I
+SELECT count(*) FROM lhs SEMI JOIN (
+    SELECT i FROM rhs WHERE i <> 7 GROUP BY ROLLUP(i) LIMIT 21
+) r ON lhs.i IS NOT DISTINCT FROM r.i;
+----
+20
+
+# A predicate on a cast cannot be copied onto new rows where the cast could throw.
+statement ok
+CREATE TABLE strings(s VARCHAR);
+
+statement ok
+INSERT INTO strings VALUES ('7'), ('bad');
+
+query I
+SELECT count(*) FROM strings l SEMI JOIN (
+    SELECT s FROM (VALUES ('7')) r(s) WHERE s::INTEGER = 7 LIMIT 1
+) r USING (s);
+----
+1
+
+# Default optimizers: both scans receive the exclusion, even though it stays below the right LIMIT.
+statement ok
+SET explain_output = 'optimized_only';
+
+query II
+EXPLAIN SELECT lhs.i FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
+----
+logical_opt	<REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+
+query II
+EXPLAIN SELECT i FROM lhs WHERE i IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10);
+----
+logical_opt	<REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+
+query II
+EXPLAIN SELECT lhs.i FROM lhs ANTI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
+----
+logical_opt	<!REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+
+statement ok
+RESET explain_output;

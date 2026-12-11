@@ -1,0 +1,61 @@
+# name: test/sql/copy/csv/test_unsupported_compression_name.test
+# description: A compression name that no file system handles is an error when reading and writing
+# group: [csv]
+
+require json
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/plain.csv';
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/plain.csv', compression = 'no_such_compression');
+----
+Attempting to open a compressed file, but the compression type is not supported (compression type "no_such_compression")
+
+# the name is reported in lower case
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/plain.csv', compression = 'No_Such_Compression');
+----
+(compression type "no_such_compression")
+
+statement error
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/out.csv' (COMPRESSION 'no_such_compression');
+----
+Attempting to open a compressed file, but the compression type is not supported (compression type "no_such_compression")
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/plain.json' (FORMAT json);
+
+statement error
+SELECT * FROM read_json('{TEMP_DIR}/plain.json', compression = 'no_such_compression');
+----
+Attempting to open a compressed file, but the compression type is not supported (compression type "no_such_compression")
+
+statement error
+COPY (SELECT 'abc'::BLOB AS content) TO '{TEMP_DIR}/out.bin' (FORMAT BLOB, COMPRESSION 'no_such_compression');
+----
+Attempting to open a compressed file, but the compression type is not supported (compression type "no_such_compression")
+
+# built-in names and their aliases still work
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/data.csv.gz' (COMPRESSION 'GZIP');
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/data.csv.gz', compression = 'gzip');
+----
+42
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/plain.csv', compression = 'none');
+----
+42
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/plain.csv', compression = 'infer');
+----
+42
+
+query I
+SELECT i FROM read_json('{TEMP_DIR}/plain.json', compression = 'uncompressed');
+----
+42

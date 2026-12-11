@@ -1,0 +1,141 @@
+# name: test/sql/attach/attach_alias_lifecycle.test
+# description: A detached or rolled back attachment releases its alias, while the file stays reserved until its last user
+# group: [attach]
+
+# a hidden attachment releases its alias on DETACH
+statement ok
+ATTACH '{TEST_DIR}/hidden_alias_lifecycle.db' AS orig (HIDDEN true);
+
+statement ok
+CREATE TABLE orig.main.t AS SELECT 42 AS i;
+
+statement ok
+ALTER DATABASE orig SET ALIAS TO renamed;
+
+statement ok holder
+BEGIN;
+
+query I holder
+SELECT i FROM renamed.main.t;
+----
+42
+
+statement ok
+DETACH renamed;
+
+statement ok
+SET max_execution_time=500;
+
+statement error
+ATTACH IF NOT EXISTS '{TEST_DIR}/hidden_alias_lifecycle.db' AS renamed;
+----
+in the process of being detached
+
+statement ok
+SET max_execution_time=0;
+
+statement ok holder
+COMMIT;
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/hidden_alias_lifecycle.db' AS renamed;
+
+query I
+SELECT i FROM renamed.main.t;
+----
+42
+
+statement ok
+DETACH renamed;
+
+# a rolled back attachment releases its alias
+statement ok
+ATTACH '{TEST_DIR}/rollback_alias_lifecycle.db' AS setup_db;
+
+statement ok
+CREATE TABLE setup_db.t AS SELECT 42 AS i;
+
+statement ok
+DETACH setup_db;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+ATTACH '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb;
+
+statement ok holder
+BEGIN;
+
+query I holder
+SELECT i FROM rb.t;
+----
+42
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+SET max_execution_time=500;
+
+statement error con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb;
+----
+in the process of being detached
+
+statement ok con1
+SET max_execution_time=0;
+
+statement ok holder
+COMMIT;
+
+statement ok con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb;
+
+query I con1
+SELECT i FROM rb.t;
+----
+42
+
+statement ok con1
+DETACH rb;
+
+# a rolled back hidden attachment releases its alias
+statement ok con1
+BEGIN;
+
+statement ok con1
+ATTACH '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb_hidden (HIDDEN true);
+
+statement ok holder
+BEGIN;
+
+query I holder
+SELECT i FROM rb_hidden.main.t;
+----
+42
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+SET max_execution_time=500;
+
+statement error con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb_hidden;
+----
+in the process of being detached
+
+statement ok con1
+SET max_execution_time=0;
+
+statement ok holder
+COMMIT;
+
+statement ok con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/rollback_alias_lifecycle.db' AS rb_hidden;
+
+query I con1
+SELECT i FROM rb_hidden.main.t;
+----
+42

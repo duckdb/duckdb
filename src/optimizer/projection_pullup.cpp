@@ -11,12 +11,20 @@ namespace duckdb {
 
 void ProjectionPullup::PopParents(const LogicalOperator &op) {
 	// pop back elements until the last operator in the stack is THIS operator
-	while (!parents.empty() && &parents.back().get() != &op) {
+	while (!parents.empty() && &parents.back().op.get() != &op) {
 		parents.pop_back();
 	}
 	// then pop THIS operator back, and stop
 	if (!parents.empty()) {
 		parents.pop_back();
+	}
+}
+
+void ProjectionPullup::ClearParentProjectionMaps() {
+	for (auto &parent : parents) {
+		if (parent.projection_map) {
+			parent.projection_map->clear();
+		}
 	}
 }
 
@@ -98,7 +106,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	FlushReplacements();
 	// Not all expressions are colrefs. We can pull up instead of removing
 	for (idx_t i = 0; i < parents.size(); i++) {
-		LogicalOperator &parent_op = parents[i].get();
+		LogicalOperator &parent_op = parents[i].op.get();
 
 		// Do not pull non-colref expressions through outer joins.
 		// non-colref expressions on the nullable side of a LEFT/RIGHT/OUTER JOIN must not be pulled above the
@@ -117,7 +125,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 		}
 	}
 
-	LogicalOperator &insert_at_node = parents[parents.size() - pull_up_to_here].get();
+	LogicalOperator &insert_at_node = parents[parents.size() - pull_up_to_here].op.get();
 
 	// FIXME: this can be done faster/better
 	auto parent_of_insert = FindParent(insert_at_node, *root);
@@ -131,9 +139,12 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 		}
 	}
 	for (idx_t i = 0; i < pull_up_to_here; i++) {
-		replacer.VisitOperator(parents[i].get());
+		replacer.VisitOperator(parents[i].op.get());
 	}
 	replacer.replacement_bindings.clear();
+
+	// Clear active ancestor projection maps before reading insert_at_node and lifting the projection above them.
+	ClearParentProjectionMaps();
 
 	// actually pull up the projection
 	insert_at_node.ResolveOperatorTypes();
@@ -177,6 +188,23 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	next.VisitOperator(op);
 }
 
+static bool HasComputedExpression(const column_binding_map_t<unique_ptr<Expression>> &projection_map) {
+	for (auto &entry : projection_map) {
+		auto type = entry.second->GetExpressionType();
+		if (type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsInnerJoin(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_ANY_JOIN) {
+		return false;
+	}
+	return op.Cast<LogicalJoin>().join_type == JoinType::INNER;
+}
+
 static bool HasJoinBelow(const LogicalOperator &op) {
 	reference<const LogicalOperator> current = op;
 	while (current.get().children.size() == 1) {
@@ -203,12 +231,14 @@ static bool IsThrowingProjectionFilter(const Expression &expr,
 
 void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression>> &projection_map,
                                       const LogicalProjection &proj, bool &can_pull_through) {
-	const auto keep_throwing_filters_above = HasJoinBelow(proj);
+	const auto has_join_below = HasJoinBelow(proj);
+	// Keep computations close to their inputs when pulling them up would only cross an inner join.
+	const auto keep_below_inner_joins = !has_join_below && HasComputedExpression(projection_map);
 	// if expressions in the projections are colrefs, we can always pull it up
 	// if it's not a colref, we can pull it up only if it does not appear in the operator enumerate expressions
 	for (idx_t i = parents.size(); i > 0; i--) {
 		idx_t parent_idx = i - 1;
-		LogicalOperator &parent_op = parents[parent_idx].get();
+		LogicalOperator &parent_op = parents[parent_idx].op.get();
 		// Ancestors may still reference removed projections. Normalize their own bindings before
 		// inspecting expressions so eligibility checks can use ordinary binding lookups.
 		ColumnBindingRewrite::ApplyToOperatorBindings(parent_op, replacements);
@@ -222,17 +252,18 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 				break;
 			}
 			// Keep computations below a cross product to avoid multiplying their evaluation.
-			for (auto &entry : projection_map) {
-				auto type = entry.second->GetExpressionType();
-				if (type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT) {
-					can_pull_through = false;
-					return;
-				}
+			if (HasComputedExpression(projection_map)) {
+				can_pull_through = false;
+				return;
 			}
+		}
+		if (keep_below_inner_joins && IsInnerJoin(parent_op)) {
+			can_pull_through = false;
+			return;
 		}
 
 		LogicalOperatorVisitor::EnumerateExpressions(parent_op, [&](unique_ptr<Expression> *expr) {
-			if (keep_throwing_filters_above && IsThrowingProjectionFilter(**expr, projection_map)) {
+			if (has_join_below && IsThrowingProjectionFilter(**expr, projection_map)) {
 				can_pull_through = false;
 				return;
 			}
@@ -308,9 +339,10 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
-		parents.push_back(*op);
-		VisitOperatorChildren(*op);
-		PopParents(*op);
+		auto &cross_product = *op;
+		parents.emplace_back(cross_product);
+		VisitOperatorChildren(cross_product);
+		PopParents(cross_product);
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
@@ -321,31 +353,30 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		}
 
 		// We can pull through this operator, add it to the stack
-		parents.push_back(*op);
+		parents.emplace_back(comp_join, comp_join.left_projection_map);
+		VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
 		if (comp_join.join_type == JoinType::SEMI || comp_join.join_type == JoinType::ANTI) {
-			// LHS: can pull through
-			VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
-
 			// RHS: Cannot pull through. Add a projection "barrier"
 			InsertProjectionBelowOp(op, comp_join.children[1], false);
 		} else {
-			// All other joins: recurse normally on both sides
-			VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
+			// All other joins: recurse normally on RHS
+			D_ASSERT(!parents.empty() && &parents.back().op.get() == &comp_join);
+			parents.back().projection_map = comp_join.right_projection_map;
 			VisitChildOfOperatorWithProjectionMap(comp_join.children[1], comp_join.right_projection_map);
 		}
 
-		PopParents(*op);
+		PopParents(comp_join);
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		// We can pull through this operator, add it to the stack
-		parents.push_back(*op);
+		auto &filter = op->Cast<LogicalFilter>();
+		parents.emplace_back(filter, filter.projection_map);
 
 		// Recurse
-		auto &filter = op->Cast<LogicalFilter>();
-		VisitChildOfOperatorWithProjectionMap(op->children[0], filter.projection_map);
+		VisitChildOfOperatorWithProjectionMap(filter.children[0], filter.projection_map);
 
-		PopParents(*op);
+		PopParents(filter);
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
@@ -391,7 +422,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 			// fields. Removing it forces all other operators to carry the full struct, eventually causing the
 			// memory blowup.
 			if (op->children[0]->type == LogicalOperatorType::LOGICAL_UNNEST) {
-				parents.push_back(*op);
+				parents.emplace_back(*op);
 				VisitOperator(op->children[0]);
 				PopParents(*op);
 				return;

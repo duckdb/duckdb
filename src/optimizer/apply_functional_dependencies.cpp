@@ -10,7 +10,7 @@
 namespace duckdb {
 
 void ApplyFunctionalDependencies::VisitLogicalOrder(LogicalOrder &order) {
-	result = distinctness.GetUniqueSets(*order.children[0]);
+	result = properties.GetUniqueSets(*order.children[0]);
 	VisitOrderBys(order.orders);
 }
 
@@ -124,7 +124,12 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 
 void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) const {
 	//	Equivalence 1: Reduce partitioning to minimal functional dependency
+	const auto partition_count = wexpr.Partitions().size();
 	VisitPartitioning(wexpr.PartitionsMutable());
+	if (wexpr.Partitions().size() != partition_count) {
+		//	The statistics are stored by position and no longer line up with the remaining keys
+		wexpr.PartitionsStatsMutable().clear();
+	}
 
 	//	Equivalence 2: Truncate ordering at minimal functional dependency
 	VisitOrderBys(wexpr.OrderByMutable());
@@ -174,7 +179,7 @@ void ApplyFunctionalDependencies::VisitOperator(LogicalOperator &op) {
 		VisitLogicalOrder(op.Cast<LogicalOrder>());
 		break;
 	case LogicalOperatorType::LOGICAL_WINDOW:
-		result = distinctness.GetUniqueSets(*op.children[0]);
+		result = properties.GetUniqueSets(*op.children[0]);
 		VisitOperatorExpressions(op);
 		break;
 	default:

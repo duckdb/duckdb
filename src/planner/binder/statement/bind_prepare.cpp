@@ -19,6 +19,10 @@ BoundStatement Binder::Bind(PrepareStatement &stmt) {
 	// we can always prepare, even if the transaction has been invalidated
 	// this is required because most clients ALWAYS invoke prepared statements
 	auto &properties = GetStatementProperties();
+	// the PREPARE binds the statement, so it must be bound again when a catalog the statement read changes
+	for (auto &entry : prepared_planner.properties.read_databases) {
+		properties.read_databases.insert(entry);
+	}
 	properties.requires_valid_transaction = false;
 	properties.bound_all_parameters = true;
 	properties.parameter_count = 0;

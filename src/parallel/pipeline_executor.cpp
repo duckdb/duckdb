@@ -2,6 +2,7 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/main/settings.hpp"
@@ -380,6 +381,17 @@ PipelineExecuteResult PipelineExecutor::Execute(idx_t max_chunks) {
 		} else if (!exhausted_pipeline || next_batch_blocked) {
 			SourceFetchResult source_result;
 			if (!next_batch_blocked) {
+				auto finished_operator = pipeline.finished_operator.load(std::memory_order_relaxed);
+				if (finished_operator) {
+					for (idx_t i = 0; i < pipeline.operators.size(); i++) {
+						if (&pipeline.operators[i].get() == finished_operator.get()) {
+							// Preserve cached output downstream of the finishing operator.
+							FinishProcessing(NumericCast<int32_t>(i + 1));
+							return FlushAndFinalize(chunk_budget);
+						}
+					}
+					throw InternalException("Finishing operator was not found in pipeline");
+				}
 				// "Regular" path: fetch a chunk from the source and push it through the pipeline
 				source_chunk.Reset();
 				source_result = FetchFromSource(source_chunk);
@@ -574,8 +586,8 @@ OperatorResultType PipelineExecutor::ExecutePushInternal(DataChunk &input, Execu
 	do {
 		// Note: if input is the final_chunk, we don't do any executing, the chunk just needs to be sinked
 		if (&input != &final_chunk) {
-			final_chunk.Reset();
 			if (pipeline.operators.empty()) {
+				final_chunk.Reset();
 				final_chunk.Reference(input);
 				result = OperatorResultType::NEED_MORE_INPUT;
 			} else {
@@ -602,6 +614,7 @@ OperatorResultType PipelineExecutor::ExecutePushInternal(DataChunk &input, Execu
 			if (sink_result == SinkResultType::BLOCKED) {
 				return OperatorResultType::BLOCKED;
 			} else if (sink_result == SinkResultType::FINISHED) {
+				// A finished sink stops only this task, e.g. PhysicalLimit counts rows per task
 				FinishProcessing();
 				return OperatorResultType::FINISHED;
 			}
@@ -745,6 +758,7 @@ void PipelineExecutor::GoToSource(idx_t &current_idx, idx_t initial_idx) {
 
 OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result, idx_t initial_idx) {
 	if (input.size() == 0) { // LCOV_EXCL_START
+		result.Reset();
 		return OperatorResultType::NEED_MORE_INPUT;
 	} // LCOV_EXCL_STOP
 	D_ASSERT(!pipeline.operators.empty());
@@ -753,6 +767,10 @@ OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result
 	GoToSource(current_idx, initial_idx);
 	if (current_idx == initial_idx) {
 		current_idx++;
+	}
+	// Release the previous output before upstream work. When starting at the last operator, the loop resets it.
+	if (current_idx != pipeline.operators.size()) {
+		result.Reset();
 	}
 	if (current_idx > pipeline.operators.size()) {
 		result.Reference(input);
@@ -789,6 +807,8 @@ OperatorResultType PipelineExecutor::Execute(DataChunk &input, DataChunk &result
 			} else if (result == OperatorResultType::FINISHED) {
 				D_ASSERT(current_chunk.size() == 0);
 				FinishProcessing(NumericCast<int32_t>(current_idx));
+				// An intermediate operator that finished stops every task of the pipeline
+				pipeline.finished_operator.store(current_operator, std::memory_order_relaxed);
 				return OperatorResultType::FINISHED;
 			}
 			current_chunk.Verify(context.client.db);

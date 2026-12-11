@@ -182,7 +182,6 @@ void LogicalOperator::ResolveOperatorTypesFromChildren() {
 	types.clear();
 	// now resolve the types for this operator
 	ResolveTypes();
-	D_ASSERT(types.size() == GetColumnBindings().size());
 }
 
 void LogicalOperator::VerifyOperatorTypes() {
@@ -193,6 +192,7 @@ void LogicalOperator::VerifyOperatorTypes() {
 	types.clear();
 	try {
 		ResolveTypes();
+		D_ASSERT(types.size() == GetColumnBindings().size());
 		bool types_match = types.size() == original_types.size();
 		for (idx_t i = 0; types_match && i < types.size(); i++) {
 			types_match = types[i].EqualsIncludingCollation(original_types[i]);
@@ -279,7 +279,8 @@ void LogicalOperator::Verify(ClientContext &context) {
 				D_ASSERT(!expr_equal);
 			}
 		}
-		D_ASSERT(!str.empty());
+		// only an expression aliased as "" may render as the empty string
+		D_ASSERT(!str.empty() || (expressions[expr_idx]->HasAlias() && expressions[expr_idx]->GetAlias().empty()));
 
 		// verify that serialization + deserialization round-trips correctly
 		if (expressions[expr_idx]->HasParameter()) {

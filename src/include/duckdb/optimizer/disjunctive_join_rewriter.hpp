@@ -84,7 +84,8 @@ private:
 	unique_ptr<LogicalOperator> CreateCTERef(const CTEInfo &cte, TableIndex ref_idx);
 	unique_ptr<LogicalOperator> CreateProjection(unique_ptr<LogicalOperator> child,
 	                                             vector<unique_ptr<Expression>> expressions);
-	unique_ptr<Expression> CreateColRef(ColumnBinding binding, const LogicalType &type, const string &alias = "");
+	unique_ptr<Expression> CreateColRef(ColumnBinding binding, const LogicalType &type,
+	                                    Identifier alias = Identifier());
 	unique_ptr<Expression> CreateNullExpr(const LogicalType &type);
 	vector<unique_ptr<Expression>> CreateColRefs(TableIndex table_index, const vector<LogicalType> &types);
 	vector<unique_ptr<Expression>> CreateNullExprs(const vector<LogicalType> &types);
