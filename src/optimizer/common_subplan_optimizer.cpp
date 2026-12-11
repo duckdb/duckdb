@@ -14,6 +14,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 
@@ -125,6 +126,16 @@ enum class ConversionType {
 	RESTORE_ORIGINAL,
 };
 
+static void ClearPrivatePredicateMetadata(Expression &expression) {
+	expression.SetAlias(Identifier());
+	expression.SetQueryLocation(QueryLocation());
+	ExpressionIterator::EnumerateChildren(expression, [&](Expression &child) { ClearPrivatePredicateMetadata(child); });
+	auto predicate = ExpressionFilter::GetOptionalFilterChildMutable(expression);
+	if (predicate) {
+		ClearPrivatePredicateMetadata(*predicate);
+	}
+}
+
 class PlanSignatureColumnIndexMap {
 public:
 	explicit PlanSignatureColumnIndexMap(ArenaAllocator &allocator)
@@ -178,14 +189,25 @@ public:
 		table_index_map.at(table_index).Insert(original, canonical);
 	}
 
-	template <ConversionType TYPE>
-	bool Convert(LogicalOperator &op) {
+	bool Canonicalize(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::TO_CANONICAL;
 		Initialize<TYPE>(op);
 		ConvertTableIndices<TYPE>(op);
 		ConvertProjectionMaps<TYPE>(op);
 		auto can_materialize = ConvertColumnIndices<TYPE>(op);
 		ConvertChildren<TYPE>(op);
 		return ConvertExpressions<TYPE>(op) && can_materialize;
+	}
+
+	bool Restore(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::RESTORE_ORIGINAL;
+		Initialize<TYPE>(op);
+		ConvertTableIndices<TYPE>(op);
+		ConvertProjectionMaps<TYPE>(op);
+		// Restore table-filter expressions while the scan columns still have canonical indexes.
+		ConvertChildren<TYPE>(op);
+		auto can_materialize = ConvertExpressions<TYPE>(op);
+		return ConvertColumnIndices<TYPE>(op) && can_materialize;
 	}
 
 private:
@@ -202,6 +224,7 @@ private:
 			table_indices.clear();
 			projection_maps.clear();
 			expression_info.clear();
+			D_ASSERT(optional_filter_bindings.empty());
 
 			// Store temporary mapping
 			for (const auto &child_op : op.children) {
@@ -384,39 +407,18 @@ private:
 					auto entry = restore_original_table_filter_index.emplace(canonical_index, filter_index);
 					return entry.second || entry.first->second == filter_index;
 				};
-				for (auto &entry : get.table_filters) {
-					if (!register_filter_index(entry.GetIndex())) {
-						restore_original_table_filter_index.clear();
-						return false;
-					}
-				}
-				for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-					const auto &expression_filter =
-					    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex");
-					for (const auto &column_index : expression_filter.column_indexes) {
-						if (!register_filter_index(column_index)) {
-							restore_original_table_filter_index.clear();
-							return false;
-						}
-					}
+				bool valid_filter_indexes = true;
+				get.table_filters.VisitColumns([&](ProjectionIndex column) {
+					valid_filter_indexes = valid_filter_indexes && register_filter_index(column);
+				});
+				if (!valid_filter_indexes) {
+					restore_original_table_filter_index.clear();
+					return false;
 				}
 				if (!restore_original_table_filter_index.empty()) {
-					TableFilterSet remapped_filters;
-					for (auto &entry : get.table_filters) {
-						const auto canonical_index =
-						    ProjectionIndex(column_ids[entry.GetIndex().GetIndex()].GetPrimaryIndex());
-						remapped_filters.PushFilter(canonical_index, entry.TakeFilter());
-					}
-					for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-						auto remapped_filter =
-						    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex")
-						        .Copy();
-						for (auto &column_index : remapped_filter->column_indexes) {
-							column_index = ProjectionIndex(column_ids[column_index.GetIndex()].GetPrimaryIndex());
-						}
-						remapped_filters.PushMultiColumnFilter(std::move(remapped_filter));
-					}
-					get.table_filters = std::move(remapped_filters);
+					get.table_filters.RemapColumns([&](ProjectionIndex column) {
+						return ProjectionIndex(column_ids[column.GetIndex()].GetPrimaryIndex());
+					});
 				}
 
 				// Store mapping for base tables
@@ -441,21 +443,8 @@ private:
 				D_ASSERT(get.projection_ids.empty());
 				get.projection_ids = std::move(projection_ids);
 				if (!restore_original_table_filter_index.empty()) {
-					TableFilterSet remapped_filters;
-					for (auto &entry : get.table_filters) {
-						remapped_filters.PushFilter(restore_original_table_filter_index.at(entry.GetIndex()),
-						                            entry.TakeFilter());
-					}
-					for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-						auto remapped_filter =
-						    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex")
-						        .Copy();
-						for (auto &column_index : remapped_filter->column_indexes) {
-							column_index = restore_original_table_filter_index.at(column_index);
-						}
-						remapped_filters.PushMultiColumnFilter(std::move(remapped_filter));
-					}
-					get.table_filters = std::move(remapped_filters);
+					get.table_filters.RemapColumns(
+					    [&](ProjectionIndex column) { return restore_original_table_filter_index.at(column); });
 				}
 				break;
 			}
@@ -514,19 +503,25 @@ private:
 	bool ConvertExpressions(LogicalOperator &op) {
 		idx_t info_idx = 0;
 		bool can_materialize = true;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
-			ExpressionIterator::EnumerateExpression(*expr, [&](unique_ptr<Expression> &child) {
+		auto convert = [&](unique_ptr<Expression> &expr) {
+			ExpressionIterator::EnumerateExpression(expr, [&](unique_ptr<Expression> &child) {
 				ConvertExpression<TYPE>(child, info_idx, can_materialize);
 			});
-		});
+		};
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { convert(*expr); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			for (auto &entry : get.table_filters) {
-				auto &expression_filter =
-				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer::ConvertExpressions");
-				ConvertExpression<TYPE>(expression_filter.expr, info_idx, can_materialize);
+			for (auto entry : get.table_filters.GetFilters()) {
+				convert(ExpressionFilter::GetExpressionFilter(*entry, "CommonSubplanOptimizer").expr);
 			}
 		}
+		if (TYPE == ConversionType::RESTORE_ORIGINAL) {
+			for (auto &entry : optional_filter_bindings) {
+				entry.first.get().BindInfoMutable() = std::move(entry.second);
+			}
+			optional_filter_bindings.clear();
+		}
+		D_ASSERT(TYPE != ConversionType::RESTORE_ORIGINAL || info_idx == expression_info.size());
 		return can_materialize;
 	}
 
@@ -544,7 +539,7 @@ private:
 			break;
 		case ConversionType::RESTORE_ORIGINAL: {
 			auto &info = expression_info[info_idx++];
-			alias = Identifier(std::move(info.first));
+			alias = std::move(info.first);
 			query_location = info.second;
 			break;
 		}
@@ -569,6 +564,14 @@ private:
 		} else {
 			expr_p->SetAlias(std::move(alias));
 			expr_p->SetQueryLocation(query_location);
+		}
+		if (TYPE == ConversionType::TO_CANONICAL && ExpressionFilter::GetOptionalFilterChild(*expr_p)) {
+			auto &function = expr_p->Cast<BoundFunctionExpression>();
+			auto copy = function.BindInfo()->Copy();
+			optional_filter_bindings.emplace_back(function, std::move(function.BindInfoMutable()));
+			function.BindInfoMutable() = std::move(copy);
+			// Private references index the optional function's arguments, so only clear their metadata.
+			ClearPrivatePredicateMetadata(*ExpressionFilter::GetOptionalFilterChildMutable(function));
 		}
 		if (expr_p->IsVolatile()) {
 			can_materialize = false;
@@ -600,100 +603,53 @@ private:
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;
-	vector<pair<string, optional_idx>> expression_info;
+	vector<pair<Identifier, QueryLocation>> expression_info;
+	//! Restore the original shared bind data after serializing the temporary predicate copies.
+	vector<pair<reference<BoundFunctionExpression>, cow_ptr<FunctionData>>> optional_filter_bindings;
 	vector<unique_ptr<LogicalOperator>> children;
 };
 
-class PlanSignatureCreateState {
-public:
-	explicit PlanSignatureCreateState(ClientContext &context)
-	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream), allocator(BufferAllocator::Get(context)),
-	      table_index_map(allocator) {
-	}
-
-public:
-public:
-	//! For serializing operators to a binary string
-	MemoryStream stream;
-	BinarySerializer serializer;
-
-	//! For batching allocations together
-	ArenaAllocator allocator;
-
-	//! Manages mappings
-	PlanSignatureTableIndexMap table_index_map;
-};
+class PlanSignatureCreateState;
 
 class PlanSignature {
-public:
+private:
 	PlanSignature(const MemoryStream &stream_p, idx_t offset_p, idx_t length_p,
-	              vector<reference<PlanSignature>> &&child_signatures_p, idx_t operator_count_p)
+	              vector<reference<const PlanSignature>> &&child_signatures_p, idx_t operator_count_p)
 	    : stream(stream_p), offset(offset_p), length(length_p),
-	      signature_hash(Hash(stream_p.GetData() + offset, length)), child_signatures(std::move(child_signatures_p)),
-	      operator_count(operator_count_p) {
+	      signature_hash(ComputeHash(stream_p, offset_p, length_p, child_signatures_p)),
+	      child_signatures(std::move(child_signatures_p)), operator_count(operator_count_p) {
 	}
 
 public:
-	static arena_ptr<PlanSignature> Create(PlanSignatureCreateState &state, LogicalOperator &op,
-	                                       vector<reference<PlanSignature>> &&child_signatures,
-	                                       const vector<vector<ColumnBinding>> &positional_inputs = {}) {
-		if (!OperatorIsSupported(op)) {
-			return nullptr;
-		}
+	static optional_ptr<const PlanSignature> Create(PlanSignatureCreateState &state, LogicalOperator &op,
+	                                                vector<reference<const PlanSignature>> &&child_signatures,
+	                                                const vector<vector<ColumnBinding>> &positional_inputs = {});
 
-		auto can_materialize = state.table_index_map.Convert<ConversionType::TO_CANONICAL>(op);
-
-		// Serialize canonical representation of operator
-		const auto offset = state.stream.GetPosition();
-		state.serializer.Begin();
-		state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
-		state.serializer.End();
-		state.serializer.Begin();
-		try { // Operators will throw if they cannot serialize, so we need to try/catch here
-			op.Serialize(state.serializer);
-		} catch (std::exception &) {
-			can_materialize = false;
-		}
-		state.serializer.End();
-		const auto length = state.stream.GetPosition() - offset;
-
-		// Convert back from canonical
-		state.table_index_map.Convert<ConversionType::RESTORE_ORIGINAL>(op);
-
-		if (!can_materialize) {
-			return nullptr; // Cannot materialize, no point in adding it
-		}
-
-		// Collect some statistics so we can select a good candidate later
-		idx_t operator_count = 1;
-		for (auto &child_signature : child_signatures) {
-			operator_count += child_signature.get().OperatorCount();
-		}
-		return state.allocator.MakePtr<PlanSignature>(state.stream, offset, length, std::move(child_signatures),
-		                                              operator_count);
-	}
+	PlanSignature(PlanSignature &&) = default;
+	PlanSignature(const PlanSignature &) = delete;
 
 	idx_t OperatorCount() const {
 		return operator_count;
 	}
 
 	hash_t HashSignature() const {
-		auto res = signature_hash;
-		for (auto &child : child_signatures) {
-			res = CombineHash(res, child.get().HashSignature());
-		}
-		return res;
+		return signature_hash;
 	}
 
 	bool Equals(const PlanSignature &other) const {
+		D_ASSERT(RefersToSameObject(stream, other.stream));
+		if (RefersToSameObject(*this, other)) {
+			return true;
+		}
 		if (this->GetSignature() != other.GetSignature()) {
 			return false;
 		}
 		if (this->child_signatures.size() != other.child_signatures.size()) {
 			return false;
 		}
+		// Children are interned before their parents, so their identities prove exact subtree equality.
 		for (idx_t child_idx = 0; child_idx < this->child_signatures.size(); ++child_idx) {
-			if (!this->child_signatures[child_idx].get().Equals(other.child_signatures[child_idx].get())) {
+			if (!RefersToSameObject(this->child_signatures[child_idx].get(), other.child_signatures[child_idx].get())) {
 				return false;
 			}
 		}
@@ -701,13 +657,29 @@ public:
 	}
 
 private:
+	static hash_t ComputeHash(const MemoryStream &stream, idx_t offset, idx_t length,
+	                          const vector<reference<const PlanSignature>> &children) {
+		auto result = Hash(stream.GetData() + offset, length);
+		for (auto &child : children) {
+			result = Hash(CombineHash(result, child.get().HashSignature()));
+		}
+		return result;
+	}
+
 	String GetSignature() const {
-		return String(char_ptr_cast(stream.GetData() + offset), NumericCast<uint32_t>(length));
+		return String::Reference(char_ptr_cast(stream.GetData() + offset), NumericCast<uint32_t>(length));
 	}
 
 	static bool OperatorIsSupported(LogicalOperator &op) {
 		if (!op.SupportSerialization()) {
-			return false;
+			if (op.type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			// signatures only compare scans within this query, they are never deserialized
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.bind_data || !get.bind_data->IsIdentifiedByCall()) {
+				return false;
+			}
 		}
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -737,7 +709,8 @@ private:
 			if (ClassifyLogicalOperatorRepeatability(get) != LogicalOperatorRepeatability::REPEATABLE) {
 				return false;
 			}
-			if (get.bind_data && !get.function.HasSerializationCallbacks() && get.parameters.empty()) {
+			if (get.bind_data && !get.bind_data->IsIdentifiedByCall() && !get.function.HasSerializationCallbacks() &&
+			    get.parameters.empty()) {
 				// Without serialization callbacks, the serialized form carries only the call parameters
 				// (see LogicalGet::Serialize). A scan without positional parameters - e.g., one created through
 				// an attached catalog - keeps its identity solely in the bind data, and its options do not
@@ -775,7 +748,7 @@ private:
 
 	const hash_t signature_hash;
 
-	const vector<reference<PlanSignature>> child_signatures;
+	vector<reference<const PlanSignature>> child_signatures;
 	const idx_t operator_count;
 };
 
@@ -790,6 +763,97 @@ struct PlanSignatureEquality {
 		return a.Equals(b);
 	}
 };
+
+class PlanSignatureCreateState {
+public:
+	explicit PlanSignatureCreateState(ClientContext &context)
+	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream, SignatureOptions()),
+	      allocator(BufferAllocator::Get(context)), table_index_map(allocator) {
+	}
+
+private:
+	static SerializationOptions SignatureOptions() {
+		SerializationOptions options;
+		// Signatures live only within this optimizer pass and must include every current plan field.
+		options.storage_compatibility = StorageCompatibility::Latest();
+		return options;
+	}
+
+	//! For serializing operators to a binary string
+	MemoryStream stream;
+	BinarySerializer serializer;
+
+public:
+	//! For batching allocations together
+	ArenaAllocator allocator;
+
+	//! Manages mappings
+	PlanSignatureTableIndexMap table_index_map;
+
+private:
+	friend class PlanSignature;
+
+	bool SerializeOperator(LogicalOperator &op) {
+		bool serializable = true;
+		serializer.Begin();
+		try {
+			op.Serialize(serializer);
+		} catch (std::exception &) {
+			serializable = false;
+		}
+		serializer.End();
+		return serializable;
+	}
+
+	const PlanSignature &Intern(PlanSignature signature) {
+		auto entry = signatures.find(signature);
+		if (entry != signatures.end()) {
+			return entry->first.get();
+		}
+		auto owned = allocator.MakePtr<PlanSignature>(std::move(signature));
+		auto &result = *owned;
+		signatures.emplace(result, std::move(owned));
+		return result;
+	}
+
+private:
+	//! Own canonical signatures for this discovery pass; parent signatures borrow their children.
+	unordered_map<reference<const PlanSignature>, arena_ptr<PlanSignature>, PlanSignatureHash, PlanSignatureEquality>
+	    signatures;
+};
+
+optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState &state, LogicalOperator &op,
+                                                        vector<reference<const PlanSignature>> &&child_signatures,
+                                                        const vector<vector<ColumnBinding>> &positional_inputs) {
+	if (!OperatorIsSupported(op)) {
+		return nullptr;
+	}
+
+	auto can_materialize = state.table_index_map.Canonicalize(op);
+
+	// Serialize canonical representation of operator
+	const auto offset = state.stream.GetPosition();
+	state.serializer.Begin();
+	state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
+	state.serializer.End();
+	can_materialize = state.SerializeOperator(op) && can_materialize;
+	const auto length = state.stream.GetPosition() - offset;
+
+	// Convert back from canonical
+	state.table_index_map.Restore(op);
+
+	if (!can_materialize) {
+		return nullptr; // Cannot materialize, no point in adding it
+	}
+
+	// Collect some statistics so we can select a good candidate later
+	idx_t operator_count = 1;
+	for (auto &child_signature : child_signatures) {
+		D_ASSERT(RefersToSameObject(state.stream, child_signature.get().stream));
+		operator_count += child_signature.get().OperatorCount();
+	}
+	return state.Intern(PlanSignature(state.stream, offset, length, std::move(child_signatures), operator_count));
+}
 
 struct Subplan {
 	reference<unique_ptr<LogicalOperator>> op;
@@ -808,7 +872,8 @@ struct SubplanInfo {
 	reference<unique_ptr<LogicalOperator>> lowest_common_ancestor;
 };
 
-using subplan_map_t = unordered_map<reference<PlanSignature>, SubplanInfo, PlanSignatureHash, PlanSignatureEquality>;
+using subplan_map_t =
+    unordered_map<reference<const PlanSignature>, SubplanInfo, PlanSignatureHash, PlanSignatureEquality>;
 
 //! Append generated CTEs in extraction order at each original lowest common ancestor.
 class CommonSubplanCTEPlacement {
@@ -867,7 +932,7 @@ private:
 
 		unique_ptr<LogicalOperator> &parent;
 		const idx_t depth;
-		arena_ptr<PlanSignature> signature;
+		optional_ptr<const PlanSignature> signature;
 	};
 
 	struct StackNode {
@@ -888,15 +953,12 @@ private:
 	};
 
 	struct SubplanStats {
-		idx_t base_table_count;
-		idx_t max_base_table_cardinality;
-
-		void Combine(const SubplanStats &other) {
-			this->base_table_count += other.base_table_count;
-			this->max_base_table_cardinality =
-			    MaxValue(this->max_base_table_cardinality, other.max_base_table_cardinality);
-		}
+		idx_t base_table_count = 0;
+		idx_t max_base_table_cardinality = 0;
+		bool ends_in_aggregate_or_distinct = false;
 	};
+
+	using subplan_stats_map_t = reference_map_t<const LogicalOperator, SubplanStats>;
 
 	struct SubplanBindings {
 		struct ExpressionSource {
@@ -966,6 +1028,14 @@ private:
 
 public:
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
+		// Filtering does not change the tree. Discard its statistics before CTE extraction starts.
+		subplan_stats_map_t subplan_stats;
+		CollectCommonSubplans(root, subplan_stats);
+		FilterSubplans(subplan_stats);
+	}
+
+private:
+	void CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root, subplan_stats_map_t &subplan_stats) {
 		// Find first operator with more than 1 child
 		while (root.get()->children.size() == 1) {
 			root = root.get()->children[0];
@@ -986,6 +1056,11 @@ public:
 				stack.emplace_back(child);
 				continue;
 			}
+
+			subplan_stats.emplace(
+			    *current.op, GetSubplanStats(*current.op, [&](const LogicalOperator &child) -> const SubplanStats & {
+				    return subplan_stats.at(child);
+			    }));
 
 			if (!RefersToSameObject(current.op, root.get())) {
 				// We have all child information for this operator now, compute signature
@@ -1034,7 +1109,7 @@ public:
 		}
 	}
 
-	void FilterSubplans() {
+	void FilterSubplans(const subplan_stats_map_t &subplan_stats) {
 		// Filter out redundant or ineligible subplans before returning
 		vector<subplan_map_t::key_type> to_remove;
 		for (auto &entry : subplans) {
@@ -1061,7 +1136,7 @@ public:
 					const auto parent_subplan_count = parent_it->second.subplans.size();
 					const auto parent_count = parent_subplan_count * parent_signature->OperatorCount();
 					if (parent_subplan_count != 1 && parent_count >= subplan_count &&
-					    ShouldMaterialize(parent_it->second)) {
+					    ShouldMaterialize(parent_it->second, subplan_stats)) {
 						to_remove.push_back(signature); // Parent is better, this one is redundant
 						continue;
 					}
@@ -1098,6 +1173,7 @@ public:
 		}
 	}
 
+public:
 	void ConvertSubplansToCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 		const auto sorted_subplans = GetSortedSubplans();
 		CommonSubplanCTEPlacement placement;
@@ -1325,8 +1401,8 @@ private:
 		}
 	}
 
-	arena_ptr<PlanSignature> CreatePlanSignature(unique_ptr<LogicalOperator> &op) {
-		vector<reference<PlanSignature>> child_signatures;
+	optional_ptr<const PlanSignature> CreatePlanSignature(unique_ptr<LogicalOperator> &op) {
+		vector<reference<const PlanSignature>> child_signatures;
 		for (auto &child : op->children) {
 			auto it = operator_infos.find(child);
 			D_ASSERT(it != operator_infos.end());
@@ -1526,32 +1602,48 @@ private:
 		        IsSelectiveMultiTablePlan(*subplan, subplan->estimated_cardinality));
 	}
 
+	bool ShouldMaterialize(const SubplanInfo &subplan_info, const subplan_stats_map_t &subplan_stats) const {
+		auto &subplan = *subplan_info.subplans[0].op.get();
+		const auto &stats = subplan_stats.at(subplan);
+		return stats.ends_in_aggregate_or_distinct ||
+		       (subplan.has_estimated_cardinality && IsSelectiveMultiTablePlan(stats, subplan.estimated_cardinality));
+	}
+
 	static bool CanExpandScan(const LogicalGet &get) {
 		return get.children.empty() && !get.has_pushed_projection && !get.extra_info.sample_options &&
 		       !get.dynamic_filters;
 	}
 
-	static SubplanStats GetSubplanStats(const LogicalOperator &op) {
+	template <class GET_CHILD_STATS>
+	static SubplanStats GetSubplanStats(const LogicalOperator &op, GET_CHILD_STATS get_child_stats) {
 		SubplanStats subplan_stats;
+		subplan_stats.ends_in_aggregate_or_distinct = CTEInlining::IsAggregateOrWindow(op);
 		if (op.children.empty()) {
 			subplan_stats.base_table_count = 1;
 			subplan_stats.max_base_table_cardinality = op.has_estimated_cardinality ? op.estimated_cardinality : 0;
 		} else {
-			subplan_stats = GetSubplanStats(*op.children[0]);
-			for (idx_t i = 1; i < op.children.size(); i++) {
-				subplan_stats.Combine(GetSubplanStats(*op.children[i]));
+			for (auto &child : op.children) {
+				const auto &child_stats = get_child_stats(*child);
+				subplan_stats.base_table_count += child_stats.base_table_count;
+				subplan_stats.max_base_table_cardinality =
+				    MaxValue(subplan_stats.max_base_table_cardinality, child_stats.max_base_table_cardinality);
+				if (op.children.size() == 1) {
+					subplan_stats.ends_in_aggregate_or_distinct |= child_stats.ends_in_aggregate_or_distinct;
+				}
 			}
 		}
 		return subplan_stats;
 	}
 
-public:
-	static bool IsSelectiveMultiTablePlan(const LogicalOperator &op, idx_t cardinality) {
+	static SubplanStats GetSubplanStats(const LogicalOperator &op) {
+		return GetSubplanStats(op, [](const LogicalOperator &child) { return GetSubplanStats(child); });
+	}
+
+	static bool IsSelectiveMultiTablePlan(const SubplanStats &subplan_stats, idx_t cardinality) {
 		static constexpr idx_t CARDINALITY_THRESHOLD = 2048;
 		static constexpr idx_t CARDINALITY_RATIO = 2;
 
 		// Must select more than 1 base table
-		const auto subplan_stats = GetSubplanStats(op);
 		if (subplan_stats.base_table_count < 2) {
 			return false;
 		}
@@ -1563,6 +1655,11 @@ public:
 
 		// Otherwise, materialize if it is selective enough
 		return cardinality < subplan_stats.max_base_table_cardinality / CARDINALITY_RATIO;
+	}
+
+public:
+	static bool IsSelectiveMultiTablePlan(const LogicalOperator &op, idx_t cardinality) {
+		return IsSelectiveMultiTablePlan(GetSubplanStats(op), cardinality);
 	}
 
 private:
@@ -1673,7 +1770,7 @@ private:
 		       op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
 	}
 
-	optional_ptr<PlanSignature> Signature(unique_ptr<LogicalOperator> &op, Candidate &candidate, bool movable) {
+	optional_ptr<const PlanSignature> Signature(unique_ptr<LogicalOperator> &op, Candidate &candidate, bool movable) {
 		const bool traverse = movable && (IsInnerJoin(*op) || op->type == LogicalOperatorType::LOGICAL_FILTER);
 		if (traverse) {
 			bool safe = true;
@@ -1683,7 +1780,7 @@ private:
 				return nullptr;
 			}
 		}
-		vector<reference<PlanSignature>> children;
+		vector<reference<const PlanSignature>> children;
 		for (auto &child : op->children) {
 			auto signature = Signature(child, candidate, traverse);
 			if (!signature) {
@@ -1692,22 +1789,23 @@ private:
 			children.emplace_back(*signature);
 		}
 		auto create = [&]() {
-			signatures.push_back(PlanSignature::Create(state, *op, std::move(children)));
-			return optional_ptr<PlanSignature>(signatures.back().get());
+			return PlanSignature::Create(state, *op, std::move(children));
 		};
 		if (!movable || op->type != LogicalOperatorType::LOGICAL_GET) {
 			return create();
 		}
 		auto &get = op->Cast<LogicalGet>();
-		if (!get.children.empty() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
-		    get.extra_info.sample_options || get.has_pushed_projection) {
+		if (!get.children.empty() || get.dynamic_filters || get.extra_info.sample_options ||
+		    get.has_pushed_projection) {
 			return create();
 		}
-		for (auto &entry : get.table_filters) {
-			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonJoinFilters");
-			if (!CanShareSubplanExpression(*filter.expr) || ExpressionFilter::IsOptionalFilter(filter)) {
-				return create();
-			}
+		bool shareable = true;
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			shareable &= CanShareSubplanExpression(*filter.expr) && !ExpressionFilter::IsOptionalFilter(filter);
+		});
+		if (!shareable) {
+			return create();
 		}
 		auto filters = std::move(get.table_filters);
 		auto signature = create();
@@ -1732,12 +1830,10 @@ private:
 
 	static unique_ptr<Expression> ScanPredicate(LogicalGet &get) {
 		vector<unique_ptr<Expression>> expressions;
-		for (auto &entry : get.table_filters) {
-			const auto index = entry.GetIndex();
-			BoundColumnRefExpression column(get.GetColumnType(get.GetColumnIds()[index]),
-			                                ColumnBinding(get.table_index, index));
-			expressions.push_back(entry.Filter().ToExpression(column));
-		}
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			expressions.push_back(filter.ToExpression(get, columns));
+		});
 		if (expressions.empty()) {
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}
@@ -1827,9 +1923,8 @@ private:
 
 private:
 	PlanSignatureCreateState state;
-	//! Parent signatures and candidate keys reference these objects.
-	vector<arena_ptr<PlanSignature>> signatures;
-	unordered_map<reference<PlanSignature>, vector<Candidate>, PlanSignatureHash, PlanSignatureEquality> candidates;
+	unordered_map<reference<const PlanSignature>, vector<Candidate>, PlanSignatureHash, PlanSignatureEquality>
+	    candidates;
 };
 
 //===--------------------------------------------------------------------===//
@@ -1844,7 +1939,6 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalO
 	// Bottom-up identification of identical subplans
 	CommonSubplanFinder finder(optimizer.context);
 	finder.FindCommonSubplans(op);
-	finder.FilterSubplans();
 	finder.ConvertSubplansToCTEs(optimizer, op);
 	return op;
 }

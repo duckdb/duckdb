@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -89,8 +90,12 @@ TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mappe
 		for (const auto &hash : probe_hashes) {
 			original_membership.push_back(filter.LookupOne(hash.GetValue()));
 		}
-		filter.ReplaceBuffer(filter.CopyBuffer(context));
-		filter.InstallReadCopy(filter.CopyBuffer(context));
+		auto primary = BufferAllocator::Get(context).AllocateHuge(filter.GetBitmapSize());
+		filter.CopyBuffer(context, primary);
+		filter.ReplaceBuffer(std::move(primary));
+		auto replica = BufferAllocator::Get(context).AllocateHuge(filter.GetBitmapSize());
+		filter.CopyBuffer(context, replica);
+		filter.InstallReadCopy(std::move(replica));
 		for (idx_t row = 0; row < PROBE_COUNT; row++) {
 			for (idx_t copy = 0; copy < 2; copy++) {
 				CHECK(filter.GetReadView(copy).LookupOne(probe_hashes[row].GetValue()) == original_membership[row]);

@@ -9,6 +9,7 @@
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -34,13 +35,16 @@ bool StatisticsPropagator::HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<
 		node_ptr = LogicalJoin::PromoteJoinSide(std::move(join.children[0]), std::move(join.left_projection_map));
 		return true;
 	case JoinType::LEFT:
-		// anti/left outer join: replace right side with empty node
-		ReplaceWithEmptyResult(join.children[1]);
+	case JoinType::RIGHT: {
+		auto &child = join.children[join.join_type == JoinType::LEFT ? 1 : 0];
+		ReplaceWithEmptyResult(child);
+		// Every output value from the pruned side is a typed NULL.
+		auto &empty = child->Cast<LogicalEmptyResult>();
+		for (idx_t i = 0; i < empty.bindings.size(); i++) {
+			statistics_map[empty.bindings[i]] = BaseStatistics::FromConstant(Value(empty.return_types[i])).ToUnique();
+		}
 		return true;
-	case JoinType::RIGHT:
-		// right outer join: replace left side with empty node
-		ReplaceWithEmptyResult(join.children[0]);
-		return true;
+	}
 	default:
 		// other join types: can't do much meaningful with this information
 		// full outer join requires both sides anyway; we can skip the execution of the actual join, but eh
@@ -556,6 +560,8 @@ void StatisticsPropagator::CreateFilterFromJoinStats(unique_ptr<LogicalOperator>
 
 	FilterPushdown filter_pushdown(optimizer);
 	child = filter_pushdown.Rewrite(std::move(child));
+	// Filter pushdown can introduce operators below an already propagated child.
+	child->ResolveOperatorTypes();
 	PropagateExpression(expr);
 }
 

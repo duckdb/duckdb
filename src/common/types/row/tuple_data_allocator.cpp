@@ -35,8 +35,7 @@ TupleDataBlock &TupleDataBlock::operator=(TupleDataBlock &&other) noexcept {
 }
 
 TupleDataAllocator::TupleDataAllocator(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr_p,
-                                       MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p,
-                                       QueryContext context_p)
+                                       MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p, Context &context_p)
     : stl_allocator(std::move(stl_allocator_p)), buffer_manager(buffer_manager), context(context_p),
       layout_ptr(std::move(layout_ptr_p)), layout(*layout_ptr), tag(tag_p), row_blocks(*stl_allocator),
       heap_blocks(*stl_allocator) {
@@ -281,7 +280,10 @@ TupleDataAllocator::BuildChunkPart(TupleDataSegment &segment, TupleDataPinState 
                                    TupleDataChunkState &chunk_state, const idx_t append_offset,
                                    const idx_t append_count, TupleDataChunk &chunk) {
 	D_ASSERT(append_count != 0);
-	auto result_ptr = stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(chunk.lock.get());
+	auto result_ptr = std::move(segment.spare_chunk_part);
+	if (!result_ptr) {
+		result_ptr = stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(chunk.lock.get());
+	}
 	auto &result = *result_ptr;
 	const auto block_size = buffer_manager.GetBlockSize();
 

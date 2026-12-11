@@ -21,6 +21,8 @@
         "test/sql/copy/csv/test_15211.test",
         "test/sql/copy/csv/csv_limit_copy.test",
         "test/sql/aggregate/aggregates/test_mode.test",
+        "test/sql/aggregate/aggregates/quantile_memory_limit.test",
+        "test/sql/window/window_quantile_memory_limit.test",
         "test/issues/general/test_21431.test",
         "test/sql/join/inner/test_prefix_range_filter_pushdown.test",
         "test/sql/join/inner/test_prefix_range_filter_pushdown_strinline.test",
@@ -137,7 +139,8 @@
         "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
         "test/sql/join/hash_join/perfect_hash_join_lifecycle.test",
         "test/sql/optimizer/statistics/distinct_on_stats_propagation.test",
-        "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test"
+        "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
     {

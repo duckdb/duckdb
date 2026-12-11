@@ -33,6 +33,9 @@ static void WarnIfDecimalScaleIsReduced(ClientContext &context, const LogicalTyp
 
 static void VerifyExpressionListRef(const ExpressionListRef &expr) {
 	// the parser guarantees these, but a deserialized ExpressionListRef might not
+	if (expr.alias.empty()) {
+		throw BinderException("VALUES list without an alias");
+	}
 	if (expr.values.empty()) {
 		return;
 	}
@@ -63,7 +66,7 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 	result.types = expr.expected_types;
 	result.names = expr.expected_names;
 
-	vector<vector<unique_ptr<Expression>>> values;
+	auto values = vector<vector<unique_ptr<Expression>>>::WithCapacity(expr.values.size());
 	auto prev_can_contain_nulls = CanContainNulls();
 	// bind value list
 	InsertBinder binder(*this, context);
@@ -72,13 +75,14 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 		auto &expression_list = expr.values[list_idx];
 		if (result.names.empty()) {
 			// no names provided, generate them
+			result.names.reserve(expression_list.size());
 			for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 				result.names.emplace_back("col" + to_string(val_idx));
 			}
 		}
 
 		SetCanContainNulls(true);
-		vector<unique_ptr<Expression>> list;
+		auto list = vector<unique_ptr<Expression>>::WithCapacity(expression_list.size());
 		for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 			if (!result.types.empty()) {
 				D_ASSERT(result.types.size() == expression_list.size());
@@ -86,7 +90,21 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 			} else {
 				binder.target_type = LogicalType(LogicalTypeId::INVALID);
 			}
-			auto bound_expr = binder.Bind(expression_list[val_idx]);
+			auto &value_expr = expression_list[val_idx];
+			unique_ptr<Expression> bound_expr;
+			// A known target type fixes the type of this VALUES slot.
+			if (binder.target_type.IsValid() && value_expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
+				auto bound_result = binder.Bind(value_expr, idx_t(0), true);
+				if (bound_result.HasError()) {
+					bound_result.error.Throw();
+				}
+				bound_expr = std::move(bound_result.expression);
+				if (bound_expr->GetReturnType() != binder.target_type) {
+					bound_expr = BoundCastExpression::AddCastToType(context, std::move(bound_expr), binder.target_type);
+				}
+			} else {
+				bound_expr = binder.Bind(value_expr);
+			}
 			list.push_back(std::move(bound_expr));
 		}
 		values.push_back(std::move(list));

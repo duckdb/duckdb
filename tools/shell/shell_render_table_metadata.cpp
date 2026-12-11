@@ -1,3 +1,4 @@
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb.hpp"
 #include "shell_state.hpp"
 #include "shell_highlight.hpp"

@@ -1,0 +1,181 @@
+# name: test/sql/parser/recovery_rules/cte.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/cte.gram
+# group: [recovery_rules]
+
+# CteWithoutAs
+
+statement error
+WITH c (SELECT 1) SELECT * FROM c
+----
+AS is missing: a CTE is written name AS (query)
+
+statement error
+WITH RECURSIVE c (VALUES (1)) SELECT * FROM c
+----
+AS is missing: a CTE is written name AS (query)
+
+statement error
+SELECT * FROM (WITH c (FROM t) SELECT * FROM c) AS q
+----
+AS is missing: a CTE is written name AS (query)
+
+# a list of column names follows the name
+
+statement ok
+WITH c (a) AS (SELECT 1) SELECT * FROM c
+
+statement ok
+WITH c (values) AS (SELECT 1) SELECT * FROM c
+
+# CteWithoutParentheses
+
+statement error
+WITH c AS SELECT 1 SELECT * FROM c
+----
+the query of a CTE goes in parentheses: name AS (SELECT ...)
+
+# in a WITH clause of a query of a WITH clause, and in front of a statement that changes data
+
+statement error
+WITH a AS (WITH b AS SELECT 1 SELECT * FROM b) SELECT * FROM a
+----
+the query of a CTE goes in parentheses: name AS (SELECT ...)
+
+statement error
+WITH c AS SELECT 1 DELETE FROM t
+----
+the query of a CTE goes in parentheses: name AS (SELECT ...)
+
+statement error
+WITH c (a) AS MATERIALIZED FROM t SELECT * FROM c
+----
+the query of a CTE goes in parentheses: name AS (SELECT ...)
+
+statement ok
+WITH c AS (SELECT 1) SELECT * FROM c
+
+statement ok
+WITH c AS MATERIALIZED (SELECT 1) SELECT * FROM c
+
+# CteWithEquals
+
+statement error
+WITH c = (SELECT 1) SELECT * FROM c
+----
+a CTE is written name AS (query), with AS and not =
+
+statement error
+SELECT * FROM (WITH RECURSIVE c = (SELECT 1) SELECT * FROM c) AS q
+----
+a CTE is written name AS (query), with AS and not =
+
+statement ok
+WITH c AS (SELECT 1 = 1) SELECT * FROM c
+
+# CteRecursiveAfterName
+
+statement error
+WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
+----
+RECURSIVE comes right after WITH: WITH RECURSIVE name AS (...)
+
+statement error
+SELECT a FROM t WHERE a IN (WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c)
+----
+RECURSIVE comes right after WITH: WITH RECURSIVE name AS (...)
+
+statement ok
+WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c
+
+# CteRecursiveBeforeWith
+
+statement error
+RECURSIVE WITH c AS (SELECT 1) SELECT * FROM c
+----
+RECURSIVE follows WITH, write WITH RECURSIVE
+
+statement error
+RECURSIVE WITH c (a) AS (SELECT 1 UNION ALL SELECT a + 1 FROM c WHERE a < 3), d AS (SELECT 2) SELECT * FROM c, d
+----
+RECURSIVE follows WITH, write WITH RECURSIVE
+
+statement ok
+WITH RECURSIVE c (a) AS (SELECT 1 UNION ALL SELECT a + 1 FROM c WHERE a < 3) SELECT * FROM c
+
+# CteRepeatedWith
+
+statement error
+WITH c AS (SELECT 1), WITH d AS (SELECT 2) SELECT * FROM c
+----
+WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)
+
+statement error
+WITH a AS (WITH b AS (SELECT 1), WITH c AS (SELECT 2) SELECT * FROM b) SELECT * FROM a
+----
+WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)
+
+statement ok
+WITH c AS (SELECT 1), d AS (SELECT 2) SELECT * FROM c
+
+# CteWithoutStatement
+
+statement error
+WITH c AS (SELECT 1)
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+statement error
+WITH a AS (SELECT 1), b AS (SELECT 2);
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+statement error
+WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) SELECT * FROM b)
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+# the statement is missing in the query of a CTE: the WITH clause there is not at the start of the statement
+
+statement error
+WITH a AS (WITH b AS (SELECT 1)) SELECT * FROM a
+----
+<REGEX>:(?s).*syntax error at or near "\)"\n\nLINE \d+:.*
+
+# CteBeforeOtherStatement
+
+statement error
+WITH c AS (SELECT 1) COPY (SELECT * FROM c) TO 'x.csv'
+----
+a WITH clause belongs to a query and cannot come before COPY: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) SELECT * FROM b) COPY (SELECT * FROM a) TO 'x.csv'
+----
+a WITH clause belongs to a query and cannot come before COPY: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH c AS (SELECT 1) CREATE TABLE x AS SELECT * FROM c
+----
+a WITH clause belongs to a query and cannot come before CREATE: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH c AS (SELECT 1) EXPLAIN SELECT * FROM c
+----
+a WITH clause belongs to a query and cannot come before EXPLAIN: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+# statements that take a WITH clause parse
+
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) INSERT INTO t SELECT * FROM a
+----
+Table with name t does not exist
+
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) DELETE FROM t
+----
+Table with name t does not exist
+
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) UPDATE t SET a = 1
+----
+Table with name t does not exist

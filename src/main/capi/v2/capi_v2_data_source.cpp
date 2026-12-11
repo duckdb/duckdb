@@ -3,10 +3,12 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/profiler/metrics.hpp"
+#include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -26,7 +28,7 @@ public:
 		return max_threads;
 	}
 
-	CV2UserData handle;
+	shared_ptr<CV2UserData> handle = make_shared_ptr<CV2UserData>();
 	idx_t max_threads = 1;
 
 	// The declared column each vector of the output chunk stands for, kept here so the exec callback can ask.
@@ -35,11 +37,15 @@ public:
 
 class CV2DataSourceLocalState final : public LocalTableFunctionState {
 public:
-	CV2UserData handle;
+	//! Shared with the tasks the exec callback adds, whose data may refer to it
+	shared_ptr<CV2UserData> handle = make_shared_ptr<CV2UserData>();
 	//! Whether the caller claims the batches of this thread (see TableFunction::claim_batch)
 	bool claimed_externally = false;
 	//! Whether this thread has claimed a batch it has not exhausted yet
 	bool batch_claimed = false;
+	//! What the last invocation of the exec callback declared, and the tasks it added
+	DUCKDB_V2_DATA_SOURCE_RESULT result = DUCKDB_V2_DATA_SOURCE_RESULT_IMPLICIT;
+	vector<unique_ptr<AsyncTask>> tasks;
 	//! Written into by the exec callback when the scan requests no columns, as the function produces its rows through
 	//! its first column
 	unique_ptr<DataChunk> row_chunk;
@@ -155,7 +161,37 @@ public:
 	void *in_local_state = nullptr;
 	const vector<column_t> *in_scan_columns = nullptr;
 
+	//! The states the data of an added task may refer to, kept alive by the task
+	vector<shared_ptr<CV2UserData>> task_states;
+
 	DataChunk *output = nullptr;
+	DUCKDB_V2_DATA_SOURCE_RESULT out_result = DUCKDB_V2_DATA_SOURCE_RESULT_IMPLICIT;
+	vector<unique_ptr<AsyncTask>> out_tasks;
+};
+
+//! A task the exec callback added: the scan is blocked until it has run. The task may outlive the scan, so it keeps the
+//! states its data may refer to alive until its data is destroyed.
+class CV2DataSourceTask final : public AsyncTask {
+public:
+	CV2DataSourceTask(duckdb_v2_data_source_task_callback_fn task_cb, CV2UserData data,
+	                  vector<shared_ptr<CV2UserData>> states)
+	    : task_cb(task_cb), states(std::move(states)), data(std::move(data)) {
+	}
+
+	void Execute() override {
+		CV2ErrorInfo err = {};
+		auto err_ptr = Convert(&err);
+		task_cb(data.GetData(), &err_ptr);
+		if (err.HasError()) {
+			err.ThrowAsException();
+		}
+	}
+
+private:
+	duckdb_v2_data_source_task_callback_fn task_cb;
+	//! Declared before the data, so that the data is destroyed first
+	vector<shared_ptr<CV2UserData>> states;
+	CV2UserData data;
 };
 
 static auto Convert(duckdb_v2_data_source_exec_info_handle info) -> CV2TableExecInfo * {
@@ -276,6 +312,9 @@ static auto CV2VirtualColumnIndex(column_t engine_id) -> column_t {
 	if (engine_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER;
 	}
+	if (engine_id == COLUMN_IDENTIFIER_EMPTY) {
+		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
+	}
 	throw InternalException("Unsupported virtual column %llu in a table function scan", engine_id);
 }
 
@@ -298,7 +337,11 @@ static auto CV2TableScanColumns(const CV2DataSourceBindData &bind_data, const Ta
     -> vector<column_t> {
 	if (bind_data.scan->projection_pushdown) {
 		if (input.column_ids.empty()) {
-			// the scan only produces rows (e.g. for count(*)) - the function produces them through its first column
+			// the scan only produces rows (e.g. for count(*)), which the function produces through the empty column if
+			// it has one, and through its first column otherwise
+			if (bind_data.scan->empty_column) {
+				return {CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)};
+			}
 			return {0};
 		}
 		const auto &virtual_columns = TableFunctionFileInitInput::Get(input).virtual_columns;
@@ -343,7 +386,7 @@ static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CV2TableFilters");
 		result.emplace_back(entry.GetIndex().GetIndex(), &unwrap(*filter.expr));
 	}
@@ -430,7 +473,7 @@ auto CV2DataSourceInitGlobal(ClientContext &context, TableFunctionInitInput &inp
 	info.init_global_cb(Convert(&args), Convert(&callback_context), &err_ptr);
 
 	if (args.out_global_state.ptr) {
-		result->handle =
+		*result->handle =
 		    CV2UserData(args.out_global_state.ptr, args.out_global_state.destroy, args.out_global_state.equals);
 	}
 	result->max_threads = args.out_max_threads;
@@ -454,7 +497,12 @@ static auto CV2TableInitConvertedColumns(ClientContext &context, const CV2DataSo
 	}
 	vector<LogicalType> file_types;
 	for (auto column : scan_columns) {
-		file_types.push_back(IsVirtualColumn(column) ? LogicalType::BIGINT : bind_data.column_types[column]);
+		if (!IsVirtualColumn(column)) {
+			file_types.push_back(bind_data.column_types[column]);
+		} else {
+			file_types.push_back(column == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY) ? LogicalType::BOOLEAN
+			                                                                              : LogicalType::BIGINT);
+		}
 	}
 	for (auto &entry : *expression_map) {
 		const auto position = entry.first.GetIndex();
@@ -509,7 +557,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	auto result = make_uniq<CV2DataSourceLocalState>();
 	if (bind_data.scan->ReadsFilters() && input.filters) {
 		// The function only reads the filters, so it is left to the engine to apply them to what it produces
-		for (auto &entry : *input.filters) {
+		for (auto &entry : input.filters->ColumnFilters()) {
 			result->filters.emplace_back(entry.GetIndex().GetIndex(),
 			                             TableFilterState::Initialize(context.client, entry.Filter()));
 		}
@@ -527,7 +575,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	args.in_scan_columns = &scan_columns;
 	if (global_state) {
-		args.in_global_state = global_state->Cast<CV2DataSourceGlobalState>().handle.GetData();
+		args.in_global_state = global_state->Cast<CV2DataSourceGlobalState>().handle->GetData();
 	}
 
 	CV2ErrorInfo err = {};
@@ -536,7 +584,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	info.init_local_cb(Convert(&args), Convert(&callback_context), &err_ptr);
 
 	if (args.out_local_state.ptr) {
-		result->handle =
+		*result->handle =
 		    CV2UserData(args.out_local_state.ptr, args.out_local_state.destroy, args.out_local_state.equals);
 	}
 
@@ -558,9 +606,9 @@ static auto CV2TableClaimNextBatch(ClientContext &context, TableFunctionInput &i
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	if (input.global_state) {
-		args.in_global_state = input.global_state->Cast<CV2DataSourceGlobalState>().handle.GetData();
+		args.in_global_state = input.global_state->Cast<CV2DataSourceGlobalState>().handle->GetData();
 	}
-	args.in_local_state = local_state.handle.GetData();
+	args.in_local_state = local_state.handle->GetData();
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -582,7 +630,7 @@ auto CV2DataSourceClaimBatch(ClientContext &context, TableFunctionInput &input) 
 
 static auto CV2TableExecBatch(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void;
 
-auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+static auto CV2DataSourceExecClaimed(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
 	const auto &info = *input.bind_data->Cast<CV2DataSourceBindData>().source;
 	if (!info.claim_batch_cb) {
 		CV2TableExecBatch(context, input, output);
@@ -600,10 +648,78 @@ auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataCh
 			return;
 		}
 		CV2TableExecBatch(context, input, output);
-		if (output.size() > 0) {
+		if (output.size() > 0 || local_state.result == DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED) {
 			return;
 		}
 		local_state.batch_claimed = false;
+		if (local_state.result == DUCKDB_V2_DATA_SOURCE_RESULT_FINISHED) {
+			return;
+		}
+	}
+}
+
+//! Checks the result the exec callback declared against the batch it produced
+static auto CheckDeclaredResult(const CV2DataSourceLocalState &local_state, idx_t row_count) -> void {
+	switch (local_state.result) {
+	case DUCKDB_V2_DATA_SOURCE_RESULT_IMPLICIT:
+		break;
+	case DUCKDB_V2_DATA_SOURCE_RESULT_HAVE_MORE_OUTPUT:
+		if (row_count == 0) {
+			throw InvalidInputException("A data source declared that its scan has more output, but produced no rows");
+		}
+		break;
+	case DUCKDB_V2_DATA_SOURCE_RESULT_FINISHED:
+		if (row_count > 0) {
+			throw InvalidInputException("A data source declared that its scan is finished, but produced rows");
+		}
+		break;
+	case DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED:
+		if (row_count > 0) {
+			throw InvalidInputException("A data source declared that its scan is blocked, but produced rows");
+		}
+		if (local_state.tasks.empty()) {
+			throw InvalidInputException("A data source declared that its scan is blocked, but added no task to run");
+		}
+		break;
+	default:
+		throw InvalidInputException("A data source declared an unknown result: %d",
+		                            static_cast<int>(local_state.result));
+	}
+	if (!local_state.tasks.empty() && local_state.result != DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED) {
+		throw InvalidInputException("A data source added a task to run, but declared that its scan is not blocked");
+	}
+}
+
+auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+	auto &local_state = input.local_state->Cast<CV2DataSourceLocalState>();
+	while (true) {
+		// a pass that claims no batch does not invoke the callback, and declares nothing
+		local_state.result = DUCKDB_V2_DATA_SOURCE_RESULT_IMPLICIT;
+		local_state.tasks.clear();
+		CV2DataSourceExecClaimed(context, input, output);
+		switch (local_state.result) {
+		case DUCKDB_V2_DATA_SOURCE_RESULT_HAVE_MORE_OUTPUT:
+			input.async_result = AsyncResultType::HAVE_MORE_OUTPUT;
+			return;
+		case DUCKDB_V2_DATA_SOURCE_RESULT_FINISHED:
+			input.async_result = AsyncResultType::FINISHED;
+			return;
+		case DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED: {
+			AsyncResult blocked(std::move(local_state.tasks));
+			local_state.tasks.clear();
+			if (input.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR) {
+				// the scan reschedules once the tasks have run, which calls the function again
+				input.async_result = std::move(blocked);
+				return;
+			}
+			// a synchronous scan cannot block: run the tasks here, then call the function again
+			blocked.ExecuteTasksSynchronously();
+			context.FastInterruptCheck();
+			break;
+		}
+		default:
+			return;
+		}
 	}
 }
 
@@ -656,11 +772,18 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	if (input.global_state) {
 		auto &global_state = input.global_state->Cast<CV2DataSourceGlobalState>();
-		args.in_global_state = global_state.handle.GetData();
+		args.in_global_state = global_state.handle->GetData();
 		args.in_scan_columns = &global_state.scan_columns;
 	}
 	auto &local_state = input.local_state->Cast<CV2DataSourceLocalState>();
-	args.in_local_state = local_state.handle.GetData();
+	args.in_local_state = local_state.handle->GetData();
+	args.task_states.push_back(local_state.handle);
+	if (input.global_state) {
+		args.task_states.push_back(input.global_state->Cast<CV2DataSourceGlobalState>().handle);
+	}
+	if (bind_data.handle) {
+		args.task_states.push_back(bind_data.handle);
+	}
 	reference<DataChunk> target(output);
 	if (output.ColumnCount() == 0) {
 		// the scan requests no columns (e.g. for count(*)), only rows - the function writes them into its first column
@@ -678,6 +801,8 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 	CV2CallbackContext callback_context(context);
 	info.exec_cb(Convert(&args), Convert(&callback_context), &err_ptr);
 
+	local_state.result = args.out_result;
+	local_state.tasks = std::move(args.out_tasks);
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
@@ -686,25 +811,32 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 	// only the first vector and write the rest through direct buffer writes, so take the first vector's size as the
 	// batch's row count and propagate it to the others. A table function always has at least one result column.
 	auto row_count = target.get().data[0].size();
+	CheckDeclaredResult(local_state, row_count);
 	if (output.ColumnCount() == 0) {
 		output.SetCardinalityUnsafe(row_count);
 		return;
 	}
 	output.SetChildCardinality(row_count);
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
+	}
 }
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,
                                   const GlobalTableFunctionState *global_state) -> double {
-	const auto &data = bind_data->Cast<CV2DataSourceBindData>();
+	// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
+	void *state = global_state ? global_state->Cast<CV2DataSourceGlobalState>().handle->GetData() : nullptr;
+	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
+}
+
+auto CV2DataSourceReportProgress(ClientContext &context, const CV2DataSourceBindData &data, void *global_state)
+    -> double {
 	const auto &info = *data.source;
 
 	CV2TableProgressInfo args = {};
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = data.handle ? data.handle->GetData() : nullptr;
-	if (global_state) {
-		// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
-		args.in_global_state = global_state->Cast<CV2DataSourceGlobalState>().handle.GetData();
-	}
+	args.in_global_state = global_state;
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -731,7 +863,7 @@ static auto CV2DataSourceGetMetrics(TableFunctionGetMetricsInput &input) -> void
 	args.in_bind_data = data.handle ? data.handle->GetData() : nullptr;
 	if (input.global_state) {
 		// The callback can run while the scan does, so the state it reads is the shared one, unsynchronized.
-		args.in_global_state = input.global_state->Cast<CV2DataSourceGlobalState>().handle.GetData();
+		args.in_global_state = input.global_state->Cast<CV2DataSourceGlobalState>().handle->GetData();
 	}
 
 	CV2ErrorInfo err = {};
@@ -779,8 +911,8 @@ static auto CV2DataSourceGetPartitionData(ClientContext &context, TableFunctionG
 	CV2TablePartitionDataInfo args = {};
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
-	args.in_global_state = global_state.handle.GetData();
-	args.in_local_state = local_state.handle.GetData();
+	args.in_global_state = global_state.handle->GetData();
+	args.in_local_state = local_state.handle->GetData();
 	args.in_partition_info = &input.partition_info;
 	// The planner resolves these to scan positions, unlike get_partition_info's, which it resolves to declared
 	// columns; the callback is promised declared columns in both.
@@ -978,6 +1110,42 @@ DUCKDB_V2_ERROR duckdb_v2_data_source_exec_get_output_chunk(duckdb_v2_data_sourc
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(chunk);
 	return WithErrorHandler(err, [&]() { *chunk = Convert(Convert(info)->output); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_data_source_exec_set_result(duckdb_v2_data_source_exec_info_handle info,
+                                                      DUCKDB_V2_DATA_SOURCE_RESULT result,
+                                                      duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() {
+		switch (result) {
+		case DUCKDB_V2_DATA_SOURCE_RESULT_IMPLICIT:
+		case DUCKDB_V2_DATA_SOURCE_RESULT_HAVE_MORE_OUTPUT:
+		case DUCKDB_V2_DATA_SOURCE_RESULT_FINISHED:
+		case DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED:
+			Convert(info)->out_result = result;
+			break;
+		default:
+			throw duckdb::InvalidInputException("Unknown data source result: %d", static_cast<int>(result));
+		}
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_data_source_exec_add_task(duckdb_v2_data_source_exec_info_handle info,
+                                                    duckdb_v2_data_source_task_callback_fn task, duckdb_v2_opaque *data,
+                                                    duckdb_v2_error_info_handle *err) {
+	// the data is taken over, also when the call fails
+	CV2UserData task_data;
+	if (data) {
+		task_data = CV2UserData(data->ptr, data->destroy);
+	}
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(task);
+	return WithErrorHandler(err, [&]() {
+		auto &exec_info = *Convert(info);
+		exec_info.out_tasks.push_back(
+		    duckdb::make_uniq<CV2DataSourceTask>(task, std::move(task_data), exec_info.task_states));
+		exec_info.out_result = DUCKDB_V2_DATA_SOURCE_RESULT_BLOCKED;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_data_source_exec_get_column_count(duckdb_v2_data_source_exec_info_handle info, idx_t *count,

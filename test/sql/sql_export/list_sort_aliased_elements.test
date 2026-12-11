@@ -1,0 +1,208 @@
+# name: test/sql/sql_export/list_sort_aliased_elements.test
+# description: SQL export of list_sort and histogram over elements of an aliased type
+# group: [sql_export]
+
+require json
+
+statement ok
+CREATE TABLE docs(k INTEGER, j JSON, s VARCHAR);
+
+statement ok
+INSERT INTO docs VALUES (1, '{"a":2}', 'x'), (2, '[1]', 'X'), (3, '"b"', 'y'), (4, NULL, NULL), (5, '"B"', 'Y');
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query T
+SELECT list_sort(list(j)) FROM docs;
+----
+["B", "b", [1], {"a":2}, NULL]
+
+query T
+SELECT list_sort(list(j), 'DESC', 'NULLS FIRST') FROM docs;
+----
+[NULL, {"a":2}, [1], "b", "B"]
+
+query T
+SELECT list_reverse_sort(list(j)) FROM docs;
+----
+[{"a":2}, [1], "b", "B", NULL]
+
+query T
+SELECT list_grade_up(list(j ORDER BY k)) FROM docs;
+----
+[5, 3, 2, 1, 4]
+
+query T
+SELECT typeof(list_sort(list(j))) FROM docs;
+----
+JSON[]
+
+query IT
+SELECT k, list_sort([j, '0'::JSON]) FROM docs ORDER BY k;
+----
+1	[0, {"a":2}]
+2	[0, [1]]
+3	["b", 0]
+4	[0, NULL]
+5	["B", 0]
+
+# histogram sorts its keys with list_sort
+query T
+SELECT histogram(j) FROM docs;
+----
+{'"B"'=1, '"b"'=1, '[1]'=1, '{"a":2}'=1}
+
+# a JSON beside a VARCHAR
+query T
+SELECT list_sort(list({'j': j, 's': s})) FROM docs WHERE k <> 4;
+----
+[{'j': '"B"', 's': Y}, {'j': '"b"', 's': y}, {'j': '[1]', 's': X}, {'j': '{"a":2}', 's': x}]
+
+# a cast cannot state a collation on an aliased type: its sort is exported by the retained sort key
+query II
+EXPLAIN (SQL) SELECT list_sort(list(j)) FROM docs;
+----
+sql	<REGEX>:(?s).*list_select.*list_grade_up.*create_sort_key\(e, 'ASC NULLS LAST'\).*
+
+# other element types keep list_sort over a cast that states the collation
+query II
+EXPLAIN (SQL) SELECT list_sort(list(s)) FROM docs;
+----
+sql	<!REGEX>:(?s).*create_sort_key.*
+
+statement ok
+CREATE TABLE cased(k INTEGER, j JSON, s VARCHAR);
+
+statement ok
+INSERT INTO cased VALUES (1, '"b"', 'b'), (2, '"C"', 'C'), (3, '"a"', 'a'), (4, NULL, NULL), (5, '"D"', 'D');
+
+# default collations that compare bytes
+foreach collation C binary POSIX
+
+statement ok
+SET default_collation='{collation}';
+
+query T
+SELECT list_sort(list(j ORDER BY k)) FROM cased;
+----
+["C", "D", "a", "b", NULL]
+
+query T
+SELECT list_grade_up(list(j ORDER BY k)) FROM cased;
+----
+[2, 5, 3, 1, 4]
+
+query T
+SELECT histogram(j) FROM cased;
+----
+{'"C"'=1, '"D"'=1, '"a"'=1, '"b"'=1}
+
+endloop
+
+# a default collation with a key function
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (SQL) SELECT list_sort(list(j)) FROM cased;
+----
+sql	<REGEX>:(?s).*create_sort_key\("system"\.collations\.nocase\(CAST\(e AS VARCHAR\)\), 'ASC NULLS LAST'\).*
+
+query T
+SELECT list_sort(list(j ORDER BY k)) FROM cased;
+----
+["a", "b", "C", "D", NULL]
+
+query T
+SELECT list_sort(list(j ORDER BY k), 'DESC', 'NULLS FIRST') FROM cased;
+----
+[NULL, "D", "C", "b", "a"]
+
+query T
+SELECT list_reverse_sort(list(j ORDER BY k)) FROM cased;
+----
+["D", "C", "b", "a", NULL]
+
+query T
+SELECT list_grade_up(list(j ORDER BY k)) FROM cased;
+----
+[3, 1, 2, 5, 4]
+
+query T
+SELECT typeof(list_sort(list(j))) FROM cased;
+----
+JSON[]
+
+# JSON and VARCHAR values nested in one element
+query T
+SELECT list_sort(list({'j': j, 's': s} ORDER BY k)) FROM cased WHERE k <> 4;
+----
+[{'j': '"a"', 's': a}, {'j': '"b"', 's': b}, {'j': '"C"', 's': C}, {'j': '"D"', 's': D}]
+
+query T
+SELECT list_sort(list({'s': s, 'j': [j]} ORDER BY k)) FROM cased WHERE k <> 4;
+----
+[{'s': a, 'j': ["a"]}, {'s': b, 'j': ["b"]}, {'s': C, 'j': ["C"]}, {'s': D, 'j': ["D"]}]
+
+# NULL and empty lists, NULL elements
+query IT
+SELECT k, list_sort(CASE WHEN k = 1 THEN NULL WHEN k = 2 THEN []::JSON[] ELSE [j, NULL, '"0"'::JSON] END) FROM cased ORDER BY k;
+----
+1	NULL
+2	[]
+3	["0", "a", NULL]
+4	["0", NULL, NULL]
+5	["0", "D", NULL]
+
+query IT
+SELECT k, list_grade_up(CASE WHEN k = 1 THEN NULL WHEN k = 2 THEN []::JSON[] ELSE [j, NULL, '"0"'::JSON] END) FROM cased ORDER BY k;
+----
+1	NULL
+2	[]
+3	[3, 1, 2]
+4	[3, 1, 2]
+5	[3, 1, 2]
+
+# elements with equal keys keep their order in the list
+query T
+SELECT list_grade_up(['"b"'::JSON, '"B"', '"a"', '"A"', '"b"']);
+----
+[3, 4, 1, 2, 5]
+
+query T
+SELECT list_grade_up(['"b"'::JSON, '"B"', '"a"', '"A"', '"b"'], 'DESC');
+----
+[1, 2, 5, 3, 4]
+
+# the list argument is evaluated once
+statement ok
+CREATE SEQUENCE seq;
+
+query T
+SELECT list_sort([to_json(nextval('seq')), '0'::JSON]) FROM cased ORDER BY k;
+----
+[0, 1]
+[0, 2]
+[0, 3]
+[0, 4]
+[0, 5]
+
+query I
+SELECT nextval('seq');
+----
+6
+
+# the generated form binds no collation: the statement exported under nocase, run under an empty default collation
+statement ok
+SET default_collation='';
+
+query T
+SELECT invoke(lambda l: list_select(l, list_grade_up(list_transform(l, lambda e: create_sort_key("system".collations.nocase(CAST(e AS VARCHAR)), 'ASC NULLS LAST')), 'ASC', 'NULLS LAST')), list(j ORDER BY k)) FROM cased;
+----
+["a", "b", "C", "D", NULL]
+
+query T
+SELECT list_sort(list(j ORDER BY k)) FROM cased;
+----
+["C", "D", "a", "b", NULL]

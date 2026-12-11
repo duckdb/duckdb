@@ -1,0 +1,43 @@
+# name: test/sql/index/art/insert_update_delete/test_art_expression_chunk_init.test
+# description: Test ART expression chunk initialization for ref, computed, and mixed indexes
+# group: [insert_update_delete]
+
+statement ok
+CREATE TABLE t (a INTEGER PRIMARY KEY, s VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX idx_computed ON t (lower(s));
+
+statement ok
+CREATE UNIQUE INDEX idx_mixed ON t (a, lower(s));
+
+statement ok
+INSERT INTO t SELECT 1, 'a' WHERE false;
+
+statement ok
+INSERT INTO t VALUES (1, 'Alpha');
+
+statement error
+INSERT INTO t VALUES (1, 'Beta');
+----
+Constraint Error: Duplicate key "a: 1" violates primary key constraint.
+
+statement error
+INSERT INTO t VALUES (2, 'ALPHA');
+----
+<REGEX>:Constraint Error: Duplicate key.*violates unique constraint.*
+
+statement ok
+INSERT INTO t VALUES (1, 'Beta') ON CONFLICT (a) DO UPDATE SET s = excluded.s;
+
+query IT
+SELECT * FROM t;
+----
+1	Beta
+
+statement ok
+DELETE FROM t WHERE a = 1;
+
+query IT
+SELECT * FROM t;
+----

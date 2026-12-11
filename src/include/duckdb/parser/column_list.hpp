@@ -23,6 +23,7 @@ public:
 	DUCKDB_API explicit ColumnList(vector<ColumnDefinition> columns, bool allow_duplicate_names = false);
 
 	DUCKDB_API void AddColumn(ColumnDefinition column);
+	DUCKDB_API void Reserve(idx_t capacity);
 	void Finalize();
 
 	DUCKDB_API const ColumnDefinition &GetColumn(LogicalIndex index) const;
