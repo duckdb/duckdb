@@ -112,15 +112,26 @@ SELECT * FROM s3.t
 ----
 <REGEX>:Catalog Error:.*does not exist.*
 
-# enough rows that the appends are written to disk before the commit
+# enough rows of poorly compressible values that the appends are written to disk before the commit
 statement ok
 CREATE SCHEMA s4
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET VARIABLE s4_used_blocks = (SELECT total_blocks - free_blocks FROM pragma_database_size())
 
 statement ok
 BEGIN
 
 statement ok
-CREATE TABLE s4.t AS SELECT i FROM range(300000) t(i)
+CREATE TABLE s4.t AS SELECT hash(i) AS i FROM range(700000) t(i)
+
+query I
+SELECT total_blocks - free_blocks > getvariable('s4_used_blocks') FROM pragma_database_size()
+----
+true
 
 statement ok
 DROP SCHEMA s4 CASCADE
@@ -130,6 +141,12 @@ COMMIT
 
 statement ok
 CHECKPOINT
+
+# the blocks the appends wrote are freed
+query I
+SELECT total_blocks - free_blocks <= getvariable('s4_used_blocks') FROM pragma_database_size()
+----
+true
 
 statement error
 SELECT * FROM s4.t
