@@ -18,6 +18,7 @@
 
 namespace duckdb {
 
+class ChunkHasher;
 class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
 struct AggregatePartition;
@@ -31,8 +32,6 @@ struct RadixHTLiveMemory {
 	atomic<idx_t> arena_bytes {0};
 	//! All other live demand, including projected growth.
 	atomic<idx_t> spillable_bytes {0};
-	//! Estimated bytes unpinned or released minus arena bytes recreated by compacting.
-	atomic<int64_t> compaction_savings {0};
 
 	idx_t GetDemand() const {
 		return spillable_bytes.load() + arena_bytes.load();
@@ -65,6 +64,9 @@ public:
 	bool IsExternal() const {
 		return sink_mode != RadixHTSinkMode::NATIVE;
 	}
+	bool HasNativeAggregates() const {
+		return !spill_plan && !radix_ht.GetLayout().GetAggregates().empty();
+	}
 	idx_t GetSinkCapacity() const;
 
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
@@ -80,7 +82,7 @@ public:
 
 	//! Whether we've called Finalize
 	bool finalized;
-	//! Native, ordinary external, or compact external aggregation.
+	//! Native lookup, external aggregation, or deferred raw input.
 	atomic<RadixHTSinkMode> sink_mode {RadixHTSinkMode::NATIVE};
 	//! Whether the recursive runtime reset this sink for reuse across iterations
 	atomic<bool> iteration_reused;
@@ -109,6 +111,9 @@ public:
 	vector<unique_ptr<RadixHTContribution>> contributions;
 	//! Target radix width for importing exported states.
 	atomic<idx_t> exported_radix_bits {0};
+
+	//! Largest observed scratch space for a raw writer.
+	idx_t raw_writer_size DUCKDB_GUARDED_BY(lock) = 0;
 
 	//! Partitions that are finalized during GetData
 	vector<unique_ptr<AggregatePartition>> partitions;
@@ -144,6 +149,8 @@ public:
 	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
 	RadixHTSharedPressure CheckSharedPressure(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
 	void PublishLiveMemory(const RadixHTGlobalSinkState &gstate);
+	bool ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &payload) const;
+	void BufferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	void ReleaseLiveMemory();
 
 	//! Detach native rows or start appending new rows at a wider radix width.
@@ -174,16 +181,17 @@ public:
 	RadixHTConfig::LocalState partitioning;
 	RadixHTAdaptivity adaptivity;
 
+	//! Lazily bound group hash for deferred input after sealing the native table.
+	unique_ptr<ChunkHasher> raw_hasher;
+
 	//! Native and exported local contributions at their actual widths.
 	unique_ptr<RadixHTContribution> contribution;
 
 private:
-	int64_t EstimateCompactionSavings(idx_t arena_size) const;
-	void UpdateLiveMemory(idx_t spillable_size, idx_t arena_size, int64_t savings = 0);
+	void UpdateLiveMemory(idx_t spillable_size, idx_t arena_size);
 	shared_ptr<RadixHTLiveMemory> live_memory;
 	idx_t live_arena_bytes = 0;
 	idx_t live_spillable_bytes = 0;
-	int64_t live_compaction_savings = 0;
 	optional_idx spill_capacity;
 
 	//! Native rows detached during in-memory partition growth.

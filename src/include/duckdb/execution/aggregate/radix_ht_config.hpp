@@ -16,7 +16,7 @@ class GroupedAggregateHashTable;
 class RadixHTGlobalSinkState;
 
 //! Sink modes can only advance in this order until the next iteration.
-enum class RadixHTSinkMode { NATIVE, EXTERNAL, COMPACT_EXTERNAL };
+enum class RadixHTSinkMode { NATIVE, EXTERNAL, COMPACT_EXTERNAL, RAW_INPUT };
 
 //! Shared partitioning policy, memory limits and observations for a radix HT sink.
 struct RadixHTConfig {

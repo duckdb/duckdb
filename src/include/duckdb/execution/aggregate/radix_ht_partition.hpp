@@ -10,6 +10,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/aggregate/aggregate_data.hpp"
+#include "duckdb/execution/aggregate/radix_ht_raw_input.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 
 namespace duckdb {
@@ -64,6 +65,7 @@ public:
 	AggregatePartitionState state;
 	vector<unique_ptr<AggregateData>> data;
 	vector<unique_ptr<ColumnDataCollection>> exported_data;
+	vector<RadixHTRawInput> raw_data;
 
 	//! Finalized native states ready to scan.
 	unique_ptr<AggregateData> output;

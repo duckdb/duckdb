@@ -216,15 +216,44 @@ void RadixHTLocalSourceState::ExecuteTask(RadixHTGlobalSinkState &sink, RadixHTG
 	}
 }
 
+static void ReplayRawInput(ClientContext &context, GroupedAggregateHashTable &ht, RadixHTRawInput &input,
+                           atomic<idx_t> &combined_chunks) {
+	const auto hash_column = ht.GetLayout().ColumnCount() - 1;
+	const auto &types = input.data->Types();
+	D_ASSERT(hash_column < types.size() && types[hash_column] == LogicalType::HASH);
+
+	DataChunk groups;
+	DataChunk payload;
+	groups.InitializeEmpty(vector<LogicalType>(types.begin(), types.begin() + hash_column));
+	payload.InitializeEmpty(vector<LogicalType>(types.begin() + hash_column + 1, types.end()));
+
+	ColumnDataScanState state;
+	DataChunk chunk;
+	input.data->InitializeScan(state);
+	input.data->InitializeScanChunk(chunk);
+	while (input.data->Scan(state, chunk)) {
+		context.FastInterruptCheck();
+		for (idx_t i = 0; i < groups.ColumnCount(); i++) {
+			groups.data[i].Reference(chunk.data[i]);
+		}
+		for (idx_t i = 0; i < payload.ColumnCount(); i++) {
+			payload.data[i].Reference(chunk.data[hash_column + 1 + i]);
+		}
+		groups.SetChildCardinality(chunk.size());
+		payload.SetChildCardinality(chunk.size());
+		ht.AddChunk(groups, chunk.data[hash_column], payload, input.filter);
+		combined_chunks++;
+	}
+}
+
 void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlobalSourceState &gstate) {
 	D_ASSERT(task == RadixHTSourceTaskType::FINALIZE);
 	D_ASSERT(scan_status != RadixHTScanStatus::IN_PROGRESS);
 	auto &partition = *sink.partitions[task_idx];
 
-	// When a partition holds exported states, it gets a fresh HT so that its arena can be
-	// released as soon as the partition has been scanned
-	const auto imports_states = !partition.exported_data.empty();
-	if (!ht || imports_states) {
+	// Imported states and replayed inputs can allocate a new arena for each partition.
+	const auto owns_arena = !partition.exported_data.empty() || !partition.raw_data.empty();
+	if (!ht || owns_arena) {
 		idx_t count = partition.Count();
 		for (auto &exported : partition.exported_data) {
 			count += exported->Count();
@@ -245,11 +274,14 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	for (auto &input : partition.data) {
 		partition.combine_chunk_count += input->Rows().ChunkCount();
 	}
+	for (auto &input : partition.raw_data) {
+		partition.combine_chunk_count += input.data->ChunkCount();
+	}
 	for (auto &input : partition.data) {
 		ht->Combine(*input, &partition.combined_chunks);
 	}
 	partition.data.clear();
-	if (imports_states) {
+	if (!partition.exported_data.empty()) {
 		auto import_allocator = make_shared_ptr<ArenaAllocator>(BufferAllocator::Get(gstate.context));
 		ht->RetainAllocator(import_allocator);
 		for (auto &exported : partition.exported_data) {
@@ -259,6 +291,11 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		}
 		partition.exported_data.clear();
 	}
+	for (auto &input : partition.raw_data) {
+		ReplayRawInput(gstate.context, *ht, input, partition.combined_chunks);
+		input.data.reset();
+	}
+	partition.raw_data.clear();
 	auto output = ht->AcquireData();
 	D_ASSERT(output.size() <= 1);
 	if (!output.empty()) {
@@ -267,8 +304,8 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	}
 	partition.finalized = true;
 	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
-	if (imports_states) {
-		// Keep this partition's import arena out of subsequent native-only partitions.
+	if (owns_arena) {
+		// The output keeps this partition's arena alive until scan completes.
 		ht.reset();
 	} else {
 		sink.retained_arena_size += ht->GetAggregateAllocator()->AllocationSize() - allocator_size;

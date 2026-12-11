@@ -137,7 +137,7 @@ public:
 				size = MaxValue(size, cursor.HeapSize() + cursor.Count() * native->Rows().GetLayout().GetRowWidth());
 			}
 		} else {
-			ColumnDataChunkCursor cursor(*exported);
+			ColumnDataChunkCursor cursor(*columns);
 			while (cursor.Next()) {
 				size = MaxValue(size, cursor.AllocationSize());
 			}
@@ -150,14 +150,16 @@ public:
 	idx_t radix_bits;
 	idx_t partition_index;
 
-	//! Exclusive input in its native or exported representation.
+	//! Exclusive native rows or columnar data to partition by the stored hash.
 	unique_ptr<AggregateData> native;
-	unique_ptr<ColumnDataCollection> exported;
+	unique_ptr<ColumnDataCollection> columns;
+	bool raw;
+	unsafe_vector<idx_t> filter;
 };
 
-static vector<unique_ptr<ColumnDataCollection>> SplitExportedData(ClientContext &context, ColumnDataCollection &source,
-                                                                  idx_t hash_column, idx_t old_bits,
-                                                                  idx_t partition_index, idx_t new_bits) {
+static vector<unique_ptr<ColumnDataCollection>> SplitColumnData(ClientContext &context, ColumnDataCollection &source,
+                                                                idx_t hash_column, idx_t old_bits,
+                                                                idx_t partition_index, idx_t new_bits) {
 	const auto fanout = RadixPartitioning::NumberOfPartitions(new_bits - old_bits);
 	vector<unique_ptr<ColumnDataCollection>> result(fanout);
 	DataChunk chunk;
@@ -213,12 +215,18 @@ public:
 			}
 		} else {
 			auto children =
-			    SplitExportedData(context, *input.exported, hash_column, input.radix_bits, input.partition_index, bits);
-			input.exported.reset();
+			    SplitColumnData(context, *input.columns, hash_column, input.radix_bits, input.partition_index, bits);
+			input.columns.reset();
 			const annotated_lock_guard<annotated_mutex> guard {lock};
 			for (idx_t child = 0; child < fanout; child++) {
-				if (children[child]) {
-					output.exported[bits][input.partition_index * fanout + child].push_back(std::move(children[child]));
+				if (!children[child]) {
+					continue;
+				}
+				const auto target = input.partition_index * fanout + child;
+				if (input.raw) {
+					output.raw[bits][target].push_back({input.filter, std::move(children[child])});
+				} else {
+					output.exported[bits][target].push_back(std::move(children[child]));
 				}
 			}
 		}
@@ -273,31 +281,42 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 				auto &native = contribution->native[bits];
 				for (idx_t i = 0; i < native.size(); i++) {
 					for (auto &input : native[i]) {
-						work.push_back({bits, i, std::move(input), nullptr});
+						work.push_back({bits, i, std::move(input), nullptr, false, {}});
 					}
 				}
 				native.clear();
 				auto &exported = contribution->exported[bits];
 				for (idx_t i = 0; i < exported.size(); i++) {
 					for (auto &input : exported[i]) {
-						work.push_back({bits, i, nullptr, std::move(input)});
+						work.push_back({bits, i, nullptr, std::move(input), false, {}});
 					}
 				}
 				exported.clear();
+				auto &raw = contribution->raw[bits];
+				for (idx_t i = 0; i < raw.size(); i++) {
+					for (auto &input : raw[i]) {
+						work.push_back({bits, i, nullptr, std::move(input.data), true, std::move(input.filter)});
+					}
+				}
+				raw.clear();
 			}
 		}
 		if (work.empty()) {
 			return;
 		}
 		idx_t maximum_chunk = 0;
+		idx_t maximum_columns = radix_ht.GetLayout().ColumnCount();
 		idx_t maximum_delta = 0;
 		idx_t rows = 0;
 		for (auto &input : work) {
 			maximum_chunk = MaxValue(maximum_chunk, input.MaximumChunkSize());
 			maximum_delta = MaxValue(maximum_delta, target_bits - input.radix_bits);
-			rows += input.native ? input.native->Rows().Count() : input.exported->Count();
+			rows += input.native ? input.native->Rows().Count() : input.columns->Count();
+			if (input.raw) {
+				maximum_columns = MaxValue(maximum_columns, input.columns->ColumnCount());
+			}
 		}
-		const auto vector_state_size = STANDARD_VECTOR_SIZE * (128 + 16 * radix_ht.GetLayout().ColumnCount());
+		const auto vector_state_size = STANDARD_VECTOR_SIZE * (128 + 16 * maximum_columns);
 		const auto retained = retained_arena_size.load();
 		auto &memory = *temporary_memory_state;
 		const auto available = [&] {
@@ -328,7 +347,9 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 			const auto bits = MinValue(target_bits, input.radix_bits + pass_bits);
 			if (input.native && output->native[bits].empty()) {
 				output->native[bits].resize(RadixPartitioning::NumberOfPartitions(bits));
-			} else if (input.exported && output->exported[bits].empty()) {
+			} else if (input.raw && output->raw[bits].empty()) {
+				output->raw[bits].resize(RadixPartitioning::NumberOfPartitions(bits));
+			} else if (input.columns && !input.raw && output->exported[bits].empty()) {
 				output->exported[bits].resize(RadixPartitioning::NumberOfPartitions(bits));
 			}
 		}
