@@ -1,0 +1,145 @@
+# name: test/sql/function/list/list_shuffle.test
+# description: Test the list_shuffle function
+# group: [list]
+
+query I
+SELECT list_shuffle(NULL);
+----
+NULL
+
+query I
+SELECT list_shuffle(NULL::INTEGER[]);
+----
+NULL
+
+query I
+SELECT list_shuffle([]);
+----
+[]
+
+query I
+SELECT list_shuffle([42]);
+----
+[42]
+
+query I
+SELECT list_shuffle([NULL, NULL]);
+----
+[NULL, NULL]
+
+query I
+SELECT array_shuffle(['duck']);
+----
+[duck]
+
+# the elements are kept, NULLs included
+query I
+SELECT list_sort(list_shuffle([3, NULL, 1, 2, NULL, 1]), 'ASC', 'NULLS FIRST');
+----
+[NULL, NULL, 1, 1, 2, 3]
+
+query I
+SELECT list_sort(list_shuffle(['c', 'a', NULL, 'a long string that is not inlined', 'b']), 'ASC', 'NULLS FIRST');
+----
+[NULL, a, a long string that is not inlined, b, c]
+
+query I
+SELECT list_sort(list_shuffle([[3, 4], [], NULL, [1, NULL]]), 'ASC', 'NULLS FIRST');
+----
+[NULL, [], [1, NULL], [3, 4]]
+
+query I
+SELECT list_sort(list_shuffle([{'a': 2, 'b': 'x'}, {'a': 1, 'b': 'y'}, NULL]), 'ASC', 'NULLS FIRST');
+----
+[NULL, {'a': 1, 'b': y}, {'a': 2, 'b': x}]
+
+# arrays are cast to lists
+query I
+SELECT list_sort(list_shuffle([3, 1, 2]::INTEGER[3]), 'ASC', 'NULLS FIRST');
+----
+[1, 2, 3]
+
+# a large list does not stay in order
+query II
+SELECT l = range(n), list_sort(l) = range(n) FROM (SELECT n, list_shuffle(range(n)) AS l FROM range(10000, 10001) t(n));
+----
+false	true
+
+# every row is shuffled on its own
+statement ok
+CREATE TABLE lists AS
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE range(i % 50) END AS l FROM range(1000) t(i);
+
+query III
+SELECT count(*), count(s), count(*) FILTER (list_sort(s) IS DISTINCT FROM l)
+FROM (SELECT l, list_shuffle(l) AS s FROM lists);
+----
+1000	857	0
+
+query I
+SELECT count(DISTINCT s) > 10 FROM (SELECT list_shuffle(l) AS s FROM lists WHERE i % 50 = 20);
+----
+true
+
+# constant, dictionary and sliced inputs
+query I
+SELECT count(DISTINCT list_shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])) > 1 FROM range(100);
+----
+true
+
+# every order of a short list is reachable
+query I
+SELECT count(DISTINCT list_shuffle([1, 2, 3])) FROM range(1000);
+----
+6
+
+query I
+SELECT count(*) FROM (
+	SELECT l, list_shuffle(l) AS s FROM (SELECT l FROM lists WHERE i % 3 = 1 ORDER BY i DESC)
+) WHERE list_sort(s) IS DISTINCT FROM l;
+----
+0
+
+query I
+SELECT count(*) FROM test_vector_types(NULL::INTEGER[]) t(l) WHERE list_sort(list_shuffle(l)) IS DISTINCT FROM list_sort(l);
+----
+0
+
+query I
+SELECT count(*) FROM test_vector_types(NULL::VARCHAR[][]) t(l) WHERE list_sort(list_shuffle(l)) IS DISTINCT FROM list_sort(l);
+----
+0
+
+# the seed does not survive a restart
+require skip_reload
+
+# the shuffle is repeatable after setseed
+statement ok
+SELECT setseed(0.42);
+
+statement ok
+CREATE TABLE first_run AS SELECT list_shuffle(range(100)) AS l;
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT (SELECT l FROM first_run) = list_shuffle(range(100));
+----
+true
+
+# the result is not constant folded
+query I
+SELECT count(DISTINCT l) > 1 FROM (SELECT list_shuffle(range(100)) AS l FROM range(10));
+----
+true
+
+statement error
+SELECT list_shuffle(42);
+----
+<REGEX>:Binder Error:.*list_shuffle.*
+
+statement error
+SELECT list_shuffle([1, 2], [3]);
+----
+<REGEX>:Binder Error:.*list_shuffle.*

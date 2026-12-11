@@ -125,3 +125,15 @@ SELECT 'a' || n::VARCHAR FROM t
 a2
 a5
 a1
+
+# shuffling keeps the length of the lists
+query II
+SELECT s.min_list_length, s.max_list_length FROM (SELECT stats(list_shuffle(l)) s FROM t LIMIT 1)
+----
+3	3
+
+# equal lists shuffle into different lists, so the distinct count is unknown
+query I
+SELECT s.approx_unique IS NULL FROM (SELECT stats(list_shuffle([1, 2, 3])) s LIMIT 1)
+----
+true

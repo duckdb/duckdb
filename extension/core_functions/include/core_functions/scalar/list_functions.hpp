@@ -91,6 +91,22 @@ struct ArrayUniqueFun {
 	static constexpr const char *Name = "array_unique";
 };
 
+struct ListShuffleFun {
+	static constexpr const char *Name = "list_shuffle";
+	static constexpr const char *Parameters = "list";
+	static constexpr const char *Description = "Returns the elements of the `list` in a random order.";
+	static constexpr const char *Example = "list_shuffle([1, 2, 3])";
+	static constexpr const char *Categories = "list";
+
+	static ScalarFunction GetFunction();
+};
+
+struct ArrayShuffleFun {
+	using ALIAS = ListShuffleFun;
+
+	static constexpr const char *Name = "array_shuffle";
+};
+
 struct ListValueFun {
 	static constexpr const char *Name = "list_value";
 	static constexpr const char *Parameters = "value,...";
