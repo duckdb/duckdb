@@ -125,9 +125,8 @@ idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const id
 	return target;
 }
 
-void RadixHTConfig::SetRadixBitsToExternal(RadixHTSpillReason reason) {
-	const auto mode =
-	    reason == RadixHTSpillReason::SHARED_PRESSURE ? RadixHTSinkMode::COMPACT_EXTERNAL : RadixHTSinkMode::EXTERNAL;
+void RadixHTConfig::SetRadixBitsToExternal(RadixHTSinkMode mode) {
+	D_ASSERT(mode != RadixHTSinkMode::NATIVE);
 	SetRadixBitsInternal(ExternalRadixBits(true), mode);
 }
 
@@ -171,7 +170,7 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, RadixHTSinkMo
 	}
 
 	sink_radix_bits = radix_bits;
-	if (requested_mode == RadixHTSinkMode::COMPACT_EXTERNAL || (external && !sink.IsExternal())) {
+	if (requested_mode > sink.sink_mode.load()) {
 		sink.sink_mode = requested_mode;
 	}
 }

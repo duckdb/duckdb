@@ -60,7 +60,7 @@ public:
 	idx_t GetThreadLimit() const {
 		const auto reservation = temporary_memory_state->GetReservation();
 		const auto retained = retained_arena_size.load();
-		return (reservation - MinValue(reservation, retained)) / number_of_threads / 10 * 8;
+		return RadixHTConfig::UsableMemory((reservation - MinValue(reservation, retained)) / number_of_threads);
 	}
 	bool IsExternal() const {
 		return sink_mode != RadixHTSinkMode::NATIVE;

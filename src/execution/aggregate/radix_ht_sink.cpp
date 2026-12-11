@@ -195,7 +195,7 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 	const auto usable_reservation = [&]() {
 		const auto grant = memory.GetReservation();
 		const auto retained = gstate.retained_arena_size.load();
-		return (grant - MinValue(grant, retained)) / 10 * 8;
+		return RadixHTConfig::UsableMemory(grant - MinValue(grant, retained));
 	};
 	UpdatePublishedBytes(live_memory->spillable_bytes, live_spillable_bytes, live_spillable_bytes + additional_bytes);
 	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable_reservation()) {
@@ -209,8 +209,8 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 
 	const auto retained = gstate.retained_arena_size.load();
 	const auto available = gstate.memory_limit - MinValue(gstate.memory_limit, retained);
-	if (demand <= available / 10 * 8) {
-		const auto required = (demand + 7) / 8 * 10;
+	if (demand <= RadixHTConfig::UsableMemory(available)) {
+		const auto required = RadixHTConfig::RequiredReservation(demand);
 		const auto request = retained + required + MinValue(required, available - required);
 		memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                            MaxValue(request, memory.GetRemainingSize()));
@@ -446,7 +446,7 @@ static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHash
 		return thread_limit;
 	}
 	// The arena's minimum reservation can exceed the memory limit.
-	return MinValue(thread_limit, gstate.memory_limit / gstate.number_of_threads / 10 * 8);
+	return MinValue(thread_limit, RadixHTConfig::UsableMemory(gstate.memory_limit / gstate.number_of_threads));
 }
 
 // Without a spill plan, arena pressure alone must not repeatedly abandon and re-create the same states.
@@ -487,7 +487,8 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
 	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 +
+	    RadixHTConfig::RequiredReservation(gstate.minimum_reservation +
+	                                       gstate.number_of_threads * gstate.block_alloc_size) +
 	    gstate.retained_arena_size.load();
 	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
 	                                             minimum_reservation);
@@ -545,7 +546,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	if (lstate.TrackLiveMemory(gstate) &&
 	    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size())) ==
 	        RadixHTSharedPressure::COMPACT) {
-		gstate.config.SetRadixBitsToExternal(RadixHTSpillReason::SHARED_PRESSURE);
+		gstate.config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
 		if (lstate.ht) {
 			lstate.PrepareForSpill(gstate);
 			lstate.DetachData(gstate.config.GetRadixBits());

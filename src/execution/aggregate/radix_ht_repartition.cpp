@@ -303,7 +303,7 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 		const auto available = [&] {
 			const auto grant =
 			    MinValue(memory.GetReservation(), BufferManager::GetBufferManager(context).GetOperatorMemoryLimit());
-			return (grant - MinValue(grant, retained)) / 10 * 8;
+			return RadixHTConfig::UsableMemory(grant - MinValue(grant, retained));
 		};
 		const auto task_bytes = [&](idx_t bits) {
 			// Source pins and copied vectors, child row/heap buffers, and private append/selection buffers.
@@ -317,9 +317,10 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 			pass_bits--;
 		}
 		const auto per_task = task_bytes(pass_bits);
-		memory.SetMinimumReservation(retained + ((per_task + 7) / 8) * 10);
+		const auto reservation_per_task = RadixHTConfig::RequiredReservation(per_task);
+		memory.SetMinimumReservation(retained + reservation_per_task);
 		memory.SetRemainingSizeAndUpdateReservation(context.GetContext(),
-		                                            retained + desired_workers * ((per_task + 7) / 8) * 10);
+		                                            retained + desired_workers * reservation_per_task);
 		// Use the reservation to bound concurrent repartition tasks.
 		const auto workers = MaxValue<idx_t>(1, MinValue<idx_t>(desired_workers, available() / per_task));
 		auto output = make_uniq<RadixHTContribution>();

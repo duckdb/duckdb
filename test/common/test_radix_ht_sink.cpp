@@ -1451,7 +1451,7 @@ TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[ra
 	auto &local = fixture.Local();
 	auto &global = fixture.Global();
 	const auto old_capacity = local.ht->Capacity();
-	global.config.SetRadixBitsToExternal(RadixHTSpillReason::SHARED_PRESSURE);
+	global.config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
 	const auto target = global.GetSinkCapacity();
 	REQUIRE(old_capacity > target);
 	auto &manager = BufferManager::GetBufferManager(*fixture.con.context);

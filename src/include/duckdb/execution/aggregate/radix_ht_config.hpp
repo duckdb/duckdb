@@ -15,10 +15,7 @@ namespace duckdb {
 class GroupedAggregateHashTable;
 class RadixHTGlobalSinkState;
 
-//! Shared pressure selects smaller external lookup tables.
-enum class RadixHTSpillReason { LOCAL_PRESSURE, SHARED_PRESSURE };
-
-//! Lookup table policy during the sink phase.
+//! Sink modes can only advance in this order until the next iteration.
 enum class RadixHTSinkMode { NATIVE, EXTERNAL, COMPACT_EXTERNAL };
 
 //! Shared partitioning policy, memory limits and observations for a radix HT sink.
@@ -41,7 +38,14 @@ public:
 	//! Choose a partition count from the local data size and shared combine work.
 	void AdaptToData(const GroupedAggregateHashTable &ht);
 	void SetRadixBits(const idx_t &radix_bits_p);
-	void SetRadixBitsToExternal(RadixHTSpillReason reason = RadixHTSpillReason::LOCAL_PRESSURE);
+	void SetRadixBitsToExternal(RadixHTSinkMode mode = RadixHTSinkMode::EXTERNAL);
+
+	static idx_t UsableMemory(idx_t reservation) {
+		return reservation / 10 * 8;
+	}
+	static idx_t RequiredReservation(idx_t demand) {
+		return (demand / 8 + (demand % 8 != 0)) * 10;
+	}
 
 	//! Current and maximum sink partition widths.
 	idx_t GetRadixBits() const;
