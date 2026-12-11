@@ -299,6 +299,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateIndex(CatalogTransaction trans
 	// indexes do not require CASCADE to be dropped, they are simply always dropped along with the table
 	info.dependencies.AddDependency(table, DependencyDependentFlags());
 
+	// A function such as typeof can fold away a lambda that the stored key must still bind.
 	CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(CatalogType::INDEX_ENTRY), info);
 	LegacyCase::Normalize(catalog, info);
 	auto index = make_uniq<DuckIndexEntry>(catalog, *this, info, table);

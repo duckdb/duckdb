@@ -1,0 +1,49 @@
+# name: test/sql/index/art/storage/named_lambda_index_storage.test
+# description: A folded index key must still bind when it is read from storage
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_index_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v20.t (i INTEGER);
+
+statement error
+CREATE UNIQUE INDEX idx ON v20.t (
+    (i::VARCHAR || typeof(list_reduce(initial_value := 0, "lambda" := lambda a, b: a + b, list := [1, 2])))
+);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DROP TABLE v20.t;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_index_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE v21.t (i INTEGER);
+
+statement ok
+INSERT INTO v21.t VALUES (1);
+
+statement ok
+CREATE UNIQUE INDEX idx ON v21.t (
+    (i::VARCHAR || typeof(list_reduce(initial_value := 0, "lambda" := lambda a, b: a + b, list := [1, 2])))
+);
+
+statement error
+COPY FROM DATABASE v21 TO v20;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_index_v21.db' AS v21;
+
+statement error
+INSERT INTO v21.t VALUES (1);
+----
+Duplicate key
