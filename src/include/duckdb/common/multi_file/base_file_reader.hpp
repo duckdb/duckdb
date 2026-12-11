@@ -26,6 +26,7 @@ class AsyncResult;
 class DataChunk;
 struct GlobalTableFunctionState;
 struct LocalTableFunctionState;
+struct TableFunctionInput;
 class ReadAheadOpenFile;
 
 struct BaseFileReaderExpression {
@@ -84,6 +85,10 @@ public:
 		//! Whether or not to push casts into the cast map
 		return false;
 	}
+	//! Whether the reader only produces the rows its deletion filter selects
+	virtual bool SupportsDeletionFilter() const {
+		return false;
+	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
 		throw InternalException("Reader %s does not support AddVirtualColumn", GetReaderType());
@@ -109,15 +114,30 @@ public:
 	//! Function to schedule IO tasks, if Reader supports that
 	DUCKDB_API virtual AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                          LocalTableFunctionState &lstate);
+	//! Placement in BlockAllocator's fallback shard domain, after scheduled I/O settles and before decoding.
+	//! Runs on a producer or I/O worker without the multi-file lock; different jobs may share this reader.
+	//! Inspect only this job's retained buffers: do not perform I/O or mutate shared reader state.
+	virtual optional_idx GetScanAffinity(LocalTableFunctionState &lstate) {
+		return optional_idx();
+	}
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;
+	//! Scan a chunk for the table function call input: a reader whose scan waits for other threads can park the
+	//! calling task through input.interrupt_state (if input allows it), returning BLOCKED without tasks. Defaults to
+	//! Scan
+	DUCKDB_API virtual AsyncResult ScanOrPark(ClientContext &context, GlobalTableFunctionState &global_state,
+	                                          LocalTableFunctionState &local_state, DataChunk &chunk,
+	                                          const TableFunctionInput &input);
 	//! Finish scanning a given file
 	DUCKDB_API virtual void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate);
 	//! Get progress within a given file
 	DUCKDB_API virtual double GetProgressInFile(ClientContext &context);
 	//! Get reader metadata, if available
 	DUCKDB_API virtual InsertionOrderPreservingMap<Value> GetMetadata() const;
+	//! Add what the reader counted since it was last asked to the metrics in the global state of the scan - by default
+	//! a reader counts nothing
+	DUCKDB_API virtual void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate);
 
 	virtual string GetReaderType() const = 0;
 

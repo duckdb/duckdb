@@ -144,7 +144,7 @@ vector<TypeArgument> NormalizeArguments(const Identifier &type_name, const TypeC
 		if (!arg.HasName()) {
 			continue;
 		}
-		auto name = Identifier(arg.GetName());
+		const auto &name = arg.GetName();
 		auto param_idx = sig.GetParameterIndexByName(name);
 		if (!param_idx.IsValid()) {
 			// not a declared parameter - it can only be a named vararg

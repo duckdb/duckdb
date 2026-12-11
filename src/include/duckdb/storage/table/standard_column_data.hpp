@@ -58,12 +58,13 @@ public:
 	unique_ptr<ColumnCheckpointState> Checkpoint(const RowGroup &row_group, ColumnCheckpointInfo &info,
 	                                             const BaseStatistics &stats) override;
 
-	void GetColumnSegmentInfo(const QueryContext &context, duckdb::idx_t row_group_index,
-	                          vector<duckdb::idx_t> col_path, vector<duckdb::ColumnSegmentInfo> &result,
+	void GetColumnSegmentInfo(Context &context, duckdb::idx_t row_group_index, vector<duckdb::idx_t> col_path,
+	                          vector<duckdb::ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options) override;
 
 	bool IsPersistent() override;
 	bool HasAnyChanges() const override;
+	bool HasAnyUpdates() const override;
 	PersistentColumnData Serialize() override;
 	void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats) override;
 

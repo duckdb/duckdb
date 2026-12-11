@@ -46,33 +46,33 @@ public:
 		LocalFileSystem::FileSync(handle);
 	}
 
-	void MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) override {
+	void MoveFile(Context &context, const string &source, const string &target) override {
 		if (IsSecretFile(target)) {
-			if (LocalFileSystem::FileExists(target, opener)) {
+			if (LocalFileSystem::FileExists(context, target)) {
 				moves_over_existing_file++;
 			}
 			if (fail_secret_move) {
 				throw IOException("Could not rename file \"%s\" to \"%s\": Permission denied", source, target);
 			}
 		}
-		LocalFileSystem::MoveFile(source, target, opener);
+		LocalFileSystem::MoveFile(context, source, target);
 		if (IsSecretFile(target) && on_secret_moved) {
 			on_secret_moved();
 		}
 	}
 
-	bool TryRemoveFile(const string &filename, optional_ptr<FileOpener> opener) override {
-		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(filename, opener)) {
+	bool TryRemoveFile(Context &context, const string &filename) override {
+		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(context, filename)) {
 			throw IOException("Could not remove file \"%s\": Permission denied", filename);
 		}
-		return LocalFileSystem::TryRemoveFile(filename, opener);
+		return LocalFileSystem::TryRemoveFile(context, filename);
 	}
 
-	void RemoveFile(const string &filename, optional_ptr<FileOpener> opener) override {
+	void RemoveFile(Context &context, const string &filename) override {
 		if (IsStoredSecretFile(filename)) {
 			stored_secret_files_removed++;
 		}
-		LocalFileSystem::RemoveFile(filename, opener);
+		LocalFileSystem::RemoveFile(context, filename);
 	}
 
 private:
@@ -101,10 +101,11 @@ unique_ptr<DBConfig> ObservedConfig(unique_ptr<SecretFileSystem> fs) {
 vector<string> SecretFiles(const string &secret_dir) {
 	LocalFileSystem local;
 	vector<string> result;
-	if (!local.DirectoryExists(secret_dir)) {
+	if (!local.DirectoryExists(TestServicesContext(), secret_dir)) {
 		return result;
 	}
-	local.ListFiles(secret_dir, [&](const string &name, bool is_dir) { result.push_back(name); });
+	local.ListFiles(TestServicesContext(), secret_dir,
+	                [&](const string &name, bool is_dir) { result.push_back(name); });
 	std::sort(result.begin(), result.end());
 	return result;
 }
@@ -176,7 +177,7 @@ TEST_CASE("A persistent secret whose file cannot be synced is not created", "[ap
 	REQUIRE(StringUtil::StartsWith(files[1], "s1.duckdb_secret.tmp-"));
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "abc");
 	LocalFileSystem local;
-	local.RemoveFile(local.JoinPath(secret_dir, files[1]));
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, files[1]));
 
 	// a replacement that succeeds swaps the file
 	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'xyz')"));
@@ -240,7 +241,7 @@ TEST_CASE("A replaced secret keeps the file it was loaded from", "[api][secrets]
 
 	// a release before names were escaped in file names wrote the file under the plain name
 	LocalFileSystem local;
-	local.MoveFile(local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
+	local.MoveFile(TestServicesContext(), local.JoinPath(secret_dir, "legacy%25name.duckdb_secret"),
 	               local.JoinPath(secret_dir, "legacy%name.duckdb_secret"));
 
 	auto observing_fs = make_uniq<SecretFileSystem>();
@@ -326,16 +327,10 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 	auto register_secret = [&](const string &name, const string &token) {
 		auto secret = make_uniq<KeyValueSecret>(vector<string> {"http://"}, "http", "config", Identifier(name));
 		secret->secret_map["bearer_token"] = Value(token);
-		string error;
-		try {
-			secret_manager.RegisterSecret(transaction, std::move(secret), OnCreateConflict::REPLACE_ON_CONFLICT,
-			                              SecretPersistType::PERSISTENT);
-		} catch (std::exception &ex) {
-			error = ex.what();
-		}
-		return error;
+		secret_manager.RegisterSecret(transaction, std::move(secret), OnCreateConflict::REPLACE_ON_CONFLICT,
+		                              SecretPersistType::PERSISTENT);
 	};
-	REQUIRE(register_secret("s1", "abc").empty());
+	REQUIRE_NOTHROW(register_secret("s1", "abc"));
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
 	auto check_replaced_secret_kept = [&]() {
 		auto result =
@@ -358,19 +353,17 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 
 	// the replacement's write fails, so the replaced secret stays in the catalog and in its file
 	fs.fail_secret_sync = true;
-	auto error = register_secret("s1", "xyz");
+	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not fsync"));
 	fs.fail_secret_sync = false;
 	fs.on_secret_sync = nullptr;
-	REQUIRE(StringUtil::Contains(error, "Could not fsync"));
 	REQUIRE(secret_during_write);
 	REQUIRE(CHECK_COLUMN(secret_during_write, 0, {true}));
 	check_replaced_secret_kept();
 
 	// a rename that fails changes nothing either, as the catalog changes only after the file is in place
 	fs.fail_secret_move = true;
-	error = register_secret("s1", "xyz");
+	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not rename"));
 	fs.fail_secret_move = false;
-	REQUIRE(StringUtil::Contains(error, "Could not rename"));
 	check_replaced_secret_kept();
 
 	// a drop that arrives during the store waits for it, so it cannot leave the new entry without its file
@@ -396,12 +389,11 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
 		drop_finished_during_store = drop_finished;
 	};
-	error = register_secret("s1", "xyz");
+	CHECK_NOTHROW(register_secret("s1", "xyz"));
 	fs.on_secret_moved = nullptr;
 	if (drop_thread.joinable()) {
 		drop_thread.join();
 	}
-	REQUIRE(error == "");
 	REQUIRE(drop_error == "");
 	REQUIRE(!drop_finished_during_store);
 	auto result = con.Query("SELECT count(*) FROM duckdb_secrets()");

@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
@@ -20,6 +19,7 @@
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/parallel/sharded_counter.hpp"
 
 namespace duckdb {
 
@@ -60,6 +60,7 @@ public:
 
 private:
 	friend class PipelineBroadcastExchange;
+	PipelineExecutor &GetOrCreateDirectExecutor(idx_t index);
 	SinkResultType Push(DataChunk &chunk, const SourcePartitionInfo &partition_info,
 	                    const InterruptState &interrupt_state);
 	SinkNextBatchType NextBatch(const SourcePartitionInfo &partition_info, const InterruptState &interrupt_state);
@@ -72,6 +73,8 @@ private:
 	OperatorPartitionData GetSourcePartitionData(const SourcePartitionInfo &partition_info) const;
 	optional_idx GetSourceMinBatchIndex(const SourcePartitionInfo &partition_info) const;
 
+	ClientContext &context;
+	vector<reference<Pipeline>> direct_pipeline_refs;
 	vector<unique_ptr<PipelineExecutor>> direct_executors;
 	vector<unique_ptr<DataChunk>> direct_input_chunks;
 	idx_t direct_idx = 0;
@@ -293,7 +296,7 @@ private:
 	AppendReservationState append_reservation_state DUCKDB_GUARDED_BY(lock) = AppendReservationState::IDLE;
 	idx_t active_consumers = 0;
 	bool has_batch_scan_consumer DUCKDB_GUARDED_BY(lock) = false;
-	atomic<idx_t> produced_rows {0};
+	ShardedCounter produced_rows;
 	ProducerState producer_state DUCKDB_GUARDED_BY(lock) = ProducerState::ACTIVE;
 	WatermarkState watermark_state = WatermarkState::BELOW_HIGH_WATERMARK;
 	optional_ptr<const PhysicalOperator> log_operator;

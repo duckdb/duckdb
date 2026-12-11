@@ -38,7 +38,7 @@ void ReplaceByProjection(unique_ptr<LogicalOperator> &op) {
 } // namespace
 
 void RemoveRedundantDistinct::VisitOperator(unique_ptr<LogicalOperator> &op) {
-	// bottom-up, so that the distinctness of an input is derived from its already reduced children
+	// bottom-up, so that the properties of an input is derived from its already reduced children
 	for (auto &child : op->children) {
 		VisitOperator(child);
 	}
@@ -53,7 +53,7 @@ void RemoveRedundantDistinct::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		}
 		keys.insert(group->Cast<BoundColumnRefExpression>().Binding());
 	}
-	if (!distinctness.IsDistinctOn(*aggr.children[0], keys)) {
+	if (!properties.IsDistinctOn(*aggr.children[0], keys)) {
 		return;
 	}
 	ReplaceByProjection(op);

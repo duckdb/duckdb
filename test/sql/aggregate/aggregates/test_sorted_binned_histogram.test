@@ -1,0 +1,50 @@
+# name: test/sql/aggregate/aggregates/test_sorted_binned_histogram.test
+# description: Sorted binned histograms finalize multiple vectors of groups
+# group: [aggregates]
+
+statement ok
+SET threads = 1;
+
+foreach histogram histogram histogram_exact
+
+# Reuse the result buffer across chunks, finalizing one group at a time.
+query II
+SELECT k % 3000 AS g, {histogram}(1, [1, 2, 3] ORDER BY k) FROM range(10000) t(k) GROUP BY g ORDER BY g LIMIT 3;
+----
+0	{1=4, 2=0, 3=0}
+1	{1=4, 2=0, 3=0}
+2	{1=4, 2=0, 3=0}
+
+query II
+SELECT k % 3000 AS g, {histogram}('first_long_string', ['first_long_string', 'second_long_string'] ORDER BY k) FROM range(10000) t(k) GROUP BY g ORDER BY g LIMIT 3;
+----
+0	{first_long_string=4, second_long_string=0}
+1	{first_long_string=4, second_long_string=0}
+2	{first_long_string=4, second_long_string=0}
+
+query II
+SELECT k % 3000 AS g, {histogram}([1], [[1], [2], [3]] ORDER BY k) FROM range(10000) t(k) GROUP BY g ORDER BY g LIMIT 3;
+----
+0	{[1]=4, [2]=0, [3]=0}
+1	{[1]=4, [2]=0, [3]=0}
+2	{[1]=4, [2]=0, [3]=0}
+
+# Alternate NULL histograms and empty maps (BOOLEAN has no "other values" bucket).
+query III
+SELECT count(*), count(h), count(*) FILTER (WHERE h = map()) FROM (
+    SELECT k % 3000 AS g, {histogram}(CASE WHEN k % 2 = 0 THEN NULL::BOOLEAN ELSE true END, []::BOOLEAN[] ORDER BY k) AS h
+    FROM range(10000) t(k) GROUP BY g
+);
+----
+3000	1500	1500
+
+# A filter can leave every group empty.
+query II
+SELECT count(*), count(h) FROM (
+    SELECT k % 3000 AS g, {histogram}(1, [1, 2, 3] ORDER BY k) FILTER (WHERE false) AS h
+    FROM range(10000) t(k) GROUP BY g
+);
+----
+3000	0
+
+endloop

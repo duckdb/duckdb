@@ -105,7 +105,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	vector<ColumnScanState> scan_states;
 	scan_states.reserve(checkpoint_states.size());
 	for (auto &checkpoint_state : checkpoint_states) {
-		scan_states.emplace_back(nullptr);
+		scan_states.emplace_back(nullptr, col_data.GetDatabase().GetContext());
 		checkpoint_state.get().InitializeSegmentScan(scan_states.back());
 		if (row_count > 0 && !scan_states.back().current) {
 			throw InternalException("ColumnDataCheckpointer::ScanSegments - %s has rows but no segments",
@@ -327,7 +327,11 @@ bool ColumnDataCheckpointer::ValidityCoveredByBasedata(vector<CheckpointAnalyzeR
 void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions to select one of them to use for
 	                                         // compression
 	auto analyze_result = DetectBestCompressionMethod();
-	if (ValidityCoveredByBasedata(analyze_result)) {
+	// Readers prior to v1.4.0 treat any segment without a block as a constant segment,
+	// so the block-less COMPRESSION_EMPTY segments can only be written to v1.4.0+ files.
+	const bool supports_empty_segments =
+	    StorageManager::TargetAtLeastVersion(StorageVersion::V1_4_0, storage_manager.GetStorageVersion());
+	if (supports_empty_segments && ValidityCoveredByBasedata(analyze_result)) {
 		D_ASSERT(analyze_result.size() == 2);
 		auto &validity = analyze_result[1];
 		auto &db = storage_manager.GetDatabase();

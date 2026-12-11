@@ -1,0 +1,174 @@
+# name: test/optimizer/integral_division_safety.test
+# description: Bind-time fallibility of integer division and modulo
+# group: [optimizer]
+
+statement ok
+SET debug_disable_optimizer = false;
+
+statement ok
+CREATE TABLE division_values AS
+SELECT i::HUGEINT AS s, i::UHUGEINT AS u, i % 2 = 0 AS c FROM range(10000) t(i);
+
+# Aggregate state export changes the plan before CASE-to-FILTER can run.
+statement ok
+SET VARIABLE saved_aggregate_state_export = current_setting('debug_verify_aggregate_state_export');
+
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
+# Foldable expressions and casts use the effective bound type, including wide integers.
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s // (2 + 6)::HUGEINT END), sum(CASE WHEN c THEN u // (2 + 6)::UHUGEINT END) FROM division_values
+----
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
+
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s % (2 + 6)::HUGEINT END), sum(CASE WHEN c THEN u % (2 + 6)::UHUGEINT END) FROM division_values
+----
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
+
+# Division by -1 remains guarded, whereas the signed modulo wrapper returns zero.
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s // -1 END), sum(CASE WHEN c THEN s % -1 END) FROM division_values
+----
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*WHEN \(c\) THEN \(\(s // -1\)\).*
+
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s // 0 END), sum(CASE WHEN c THEN s % 0 END) FROM division_values
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s // s END), sum(CASE WHEN c THEN s % s END) FROM division_values
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+# Speculative evaluation failure must not be converted into a bind-time error.
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN s // ('bad'::HUGEINT) END), sum(CASE WHEN c THEN s % ('bad'::HUGEINT) END) FROM division_values
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+# A divisor above HUGEINT's maximum must be compared without narrowing.
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN u // '170141183460469231731687303715884105728'::UHUGEINT END), sum(CASE WHEN c THEN u % '170141183460469231731687303715884105728'::UHUGEINT END) FROM division_values
+----
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
+
+# These implementations have separate safety rules.
+statement ok
+CREATE TABLE other_types AS SELECT i::DOUBLE AS f, i::DECIMAL(18,2) AS d, i::BIGNUM AS b, i % 2 = 0 AS c FROM range(10000) t(i);
+
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN f // 8.0 END), sum(CASE WHEN c THEN d % 8::DECIMAL(18,2) END) FROM other_types
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+query II
+EXPLAIN SELECT count(CASE WHEN c THEN b // 8::BIGNUM END), count(CASE WHEN c THEN b % 8::BIGNUM END) FROM other_types
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+statement ok
+SET debug_verify_aggregate_state_export = getvariable('saved_aggregate_state_export');
+
+statement ok
+RESET VARIABLE saved_aggregate_state_export;
+
+query III
+SELECT s // (2 + 6)::HUGEINT, u // (2 + 6)::UHUGEINT, s % -1 FROM division_values WHERE s = 16
+----
+2	2	0
+
+query II
+SELECT '340282366920938463463374607431768211455'::UHUGEINT // '170141183460469231731687303715884105728'::UHUGEINT,
+       '340282366920938463463374607431768211455'::UHUGEINT % '170141183460469231731687303715884105728'::UHUGEINT
+----
+1	170141183460469231731687303715884105727
+
+query I
+SELECT '-170141183460469231731687303715884105728'::HUGEINT % -1
+----
+0
+
+statement error
+SELECT '-170141183460469231731687303715884105728'::HUGEINT // -1
+----
+Overflow in division
+
+query I
+SELECT sum(CASE WHEN false THEN s // ('bad'::HUGEINT) END) FROM division_values
+----
+NULL
+
+statement ok
+CREATE TABLE wide_value(u UHUGEINT);
+
+statement ok
+INSERT INTO wide_value VALUES ('340282366920938463463374607431768211455'::UHUGEINT);
+
+query II
+SELECT u // '170141183460469231731687303715884105728'::UHUGEINT, u % '170141183460469231731687303715884105728'::UHUGEINT FROM wide_value
+----
+1	170141183460469231731687303715884105727
+
+statement ok
+INSERT INTO division_values VALUES ('-170141183460469231731687303715884105728'::HUGEINT, NULL, false);
+
+# The minimum dividend still needs the CASE guard for division.
+query II
+SELECT sum(CASE WHEN c THEN s // -1 END), sum(s % -1) FROM division_values WHERE s < 0 OR s = 2
+----
+-2	0
+
+statement ok
+CREATE TABLE unsafe_division(flag BOOLEAN, id INTEGER, divisor INTEGER, txt VARCHAR);
+
+statement ok
+INSERT INTO unsafe_division VALUES (false, 1, 0, 'bad'), (NULL, NULL, NULL, NULL);
+
+statement error
+SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // divisor = 0)
+----
+Division by zero
+
+statement error
+SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // (2 - 2) = 0)
+----
+Division by zero
+
+statement ok
+PREPARE guarded_division AS SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // $1::INTEGER = 0)
+
+query I
+EXECUTE guarded_division(8)
+----
+0
+
+statement error
+EXECUTE guarded_division(0)
+----
+Division by zero
+
+query I
+EXECUTE guarded_division(NULL)
+----
+0
+
+statement error
+SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR txt::INTEGER // (2 + 6) = 0)
+----
+Could not convert string 'bad'
+
+statement ok
+CREATE SEQUENCE division_calls;
+
+query I
+SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR nextval('division_calls') // 8 > 0)
+----
+0
+
+query I
+SELECT currval('division_calls')
+----
+2

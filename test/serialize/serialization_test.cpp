@@ -1,11 +1,15 @@
 #include "catch.hpp"
 
+#include "duckdb.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/data_pointer.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 namespace duckdb {
@@ -300,6 +304,29 @@ TEST_CASE("Test DataPointer byte size storage version compatibility", "[serializ
 	REQUIRE(!legacy.byte_size);
 }
 
+TEST_CASE("Test the empty member name STRUCT marker is only written for v2.1.0 readers", "[serialization]") {
+	// readers before v2.1.0 fail on the unknown marker, and read a STRUCT with only empty member names as a TUPLE
+	child_list_t<LogicalType> children;
+	children.emplace_back(Identifier(string()), LogicalType::INTEGER);
+	auto type = LogicalType::STRUCT(children);
+	REQUIRE(type.id() == LogicalTypeId::STRUCT);
+	for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		INFO(GetStorageVersionName(version, false));
+		Allocator allocator;
+		MemoryStream stream(allocator);
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = version;
+		BinarySerializer::Serialize(type, stream, options);
+		stream.Rewind();
+		BinaryDeserializer deserializer(stream);
+		deserializer.Begin();
+		auto copy = LogicalType::Deserialize(deserializer);
+		deserializer.End();
+		auto expected = version >= StorageVersion::V2_1_0 ? LogicalTypeId::STRUCT : LogicalTypeId::TUPLE;
+		REQUIRE(copy.id() == expected);
+	}
+}
+
 TEST_CASE("Constraint check mode survives serialization", "[serialization][deferred]") {
 	for (auto check_mode :
 	     {ConstraintCheckMode::DEFAULT, ConstraintCheckMode::IMMEDIATE, ConstraintCheckMode::DEFERRED}) {
@@ -361,6 +388,37 @@ TEST_CASE("Test KeyValueSecret deserialization validates redact_keys", "[seriali
 			                    Catch::Contains("Secret redact_keys must be a non-NULL list"));
 		}
 	}
+}
+
+TEST_CASE("Test refresh metadata redaction with legacy redaction lists", "[serialization][secrets]") {
+	DuckDB db(nullptr);
+	KeyValueSecret secret({"s3://"}, "s3", "config", "legacy_refresh");
+	secret.redact_keys = {"secret", "session_token"};
+	secret.secret_map["key_id"] = "visible-key";
+	auto refresh_info = Value::STRUCT({{"secret", "dummy-secret"}, {"session_token", "dummy-session-token"}});
+	secret.secret_map["REFRESH_INFO"] = refresh_info;
+
+	auto check_redaction = [&](const KeyValueSecret &value) {
+		auto redacted = value.ToString();
+		REQUIRE(StringUtil::Contains(redacted, "REFRESH_INFO=redacted"));
+		REQUIRE(StringUtil::Contains(redacted, "key_id=visible-key"));
+		REQUIRE_FALSE(StringUtil::Contains(redacted, "dummy-secret"));
+		REQUIRE_FALSE(StringUtil::Contains(redacted, "dummy-session-token"));
+		auto unredacted = value.ToString(SecretDisplayType::UNREDACTED);
+		REQUIRE(StringUtil::Contains(unredacted, refresh_info.ToString()));
+		REQUIRE(Value::NotDistinctFrom(value.TryGetValue("refresh_info"), refresh_info));
+	};
+	check_redaction(secret);
+
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	BinarySerializer::Serialize(secret, stream);
+	stream.Rewind();
+	BinaryDeserializer deserializer(stream);
+	deserializer.Begin();
+	auto restored = SecretManager::Get(*db.instance).DeserializeSecret(deserializer);
+	deserializer.End();
+	check_redaction(restored->Cast<KeyValueSecret>());
 }
 
 } // namespace duckdb

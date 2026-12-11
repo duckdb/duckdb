@@ -1,0 +1,81 @@
+# name: test/sql/join/iejoin/iejoin_semi_anti_tail_residual.test
+# description: SEMI/ANTI IEJoin with a third comparison and a residual predicate
+# group: [iejoin]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE l AS SELECT i AS id, i % 5 AS y, i % 7 AS z FROM range(1200) t(i);
+
+statement ok
+CREATE TABLE r AS SELECT i AS id, i % 6 AS y, i % 4 AS z FROM range(1100) t(i);
+
+query II
+EXPLAIN SELECT count(*) FROM l
+SEMI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+# every pair that passes the third comparison has to reach the residual predicate,
+# not only the first pair of a left row
+query II
+SELECT count(*), sum(id)
+FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0;
+----
+714	426671
+
+query II
+SELECT count(*), sum(id)
+FROM l ANTI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0;
+----
+486	292729
+
+# the third comparison or the residual predicate alone
+query II
+SELECT count(*), sum(id) FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3;
+----
+914	547053
+
+query II
+SELECT count(*), sum(id) FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND (l.id + r.id) % 2 = 0;
+----
+839	503080
+
+# the same joins written as EXISTS / NOT EXISTS
+query II
+SELECT count(*), sum(id)
+FROM l WHERE EXISTS (
+	SELECT 1 FROM r WHERE l.y + 0 < r.y AND l.z + 0 > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0);
+----
+714	426671
+
+query II
+SELECT count(*), sum(id)
+FROM l WHERE NOT EXISTS (
+	SELECT 1 FROM r WHERE l.y + 0 < r.y AND l.z + 0 > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0);
+----
+486	292729
+
+endloop
+
+# the nested loop join agrees
+statement ok
+SET nested_loop_join_threshold = 100000000;
+
+query II
+SELECT count(*), sum(id)
+FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0;
+----
+714	426671
+
+query II
+SELECT count(*), sum(id)
+FROM l ANTI JOIN r ON l.y < r.y AND l.z > r.z AND l.id % 3 <> r.id % 3 AND (l.id + r.id) % 2 = 0;
+----
+486	292729

@@ -1,0 +1,30 @@
+# name: test/sql/copy/csv/test_compressed_csv_frame_sizes.test
+# description: A BGZF member whose stated size is wrong fails the read instead of shifting the rows
+# group: [csv]
+
+# a BGZF member of "1\n2\n" (4 bytes) that states 2 bytes
+statement ok
+COPY (SELECT from_hex('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16902000000')) TO '{TEST_DIR}/short_isize.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/short_isize.csv.gz', auto_detect=false, header=false, columns={'v': 'INTEGER'})
+----
+decompress to a different size than they state
+
+# ... that states 6 bytes
+statement ok
+COPY (SELECT from_hex('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16906000000')) TO '{TEST_DIR}/long_isize.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_isize.csv.gz', auto_detect=false, header=false, columns={'v': 'INTEGER'})
+----
+decompress to a different size than they state
+
+# ... that states 0 bytes: it is decoded rather than skipped
+statement ok
+COPY (SELECT from_hex('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16900000000')) TO '{TEST_DIR}/zero_isize.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/zero_isize.csv.gz', auto_detect=false, header=false, columns={'v': 'INTEGER'})
+----
+2
