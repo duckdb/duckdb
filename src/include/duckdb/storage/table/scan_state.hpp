@@ -315,6 +315,8 @@ public:
 
 	DataChunk scratch;
 	const vector<idx_t> &column_ids;
+
+public:
 	bool ReturnsColumn(idx_t scan_index) const {
 		return returned[scan_index];
 	}
