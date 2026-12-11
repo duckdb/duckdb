@@ -14,17 +14,6 @@ namespace duckdb {
 static constexpr idx_t TYPED_VALUE_INDEX = 0;
 static constexpr idx_t UNTYPED_VALUE_INDEX = 1;
 
-//! Child indices into the unshredded layout (see UnshreddedVariantLayout)
-static constexpr idx_t KEYS_INDEX = 0;
-static constexpr idx_t CHILDREN_INDEX = 1;
-static constexpr idx_t VALUES_INDEX = 2;
-static constexpr idx_t DATA_INDEX = 3;
-//! Child indices within the children / values structs
-static constexpr idx_t KEY_ID_INDEX = 0;
-static constexpr idx_t VALUE_ID_INDEX = 1;
-static constexpr idx_t TYPE_ID_INDEX = 0;
-static constexpr idx_t BYTE_OFFSET_INDEX = 1;
-
 namespace {
 
 //! Decode the (length-prefixed) string payload of a value at the given byte offset in the blob
@@ -132,13 +121,13 @@ void ShreddedVariantIterator::Build(const Vector &vec) {
 		auto &entries = StructVector::GetEntries(vec);
 		auto &fields = StructType::GetChildTypes(logical_type);
 		children.resize(entries.size());
-		field_names.reserve(entries.size());
-		sorted_fields.reserve(entries.size());
+		field_names.resize(entries.size());
+		sorted_fields.resize(entries.size());
 		for (idx_t i = 0; i < entries.size(); i++) {
 			children[i].Build(entries[i]);
 			auto &name = fields[i].first;
-			field_names.emplace_back(name.c_str(), NumericCast<uint32_t>(name.size()));
-			sorted_fields.push_back(i);
+			field_names[i] = string_t(name.c_str(), NumericCast<uint32_t>(name.size()));
+			sorted_fields[i] = i;
 		}
 		std::sort(sorted_fields.begin(), sorted_fields.end(),
 		          [&](idx_t a, idx_t b) { return field_names[a] < field_names[b]; });
@@ -174,26 +163,6 @@ uint32_t UnshreddedVariantIterator::GetByteOffset(idx_t row, idx_t value_index) 
 
 const string_t &UnshreddedVariantIterator::GetBlob(idx_t row) const {
 	return data[row].GetChildValue<DATA_INDEX>().GetValueUnsafe();
-}
-
-string_t UnshreddedVariantIterator::GetKey(idx_t row, idx_t key_index) const {
-	return data[row].GetChildValue<KEYS_INDEX>().GetChildValue(key_index).GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetKeysIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<KEY_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetValuesIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<VALUE_ID_INDEX>()
-	    .GetValueUnsafe();
 }
 
 //===--------------------------------------------------------------------===//
@@ -240,15 +209,6 @@ VariantNode VariantNode::MakeMissing(const VariantIterator &state) {
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::MISSING;
-	return result;
-}
-
-VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx_t row, uint32_t value_index) {
-	VariantNode result;
-	result.state = &state;
-	result.kind = Kind::UNSHREDDED;
-	result.row = row;
-	result.value_index = value_index;
 	return result;
 }
 

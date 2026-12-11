@@ -71,10 +71,7 @@ void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquote
 	D_ASSERT(type.id() == LogicalTypeId::VARIANT);
 	VectorIterator<VectorVariantType> variants(source);
 	for (idx_t i = 0; i < count; i++) {
-		if (!variants.RowIsValid(i)) {
-			continue;
-		}
-		auto value = variants[i];
+		const auto value = variants[i];
 		if (value.IsNull() || value.IsMissing()) {
 			continue;
 		}
