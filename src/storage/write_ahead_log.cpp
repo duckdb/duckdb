@@ -55,16 +55,21 @@ BufferedFileWriter &WriteAheadLog::Initialize() {
 		return *writer;
 	}
 	lock_guard<mutex> lock(wal_lock);
-	if (!writer) {
-		writer =
+	if (!Initialized()) {
+		auto new_writer =
 		    make_uniq<BufferedFileWriter>(FileSystem::Get(GetDatabase()), GetDatabase().GetContext(), wal_path,
 		                                  FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 		                                      FileFlags::FILE_FLAGS_APPEND | FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS);
 		if (init_state == WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE) {
-			writer->Truncate(storage_manager.GetWALSize());
+			auto target_size = storage_manager.GetWALSize();
+			new_writer->Truncate(target_size);
+			base_file_size = target_size;
 		} else {
-			storage_manager.SetWALSize(writer->GetFileSize());
+			base_file_size = new_writer->GetFileSize();
+			storage_manager.SetWALSize(base_file_size);
 		}
+		base_written = new_writer->GetTotalWritten();
+		writer = std::move(new_writer);
 		init_state = WALInitState::INITIALIZED;
 	}
 	return *writer;
@@ -88,11 +93,19 @@ void WriteAheadLog::Truncate(idx_t size) {
 		return;
 	}
 	writer->Truncate(size);
-	storage_manager.SetWALSize(writer->GetFileSize());
+	base_file_size = size;
+	base_written = writer->GetTotalWritten();
+	storage_manager.SetWALSize(size);
 }
 
 bool WriteAheadLog::Initialized() const {
 	return init_state == WALInitState::INITIALIZED;
+}
+
+idx_t WriteAheadLog::GetCurrentFileSize() const {
+	D_ASSERT(writer);
+	D_ASSERT(writer->GetTotalWritten() >= base_written);
+	return base_file_size + (writer->GetTotalWritten() - base_written);
 }
 
 //===--------------------------------------------------------------------===//
@@ -100,12 +113,28 @@ bool WriteAheadLog::Initialized() const {
 //===--------------------------------------------------------------------===//
 class ChecksumWriter : public WriteStream {
 public:
-	explicit ChecksumWriter(WriteAheadLog &wal) : wal(wal), memory_stream(BufferAllocator::Get(wal.GetDatabase())) {
+	static constexpr idx_t INLINE_BUFFER_SIZE = 2048;
+
+	explicit ChecksumWriter(WriteAheadLog &wal) : wal(wal) {
 	}
 
 	void WriteData(const_data_ptr_t buffer, idx_t write_size) override {
-		// buffer data into the memory stream
-		memory_stream.WriteData(buffer, write_size);
+		if (write_size == 0) {
+			return;
+		}
+		if (!overflow_stream) {
+			if (write_size <= INLINE_BUFFER_SIZE - inline_size) {
+				memcpy(inline_buffer + inline_size, buffer, write_size);
+				inline_size += write_size;
+				return;
+			}
+			auto initial_capacity = NextPowerOfTwo(inline_size + write_size);
+			overflow_stream = make_uniq<MemoryStream>(BufferAllocator::Get(wal.GetDatabase()), initial_capacity);
+			if (inline_size > 0) {
+				overflow_stream->WriteData(inline_buffer, inline_size);
+			}
+		}
+		overflow_stream->WriteData(buffer, write_size);
 	}
 
 	void Flush() {
@@ -122,25 +151,25 @@ public:
 			return FlushEncrypted();
 		}
 
-		auto data = memory_stream.GetData();
-		auto size = memory_stream.GetPosition();
+		auto data = GetData();
+		auto size = GetSize();
 		// compute the checksum over the entry
 		auto checksum = Checksum(data, size);
 		// write the checksum and the length of the entry
 		stream->Write<uint64_t>(size);
 		stream->Write<uint64_t>(checksum);
 		// write data to the underlying stream
-		stream->WriteData(memory_stream.GetData(), memory_stream.GetPosition());
+		stream->WriteData(data, size);
 		// rewind the buffer
-		memory_stream.Rewind();
+		Rewind();
 	}
 
 	void FlushEncrypted() {
 		auto &catalog = wal.GetDatabase().GetCatalog().Cast<DuckCatalog>();
 		auto encryption_key_id = catalog.GetEncryptionKeyId();
 
-		auto data = memory_stream.GetData();
-		auto size = memory_stream.GetPosition();
+		auto data = GetData();
+		auto size = GetSize();
 
 		// compute the checksum over the entry
 		auto checksum = Checksum(data, size);
@@ -169,7 +198,7 @@ public:
 		//! store the checksum in the temp buffer
 		memcpy(temp_buf.get(), &checksum, sizeof(checksum));
 		//! checksum + entry in the temp buf
-		memcpy(temp_buf.get() + sizeof(checksum), memory_stream.GetData(), memory_stream.GetPosition());
+		memcpy(temp_buf.get() + sizeof(checksum), data, size);
 
 		//! encrypt the temp buf
 		encryption_state->InitializeEncryption(nonce, keys.GetKey(encryption_key_id));
@@ -188,7 +217,7 @@ public:
 		}
 
 		// rewind the buffer
-		memory_stream.Rewind();
+		Rewind();
 	}
 
 	WriteAheadLog &GetWAL() {
@@ -196,9 +225,27 @@ public:
 	}
 
 private:
+	const_data_ptr_t GetData() const {
+		return overflow_stream ? overflow_stream->GetData() : inline_buffer;
+	}
+
+	idx_t GetSize() const {
+		return overflow_stream ? overflow_stream->GetPosition() : inline_size;
+	}
+
+	void Rewind() {
+		inline_size = 0;
+		if (overflow_stream) {
+			overflow_stream->Rewind();
+		}
+	}
+
+private:
 	WriteAheadLog &wal;
 	optional_ptr<WriteStream> stream;
-	MemoryStream memory_stream;
+	unique_ptr<MemoryStream> overflow_stream;
+	idx_t inline_size = 0;
+	data_t inline_buffer[INLINE_BUFFER_SIZE];
 };
 
 class WriteAheadLogSerializer {
@@ -247,7 +294,7 @@ private:
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteHeader() {
 	D_ASSERT(writer);
-	if (writer->GetFileSize() > 0) {
+	if (GetCurrentFileSize() > 0) {
 		// Already written - no need to write a header.
 		return;
 	}
@@ -566,7 +613,7 @@ idx_t WriteAheadLog::FlushMarker() {
 
 	// push to the OS without syncing: SyncUpTo does that, potentially batched with other commits
 	writer->Flush();
-	storage_manager.SetWALSize(writer->GetFileSize());
+	storage_manager.SetWALSize(GetCurrentFileSize());
 	auto marker_offset = writer->GetTotalWritten();
 	{
 		lock_guard<mutex> guard(sync_lock);
