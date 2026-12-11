@@ -96,7 +96,7 @@ select json_merge_patch(NULL, '{"b":2}', '{"c":3}')
 query T
 select json_merge_patch('{"a":1}', NULL, '{"c":3}')
 ----
-{"c":3}
+NULL
 
 query T
 select json_merge_patch('{"a":1}', '{"b":2}', NULL)
