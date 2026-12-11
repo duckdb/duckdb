@@ -1603,15 +1603,18 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	}
 }
 
-//! Whether a type cannot be used without its type info (the info holds the child types / members)
+//! Whether a type cannot be used without its type info (the info holds the child types, members or type expression)
 static bool RequiresTypeInfo(LogicalTypeId id) {
 	switch (id) {
 	case LogicalTypeId::LIST:
 	case LogicalTypeId::MAP:
 	case LogicalTypeId::ARRAY:
 	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::UNION:
 	case LogicalTypeId::ENUM:
+	case LogicalTypeId::UNBOUND:
+	case LogicalTypeId::VARIANT:
 		return true;
 	default:
 		return false;
@@ -1652,7 +1655,8 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 		                             EnumUtil::ToString(id), EnumUtil::ToString(info_type));
 	}
 	if (RequiresTypeInfo(id) && !result.HasParameters()) {
-		// the child types of these types are looked up in the type info without checking that it is there
+		// the child types, members or type expression of these types are looked up in the type info without checking
+		// that it is there
 		throw SerializationException("Failed to deserialize type %s: missing type info", EnumUtil::ToString(id));
 	}
 	if (Geometry::IsSpatialGeometryType(result)) {
