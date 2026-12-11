@@ -135,7 +135,7 @@ bool SequenceCatalogEntry::IsDroppedOrReplaced() {
 	lock_guard<mutex> lock(set->GetCatalogLock());
 	// committed versions come first in the version chain, a version of a running transaction can only be on top
 	const CatalogEntry *latest = this;
-	while (latest->HasParent() && latest->Parent().timestamp < TRANSACTION_ID_START) {
+	while (latest->HasParent() && IsCommitted(latest->Parent().timestamp)) {
 		latest = &latest->Parent();
 	}
 	// a drop adds a DELETED_ENTRY, an altered version shares the state of this one, a replacement brings its own
