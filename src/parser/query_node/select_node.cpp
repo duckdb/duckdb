@@ -185,7 +185,12 @@ static bool ReferencesMacroParameter(const ParsedExpression &expr, const identif
 	return false;
 }
 
-static bool MayExpandProjection(const ParsedExpression &expr) {
+static bool MayExpandProjection(const ParsedExpression &expr, const identifier_set_t &parameters) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		// A root macro argument can expand into several columns after substitution.
+		auto &column = expr.Cast<ColumnRefExpression>();
+		return !column.IsQualified() && parameters.count(column.GetColumnName());
+	}
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		const auto &name = expr.Cast<FunctionExpression>().FunctionName();
 		if (name == "unnest" || name == "unlist") {
@@ -216,7 +221,7 @@ bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_se
 		for (idx_t i = 0; i < select.select_list.size() && !found; i++) {
 			auto &expr = select.select_list[i];
 			// Expansion can shift the positions covered by the enclosing alias list.
-			if (i < aliased_columns && MayExpandProjection(*expr)) {
+			if (i < aliased_columns && MayExpandProjection(*expr, parameters)) {
 				aliased_columns = 0;
 			}
 			if (i < aliased_columns || expr->HasAlias() || !ContainsListQuantifier(*expr)) {
