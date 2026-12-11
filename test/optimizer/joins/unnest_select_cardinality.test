@@ -54,6 +54,35 @@ EXPLAIN (FORMAT JSON) SELECT unnest(NULL::INTEGER[2]);
 ----
 logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
 
+# The list concatenation operator propagates NULL, so list_select returns NULL too.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(list_select(xs || xs, [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST[^"]*",\s*"Estimated Cardinality":\s*"0".*
+
+query I
+SELECT count(*) FROM (SELECT unnest(list_select(xs || xs, [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs));
+----
+0
+
+# The list concatenation functions skip NULL inputs; selecting from the empty list returns NULL elements.
+foreach concat_function list_concat concat
+
+query II
+SELECT count(*), count(x)
+FROM (SELECT unnest(list_select({concat_function}(xs, xs), [1, 2])) AS x FROM (SELECT NULL::INTEGER[] AS xs));
+----
+2	0
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(list_select({concat_function}(xs, xs), [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST[^"]*",\s*"Estimated Cardinality":\s*"2".*
+
+endloop
+
 # The unmatched row contributes no elements, even though the input lists have a fixed width.
 statement ok
 CREATE TABLE unnest_left AS SELECT i FROM range(2) t(i);
