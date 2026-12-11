@@ -137,6 +137,15 @@ public:
 
 	static string AddSuffixToPath(const string &path, const string &suffix);
 
+	// On Windows both '/' and '\' separate paths, elsewhere only '/'
+	static bool IsSeparator(char c) {
+#if defined(_WIN32)
+		return c == '/' || c == '\\';
+#else
+		return c == '/';
+#endif
+	}
+
 private:
 	string scheme;
 	string authority;
