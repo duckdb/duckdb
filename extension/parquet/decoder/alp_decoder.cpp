@@ -34,9 +34,11 @@ void AlpDecoder::InitializePage(idx_t page_value_count) {
 	}
 
 	const auto expected_type = type == duckdb_parquet::Type::FLOAT ? PhysicalType::FLOAT : PhysicalType::DOUBLE;
-	if (reader.Type().InternalType() != expected_type) {
+	const auto &logical_type = reader.Type();
+	const auto is_null_type = logical_type.id() == LogicalTypeId::SQLNULL;
+	if (!is_null_type && logical_type.InternalType() != expected_type) {
 		throw InvalidInputException("Failed to read file \"%s\": Parquet ALP column \"%s\" has incompatible type %s",
-		                            reader.Reader().GetFileName(), reader.Schema().name, reader.Type().ToString());
+		                            reader.Reader().GetFileName(), reader.Schema().name, logical_type.ToString());
 	}
 
 	auto &block = *reader.block;
@@ -55,7 +57,7 @@ void AlpDecoder::InitializePage(idx_t page_value_count) {
 		CorruptPage("invalid vector size");
 	}
 	const auto count = ReadAlpLE<int32_t>(block);
-	if (count < 0 || idx_t(count) > page_value_count) {
+	if (count < 0 || idx_t(count) > page_value_count || (is_null_type && count != 0)) {
 		CorruptPage("invalid page value count");
 	}
 
@@ -182,6 +184,10 @@ void AlpDecoder::ReadValues(const uint8_t *defines, idx_t read_count, Vector &re
 
 void AlpDecoder::Read(const uint8_t *defines, idx_t read_count, Vector &result, idx_t result_offset) {
 	CheckValueCount(reader.GetValidCount(defines, read_count, result_offset), read_count);
+	if (reader.Type().id() == LogicalTypeId::SQLNULL) {
+		reader.Plain(*reader.block, nullptr, read_count, result_offset, result);
+		return;
+	}
 	if (reader.Schema().parquet_type == duckdb_parquet::Type::FLOAT) {
 		ReadValues<float>(defines, read_count, result, result_offset);
 	} else {

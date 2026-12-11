@@ -105,3 +105,34 @@ statement error
 SELECT x FROM read_parquet('{DATA_DIR}/parquet-testing/alp_double_timestamp.parquet');
 ----
 <REGEX>:Invalid Input Error:.*alp_double_timestamp\.parquet.*column "x" has incompatible type TIMESTAMP.*
+
+# Skipped batches contain NULLs in both ALP columns, so their value offsets
+# must advance by the number of defined values, not the number of rows.
+query IIII
+WITH kept AS (
+    SELECT file_row_number, f, d
+    FROM read_parquet('{DATA_DIR}/parquet-testing/alp_nullable_skip.parquet', file_row_number = true)
+    WHERE keep = true
+)
+SELECT count(*), count(kept.f), count(kept.d),
+       count_if(kept.f IS DISTINCT FROM reference.f_plain OR kept.d IS DISTINCT FROM reference.d_plain)
+FROM kept
+JOIN read_parquet('{DATA_DIR}/parquet-testing/alp_nullable_skip.parquet', file_row_number = true) reference
+USING (file_row_number)
+----
+6	4	5	0
+
+# UNKNOWN-annotated FLOAT and DOUBLE list elements have no ALP values.
+query II
+WITH expected(row_id, xs) AS (
+    VALUES
+        (0, [NULL, NULL]::DOUBLE[]),
+        (1, []::DOUBLE[]),
+        (2, NULL::DOUBLE[]),
+        (3, [NULL]::DOUBLE[])
+)
+SELECT count(*), count_if(actual.f_list IS DISTINCT FROM expected.xs OR actual.d_list IS DISTINCT FROM expected.xs)
+FROM read_parquet('{DATA_DIR}/parquet-testing/alp_list_unknown.parquet', file_row_number = true) actual
+JOIN expected ON actual.file_row_number = expected.row_id
+----
+4	0
