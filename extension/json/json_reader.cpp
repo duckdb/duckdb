@@ -691,7 +691,7 @@ static inline const char *NextJSONDefault(const char *ptr, const char *const end
 	return ptr;
 }
 
-static inline const char *NextJSON(const char *ptr, const idx_t size) {
+static inline const char *NextJSON(const char *ptr, const idx_t size, const bool is_array) {
 	D_ASSERT(!StringUtil::CharacterIsSpace(*ptr)); // Should be handled before
 
 	const char *const end = ptr + size;
@@ -702,17 +702,13 @@ static inline const char *NextJSON(const char *ptr, const idx_t size) {
 		ptr = NextJSONDefault(ptr, end);
 		break;
 	default:
-		// Special case: JSON array containing JSON without clear "parents", i.e., not obj/arr/str
+		// In arrays, whitespace ends a scalar token and the delimiter is checked separately.
 		while (ptr != end) {
-			switch (*ptr++) {
-			case ',':
-			case ']':
-				ptr--;
+			const auto c = *ptr;
+			if (c == ',' || c == ']' || (is_array && StringUtil::CharacterIsSpace(c))) {
 				break;
-			default:
-				continue;
 			}
-			break;
+			ptr++;
 		}
 	}
 
@@ -1163,16 +1159,41 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &buffer_offset = scan_state.buffer_offset;
 	auto &buffer_size = scan_state.buffer_size;
 	auto &scan_count = scan_state.scan_count;
-	for (; scan_count < STANDARD_VECTOR_SIZE; scan_count++) {
+	auto &pending_array_value_size = scan_state.pending_array_value_size;
+	while (true) {
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-		auto json_start = buffer_ptr + buffer_offset;
-		idx_t remaining = buffer_size - buffer_offset;
-		if (remaining == 0) {
+		if (pending_array_value_size.IsValid()) {
+			if (buffer_offset == buffer_size && !scan_state.is_last) {
+				break;
+			}
+			const auto delimiter = buffer_offset < buffer_size ? buffer_ptr[buffer_offset] : '\0';
+			if (delimiter != ',' && delimiter != ']') {
+				// We can't ignore this error, even with 'ignore_errors'.
+				yyjson_read_err err;
+				err.code = YYJSON_READ_ERROR_UNEXPECTED_CHARACTER;
+				err.msg = "unexpected character";
+				err.pos = pending_array_value_size.GetIndex();
+				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err);
+				return false;
+			}
+			pending_array_value_size = optional_idx();
+			if (delimiter == ']' && skip_feature_collection_prefix) {
+				// Anything after the "features" array is not ours to read.
+				buffer_offset = buffer_size;
+				scan_state.skip_remainder_of_file = true;
+				break;
+			}
+			SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
+		}
+		if (scan_count == STANDARD_VECTOR_SIZE || buffer_offset == buffer_size) {
 			break;
 		}
+		auto json_start = buffer_ptr + buffer_offset;
+		idx_t remaining = buffer_size - buffer_offset;
 		D_ASSERT(format != JSONFormat::AUTO_DETECT);
-		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(json_start, remaining)
-		                                                               : NextJSON(json_start, remaining);
+		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED
+		                           ? NextNewline(json_start, remaining)
+		                           : NextJSON(json_start, remaining, format == JSONFormat::ARRAY);
 		if (json_end == nullptr) {
 			if (remaining > options.maximum_object_size) {
 				ThrowObjectSizeError(remaining);
@@ -1195,29 +1216,10 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 			return false;
 		}
 		buffer_offset += json_size;
-
+		scan_count++;
 		if (format == JSONFormat::ARRAY) {
-			SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-			if (buffer_ptr[buffer_offset] == ']' && skip_feature_collection_prefix) {
-				// Anything after the "features" array (the closing brace, "bbox", ...) is not ours to read.
-				// Count the value we just parsed, since breaking here skips the loop's increment.
-				buffer_offset = buffer_size;
-				scan_state.skip_remainder_of_file = true;
-				scan_count++;
-				break;
-			}
-			if (buffer_ptr[buffer_offset] == ',' || buffer_ptr[buffer_offset] == ']') {
-				buffer_offset++;
-			} else { // We can't ignore this error, even with 'ignore_errors'
-				yyjson_read_err err;
-				err.code = YYJSON_READ_ERROR_UNEXPECTED_CHARACTER;
-				err.msg = "unexpected character";
-				err.pos = json_size;
-				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err);
-				return false;
-			}
+			pending_array_value_size = json_size;
 		}
-		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 	}
 	return true;
 }
@@ -1244,6 +1246,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 	}
 	scan_state.current_reader = this;
 	scan_state.is_first_scan = true;
+	scan_state.pending_array_value_size = optional_idx();
 	scan_state.skip_remainder_of_file = false;
 	scan_state.file_read_type = file_read_type;
 	if (file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
@@ -1262,7 +1265,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 	PrepareForScan(scan_state);
 	while (scan_state.scan_count == 0) {
-		while (scan_state.buffer_offset >= scan_state.buffer_size) {
+		if (scan_state.buffer_offset >= scan_state.buffer_size) {
 			// we have exhausted the current buffer
 			if (scan_state.file_read_type == JSONFileReadType::SCAN_PARTIAL) {
 				// we are not scanning the entire file
@@ -1275,6 +1278,7 @@ idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 				return 0;
 			}
 		}
+		// The final, empty buffer still needs to resolve a pending array delimiter.
 		if (!ParseNextChunk(scan_state)) {
 			// found an error but we can't handle it - return
 			return 0;
