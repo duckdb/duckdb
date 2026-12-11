@@ -32,6 +32,25 @@ static unique_ptr<Expression> ReplaceGroupBindings(LogicalAggregate &aggr, uniqu
 	return root_expr;
 }
 
+// A filter that tells apart group values the aggregate treats as equal would remove rows from that group.
+static bool CanPushdownGroupFilter(LogicalAggregate &aggr, const Expression &filter) {
+	if (FilterCombiner::OnlyReferencesIdenticalValues(filter)) {
+		return true;
+	}
+	auto replaced = ReplaceGroupBindings(aggr, filter.Copy());
+	// every grouping set has to be constrained, not just the group expressions taken together
+	for (auto &grouping_set : aggr.grouping_sets) {
+		vector<reference<const Expression>> groups;
+		for (auto &group_index : grouping_set) {
+			groups.emplace_back(*aggr.groups[group_index.GetIndex()]);
+		}
+		if (!FilterCombiner::IsKeyConstraint(*replaced, groups)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void FilterPushdown::ExtractFilterBindings(const Expression &expr, vector<ColumnBinding> &bindings) {
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 	    expr, [&](const BoundColumnRefExpression &colref) { bindings.push_back(colref.Binding()); });
@@ -95,7 +114,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		if (!can_pushdown_filter) {
 			continue;
 		}
-		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {
+		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter) ||
+		    !CanPushdownGroupFilter(aggr, *f.filter)) {
 			// Keep volatile evaluation counts and the rows seen by throwing group expressions unchanged.
 			continue;
 		}
