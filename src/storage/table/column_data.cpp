@@ -149,7 +149,10 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 	}
 	// the target has every value as of the bound: once it alone holds the segment, the segment can be cleared (set
 	// before the checkpoint is durable, which is safe: a failed checkpoint invalidates the whole database)
-	target.base_bound = visibility_bound;
+	if (visibility_bound != VisibilityBound::IncludingUncommitted()) {
+		// a write of uncommitted data, such as the optimistic writer's, serializes no commits
+		target.base_bound = visibility_bound;
+	}
 	updates->newest_column = &target;
 	auto &segment = updates->segment;
 	if (!segment) {
