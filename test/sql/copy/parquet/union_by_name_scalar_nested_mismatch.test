@@ -1,0 +1,101 @@
+# name: test/sql/copy/parquet/union_by_name_scalar_nested_mismatch.test
+# description: union_by_name casts a field that is scalar in one file and nested in another to the nested type
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT 1 AS k, {'inner': {'val': {'name': 'x', 'num': '10'}}} AS s) TO '{TEST_DIR}/mismatch_struct.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 2 AS k, {'inner': {'val': NULL::VARCHAR}} AS s) TO '{TEST_DIR}/mismatch_varchar.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 3 AS k, {'inner': {'val': [1, 2, 3]}} AS s) TO '{TEST_DIR}/mismatch_list.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 4 AS k, {'inner': {'val': MAP {'a': 'b'}}} AS s) TO '{TEST_DIR}/mismatch_map.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 5 AS k, {'inner': {'val': '{''name'': y, ''num'': 20}'}} AS s) TO '{TEST_DIR}/mismatch_castable.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 6 AS k, {'inner': {'val': 'not a struct'}} AS s) TO '{TEST_DIR}/mismatch_uncastable.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 7 AS k, {'inner': {'val': NULL::INTEGER}} AS s) TO '{TEST_DIR}/mismatch_integer.parquet' (FORMAT PARQUET);
+
+foreach a,b struct,varchar varchar,struct
+
+query II
+SELECT k, s FROM read_parquet(['{TEST_DIR}/mismatch_{a}.parquet', '{TEST_DIR}/mismatch_{b}.parquet'], union_by_name = true) ORDER BY k;
+----
+1	{'inner': {'val': {'name': x, 'num': 10}}}
+2	{'inner': {'val': NULL}}
+
+endloop
+
+foreach a,b list,varchar varchar,list
+
+query II
+SELECT k, s FROM read_parquet(['{TEST_DIR}/mismatch_{a}.parquet', '{TEST_DIR}/mismatch_{b}.parquet'], union_by_name = true) ORDER BY k;
+----
+2	{'inner': {'val': NULL}}
+3	{'inner': {'val': [1, 2, 3]}}
+
+endloop
+
+foreach a,b map,varchar varchar,map
+
+query II
+SELECT k, s FROM read_parquet(['{TEST_DIR}/mismatch_{a}.parquet', '{TEST_DIR}/mismatch_{b}.parquet'], union_by_name = true) ORDER BY k;
+----
+2	{'inner': {'val': NULL}}
+4	{'inner': {'val': {a=b}}}
+
+endloop
+
+# non-NULL scalar values are cast to the nested type
+query II
+SELECT k, s.inner.val.num FROM read_parquet(['{TEST_DIR}/mismatch_struct.parquet', '{TEST_DIR}/mismatch_castable.parquet'], union_by_name = true) ORDER BY k;
+----
+1	10
+5	20
+
+query I
+SELECT k FROM read_parquet(['{TEST_DIR}/mismatch_struct.parquet', '{TEST_DIR}/mismatch_varchar.parquet', '{TEST_DIR}/mismatch_castable.parquet'], union_by_name = true) WHERE s.inner.val.num = '20';
+----
+5
+
+query I
+SELECT k FROM read_parquet(['{TEST_DIR}/mismatch_struct.parquet', '{TEST_DIR}/mismatch_varchar.parquet', '{TEST_DIR}/mismatch_castable.parquet'], union_by_name = true) WHERE s.inner.val IS NULL;
+----
+2
+
+statement error
+SELECT k, s FROM read_parquet(['{TEST_DIR}/mismatch_struct.parquet', '{TEST_DIR}/mismatch_uncastable.parquet'], union_by_name = true) ORDER BY k;
+----
+Type VARCHAR with value 'not a struct' can't be cast to the destination type STRUCT("name" VARCHAR, num VARCHAR)
+
+query II
+SELECT k, s FROM read_parquet(['{TEST_DIR}/mismatch_struct.parquet', '{TEST_DIR}/mismatch_integer.parquet'], union_by_name = true) ORDER BY k;
+----
+1	{'inner': {'val': {'name': x, 'num': 10}}}
+7	{'inner': {'val': NULL}}
+
+# the mismatch inside a list element
+statement ok
+COPY (SELECT 8 AS k, [{'val': {'name': 'x', 'num': '10'}}] AS l) TO '{TEST_DIR}/mismatch_elem_struct.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 9 AS k, [{'val': NULL::VARCHAR}] AS l) TO '{TEST_DIR}/mismatch_elem_varchar.parquet' (FORMAT PARQUET);
+
+foreach a,b struct,varchar varchar,struct
+
+query II
+SELECT k, l FROM read_parquet(['{TEST_DIR}/mismatch_elem_{a}.parquet', '{TEST_DIR}/mismatch_elem_{b}.parquet'], union_by_name = true) ORDER BY k;
+----
+8	[{'val': {'name': x, 'num': 10}}]
+9	[{'val': NULL}]
+
+endloop
