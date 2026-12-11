@@ -23,7 +23,8 @@ ATTACH '{TEST_DIR}/wal_unreadable_entry_replay.db' AS unreadable_replay
 ----
 <REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
 
-# the INSERT entry of the last transaction (deserialized when the WAL is scanned for its end)
+# the INSERT entry of the last transaction. The scan for the end of the WAL skips the payload of an INSERT entry, so
+# the entry is deserialized when it is replayed
 unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_scan.db
 
 unzip data/storage/corrupt/wal_unreadable_entry_scan.db.wal.gz {TEST_DIR}/wal_unreadable_entry_scan.db.wal
@@ -44,7 +45,31 @@ ATTACH '{TEST_DIR}/wal_unreadable_entry_two.db' AS unreadable_two
 ----
 <REGEX>:Serialization Error.*Failure while replaying WAL file.*field id mismatch.*
 
-# the same entry, with the WAL cut off behind it: its transaction was not committed, so this is a torn WAL
+# the same two entries with the WAL cut off behind them. The scan looks past both and finds no flush, so the last
+# transaction was not committed and the WAL is torn
+unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_two_uncommitted.db
+
+unzip data/storage/corrupt/wal_unreadable_entry_two_uncommitted.db.wal.gz {TEST_DIR}/wal_unreadable_entry_two_uncommitted.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/wal_unreadable_entry_two_uncommitted.db' AS unreadable_two_uncommitted
+
+query I
+SELECT i FROM unreadable_two_uncommitted.keep ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM unreadable_two_uncommitted.t
+----
+0
+
+statement ok
+DETACH unreadable_two_uncommitted
+
+# the INSERT entry alone with the WAL cut off behind it, so its transaction was not committed and the WAL is torn
 unzip data/storage/corrupt/wal_unreadable_entry.db.gz {TEST_DIR}/wal_unreadable_entry_uncommitted.db
 
 unzip data/storage/corrupt/wal_unreadable_entry_uncommitted.db.wal.gz {TEST_DIR}/wal_unreadable_entry_uncommitted.db.wal
