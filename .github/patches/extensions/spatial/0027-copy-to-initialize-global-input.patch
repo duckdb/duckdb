@@ -46,7 +46,7 @@ index 42097c8..8708eb2 100644
 -			converted = CoordinateReferenceSystem::TryConvert(context, bdata.target_srs,
 -			                                                  CoordinateReferenceSystemType::WKT2_2019);
 +			converted = CoordinateReferenceSystem::TryConvert(
-+		    input.context, bdata.target_srs, CoordinateReferenceSystemType::WKT2_2019);
++			    input.context, bdata.target_srs, CoordinateReferenceSystemType::WKT2_2019);
  			if (!converted) {
 -				converted = CoordinateReferenceSystem::TryConvert(context, bdata.target_srs,
 -				                                                  CoordinateReferenceSystemType::AUTH_CODE);
