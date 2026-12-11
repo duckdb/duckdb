@@ -80,6 +80,18 @@ std::string MissingUserDataQuery(PragmaFunction::QueryInput &input) {
 	return "SELECT 0";
 }
 
+void ThrowIOExec(PragmaFunction::ExecInput &) {
+	throw IOException("the exec pragma could not read");
+}
+
+void ThrowInvalidConfigurationExec(PragmaFunction::ExecInput &) {
+	throw InvalidConfigurationException("the exec pragma has an invalid configuration");
+}
+
+void ThrowPermissionExec(PragmaFunction::ExecInput &) {
+	throw PermissionException("the exec pragma is not allowed");
+}
+
 } // namespace
 
 TEST_CASE("Stable C++API: query pragma without parameters", "[cpp_api]") {
@@ -181,4 +193,28 @@ TEST_CASE("Stable C++API: pragma callback errors and registration errors", "[cpp
 		function.SetName("cpp_throwing").SetQueryCallback(AnswerQuery);
 		REQUIRE_THROWS_AS(conn.Register(function), Exception);
 	}
+}
+
+TEST_CASE("Stable C++API: IO, configuration and permission errors keep their type", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	auto io_function = PragmaFunction::Create(factory);
+	io_function.SetName("cpp_io_error").SetExecCallback(ThrowIOExec);
+	conn.Register(io_function);
+	REQUIRE_THROWS_MATCHES(conn.Execute("PRAGMA cpp_io_error").Drain(), IOException,
+	                       HasErrorCode(DUCKDB_V2_ERROR_IO_GENERAL));
+
+	auto configuration_function = PragmaFunction::Create(factory);
+	configuration_function.SetName("cpp_configuration_error").SetExecCallback(ThrowInvalidConfigurationExec);
+	conn.Register(configuration_function);
+	REQUIRE_THROWS_MATCHES(conn.Execute("PRAGMA cpp_configuration_error").Drain(), InvalidConfigurationException,
+	                       HasErrorCode(DUCKDB_V2_ERROR_CONFIGURATION_INVALID));
+
+	auto permission_function = PragmaFunction::Create(factory);
+	permission_function.SetName("cpp_permission_error").SetExecCallback(ThrowPermissionExec);
+	conn.Register(permission_function);
+	REQUIRE_THROWS_MATCHES(conn.Execute("PRAGMA cpp_permission_error").Drain(), PermissionException,
+	                       HasErrorCode(DUCKDB_V2_ERROR_CONFIGURATION_PERMISSION));
 }

@@ -2,13 +2,133 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/logical_plan_statement.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "test_exception_matcher.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Mapped adaptive predicates preserve errors across sibling proofs", "[optimizer][aggregate_statistics]") {
+	const auto copied = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE adaptive_errors(a INTEGER,b VARCHAR,c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO adaptive_errors VALUES (0,'bad',1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM adaptive_errors");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = std::move(planner.plan->children[0]);
+	auto &get = root->Cast<LogicalGet>();
+	auto child = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN,
+	    BoundCastExpression::AddCastToType(
+	        *con.context, make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0ULL), LogicalType::INTEGER),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	auto adaptive = CreateSelectivityOptionalFilterExpression(std::move(child), LogicalType::VARCHAR, 0.9f, 6);
+	// Keep one private argument while making the scan program depend on both declared inputs.
+	adaptive->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = make_uniq<BoundOperatorExpression>(
+	    ExpressionType::OPERATOR_COALESCE, LogicalType::VARCHAR,
+	    make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0ULL),
+	    BoundCastExpression::AddCastToType(
+	        *con.context, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL), LogicalType::VARCHAR));
+	REQUIRE(adaptive->CanThrow());
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
+	    std::move(adaptive), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+	auto impossible = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
+	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
+	    std::move(impossible), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(2)}));
+	root->ResolveOperatorTypes();
+	if (copied) {
+		root = root->Copy(*con.context);
+	}
+	Optimizer optimizer(*planner.binder, *con.context);
+	StatisticsPropagator statistics(optimizer, root);
+	statistics.PropagateStatistics(root);
+	REQUIRE(root->type == LogicalOperatorType::LOGICAL_GET);
+	const auto &expression =
+	    *root->Cast<LogicalGet>().table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().expr;
+	REQUIRE(expression.CanThrow());
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::VARCHAR, LogicalType::INTEGER});
+	input.data[0].Append(Value("bad"));
+	input.data[1].Append(Value::INTEGER(0));
+	input.CheckCardinality(1);
+	SelectionVector selection(STANDARD_VECTOR_SIZE);
+	ExpressionExecutor executor(*con.context, expression);
+	// A provider may evaluate this predicate before its nonthrowing sibling.
+	REQUIRE_THROWS_MATCHES(executor.SelectExpression(input, selection), std::exception,
+	                       ExceptionMatches(ExceptionType::CONVERSION, Catch::Contains("bad")));
+	con.Rollback();
+}
+
+TEST_CASE("Metadata aggregates preserve active mapped adaptive filters", "[optimizer][aggregate_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE adaptive_inputs AS SELECT i,i%7 unused FROM range(100)t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	for (bool aggregate : {false, true}) {
+		for (bool copied : {false, true}) {
+			Parser parser(*con.context);
+			parser.ParseQuery(aggregate ? "SELECT count(*) FROM adaptive_inputs" : "SELECT i FROM adaptive_inputs");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			optional_ptr<LogicalOperator> node = *planner.plan;
+			while (node->type != LogicalOperatorType::LOGICAL_GET) {
+				REQUIRE(node->children.size() == 1);
+				node = *node->children[0];
+			}
+			auto &get = node->Cast<LogicalGet>();
+			auto input = get.AddColumnId(0);
+			auto unused = get.AddColumnId(1);
+			auto predicate = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(49)));
+			auto adaptive =
+			    CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6);
+			adaptive->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
+			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
+			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
+			get.table_filters.PushFilter(
+			    make_uniq<ExpressionFilter>(std::move(adaptive), vector<ProjectionIndex> {input, unused}));
+			if (copied) {
+				planner.plan = planner.plan->Copy(*con.context);
+			}
+			planner.plan->ResolveOperatorTypes();
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+			REQUIRE_NO_FAIL(*result);
+			if (aggregate) {
+				REQUIRE(result->RowCount() == 1);
+				REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(50));
+			} else {
+				REQUIRE(result->RowCount() == 50);
+				REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(50));
+			}
+		}
+	}
+	con.Rollback();
+}
 
 TEST_CASE("Aggregate overflow proofs use guaranteed bounds and can be withdrawn", "[optimizer][aggregate_statistics]") {
 	DuckDB db;

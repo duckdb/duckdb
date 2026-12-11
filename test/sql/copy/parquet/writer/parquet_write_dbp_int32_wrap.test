@@ -1,0 +1,161 @@
+# name: test/sql/copy/parquet/writer/parquet_write_dbp_int32_wrap.test
+# description: DELTA_BINARY_PACKED on INT32 columns wraps the first value and the deltas in 32 bits
+# group: [writer]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+# values that span the full range of the type, so that consecutive values are more than 2^31 (INT32) apart
+statement ok
+CREATE TABLE numbers AS SELECT
+    i AS id,
+    CASE WHEN i % 31 = 0 THEN NULL ELSE ((hash(i) % 4294967296)::BIGINT - 2147483648)::INTEGER END AS i32,
+    CASE WHEN i % 29 = 0 THEN NULL ELSE (hash(i + 1) % 4294967296)::UINTEGER END AS u32,
+    CASE WHEN i % 23 = 0 THEN NULL ELSE DATE '1970-01-01' + ((hash(i + 2) % 4294967293)::BIGINT - 2147483646)::INTEGER END AS d,
+    CASE WHEN i % 19 = 0 THEN NULL ELSE ((hash(i + 3) % 65536)::INTEGER - 32768)::SMALLINT END AS i16,
+    CASE WHEN i % 17 = 0 THEN NULL ELSE (hash(i + 4) % 65536)::USMALLINT END AS u16,
+    CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i + 5) % 256)::UTINYINT END AS u8,
+    CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i + 6) >> 1)::BIGINT * CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END END AS i64,
+    CASE WHEN i % 7 = 0 THEN NULL ELSE hash(i + 7) END AS u64
+FROM range(10000) t(i);
+
+# the extremes next to each other
+statement ok
+INSERT INTO numbers VALUES
+    (10000, -2147483648, 4294967295, DATE '5877641-06-25 (BC)', -32768, 65535, 255, -9223372036854775808, 18446744073709551615),
+    (10001, 2147483647, 0, DATE '5881580-07-10', 32767, 0, 0, 9223372036854775807, 0),
+    (10002, -2147483648, 2147483648, DATE '5877641-06-25 (BC)', -32768, 65535, 255, -9223372036854775808, 9223372036854775808),
+    (10003, 2147483647, 2147483647, DATE '5881580-07-10', 32767, 0, 0, 9223372036854775807, 9223372036854775807);
+
+foreach page_size 128 1048576
+
+statement ok
+COPY numbers TO '{TEMP_DIR}/dbp_wrap_{page_size}.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0, DATA_PAGE_SIZE_LIMIT {page_size});
+
+query I
+SELECT count(*) FROM parquet_metadata('{TEMP_DIR}/dbp_wrap_{page_size}.parquet')
+WHERE encodings != 'DELTA_BINARY_PACKED';
+----
+0
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM '{TEMP_DIR}/dbp_wrap_{page_size}.parquet' EXCEPT ALL SELECT * FROM numbers)
+    UNION ALL
+    (SELECT * FROM numbers EXCEPT ALL SELECT * FROM '{TEMP_DIR}/dbp_wrap_{page_size}.parquet')
+);
+----
+0
+
+endloop
+
+# the first value of the page header is a zigzag ULEB128 int of the 32-bit physical value:
+# <block size 2048: 80 10> <8 miniblocks: 08> <1 value: 01> <first value -2147483648: FF FF FF FF 0F>
+statement ok
+COPY (SELECT 2147483648::UINTEGER AS v) TO '{TEMP_DIR}/dbp_wrap_first.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);
+
+query II
+SELECT contains(hex(content), '80100801FFFFFFFF0F'), contains(hex(content), '801008018080808010')
+FROM read_blob('{TEMP_DIR}/dbp_wrap_first.parquet');
+----
+true	false
+
+query I
+SELECT * FROM '{TEMP_DIR}/dbp_wrap_first.parquet';
+----
+2147483648
+
+# the min delta of a block is the minimum of the wrapped deltas: INT32 max - INT32 min wraps around to -1
+# <2 values: 02> <first value -2147483648: FF FF FF FF 0F> <min delta -1: 01> <8 miniblock bit widths: all 0>
+statement ok
+COPY (SELECT unnest([-2147483648, 2147483647])::INTEGER AS v) TO '{TEMP_DIR}/dbp_wrap_min_delta.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);
+
+query I
+SELECT contains(hex(content), '80100802FFFFFFFF0F010000000000000000')
+FROM read_blob('{TEMP_DIR}/dbp_wrap_min_delta.parquet');
+----
+true
+
+query I
+SELECT * FROM '{TEMP_DIR}/dbp_wrap_min_delta.parquet';
+----
+-2147483648
+2147483647
+
+# INT32 data must not use more than 32 bits per value. The wrapped deltas are -266066028 and -1881417917,
+# the miniblock stores 1615351889 and 0 in 31 bits each. In 64 bits the deltas are 4028901268 and -1881417917: 33 bits
+# <3 values: 03> <first value -2147483648: FF FF FF FF 0F> <min delta -1881417917: F9 A2 A1 82 0E> <bit width 31: 1F>
+statement ok
+COPY (SELECT unnest([-2147483648, 1881417620, -297])::INTEGER AS v) TO '{TEMP_DIR}/dbp_wrap_bit_width.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);
+
+query I
+SELECT contains(hex(content), '80100803FFFFFFFF0FF9A2A1820E1F00000000000000')
+FROM read_blob('{TEMP_DIR}/dbp_wrap_bit_width.parquet');
+----
+true
+
+query I
+SELECT * FROM '{TEMP_DIR}/dbp_wrap_bit_width.parquet';
+----
+-2147483648
+1881417620
+-297
+
+# the wrapped deltas INT32_MIN and INT32_MAX need all 32 bits
+# <3 values: 03> <first value -2147483648: FF FF FF FF 0F> <min delta -2147483648: FF FF FF FF 0F> <bit width 32: 20>
+statement ok
+COPY (SELECT unnest([-2147483648, 0, 2147483647])::INTEGER AS v) TO '{TEMP_DIR}/dbp_wrap_full_width.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);
+
+query I
+SELECT contains(hex(content), '80100803FFFFFFFF0FFFFFFFFF0F2000000000000000')
+FROM read_blob('{TEMP_DIR}/dbp_wrap_full_width.parquet');
+----
+true
+
+query I
+SELECT * FROM '{TEMP_DIR}/dbp_wrap_full_width.parquet';
+----
+-2147483648
+0
+2147483647
+
+# 0 -> 4294967295 is a delta of -1 for UINT_32 stored as INT32
+# <2 values: 02> <first value 0: 00> <min delta -1: 01> <8 miniblock bit widths: all 0>
+statement ok
+COPY (SELECT unnest([0, 4294967295])::UINTEGER AS v) TO '{TEMP_DIR}/dbp_wrap_unsigned.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);
+
+query I
+SELECT contains(hex(content), '8010080200010000000000000000')
+FROM read_blob('{TEMP_DIR}/dbp_wrap_unsigned.parquet');
+----
+true
+
+query I
+SELECT * FROM '{TEMP_DIR}/dbp_wrap_unsigned.parquet';
+----
+0
+4294967295
+
+# files written with 64-bit first values and deltas for INT32 columns (bit widths of 33) can still be read
+query III
+SELECT * FROM '{DATA_DIR}/parquet-testing/dbp_int32_unwrapped_deltas.parquet';
+----
+-2147483648	2147483648	5877641-06-25 (BC)
+2147483647	0	5881580-07-10
+NULL	NULL	NULL
+-2147483648	4294967295	1970-01-01
+1881417620	1	5881580-07-10
+-297	3000000000	5877641-06-25 (BC)
+
+query I
+SELECT DISTINCT encodings FROM parquet_metadata('{DATA_DIR}/parquet-testing/dbp_int32_unwrapped_deltas.parquet');
+----
+DELTA_BINARY_PACKED

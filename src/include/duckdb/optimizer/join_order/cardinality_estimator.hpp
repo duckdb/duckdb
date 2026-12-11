@@ -19,6 +19,7 @@ namespace duckdb {
 class FilterInfo;
 class JoinPredicateModel;
 class CardinalityEstimation;
+class QueryGraphManager;
 
 //! The selected plan owns predicate placement; an evaluation owns the resulting numerical evidence.
 struct CardinalityStage {
@@ -36,6 +37,7 @@ public:
 
 class CardinalityEstimator {
 public:
+	explicit CardinalityEstimator(QueryGraphManager &graph);
 	CardinalityEstimator(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model);
 	~CardinalityEstimator();
 

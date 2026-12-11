@@ -18,6 +18,7 @@ class Optimizer;
 //! AVG(x) -> SUM(x) / COUNT(x)
 //! SUM(x + C) -> SUM(x) + C * COUNT(x)
 //! LIST(x ORDER BY x) -> LIST_SORT(LIST(x))
+//! LEN(LIST(DISTINCT x)) -> COUNT(DISTINCT x) + CAST(BOOL_OR(x IS NULL) AS BIGINT) for length-only consumers
 //! F(CASE WHEN c THEN x END) -> F(x) FILTER (WHERE c), as a separate pass (RewriteCaseToFilter)
 class AggregateFunctionRewriter {
 public:
