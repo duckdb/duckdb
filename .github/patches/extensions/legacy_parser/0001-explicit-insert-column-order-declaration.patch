@@ -1,0 +1,13 @@
+diff --git a/src/include/duckdb/parser/transformer.hpp b/src/include/duckdb/parser/transformer.hpp
+index 816ffa1..a8f96a0 100644
+--- a/src/include/duckdb/parser/transformer.hpp
++++ b/src/include/duckdb/parser/transformer.hpp
+@@ -40,6 +40,8 @@ struct PivotColumn;
+ struct PivotColumnEntry;
+ struct ExtraDropInfo;
+ 
++enum class InsertColumnOrder : uint8_t;
++
+ //! The transformer class is responsible for transforming the internal Postgres
+ //! parser representation into the DuckDB representation
+ class Transformer {
