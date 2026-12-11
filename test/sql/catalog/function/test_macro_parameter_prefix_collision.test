@@ -171,6 +171,33 @@ SELECT lambda_m(100);
 ----
 [2, 3]
 
+# Stored aliases must not capture lambda-local names, and struct parameters may
+# have the same name as the legacy stored alias.
+statement ok
+CREATE MACRO capture_m(n) AS list_transform([1, 2], lambda x: x + n);
+
+query I
+SELECT capture_m(10);
+----
+[11, 12]
+
+statement ok
+CREATE MACRO m6("0_macro_parametersm6" STRUCT(col INTEGER), col INTEGER) AS "0_macro_parametersm6".col;
+
+query I
+SELECT m6({'col': 7}, 99);
+----
+7
+
+statement ok
+CREATE MACRO lm(col INTEGER) AS
+    list_transform([{'col': 7}], lambda "0_macro_parameterslm", col: "0_macro_parameterslm".col);
+
+query I
+SELECT lm(99);
+----
+[7]
+
 # Stored macros must still bind after reloading the catalog.
 restart
 
