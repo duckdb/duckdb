@@ -998,7 +998,7 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 	for (auto column_id : column_ids) {
 		storage_ids.emplace_back(column_id);
 	}
-	// the bound expressions of the index refer to all table columns: a table chunk references the scanned columns
+	// the bound expressions of the index refer to all table columns, so a table chunk references the scanned columns
 	const auto table_types = table.GetTypes();
 	DataChunk table_chunk;
 	table_chunk.InitializeEmpty(table_types);
@@ -1009,7 +1009,13 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 	};
 	const auto index_oid = index_entry.GetIndexOid();
 	auto storage = table_manager.GetStorage(table);
+	// Appends of other connections that share the transaction wait until the new indexes hold every appended row.
+	// An append that ran earlier is scanned below, a later one indexes its rows itself.
+	unique_ptr<StorageLockKey> append_key;
 	auto initialize_local_indexes = [&]() {
+		if (!append_key) {
+			append_key = storage->LockAppend();
+		}
 		if (!storage->GetDeleteIndexes().FindEntry(index_oid)) {
 			index_entry.InitializeLocalIndexes(storage->GetDeleteIndexes(), storage->GetAppendIndexes());
 		}
@@ -1032,7 +1038,7 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 	}
 	initialize_local_indexes();
 
-	// the rows the transaction appended; a deferred constraint has no append index
+	// the rows the transaction appended, unless the constraint is deferred and has no append index
 	auto append_entry = storage->GetAppendIndexes().FindEntry(index_oid);
 	auto &collection = storage->GetCollection();
 	if (!append_entry || collection.GetTotalRows() == 0) {

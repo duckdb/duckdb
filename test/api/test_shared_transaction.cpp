@@ -375,7 +375,7 @@ TEST_CASE("A failing statement of a shared transaction does not count the writes
 	DuckDB db(nullptr);
 	Connection reader(db);
 	Connection writer(db);
-	// no background threads: the submitted query only runs when it is completed
+	// without background threads the submitted query only runs when it is completed
 	REQUIRE_NO_FAIL(reader.Query("SET threads = 1"));
 	for (auto con : {&reader, &writer}) {
 		REQUIRE_NO_FAIL(
@@ -403,3 +403,41 @@ TEST_CASE("A failing statement of a shared transaction does not count the writes
 	REQUIRE_NO_FAIL(reader.Query("COMMIT"));
 	RequireValue(reader, "SELECT count(*) FROM t", 1);
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("CREATE UNIQUE INDEX during inserts of a joined connection does not report false duplicates",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t AS SELECT range AS i FROM range(20000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	static constexpr int64_t INSERT_COUNT = 3000;
+	atomic<int64_t> failures {0};
+	thread inserts([&]() {
+		for (int64_t n = 0; n < INSERT_COUNT; n++) {
+			failures += writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + n) + ")")->HasError();
+		}
+	});
+	// the new index takes over the rows the transaction appended while the other connection keeps appending
+	auto index = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	inserts.join();
+	REQUIRE_NO_FAIL(*index);
+	REQUIRE(failures == 0);
+	RequireValue(owner, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	RequireValue(writer, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// every key is in the index once and the index is enforced
+	RequireValue(owner, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000000)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (200000000)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + INSERT_COUNT - 1) + ")"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (300000000)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 2 + INSERT_COUNT);
+}
+#endif
