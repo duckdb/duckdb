@@ -27,3 +27,46 @@ query I
 select count(*) from ts_inf where date '-infinity' = cast(t as date);
 ----
 1
+
+# Infinite date rewrites inside OR / DistributivityRule (must not produce 1-child/0-child CONJUNCTION_AND)
+query I
+select count(*) from ts_inf where cast(t as date) = date 'infinity' or cast(t as date) = date 'infinity';
+----
+1
+
+query I
+select count(*) from ts_inf where cast(t as date) = date '-infinity' or cast(t as date) = date '-infinity';
+----
+1
+
+query II
+select t, (cast(t as date) = date 'infinity' or cast(t as date) = date 'infinity') as p from ts_inf order by t nulls last;
+----
+-infinity	false
+2025-01-01 00:00:00	false
+infinity	true
+NULL	NULL
+
+query II
+select t, (cast(t as date) = date '-infinity' or cast(t as date) = date '-infinity') as p from ts_inf order by t nulls last;
+----
+-infinity	true
+2025-01-01 00:00:00	false
+infinity	false
+NULL	NULL
+
+statement ok
+create table ts_inf_extra(t timestamp, y int);
+
+statement ok
+insert into ts_inf_extra values (timestamp '-infinity', 2), (timestamp '2025-01-01', 1), (timestamp 'infinity', 1), (NULL, 1);
+
+query I
+select count(*) from ts_inf_extra where cast(t as date) = date 'infinity' or (t = timestamp 'infinity' and y = 2);
+----
+1
+
+query I
+select count(*) from ts_inf_extra where cast(t as date) = date '-infinity' or (t = timestamp '-infinity' and y = 1);
+----
+1
