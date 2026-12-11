@@ -16,6 +16,8 @@
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
+#include "duckdb/parser/peg/dialect_extension.hpp"
+#include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
@@ -3372,6 +3374,258 @@ TEST_CASE("The least recently used grammar for active grammar extensions is evic
 	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 1);
 	set_extension(1);
 	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 2);
+}
+
+static std::atomic<idx_t> keyword_statement_transforms(0);
+
+class KeywordStatementTransformProcess final : public TransformProcess {
+public:
+	explicit KeywordStatementTransformProcess(PEGTransformer &transformer_p) : transformer(transformer_p) {
+	}
+
+	TransformStep Resume(arena_ptr<TransformResultValue> child_result) override {
+		D_ASSERT(!child_result);
+		keyword_statement_transforms++;
+		auto select_node = make_uniq<SelectNode>();
+		select_node->select_list.push_back(ConstantExpression::Integer(7));
+		select_node->from_table = make_uniq<EmptyTableRef>();
+		auto statement = make_uniq<SelectStatement>();
+		statement->node = std::move(select_node);
+		return TransformStep::Complete(transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statement)));
+	}
+
+private:
+	PEGTransformer &transformer;
+};
+
+static arena_ptr<TransformProcess> StartKeywordStatementTransform(PEGTransformer &transformer, ParseResult &) {
+	return transformer.MakeProcess<KeywordStatementTransformProcess>(transformer);
+}
+
+//! Adds a statement that is the rule `definition`, and counts how often a grammar is compiled with it
+class KeywordStatementExtension final : public GrammarExtension {
+public:
+	KeywordStatementExtension(const string &name, string rule_p, string definition_p,
+	                          std::atomic<idx_t> &compilations_p)
+	    : GrammarExtension(name, "KeywordStatementExtension"), rule(std::move(rule_p)),
+	      definition(std::move(definition_p)), compilations(compilations_p) {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		compilations++;
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRule(rule + " <- " + definition, StartKeywordStatementTransform));
+		changes.push_back(GrammarChange::PrependChoice("Statement", rule));
+		return changes;
+	}
+
+private:
+	string rule;
+	string definition;
+	std::atomic<idx_t> &compilations;
+};
+
+//! The message of the syntax error of the statement, and the grammar extensions it names in its extra info
+static string InactiveGrammarExtensionError(Connection &con, const string &sql, vector<string> &extensions) {
+	auto result = con.Query(sql);
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorObject().Type() == ExceptionType::PARSER);
+	auto info = result->GetErrorObject().ExtraInfo();
+	extensions.clear();
+	if (info.count(SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS)) {
+		extensions = ParseSuggestedStatements(info[SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS]);
+	}
+	return result->GetErrorObject().RawMessage();
+}
+
+TEST_CASE("A syntax error names the grammar extensions that are not active and accept the statement",
+          "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	std::atomic<idx_t> compilations(0);
+	std::atomic<idx_t> dependent_compilations(0);
+	auto add_statement = [&](const string &name, const string &rule, const string &definition) {
+		GrammarExtension::Register(*db.instance,
+		                           make_shared_ptr<KeywordStatementExtension>(name, rule, definition, compilations));
+	};
+	add_statement("frobnicate_b", "FrobnicateB", "'FROBNICATE'");
+	add_statement("frobnicate_a", "FrobnicateA", "'FROBNICATE'");
+	add_statement("defenestrate", "Defenestrate", "'DEFENESTRATE' '|||'");
+	// only compiles together with the providing grammar
+	GrammarExtension::Register(*db.instance, make_shared_ptr<ProvidingGrammarExtension>());
+	GrammarExtension::Register(*db.instance,
+	                           make_shared_ptr<KeywordStatementExtension>("dependent_statement", "DependentStatement",
+	                                                                      "ProvidedTestRule", dependent_compilations));
+	DialectExtension::Register(DBConfig::GetConfig(*db.instance), make_shared_ptr<DialectExtension>("plain_dialect"));
+	Connection con(db);
+	keyword_statement_transforms = 0;
+
+	auto syntax_error = [&](const string &sql, vector<string> &extensions) {
+		return InactiveGrammarExtensionError(con, sql, extensions);
+	};
+	vector<string> extensions;
+
+	// the grammar of the connection knows what it was composed with
+	REQUIRE(CompiledGrammar::Get(*con.context)->ComposedOfGrammarExtensions());
+	REQUIRE(CompiledGrammar::Get(*con.context)->GrammarExtensionNames().empty());
+
+	// an extension has operators of its own: the statement is tokenized with its grammar
+	auto message = syntax_error("DEFENESTRATE |||", extensions);
+	REQUIRE(extensions == vector<string> {"defenestrate"});
+	REQUIRE(StringUtil::Contains(message, "The grammar extension \"defenestrate\" accepts this statement as it is "
+	                                      "written, but it is not active. To activate it, run CALL "
+	                                      "add_grammar_extension('defenestrate') in this connection"));
+
+	// every extension that accepts the statement is named, in the order of the names
+	message = syntax_error("SELECT 1; FROBNICATE; SELECT 2", extensions);
+	REQUIRE(extensions == vector<string> {"frobnicate_a", "frobnicate_b"});
+	REQUIRE(StringUtil::Contains(message, "The grammar extensions \"frobnicate_a\" and \"frobnicate_b\" accept this "
+	                                      "statement as it is written, but they are not active. To activate one, run "
+	                                      "CALL add_grammar_extension with its name in this connection"));
+
+	// a statement that no extension accepts as it is written gets the hint it gets without them
+	message = syntax_error("FROBNICATE 1", extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+	message = syntax_error("SELEC 1", extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE(StringUtil::Contains(message, "Did you mean \"SELECT\"?"));
+
+	// an extension that does not compose with the grammar of the connection is passed over
+	message = syntax_error("PROVIDEDTESTTOKEN", extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+
+	// the grammars are compiled once, and the statements were only matched: no transform of an extension ran
+	REQUIRE(compilations == 3);
+	REQUIRE(keyword_statement_transforms == 0);
+
+	// what the hint says to run uses the grammar that was compiled for it
+	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('defenestrate')"));
+	REQUIRE(compilations == 3);
+	REQUIRE(CompiledGrammar::Get(*con.context)->GrammarExtensionNames() == vector<string> {"defenestrate"});
+	auto result = con.Query("DEFENESTRATE |||");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(keyword_statement_transforms == 1);
+
+	// an extension is tried on top of the ones that are active
+	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('providing_grammar')"));
+	message = syntax_error("PROVIDEDTESTTOKEN", extensions);
+	REQUIRE(extensions == vector<string> {"dependent_statement"});
+	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('dependent_statement')"));
+	REQUIRE_NO_FAIL(*con.Query("PROVIDEDTESTTOKEN"));
+
+	// grammar extensions do not apply to the grammar of a dialect
+	REQUIRE_NO_FAIL(*con.Query("SET current_dialect = 'plain_dialect'"));
+	REQUIRE(!CompiledGrammar::Get(*con.context)->ComposedOfGrammarExtensions());
+	message = syntax_error("FROBNICATE", extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+}
+
+TEST_CASE("A grammar extension that is not active is named behind the hint of the statement and leaves it as it is",
+          "[api][grammar_extension]") {
+	DuckDB plain_db(nullptr);
+	Connection plain_con(plain_db);
+	// an extension that accepts much: any name is a statement of it
+	DuckDB db(nullptr);
+	std::atomic<idx_t> compilations(0);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<KeywordStatementExtension>("any_name", "AnyNameStatement",
+	                                                                                    "ColId", compilations));
+	Connection con(db);
+
+	// a misspelled statement that the extension happens to accept keeps its repair
+	auto result = con.Query("VACUM");
+	REQUIRE(result->HasError());
+	auto info = result->GetErrorObject().ExtraInfo();
+	REQUIRE(StringUtil::StartsWith(result->GetErrorObject().RawMessage(),
+	                               "syntax error at or near \"VACUM\"\nDid you mean \"VACUUM\"?\nThe grammar extension "
+	                               "\"any_name\" accepts this statement as it is written, but it is not active"));
+	REQUIRE(ParseSuggestedStatements(info[SyntaxErrorInfo::SUGGESTED_STATEMENTS]) == vector<string> {"VACUUM"});
+	REQUIRE(ParseSuggestedStatements(info[SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS]) ==
+	        vector<string> {"any_name"});
+
+	// the error is the one the statement gets without the extension, with the extension named behind it
+	const string extension_line =
+	    "\nThe grammar extension \"any_name\" accepts this statement as it is written, but it is not active. To "
+	    "activate it, run CALL add_grammar_extension('any_name') in this connection, or add it to the database-wide "
+	    "setting default_grammar_extensions";
+	idx_t named_count = 0;
+	for (auto &sql : {"VACUM", "CHECKPONT", "SELECT 1; COMIT; SELECT 2", "frobnicate", "frobnicate 1", "SELEC 1"}) {
+		CAPTURE(sql);
+		auto plain_result = plain_con.Query(sql);
+		result = con.Query(sql);
+		REQUIRE(plain_result->HasError());
+		REQUIRE(result->HasError());
+		auto plain_message = plain_result->GetErrorObject().RawMessage();
+		auto message = result->GetErrorObject().RawMessage();
+		auto plain_info = plain_result->GetErrorObject().ExtraInfo();
+		info = result->GetErrorObject().ExtraInfo();
+		REQUIRE(plain_info.count(SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS) == 0);
+		const bool named = info.erase(SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS) > 0;
+		REQUIRE(named == StringUtil::Contains(message, extension_line));
+		REQUIRE(StringUtil::Replace(message, extension_line, "") == plain_message);
+		REQUIRE(info == plain_info);
+		named_count += named ? 1 : 0;
+	}
+	REQUIRE(named_count == 4);
+}
+
+TEST_CASE("A grammar extension that is not active is given the failing statement and nothing behind it",
+          "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	std::atomic<idx_t> compilations(0);
+	GrammarExtension::Register(
+	    *db.instance, make_shared_ptr<KeywordStatementExtension>(
+	                      "test_block", "TestBlock", "'TESTBLOCKSTART' (Statement ';')* 'TESTBLOCKEND'", compilations));
+	GrammarExtension::Register(*db.instance, make_shared_ptr<KeywordStatementExtension>("test_values", "TestValues",
+	                                                                                    "'TESTVALUES' List(Expression)",
+	                                                                                    compilations));
+	Connection con(db);
+	vector<string> extensions;
+
+	// what follows the statement in the query text changes nothing
+	InactiveGrammarExtensionError(con, "TESTVALUES 1, 2", extensions);
+	REQUIRE(extensions == vector<string> {"test_values"});
+	InactiveGrammarExtensionError(con, "TESTVALUES 1, 2; SELECT 3; TESTBLOCKEND", extensions);
+	REQUIRE(extensions == vector<string> {"test_values"});
+	InactiveGrammarExtensionError(con, "TESTBLOCKSTART TESTBLOCKEND; SELECT 3", extensions);
+	REQUIRE(extensions == vector<string> {"test_block"});
+	// a statement of an extension that contains semicolons is therefore not recognized
+	InactiveGrammarExtensionError(con, "TESTBLOCKSTART SELECT 1; SELECT 2; TESTBLOCKEND; SELECT 3", extensions);
+	REQUIRE(extensions.empty());
+
+	// a huge statement gets the error without a hint
+	string values = "TESTVALUES 1";
+	for (idx_t i = 0; i < 3000; i++) {
+		values += ", 1";
+	}
+	auto message = InactiveGrammarExtensionError(con, values, extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+}
+
+TEST_CASE("Every grammar extension that is not active is tried", "[api][grammar_extension]") {
+	// more of them than the parser cache keeps grammars for
+	const idx_t extension_count = ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 4;
+	DuckDB db(nullptr);
+	std::atomic<idx_t> compilations(0);
+	for (idx_t i = 0; i < extension_count; i++) {
+		auto number = to_string(i);
+		GrammarExtension::Register(
+		    *db.instance, make_shared_ptr<KeywordStatementExtension>("test_keyword_" + number, "TestKeyword" + number,
+		                                                             "'TESTKEYWORD" + number + "'", compilations));
+	}
+	Connection con(db);
+	vector<string> extensions;
+	// the first and the last one by name
+	InactiveGrammarExtensionError(con, "TESTKEYWORD0", extensions);
+	REQUIRE(extensions == vector<string> {"test_keyword_0"});
+	REQUIRE(compilations == extension_count);
+	InactiveGrammarExtensionError(con, "TESTKEYWORD9", extensions);
+	REQUIRE(extensions == vector<string> {"test_keyword_9"});
+	// a grammar that was evicted from the parser cache is compiled again
+	REQUIRE(compilations > extension_count);
 }
 
 struct MatchProcessLifetimeState {

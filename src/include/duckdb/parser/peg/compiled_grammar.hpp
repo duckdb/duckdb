@@ -123,6 +123,15 @@ public:
 	bool IsStatementStart(const string &text) const;
 	//! Whether the rules of an expression use the keyword outside of brackets (AND, BETWEEN, IS, CASE, ...)
 	bool IsExpressionKeyword(const string &keyword) const;
+	//! Whether this is the built-in grammar with grammar extensions applied. The grammar of a dialect is not: grammar
+	//! extensions do not apply to it.
+	bool ComposedOfGrammarExtensions() const {
+		return composed_of_grammar_extensions;
+	}
+	//! The names of the grammar extensions this grammar was composed with, in the order they were applied
+	const vector<string> &GrammarExtensionNames() const {
+		return grammar_extension_names;
+	}
 
 public:
 	static shared_ptr<CompiledGrammar> Get(ClientContext &context);
@@ -158,6 +167,9 @@ private:
 	//! The changes this grammar was created with on top of the built-in grammar: a syntax error derives the clauses
 	//! from the rules of the grammar, and recovery rules that call a rule with parameters are built from them
 	vector<GrammarChange> grammar_changes;
+	//! Set by Create for a grammar that is the built-in grammar with grammar extensions applied
+	bool composed_of_grammar_extensions = false;
+	vector<string> grammar_extension_names;
 	mutable mutex recovery_lock;
 	mutable unique_ptr<RecoveryGrammar> recovery_grammar;
 };

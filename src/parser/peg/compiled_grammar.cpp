@@ -669,7 +669,9 @@ const GrammarClauses &CompiledGrammar::GetClauses(optional_ptr<const string> sco
 shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<GrammarExtension>> &grammar_extensions) {
 	auto grammar = ParsedGrammar::CreateDefault();
 	vector<GrammarChange> grammar_changes;
+	vector<string> extension_names;
 	for (auto &extension : grammar_extensions) {
+		extension_names.push_back(extension.get().Name());
 		auto changes = extension.get().GetChanges();
 		for (auto &change : changes) {
 			change.Apply(grammar);
@@ -707,6 +709,8 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	// the recovery rules are not compiled here: they are only needed once a statement fails to parse (see
 	// GetRecoveryGrammar)
 	new_matcher->grammar_changes = std::move(grammar_changes);
+	new_matcher->composed_of_grammar_extensions = true;
+	new_matcher->grammar_extension_names = std::move(extension_names);
 	return new_matcher;
 }
 

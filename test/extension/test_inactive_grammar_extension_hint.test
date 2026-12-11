@@ -1,0 +1,130 @@
+# name: test/extension/test_inactive_grammar_extension_hint.test
+# description: A syntax error names the grammar extension that is loaded but not active and accepts the statement
+# group: [extension]
+
+require skip_reload
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_grammar_extension_demo.duckdb_extension';
+
+statement ok
+CREATE TABLE produce(item VARCHAR, sales INTEGER);
+
+statement ok
+INSERT INTO produce VALUES ('apples', 10), ('bananas', 20);
+
+# the extension that accepts the statement is named, with how it is activated
+statement error
+FROM produce |> WHERE item != 'bananas';
+----
+<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active\. To activate it, run CALL add_grammar_extension\('pipe_query_syntax'\) in this connection, or add it to the database-wide setting default_grammar_extensions.*
+
+statement error
+WRAPPED LIMIT 3;
+----
+The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
+
+statement error
+BEGIN_DEMO_BLOCK END_DEMO_BLOCK;
+----
+The grammar extension "block_statement_syntax" accepts this statement as it is written, but it is not active
+
+# the hint is about the failing statement, wherever it is in the query text
+statement error
+SELECT 42;
+-- pipe syntax
+FROM produce |> WHERE item != 'bananas'; SELECT 43;
+----
+The grammar extension "pipe_query_syntax" accepts this statement as it is written
+
+# a statement that no extension accepts as it is written gets the hint it gets without them
+statement error
+SELEC 1;
+----
+<REGEX>:Parser Error: syntax error at or near "SELEC"\nDid you mean "SELECT"\?.*
+
+statement error
+SELEC 1;
+----
+<!REGEX>:.*grammar extension.*
+
+statement error
+FROM produce |> WHER item != 'bananas';
+----
+<!REGEX>:.*grammar extension.*
+
+# an extension is given the failing statement only: a statement of it that contains semicolons is not recognized
+statement error
+BEGIN_DEMO_BLOCK SELECT 1; SELECT 2; END_DEMO_BLOCK;
+----
+<!REGEX>:.*grammar extension.*
+
+# what the hint says to run makes the statement parse
+statement ok
+CALL add_grammar_extension('pipe_query_syntax');
+
+query TI
+FROM produce |> WHERE item != 'bananas';
+----
+apples	10
+
+# an extension is tried on top of the ones that are active
+statement error
+WRAPPED LIMIT 3;
+----
+The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
+
+statement ok
+CALL add_grammar_extension('wrapped_transform_nodes');
+
+query I
+WRAPPED LIMIT 3;
+----
+0
+1
+2
+
+statement ok
+RESET active_grammar_extensions;
+
+# an extension of the database default is not active in a connection that has a selection of its own
+statement ok
+SET GLOBAL default_grammar_extensions = ['pipe_query_syntax'];
+
+query TI
+FROM produce |> WHERE item != 'bananas';
+----
+apples	10
+
+statement error
+WRAPPED LIMIT 3;
+----
+The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
+
+statement ok
+SET active_grammar_extensions = [];
+
+statement error
+FROM produce |> WHERE item != 'bananas';
+----
+The grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active
+
+statement ok
+RESET active_grammar_extensions;
+
+statement ok
+SET GLOBAL default_grammar_extensions = [];
+
+# under a locked configuration a connection cannot activate a grammar extension
+statement ok
+SET lock_configuration = true;
+
+statement error
+FROM produce |> WHERE item != 'bananas';
+----
+<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active, and the configuration is locked: a grammar extension has to be in the setting default_grammar_extensions before the configuration is locked.*
+
+statement error
+CALL add_grammar_extension('pipe_query_syntax');
+----
+the configuration has been locked
