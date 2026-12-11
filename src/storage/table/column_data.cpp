@@ -518,7 +518,7 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 
 optional_ptr<const ExpressionFilter> ColumnData::GetSegmentZonemapFilter(const ScanFilter &filter) const {
 	// Direct null checks use the validity child, which can have different segment boundaries.
-	if (filter.IsAlwaysTrue() || IsDirectNullCheckFilter(filter.filter) || !data.GetRootSegment()) {
+	if (filter.IsAlwaysTrue() || IsDirectNullCheckFilter(filter.filter)) {
 		return nullptr;
 	}
 	return ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::GetSegmentZonemapFilter");
@@ -527,7 +527,7 @@ optional_ptr<const ExpressionFilter> ColumnData::GetSegmentZonemapFilter(const S
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                  optional_idx &checked_end) {
 	auto expr_filter = GetSegmentZonemapFilter(filter);
-	if (!expr_filter) {
+	if (!expr_filter || !data.GetRootSegment()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto segment = data.GetSegment(row);
@@ -538,25 +538,33 @@ FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const S
 array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
                                                array_ptr<idx_t> offsets) {
 	const auto &index = filter.table_column_index;
-	if (!TypeIsNumeric(type.InternalType()) || (index.HasType() && index.GetScanType() != type)) {
+	if (offsets.empty() || !TypeIsNumeric(type.InternalType()) || (index.HasType() && index.GetScanType() != type)) {
 		return offsets;
 	}
 	auto expr_filter = GetSegmentZonemapFilter(filter);
 	if (!expr_filter) {
 		return offsets;
 	}
-	idx_t segment_start = 0;
-	idx_t segment_end = 0;
-	bool skip_segment = false;
+	auto lock = data.Lock();
+	if (data.IsEmpty(lock)) {
+		return offsets;
+	}
+	auto first_segment = data.GetSegment(lock, offsets[0]);
+	lock.Release();
+
+	idx_t segment_start, segment_end;
+	auto check_segment = [&](SegmentNode<ColumnSegment> &segment) {
+		segment_start = segment.GetRowStart();
+		segment_end = segment.GetRowEnd();
+		auto result = CheckSegmentStatistics(context, segment, *expr_filter);
+		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	};
+	bool skip_segment = check_segment(*first_segment);
 	const auto begin = offsets.data();
 	const auto kept_end = std::remove_if(begin, begin + offsets.size(), [&](idx_t offset) {
 		if (offset < segment_start || offset >= segment_end) {
-			auto segment = data.GetSegment(offset);
-			segment_start = segment->GetRowStart();
-			segment_end = segment->GetRowEnd();
-			auto result = CheckSegmentStatistics(context, *segment, *expr_filter);
-			skip_segment = result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			               result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+			skip_segment = check_segment(*data.GetSegment(offset));
 		}
 		return skip_segment;
 	});
