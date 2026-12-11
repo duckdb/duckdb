@@ -26,9 +26,9 @@ FROM t
 QUALIFY row_number() OVER (PARTITION BY g) <= ${k};
 
 result_query III
-SELECT 
-	count(*) = ${partitions} * ${k}, 
-	count(DISTINCT i) = count(*), 
+SELECT
+	count(*) = ${partitions} * ${k},
+	count(DISTINCT i) = count(*),
 	count(DISTINCT i % ${partitions}) = ${partitions}
 FROM __answer
 ----

@@ -554,7 +554,7 @@ void HashedSortGroup::BuildDirectColumnData(ClientContext &client, const vector<
 		last_append = (count == limit);
 	}
 	if (last_append) {
-		// the last scanning task releases the blocks the append state keeps pinned
+		// the task that reaches the limit releases the blocks the append state keeps pinned
 		lock_guard<mutex> direct_guard(scan_lock);
 		direct_append_state = ColumnDataAppendState();
 	}
