@@ -273,6 +273,53 @@ SELECT SUM(i) FROM test
 5009941000
 
 # ---------------------------------------------------------------------------------------------------------------------
+# the same with an in-place update: i has an index, so its update was a delete and an insert, s has none
+# ---------------------------------------------------------------------------------------------------------------------
+statement ok
+SET checkpoint_threshold='1KB'
+
+statement ok con1
+BEGIN TRANSACTION
+
+query I con1
+SELECT COUNT(*) FILTER (WHERE s = 'in place') FROM test
+----
+0
+
+statement ok con2
+UPDATE test SET s = 'in place' WHERE i >= 80000 AND i < 90000
+
+query I con2
+SELECT wal_size FROM pragma_database_size()
+----
+0 bytes
+
+query I con1
+SELECT COUNT(*) FILTER (WHERE s = 'in place') FROM test
+----
+0
+
+query I con2
+SELECT COUNT(*) FILTER (WHERE s = 'in place') FROM test
+----
+10000
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT COUNT(*) FILTER (WHERE s = 'in place') FROM test
+----
+10000
+
+restart
+
+query I
+SELECT COUNT(*) FILTER (WHERE s = 'in place') FROM test
+----
+10000
+
+# ---------------------------------------------------------------------------------------------------------------------
 # statistics: a value the checkpoint wrote away must stay findable for a transaction that still sees it
 # ---------------------------------------------------------------------------------------------------------------------
 statement ok
