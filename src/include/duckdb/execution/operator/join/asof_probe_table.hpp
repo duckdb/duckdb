@@ -52,9 +52,21 @@ private:
 	Vector value_bytes;
 };
 
+//! Encodes the right chunks one thread sinks, while the probe keeps them
+class AsOfProbeRightState {
+public:
+	AsOfProbeRightState(ClientContext &client, AsOfProbeTable &table);
+
+public:
+	ExpressionExecutor executor;
+	DataChunk keys;
+	AsOfProbeKeys encoded;
+};
+
 //! A right side small enough to keep whole, so each left row looks up its match instead of being sorted
 class AsOfProbeTable {
 	friend struct AsOfProbeKeys;
+	friend class AsOfProbeRightState;
 	friend class AsOfProbeLocalState;
 	friend class AsOfProbeGlobalSourceState;
 	friend class AsOfProbeLocalSourceState;
@@ -66,10 +78,13 @@ public:
 	//! Can this join probe a small right side?
 	static bool CanProbe(const PhysicalAsOfJoin &op);
 
-	//! Keep the right rows while there are few enough of them
-	void SinkRight(DataChunk &chunk);
-	//! Do all the right rows fit, so the left side can probe them?
-	bool CanBuild(ClientContext &client) const;
+	//! Keep a right chunk while the right side is small enough. If it is not, return false and give the rows kept so
+	//! far, this chunk included, back in released, or leave released empty if they were given back already.
+	bool SinkRight(AsOfProbeRightState &state, DataChunk &chunk, unique_ptr<ColumnDataCollection> &released);
+	//! Did the probe keep the whole right side?
+	bool CanBuild() const {
+		return right_capture != nullptr;
+	}
 	//! Index the right rows, so the left side probes them
 	void Build(ClientContext &client);
 	//! Is the left side probing this table?
@@ -82,13 +97,16 @@ private:
 	void Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
 	template <bool FIXED_VALUE>
 	void ProbeValues(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
-	idx_t FindSlot(const AsOfProbeKeys &keys, idx_t row) const;
-	idx_t FindGroup(const AsOfProbeKeys &keys, idx_t row) const;
-	idx_t AddGroup(const AsOfProbeKeys &keys, idx_t row);
+	//! The rows kept so far take more memory than the probe may use
+	bool IsTooLarge() const;
+	idx_t FindSlot(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
+	idx_t FindGroup(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
+	idx_t AddGroup(idx_t key);
 
 private:
 	const PhysicalAsOfJoin &op;
 	const idx_t threshold;
+	const idx_t memory_limit;
 	bool active = false;
 
 	//! The key and value layouts
@@ -101,10 +119,16 @@ private:
 	OrderModifiers value_modifiers;
 	bool strict;
 
-	//! The right rows while they are few enough
-	atomic<idx_t> right_count;
+	//! The right rows while they are few enough, and the encoded keys and values of those that can match
+	atomic<bool> capturing;
 	mutex capture_lock;
+	idx_t right_count = 0;
 	unique_ptr<ColumnDataCollection> right_capture;
+	unsafe_vector<uint64_t> right_fixed_keys;
+	unsafe_vector<string_t> right_byte_keys;
+	unsafe_vector<uint64_t> right_fixed_values;
+	unsafe_vector<string_t> right_byte_values;
+	unsafe_vector<uint32_t> right_key_rows;
 
 	//! The right rows, then one row of NULLs at null_row
 	DataChunk right_rows;

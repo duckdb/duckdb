@@ -181,10 +181,22 @@ void AsOfProbeKeys::Encode(DataChunk &keys) {
 }
 
 //===--------------------------------------------------------------------===//
+// AsOfProbeRightState
+//===--------------------------------------------------------------------===//
+AsOfProbeRightState::AsOfProbeRightState(ClientContext &client, AsOfProbeTable &table)
+    : executor(client), encoded(table) {
+	for (const auto &cond : table.op.conditions) {
+		executor.AddExpression(cond.GetRHS());
+	}
+	keys.Initialize(client, table.op.join_key_types);
+}
+
+//===--------------------------------------------------------------------===//
 // AsOfProbeTable
 //===--------------------------------------------------------------------===//
 AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op, idx_t threshold)
-    : op(op), threshold(threshold), value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order), right_count(0),
+    : op(op), threshold(threshold), memory_limit(BufferManager::GetBufferManager(client).GetOperatorMemoryLimit()),
+      value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order), capturing(true),
       heap(BufferAllocator::Get(client)) {
 	const auto &types = op.join_key_types;
 	key_count = types.size() - 1;
@@ -222,7 +234,7 @@ bool AsOfProbeTable::CanProbe(const PhysicalAsOfJoin &op) {
 	if (!op.partition_infos.empty()) {
 		return false;
 	}
-	//	The right side is also sorted, so a volatile right key would be evaluated twice
+	//	The right rows the probe gives back are sorted, so a volatile right key would be evaluated twice
 	for (const auto &partition : op.rhs_partitions) {
 		if (partition->IsVolatile()) {
 			return false;
@@ -236,33 +248,73 @@ bool AsOfProbeTable::CanProbe(const PhysicalAsOfJoin &op) {
 	return true;
 }
 
-void AsOfProbeTable::SinkRight(DataChunk &chunk) {
-	const auto before = right_count.fetch_add(chunk.size());
-	if (before > threshold) {
-		return;
-	}
-	lock_guard<mutex> guard(capture_lock);
-	if (before + chunk.size() > threshold) {
-		right_capture.reset();
-	} else if (right_capture) {
-		right_capture->Append(chunk);
-	}
-}
-
-bool AsOfProbeTable::CanBuild(ClientContext &client) const {
-	if (right_count > threshold || !right_capture) {
+bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
+                               unique_ptr<ColumnDataCollection> &released) {
+	if (!capturing) {
 		return false;
 	}
-	//	Building copies the right rows, and byte keys or values once more into the heap
-	const idx_t copies = fixed_keys && fixed_value ? 2 : 3;
-	const auto memory_limit = BufferManager::GetBufferManager(client).GetOperatorMemoryLimit();
-	return right_capture->SizeInBytes() * copies <= memory_limit && right_count <= NumericLimits<uint32_t>::Maximum();
+	auto &encoded = state.encoded;
+	state.keys.Reset();
+	state.executor.Execute(chunk, state.keys);
+	encoded.Encode(state.keys);
+
+	lock_guard<mutex> guard(capture_lock);
+	if (!right_capture) {
+		return false;
+	}
+	right_capture->Append(chunk);
+	const auto base = right_count;
+	right_count += chunk.size();
+	if (right_count <= threshold && right_count <= NumericLimits<uint32_t>::Maximum()) {
+		const auto width = key_count + 1;
+		for (idx_t i = 0; i < chunk.size(); ++i) {
+			if (!encoded.valid.RowIsValid(i)) {
+				continue;
+			}
+			right_key_rows.push_back(UnsafeNumericCast<uint32_t>(base + i));
+			if (fixed_keys) {
+				const auto key = encoded.fixed_keys.data() + i * width;
+				right_fixed_keys.insert(right_fixed_keys.end(), key, key + width);
+			} else {
+				right_byte_keys.push_back(heap.AddBlob(encoded.byte_keys[i]));
+			}
+			if (fixed_value) {
+				right_fixed_values.push_back(encoded.fixed_values[i]);
+			} else {
+				right_byte_values.push_back(heap.AddBlob(encoded.byte_values[i]));
+			}
+		}
+		if (!IsTooLarge()) {
+			return true;
+		}
+	}
+
+	//	Too large to probe, so the right side is sorted after all
+	capturing = false;
+	released = std::move(right_capture);
+	unsafe_vector<uint64_t>().swap(right_fixed_keys);
+	unsafe_vector<string_t>().swap(right_byte_keys);
+	unsafe_vector<uint64_t>().swap(right_fixed_values);
+	unsafe_vector<string_t>().swap(right_byte_values);
+	unsafe_vector<uint32_t>().swap(right_key_rows);
+	heap.Destroy();
+	return false;
 }
 
-idx_t AsOfProbeTable::FindSlot(const AsOfProbeKeys &keys, idx_t row) const {
+bool AsOfProbeTable::IsTooLarge() const {
+	//	Building copies the right rows once more
+	const auto row_bytes = right_capture->SizeInBytes() * 2;
+	const auto key_bytes = (right_fixed_keys.capacity() + right_fixed_values.capacity()) * sizeof(uint64_t) +
+	                       (right_byte_keys.capacity() + right_byte_values.capacity()) * sizeof(string_t) +
+	                       right_key_rows.capacity() * sizeof(uint32_t) + heap.SizeInBytes();
+	return row_bytes + key_bytes > memory_limit;
+}
+
+idx_t AsOfProbeTable::FindSlot(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes,
+                               idx_t row) const {
 	if (fixed_keys) {
 		const auto width = key_count + 1;
-		const auto key = keys.fixed_keys.data() + row * width;
+		const auto key = fixed.data() + row * width;
 		hash_t hash = key[0];
 		for (idx_t i = 1; i < width; ++i) {
 			hash = Hash<uint64_t>(hash ^ key[i]);
@@ -281,7 +333,7 @@ idx_t AsOfProbeTable::FindSlot(const AsOfProbeKeys &keys, idx_t row) const {
 			}
 		}
 	}
-	const auto &key = keys.byte_keys[row];
+	const auto &key = bytes[row];
 	for (auto slot = Hash(key.GetData(), key.GetSize()) & slot_mask;; slot = (slot + 1) & slot_mask) {
 		if (slot_groups[slot] == DConstants::INVALID_INDEX || Equals::Operation(slot_byte_keys[slot], key)) {
 			return slot;
@@ -289,20 +341,21 @@ idx_t AsOfProbeTable::FindSlot(const AsOfProbeKeys &keys, idx_t row) const {
 	}
 }
 
-idx_t AsOfProbeTable::FindGroup(const AsOfProbeKeys &keys, idx_t row) const {
-	return slot_groups[FindSlot(keys, row)];
+idx_t AsOfProbeTable::FindGroup(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes,
+                                idx_t row) const {
+	return slot_groups[FindSlot(fixed, bytes, row)];
 }
 
-idx_t AsOfProbeTable::AddGroup(const AsOfProbeKeys &keys, idx_t row) {
-	const auto slot = FindSlot(keys, row);
+idx_t AsOfProbeTable::AddGroup(idx_t key) {
+	const auto slot = FindSlot(right_fixed_keys, right_byte_keys, key);
 	if (slot_groups[slot] == DConstants::INVALID_INDEX) {
 		slot_groups[slot] = group_count++;
 		if (fixed_keys) {
 			const auto width = key_count + 1;
-			memcpy(slot_fixed_keys.data() + slot * width, keys.fixed_keys.data() + row * width,
+			memcpy(slot_fixed_keys.data() + slot * width, right_fixed_keys.data() + key * width,
 			       width * sizeof(uint64_t));
 		} else {
-			slot_byte_keys[slot] = heap.AddBlob(keys.byte_keys[row]);
+			slot_byte_keys[slot] = right_byte_keys[key];
 		}
 	}
 	return slot_groups[slot];
@@ -310,17 +363,10 @@ idx_t AsOfProbeTable::AddGroup(const AsOfProbeKeys &keys, idx_t row) {
 
 void AsOfProbeTable::Build(ClientContext &client) {
 	const auto &right_types = op.children[1].get().GetTypes();
-	ExpressionExecutor executor(client);
-	for (const auto &cond : op.conditions) {
-		executor.AddExpression(cond.GetRHS());
-	}
-	DataChunk keys;
-	keys.Initialize(client, op.join_key_types);
-	AsOfProbeKeys encoded(*this);
-
 	const idx_t row_count = right_count;
+	const idx_t keyed_rows = right_key_rows.size();
 	idx_t capacity = 16;
-	while (capacity < 2 * row_count) {
+	while (capacity < 2 * keyed_rows) {
 		capacity *= 2;
 	}
 	slot_mask = capacity - 1;
@@ -332,34 +378,21 @@ void AsOfProbeTable::Build(ClientContext &client) {
 		slot_byte_keys.resize(capacity);
 	}
 
-	//	The (group, value) of each right row that can match
+	//	The (group, value) of each right row that can match, by its index among them
 	struct Entry {
 		idx_t group;
 		uint64_t value;
-		uint32_t row;
+		uint32_t key;
 	};
 	vector<Entry> entries;
-	unsafe_vector<string_t> byte_values;
-	byte_values.resize(fixed_value ? 0 : row_count);
+	entries.reserve(keyed_rows);
+	for (idx_t key = 0; key < keyed_rows; ++key) {
+		entries.push_back({AddGroup(key), fixed_value ? right_fixed_values[key] : 0, UnsafeNumericCast<uint32_t>(key)});
+	}
 	//	Allocated through the buffer manager, so the memory limit covers the rows
 	right_rows.Initialize(BufferAllocator::Get(client), right_types, row_count + 1);
-	idx_t base = 0;
 	for (auto &chunk : right_capture->Chunks()) {
-		keys.Reset();
-		executor.Execute(chunk, keys);
-		encoded.Encode(keys);
-		for (idx_t i = 0; i < chunk.size(); ++i) {
-			if (!encoded.valid.RowIsValid(i)) {
-				continue;
-			}
-			const auto row = UnsafeNumericCast<uint32_t>(base + i);
-			entries.push_back({AddGroup(encoded, i), fixed_value ? encoded.fixed_values[i] : 0, row});
-			if (!fixed_value) {
-				byte_values[row] = heap.AddBlob(encoded.byte_values[i]);
-			}
-		}
 		right_rows.Append(chunk, VectorAppendMode::ALLOW_RESIZE);
-		base += chunk.size();
 	}
 	right_capture.reset();
 
@@ -371,10 +404,10 @@ void AsOfProbeTable::Build(ClientContext &client) {
 			if (lhs.value != rhs.value) {
 				return lhs.value < rhs.value;
 			}
-		} else if (!Equals::Operation(byte_values[lhs.row], byte_values[rhs.row])) {
-			return LessThan::Operation(byte_values[lhs.row], byte_values[rhs.row]);
+		} else if (!Equals::Operation(right_byte_values[lhs.key], right_byte_values[rhs.key])) {
+			return LessThan::Operation(right_byte_values[lhs.key], right_byte_values[rhs.key]);
 		}
-		return lhs.row < rhs.row;
+		return lhs.key < rhs.key;
 	});
 	group_begin.resize(group_count);
 	group_end.resize(group_count);
@@ -387,10 +420,16 @@ void AsOfProbeTable::Build(ClientContext &client) {
 		if (fixed_value) {
 			sorted_fixed_values.push_back(entry.value);
 		} else {
-			sorted_byte_values.push_back(byte_values[entry.row]);
+			sorted_byte_values.push_back(right_byte_values[entry.key]);
 		}
-		sorted_rows.push_back(entry.row);
+		sorted_rows.push_back(right_key_rows[entry.key]);
 	}
+	//	The slots and sorted values hold what the left side needs
+	unsafe_vector<uint64_t>().swap(right_fixed_keys);
+	unsafe_vector<string_t>().swap(right_byte_keys);
+	unsafe_vector<uint64_t>().swap(right_fixed_values);
+	unsafe_vector<string_t>().swap(right_byte_values);
+	unsafe_vector<uint32_t>().swap(right_key_rows);
 
 	//	Unmatched left rows point at a row of NULLs
 	DataChunk nulls;
@@ -423,7 +462,7 @@ void AsOfProbeTable::ProbeValues(const AsOfProbeKeys &keys, unsafe_vector<idx_t>
 		if (!keys.valid.RowIsValid(i)) {
 			continue;
 		}
-		const auto group = FindGroup(keys, i);
+		const auto group = FindGroup(keys.fixed_keys, keys.byte_keys, i);
 		if (group == DConstants::INVALID_INDEX) {
 			continue;
 		}

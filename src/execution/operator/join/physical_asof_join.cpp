@@ -159,11 +159,11 @@ public:
 			return false;
 		}
 		if (child == 1) {
-			if (!probe_table->CanBuild(client)) {
+			if (!probe_table->CanBuild()) {
 				probe_table.reset();
 				return false;
 			}
-			//	The right side is not sorted, so release it before copying the rows
+			//	The probe kept every right row, so the right side's sort is empty
 			strategy_sinks[1].reset();
 			probe_table->Build(client);
 			//	The left side is next, and is probed instead of sorted
@@ -215,13 +215,21 @@ public:
 
 	void InitializeProbe(ExecutionContext &context, AsOfGlobalSinkState &gsink) {
 		probe.reset();
-		auto probe_table = gsink.ActiveProbeTable();
-		if (gsink.child == 0 && probe_table) {
+		right_probe.reset();
+		auto &probe_table = gsink.probe_table;
+		if (!probe_table) {
+			return;
+		}
+		if (gsink.child == 1) {
+			right_probe = make_uniq<AsOfProbeRightState>(context.client, *probe_table);
+		} else if (probe_table->IsActive()) {
 			probe = make_uniq<AsOfProbeLocalState>(context.client, *probe_table);
 		}
 	}
 
 	LocalStatePtr local_partition;
+	//! Encodes the right rows for the probe while it keeps them
+	unique_ptr<AsOfProbeRightState> right_probe;
 	//! Joins the left rows when the left side probes a small right side
 	unique_ptr<AsOfProbeLocalState> probe;
 
@@ -300,14 +308,24 @@ SinkResultType PhysicalAsOfJoin::Sink(ExecutionContext &context, DataChunk &chun
 		lstate.probe->Sink(chunk);
 		return SinkResultType::NEED_MORE_INPUT;
 	}
-	if (gstate.child == 1 && gstate.probe_table) {
-		gstate.probe_table->SinkRight(chunk);
-	}
-
 	auto &sort_strategy = *gstate.sort_strategies[gstate.child];
 	auto &strategy_sink = *gstate.strategy_sinks[gstate.child];
-
 	OperatorSinkInput hsink {strategy_sink, *lstate.local_partition, sink.interrupt_state};
+
+	if (lstate.right_probe) {
+		unique_ptr<ColumnDataCollection> released;
+		if (gstate.probe_table->SinkRight(*lstate.right_probe, chunk, released)) {
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+		//	The right side is too large to probe, so the rows the probe kept are sorted, this chunk included
+		if (released) {
+			for (auto &kept : released->Chunks()) {
+				sort_strategy.Sink(context, kept, hsink);
+			}
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+	}
+
 	return sort_strategy.Sink(context, chunk, hsink);
 }
 
