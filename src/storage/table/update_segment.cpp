@@ -478,6 +478,21 @@ void UpdateSegment::CompactStringHeapIfNeeded(UpdateInfo &root_info, idx_t vecto
 	string_heap = std::move(new_heap);
 }
 
+void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo &root_info, idx_t vector_index) {
+	D_ASSERT(!root_info.HasPrev());
+	if (root_info.HasNext() || vector_index >= root->string_heaps.size() || !root->string_heaps[vector_index]) {
+		return;
+	}
+	D_ASSERT(statistics_update_function == UpdateStringStatistics);
+	auto data = root_info.GetData<string_t>();
+	for (idx_t i = 0; i < root_info.N; i++) {
+		if (!data[i].IsInlined()) {
+			return;
+		}
+	}
+	root->string_heaps[vector_index].reset();
+}
+
 //===--------------------------------------------------------------------===//
 // Fetch Committed
 //===--------------------------------------------------------------------===//
@@ -909,7 +924,11 @@ void UpdateSegment::CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo
 		next_pin = info.next.Pin();
 	}
 	if (prev_pin.IsSet()) {
-		UpdateInfo::Get(prev_pin).next = info.next;
+		auto &prev_info = UpdateInfo::Get(prev_pin);
+		prev_info.next = info.next;
+		if (!prev_info.HasPrev() && !prev_info.HasNext()) {
+			ReleaseStringHeapIfUnused(lock, prev_info, info.vector_index);
+		}
 	}
 	if (next_pin.IsSet()) {
 		UpdateInfo::Get(next_pin).prev = info.prev;
