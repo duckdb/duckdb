@@ -524,7 +524,7 @@ SinkCombineResultType HashedSort::Combine(ExecutionContext &context, OperatorSin
 
 void HashedSortGroup::BuildDirectColumnData(ClientContext &client, const vector<LogicalType> &payload_types,
                                             TupleDataCollection &partition, const idx_t limit) {
-	if (count.load() > limit) {
+	if (count.load() >= limit) {
 		return;
 	}
 

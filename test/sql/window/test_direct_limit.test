@@ -92,3 +92,27 @@ FROM (
 );
 ----
 5	3	100
+
+# With a running aggregate
+query III
+SELECT count(*), bool_and(c = rn), count(DISTINCT i)
+FROM (
+	SELECT i, row_number() OVER w AS rn, count(*) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS c
+	FROM t
+	WINDOW w AS (PARTITION BY g)
+	QUALIFY rn <= 3000
+);
+----
+30000	true	30000
+
+# Shared partitioning
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE big AS SELECT i, i % 2 AS g FROM range(200_000) tbl(i);
+
+query II
+SELECT count(*), count(DISTINCT i) FROM (SELECT i FROM big QUALIFY row_number() OVER (PARTITION BY g) <= 8193);
+----
+16386	16386
