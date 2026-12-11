@@ -2,6 +2,7 @@
 #include "duckdb/catalog/default/default_schemas.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -64,6 +65,11 @@ string CatalogSearchEntry::WriteOptionallyQuoted(const Identifier &input) {
 		}
 	}
 	return name;
+}
+
+bool CatalogSearchEntry::operator==(const CatalogSearchEntry &other) const {
+	return catalog == other.catalog && schema == other.schema &&
+	       default_schema_precedence == other.default_schema_precedence && parent_schemas == other.parent_schemas;
 }
 
 string CatalogSearchEntry::ListToString(const vector<CatalogSearchEntry> &input) {
@@ -384,9 +390,15 @@ const CatalogSearchEntry &CatalogSearchPath::GetDefault() const {
 	return paths[1];
 }
 
+idx_t CatalogSearchPath::NextVersion() {
+	static atomic<idx_t> next_version {0};
+	return ++next_version;
+}
+
 void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 	this->set_paths = std::move(new_paths);
 
+	auto old_paths = std::move(paths);
 	paths.clear();
 	paths.reserve(set_paths.size() + 4);
 	paths.emplace_back(TEMP_CATALOG, DEFAULT_SCHEMA);
@@ -399,6 +411,9 @@ void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 	// set extension schemas on the search path, if any
 	for (auto &schema : ExtensionCallbackManager::Get(context).GetExtensionSchemas()) {
 		paths.emplace_back(Identifier(SYSTEM_CATALOG), Identifier(schema));
+	}
+	if (paths != old_paths) {
+		version = NextVersion();
 	}
 }
 

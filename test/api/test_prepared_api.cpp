@@ -2,6 +2,9 @@
 #include "test_helpers.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 
 using namespace duckdb;
 
@@ -764,4 +767,91 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+TEST_CASE("Prepared statements rebind only when the search path changes", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = CountPostBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.v AS SELECT 1 AS i"));
+	auto prepared = con.Prepare("SELECT i FROM v");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+
+	// a new search path object must not reuse a version of the one it replaces
+	auto &client_data = ClientData::Get(*con.context);
+	duckdb::vector<CatalogSearchEntry> s1_path {CatalogSearchEntry("memory", "s1")};
+	client_data.catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, s1_path);
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// setting the path it was prepared with again does not rebind
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	prepared = con.Prepare("SELECT i FROM v");
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	post_binds = 0;
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(post_binds == 0);
+
+	// after a search path change, the statement is prepared again and later executions reuse that plan
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s2.v AS SELECT 2 AS i"));
+	prepared = con.Prepare("SELECT i + $1::INTEGER FROM v");
+	duckdb::vector<std::pair<string, int32_t>> schemas {{"s2", 2}, {"s1", 1}};
+	for (auto &entry : schemas) {
+		REQUIRE_NO_FAIL(con.Query("SET schema = '" + entry.first + "'"));
+		auto base = entry.second;
+		result = prepared->Execute(10);
+		REQUIRE(CHECK_COLUMN(result, 0, {base + 10}));
+		post_binds = 0;
+		result = prepared->Execute(20);
+		REQUIRE(CHECK_COLUMN(result, 0, {base + 20}));
+		REQUIRE(post_binds == 0);
+	}
+
+	// a binding that reads a table has no plan to keep, but going back to s1 reuses a plan again
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 3 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s3"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s3.v AS SELECT i FROM main.t"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's3'"));
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {13}));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {11}));
+	post_binds = 0;
+	result = prepared->Execute(20);
+	REQUIRE(CHECK_COLUMN(result, 0, {21}));
+	REQUIRE(post_binds == 0);
+}
+
+static void WrapPrepare(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return;
+	}
+	auto wrapper = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(1), BoundLimitNode());
+	wrapper->children.push_back(std::move(statement.plan));
+	statement.plan = std::move(wrapper);
+}
+
+TEST_CASE("EXECUTE after a search path change finds a PREPARE wrapped by a planner extension", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = WrapPrepare;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA other"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW other.v AS SELECT 2 AS i"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT i FROM v"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'other'"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }

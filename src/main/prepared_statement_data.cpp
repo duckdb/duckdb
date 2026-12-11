@@ -4,8 +4,10 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 
@@ -101,6 +103,10 @@ void PreparedStatementData::PopulateMissingParameterValues(ClientContext &contex
 	}
 }
 
+bool PreparedStatementData::SearchPathChanged(ClientContext &context) const {
+	return search_path_version != ClientData::Get(context).catalog_search_path->GetVersion();
+}
+
 bool PreparedStatementData::RequireRebind(ClientContext &context,
                                           optional_ptr<identifier_map_t<BoundParameterData>> values) {
 	identifier_map_t<BoundParameterData> empty_values;
@@ -128,6 +134,10 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 		if (parameter_value.GetValue().type() != it.second->return_type) {
 			return true;
 		}
+	}
+	if (SearchPathChanged(context)) {
+		// unqualified names can resolve to other entries, and the old catalogs may be detached
+		return true;
 	}
 	// Check the catalog versions to ensure all catalog entries we rely on are current
 	for (auto &it : properties.read_databases) {
