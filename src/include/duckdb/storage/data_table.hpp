@@ -168,9 +168,10 @@ public:
 
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
-	//! Delete the entries with the specified row identifier from the table
+	//! Delete the entries with the specified row identifier from the table. The keys of the rows in the delete chunk,
+	//! if given, enter the transaction-local delete indexes together with the delete
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
-	             idx_t count);
+	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
 
 	unique_ptr<TableUpdateState> InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);

@@ -46,8 +46,6 @@ public:
 
 	//! Protects deleted_rows and return_collection Combine()
 	annotated_mutex return_lock;
-	//! Conservatively protect delete-index maintenance (unique indexes)
-	annotated_mutex index_lock;
 
 	atomic<idx_t> deleted_count;
 	ColumnDataCollection return_collection;
@@ -216,15 +214,13 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	l_state.delete_chunk.CheckCardinality(delete_count);
 
-	// Append the deleted row IDs to the delete indexes.
+	// The keys of the deleted rows enter the delete indexes with the delete.
+	optional_ptr<DataChunk> delete_chunk;
 	if (g_state.has_unique_indexes && l_state.delete_chunk.size() != 0) {
-		annotated_lock_guard<annotated_mutex> index_guard(g_state.index_lock);
-		auto &local_storage = LocalStorage::Get(context.client, table.db);
-		auto storage = local_storage.GetStorage(table);
-		storage->AppendToDeleteIndexes(delete_row_ids, l_state.delete_chunk);
+		delete_chunk = &l_state.delete_chunk;
 	}
-
-	auto deleted = table.Delete(*l_state.delete_state, context.client, tableref, delete_row_ids, delete_count);
+	auto deleted =
+	    table.Delete(*l_state.delete_state, context.client, tableref, delete_row_ids, delete_count, delete_chunk);
 	g_state.deleted_count.fetch_add(deleted);
 
 	// Collect RETURNING rows per-thread; merge into global in Combine()

@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -521,6 +522,7 @@ struct Hold {
 
 static Hold insert_hold;
 static Hold build_hold;
+static Hold delete_hold;
 
 //! Returns its argument after passing the hold, as a generated column of the inserted rows or as an index key
 static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -533,6 +535,12 @@ static void HoldBuild(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.Reference(args.data[0]);
 }
 
+//! As the key of a unique index, holds a delete while it appends the keys of the deleted rows to the delete indexes
+static void HoldDelete(DataChunk &args, ExpressionState &state, Vector &result) {
+	delete_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
 static void RegisterHolds(Connection &con) {
 	CreateScalarFunctionInfo insert_info(
 	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldInsert));
@@ -540,6 +548,9 @@ static void RegisterHolds(Connection &con) {
 	CreateScalarFunctionInfo build_info(
 	    ScalarFunction("hold_build", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldBuild));
 	con.context->RegisterFunction(build_info);
+	CreateScalarFunctionInfo delete_info(
+	    ScalarFunction("hold_delete", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldDelete));
+	con.context->RegisterFunction(delete_info);
 }
 
 //! The time the test waits for a step of its schedule
@@ -672,5 +683,65 @@ TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index i
 	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100, 101)"));
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (101, 101)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 102);
+}
+
+TEST_CASE("CREATE UNIQUE INDEX gets the keys a joined connection deletes from committed rows meanwhile",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	// the key of the first index holds a delete of committed rows while it collects their keys for the delete indexes
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT PRIMARY KEY, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux_i ON t(hold_delete(i))"));
+	// a delete verifies the foreign key index of the child table before it deletes the rows
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES t(i))"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	// the new index collects the rows the transaction deleted from the table
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t WHERE i = 0"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	shared_ptr<IndexEntry> fk_entry;
+	for (auto entry : GetTable(owner, "c").GetDataTableInfo()->GetIndexes().IndexEntries()) {
+		fk_entry = entry;
+	}
+	REQUIRE(fk_entry);
+
+	delete_hold.Arm();
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() { delete_result = deleter.Query("DELETE FROM t WHERE i = 50"); });
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+
+	// the foreign key index stays locked until the new index is complete, so the held delete cannot delete its row
+	// before the new index collected the deleted rows
+	auto fk_handle = make_uniq<IndexWriteHandle<BoundIndex>>(fk_entry->GetWriteHandle<BoundIndex>());
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux_j ON t(j)");
+		index_done = true;
+	});
+	// the new index waits for the held delete, so its delete index gets the key of the deleted row from the table
+	delete_hold.Release();
+	bool index_complete = WaitUntil([&]() { return index_done.load(); });
+	fk_handle.reset();
+	deletes.join();
+	index.join();
+	REQUIRE(delete_held);
+	REQUIRE(index_complete);
+	REQUIRE_NO_FAIL(*delete_result);
+	REQUIRE_NO_FAIL(*index_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 98);
+	// the deleted keys are free in the transaction
+	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (50, 50)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 99);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+	// both indexes hold the keys once and are enforced
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (100, 50)"));
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (50, 100)"));
+	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (100, 100)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 100);
 }
 #endif

@@ -1559,7 +1559,7 @@ unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &tabl
 }
 
 idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry,
-                        Vector &row_identifiers, idx_t count) {
+                        Vector &row_identifiers, idx_t count, optional_ptr<DataChunk> delete_chunk) {
 	D_ASSERT(row_identifiers.GetType().InternalType() == ROW_TYPE);
 	if (count == 0) {
 		return 0;
@@ -1568,6 +1568,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
 	auto storage = local_storage.GetStorage(*this);
+	D_ASSERT(!delete_chunk || storage);
 
 	row_identifiers.Flatten();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_identifiers);
@@ -1608,6 +1609,19 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			ColumnFetchState fetch_state(context);
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
+		}
+		// The keys enter the delete indexes and the rows are deleted under one lock. A new index of another connection
+		// that shares the transaction either collects the deleted rows or gets the keys from this delete.
+		auto index_key = local_storage.LockNewIndexShared();
+		if (delete_chunk) {
+			if (current_count == count) {
+				storage->AppendToDeleteIndexes(offset_ids, *delete_chunk);
+			} else {
+				DataChunk batch_chunk;
+				batch_chunk.InitializeEmpty(delete_chunk->GetTypes());
+				batch_chunk.Slice(*delete_chunk, current_offset, pos);
+				storage->AppendToDeleteIndexes(offset_ids, batch_chunk);
+			}
 		}
 		auto committed_count = row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
 		if (committed_count > 0) {
