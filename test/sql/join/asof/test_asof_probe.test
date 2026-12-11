@@ -111,11 +111,11 @@ statement ok
 CREATE TABLE r AS SELECT
 	CASE WHEN i % 7 = 0 THEN NULL ELSE i % 3 END AS k_int,
 	CASE WHEN i % 7 = 0 THEN NULL ELSE 's' || (i % 3) END AS k_varchar,
-	CASE WHEN i % 5 = 0 THEN -0.0 WHEN i % 5 = 1 THEN 'nan'::DOUBLE ELSE i % 3 END AS k_double,
+	CASE WHEN i % 5 = 0 THEN '-0.0'::DOUBLE WHEN i % 5 = 1 THEN 'nan'::DOUBLE ELSE i % 3 END AS k_double,
 	{'x': i % 3} AS k_struct,
 	i % 2 AS k2,
 	CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 37) % 100 - 50 END AS v_int,
-	CASE WHEN i % 11 = 0 THEN NULL WHEN i % 9 = 0 THEN 'nan'::DOUBLE WHEN i % 9 = 1 THEN -0.0 WHEN i % 9 = 2 THEN 'inf' ELSE ((i * 37) % 100) / 3.0 END AS v_double,
+	CASE WHEN i % 11 = 0 THEN NULL WHEN i % 9 = 0 THEN 'nan'::DOUBLE WHEN i % 9 = 1 THEN '-0.0'::DOUBLE WHEN i % 9 = 2 THEN 'inf' ELSE ((i * 37) % 100) / 3.0 END AS v_double,
 	((i * 37) % 100 / 7.0)::FLOAT AS v_float,
 	TIMESTAMP '2020-01-01' + INTERVAL ((i * 37) % 100) HOUR AS v_ts,
 	((i * 37) % 100)::UTINYINT AS v_utinyint,
