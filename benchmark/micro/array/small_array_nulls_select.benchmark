@@ -1,0 +1,15 @@
+# name: benchmark/micro/array/small_array_nulls_select.benchmark
+# description: Array Select With NULLs: select every 4th small array, half of the arrays and half of their elements NULL
+# group: [array]
+
+name Small Array Select With NULLs
+group array
+
+load
+CREATE TABLE arrays AS SELECT i % 4 AS id, CASE WHEN (i * 2654435761) % 4294967296 < 2147483648 THEN NULL ELSE [i, CASE WHEN (i * 2246822519) % 4294967296 < 2147483648 THEN NULL ELSE i END]::BIGINT[2] END AS arr FROM range(20000000) tbl(i);
+
+run
+SELECT COUNT(arr[2]) FROM arrays WHERE id = 0;
+
+result I
+1249996

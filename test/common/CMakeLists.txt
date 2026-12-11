@@ -76,6 +76,7 @@ add_library_unity(
   test_radix_ht_sink.cpp
   test_random_engine.cpp
   test_utf8_codepoint_oob.cpp
+  test_validity_mask_copy_sel.cpp
   test_temporary_memory_manager.cpp
   test_table_binding.cpp
   test_tuple_data_allocation.cpp
