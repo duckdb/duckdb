@@ -224,7 +224,7 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	auto exists = fs.files.count(path) > 0;
 	if (exists && exclusive) {
 		fs.failed_opens++;
-		VfsFail(err, DUCKDB_V2_ERROR_IO_GENERAL, "mem: file already exists: " + path);
+		VfsFail(err, DUCKDB_V2_ERROR_IO_FILE_EXISTS, "mem: file already exists: " + path);
 		return;
 	}
 	if (!exists) {
@@ -1860,7 +1860,7 @@ TEST_CASE("V2 virtual file system: the open callback sees flags and attached val
 	duckdb_v2_error_info_handle err = nullptr;
 	REQUIRE(VfsTryOpen(fs, "mem://v.txt",
 	                   {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE, DUCKDB_V2_FILE_FLAG_EXCLUSIVE_CREATE},
-	                   &handle, &err) != DUCKDB_V2_ERROR_NONE);
+	                   &handle, &err) == DUCKDB_V2_ERROR_IO_FILE_EXISTS);
 	REQUIRE(ErrorTextOf(&err).find("already exists") != std::string::npos);
 
 	// A private file is reported as such, so that an overlay can pass it on.
