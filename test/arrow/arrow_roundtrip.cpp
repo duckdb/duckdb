@@ -35,7 +35,7 @@ public:
 		REQUIRE_NO_FAIL(*result);
 		auto factory =
 		    make_uniq<ArrowTestFactory>(result->GetTypes(), IdentifiersToStrings(result->GetNames()), std::move(result),
-		                                source.context->GetClientProperties(), *source.context);
+			                            source.context->GetClientProperties(), *source.context);
 		auto stream = factory->ProduceStream(parameters);
 		factories.push_back(std::move(factory));
 		return stream;
@@ -793,8 +793,8 @@ TEST_CASE("Test Arrow extension type with nested storage", "[arrow]") {
 	// register on the INSTANCE's config — the extension registry is not carried over from a user config
 	DBConfig::GetConfig(*db.instance)
 	    .RegisterArrowExtension({"arrow_test.pair", &PairPopulateSchema, &PairGetType,
-	                             make_shared_ptr<ArrowTypeExtensionData>(PairLogicalType(), PairStorageType(),
-	                                                                     PairArrowToDuck, PairDuckToArrow)});
+		                         make_shared_ptr<ArrowTypeExtensionData>(PairLogicalType(), PairStorageType(),
+		                                                                 PairArrowToDuck, PairDuckToArrow)});
 	Connection con(db);
 
 	// values reach the boundary through a function whose RETURN type carries the registered alias

@@ -362,7 +362,7 @@ public:
 	               window_local_function_t local = nullptr, window_sink_function_t sink = nullptr,
 	               window_finalize_function_t finalize = nullptr, window_evaluate_function_t evaluate = nullptr)
 	    : WindowFunction(Identifier(), arguments, return_type, window_enum, bind, bounds, sharing, global, local, sink,
-	                     finalize, evaluate) {
+		                 finalize, evaluate) {
 	}
 
 public:

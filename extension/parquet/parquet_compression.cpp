@@ -100,7 +100,7 @@ bool TryLZ4HadoopDecompress(const_data_ptr_t src, idx_t src_size, data_ptr_t dst
 			}
 			auto decompressed_size =
 			    duckdb_lz4::LZ4_decompress_safe(const_char_ptr_cast(src), char_ptr_cast(dst),
-			                                    NumericCast<int>(compressed_size), NumericCast<int>(remaining));
+				                                NumericCast<int>(compressed_size), NumericCast<int>(remaining));
 			if (decompressed_size <= 0) {
 				return false;
 			}

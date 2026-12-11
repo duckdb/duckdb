@@ -401,7 +401,7 @@ bool JoinOrderPrecedence::Visit(idx_t node_idx, const Mask &component, Mask &mar
 			nodes[node_idx].children.push_back(child_idx);
 			nodes.emplace_back(
 			    Block(Atom(std::move(relations), cardinality + edge.log_selectivity, preparation, group_index),
-			          std::move(prerequisites)));
+				      std::move(prerequisites)));
 			if (!Visit(child_idx, component, marked, path, nodes)) {
 				return false;
 			}

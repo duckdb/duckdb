@@ -57,7 +57,7 @@ TEST_CASE("ClientContext::RegisterFunction merges with the function under the wh
 	// a second overload for system.main merges with the existing one there
 	CreateScalarFunctionInfo main_overload(
 	    ScalarFunction("ctx_fun", vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT}, LogicalType::INTEGER,
-	                   ReturnInteger));
+		               ReturnInteger));
 	con.context->RegisterFunction(main_overload);
 	REQUIRE(OverloadCount(con, main_name) == 2);
 	REQUIRE(OverloadCount(con, nested_name) == 1);

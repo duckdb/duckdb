@@ -3892,7 +3892,7 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		// Test catalog filter with special characters
 		auto status =
 		    AdbcConnectionGetObjects(&db.adbc_connection, ADBC_OBJECT_DEPTH_CATALOGS, "'; DROP TABLE test_table; --",
-		                             nullptr, nullptr, nullptr, nullptr, &arrow_stream, &adbc_error);
+			                         nullptr, nullptr, nullptr, nullptr, &arrow_stream, &adbc_error);
 		REQUIRE(status == ADBC_STATUS_OK);
 		// Verify table still exists after special characters in filter
 		auto res = db.Query("SELECT * FROM test_table");

@@ -82,7 +82,7 @@ static void RewriteGroupConstraint(Expression &filter, TableIndex group_index,
 				    return nullptr;
 			    }
 			    return make_uniq<BoundColumnRefExpression>(expr.GetReturnType(),
-			                                               ColumnBinding(group_index, entry->second));
+				                                           ColumnBinding(group_index, entry->second));
 		    });
 	});
 }

@@ -321,7 +321,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	FunctionBinder function_binder(binder);
 	auto aggregate =
 	    function_binder.BindAggregateFunction(func, std::move(arguments), error, std::move(bound_filter),
-	                                          aggr.Distinct() ? AggregateType::DISTINCT : AggregateType::NON_DISTINCT);
+		                                      aggr.Distinct() ? AggregateType::DISTINCT : AggregateType::NON_DISTINCT);
 	// No function found, throw an error
 	if (!aggregate) {
 		error.AddQueryLocation(aggr);

@@ -246,7 +246,7 @@ InvalidTypeException::InvalidTypeException(const string &msg) : Exception(Except
 
 TypeMismatchException::TypeMismatchException(const PhysicalType type_1, const PhysicalType type_2, const string &msg)
     : Exception(ExceptionType::MISMATCH_TYPE,
-                "Type " + TypeIdToString(type_1) + " does not match with " + TypeIdToString(type_2) + ". " + msg) {
+	            "Type " + TypeIdToString(type_1) + " does not match with " + TypeIdToString(type_2) + ". " + msg) {
 }
 
 TypeMismatchException::TypeMismatchException(const LogicalType &type_1, const LogicalType &type_2, const string &msg)
@@ -256,7 +256,7 @@ TypeMismatchException::TypeMismatchException(const LogicalType &type_1, const Lo
 TypeMismatchException::TypeMismatchException(QueryLocation error_location, const LogicalType &type_1,
                                              const LogicalType &type_2, const string &msg)
     : Exception(Exception::InitializeExtraInfo(error_location), ExceptionType::MISMATCH_TYPE,
-                "Type " + type_1.ToString() + " does not match with " + type_2.ToString() + ". " + msg) {
+	            "Type " + type_1.ToString() + " does not match with " + type_2.ToString() + ". " + msg) {
 }
 
 TypeMismatchException::TypeMismatchException(const string &msg) : Exception(ExceptionType::MISMATCH_TYPE, msg) {
@@ -273,31 +273,31 @@ OutOfRangeException::OutOfRangeException(const string &msg) : Exception(Exceptio
 
 OutOfRangeException::OutOfRangeException(const int64_t value, const PhysicalType orig_type, const PhysicalType new_type)
     : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " +
-                                                 to_string((intmax_t)value) +
-                                                 " can't be cast because the value is out of range "
-                                                 "for the destination type " +
-                                                 TypeIdToString(new_type)) {
+	                                             to_string((intmax_t)value) +
+	                                             " can't be cast because the value is out of range "
+	                                             "for the destination type " +
+	                                             TypeIdToString(new_type)) {
 }
 
 OutOfRangeException::OutOfRangeException(const double value, const PhysicalType orig_type, const PhysicalType new_type)
     : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " +
-                                                 StringUtil::ToString(value) +
-                                                 " can't be cast because the value is out of range "
-                                                 "for the destination type " +
-                                                 TypeIdToString(new_type)) {
+	                                             StringUtil::ToString(value) +
+	                                             " can't be cast because the value is out of range "
+	                                             "for the destination type " +
+	                                             TypeIdToString(new_type)) {
 }
 
 OutOfRangeException::OutOfRangeException(const hugeint_t value, const PhysicalType orig_type,
                                          const PhysicalType new_type)
     : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " + value.ToString() +
-                                                 " can't be cast because the value is out of range "
-                                                 "for the destination type " +
-                                                 TypeIdToString(new_type)) {
+	                                             " can't be cast because the value is out of range "
+	                                             "for the destination type " +
+	                                             TypeIdToString(new_type)) {
 }
 
 OutOfRangeException::OutOfRangeException(const PhysicalType var_type, const idx_t length)
     : Exception(ExceptionType::OUT_OF_RANGE,
-                "The value is too long to fit into type " + TypeIdToString(var_type) + "(" + to_string(length) + ")") {
+	            "The value is too long to fit into type " + TypeIdToString(var_type) + "(" + to_string(length) + ")") {
 }
 
 ConnectionException::ConnectionException(const string &msg) : Exception(ExceptionType::CONNECTION, msg) {
@@ -346,7 +346,7 @@ AutoloadException::AutoloadException(const string &extension_name, const string 
     : Exception(
           ExceptionType::AUTOLOAD,
           StringUtil::Format("An error occurred while trying to automatically install the required extension '%s:\n%s",
-                             extension_name, message)) {
+		                     extension_name, message)) {
 }
 
 SerializationException::SerializationException(const string &msg) : Exception(ExceptionType::SERIALIZATION, msg) {

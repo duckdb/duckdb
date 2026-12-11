@@ -44,7 +44,7 @@ public:
 	                       unique_ptr<LogicalOperator> cte, unique_ptr<LogicalOperator> child,
 	                       CTEMaterialize materialize)
 	    : LogicalCTE(std::move(ctename_p), table_index, column_count, std::move(cte), std::move(child),
-	                 LogicalOperatorType::LOGICAL_MATERIALIZED_CTE),
+		             LogicalOperatorType::LOGICAL_MATERIALIZED_CTE),
 	      materialize(materialize) {
 	}
 

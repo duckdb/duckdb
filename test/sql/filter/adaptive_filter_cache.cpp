@@ -51,11 +51,11 @@ TEST_CASE("Published pure runtime-filter children support adaptive caches", "[fi
 			}
 			auto child =
 			    use_bloom ? CacheFunction(BloomFilterScalarFun::GetFunction(LogicalType::BIGINT),
-			                              make_uniq<BloomFilterFunctionData>(bloom, true, "k", LogicalType::BIGINT,
-			                                                                 threshold, vectors))
-			              : CacheFunction(PrefixRangeScalarFun::GetFunction(LogicalType::BIGINT),
-			                              make_uniq<PrefixRangeFunctionData>(prefix.get(), true, "k",
-			                                                                 LogicalType::BIGINT, threshold, vectors));
+				                          make_uniq<BloomFilterFunctionData>(bloom, true, "k", LogicalType::BIGINT,
+				                                                             threshold, vectors))
+				          : CacheFunction(PrefixRangeScalarFun::GetFunction(LogicalType::BIGINT),
+				                          make_uniq<PrefixRangeFunctionData>(prefix.get(), true, "k",
+				                                                             LogicalType::BIGINT, threshold, vectors));
 			ExpressionFilter independently_adaptive(child->Copy());
 			REQUIRE_FALSE(TableFilterState::Initialize(*con.context, independently_adaptive)->can_cache);
 			ExpressionFilter wrapped(

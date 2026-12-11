@@ -1965,7 +1965,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 				auto col_stats = columns[column_idx]->GetStatistics();
 				result.statistics.push_back(col_stats
 				                                ? std::move(*col_stats)
-				                                : BaseStatistics::CreateEmpty(GetCollection().GetTypes()[column_idx]));
+												: BaseStatistics::CreateEmpty(GetCollection().GetTypes()[column_idx]));
 			}
 		} else {
 			// checkpoint this column

@@ -187,7 +187,7 @@ DomainChoice DomainCostModel::ChooseInsertion(LogicalComparisonJoin &restriction
 	                 EstimateDomainProductionWork(key_input_rows, distinct_key_rows) + source_read_write_work;
 	return IsCheaper(candidate, canonical)
 	           ? DomainChoice {RestrictionAction::INSERT, RecoveryAction::KEEP, canonical - candidate}
-	           : DomainChoice();
+			   : DomainChoice();
 }
 
 struct DomainCostModel::RestrictionCost {
@@ -260,7 +260,7 @@ DomainChoice DomainCostModel::ChooseReplacement(const DomainRestriction &existin
 		auto old_work = cost.key_rows + cost.producer_work;
 		return containment == DomainKeyContainment::EXACT && IsCheaper(key_work, old_work)
 		           ? DomainChoice {RestrictionAction::REPLACE, RecoveryAction::KEEP, old_work - key_work}
-		           : DomainChoice();
+				   : DomainChoice();
 	}
 	DomainChoice choice;
 	if (restricted) {

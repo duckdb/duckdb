@@ -3853,7 +3853,7 @@ int RunShell(int argc, const char **argv) {
 			if (i + 1 >= argc) {
 				string error =
 				    StringUtil::Format("Missing Argument Error: Argument '-%s' needs %llu arguments, but got %llu\n",
-				                       option.option, option.argument_count, arg_idx);
+					                   option.option, option.argument_count, arg_idx);
 				error += StringUtil::Format("OPTION:\n  -%s %s    %s\n\n", option.option, option.arguments,
 				                            option.description);
 				error += StringUtil::Format("Run '%s -help' for a list of options.\n", data.program_name);
@@ -3881,8 +3881,8 @@ int RunShell(int argc, const char **argv) {
 		// checked before OpenDB, so that a database that does not exist yet is not created either
 		data.PrintDatabaseError(
 		    StringUtil::Format("Invalid Input Error: cannot open a database (%s) together with -connect\n"
-		                       "-connect uses the database of the server it connects to",
-		                       data.zDbFilename));
+			                   "-connect uses the database of the server it connects to",
+			                   data.zDbFilename));
 		return 1;
 	}
 	if (data.zDbFilename.empty()) {

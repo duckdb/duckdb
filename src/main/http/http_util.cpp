@@ -473,7 +473,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    if (!should_retry) {
 			    auto response_code = static_cast<uint16_t>(response->status);
 			    response->success = (response_code >= 200 && response_code < 300) ||
-			                        response->status == HTTPStatusCode::NotModified_304;
+				                    response->status == HTTPStatusCode::NotModified_304;
 			    return HTTPRetryDecision::Finish();
 		    }
 		    if (!HTTPUtil::IsIdempotent(request.type)) {
@@ -483,10 +483,10 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 			    return HTTPRetryDecision::Transient();
 		    }
 		    if (response->status == HTTPStatusCode::TooManyRequests_429 ||
-		        response->status == HTTPStatusCode::ServiceUnavailable_503) {
+			    response->status == HTTPStatusCode::ServiceUnavailable_503) {
 			    return HTTPRetryDecision::Throttled(response->headers.HasHeader("Retry-After")
 			                                            ? response->headers.GetHeaderValue("Retry-After")
-			                                            : string());
+														: string());
 		    }
 		    return HTTPRetryDecision::Retry();
 	    },

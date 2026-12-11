@@ -194,7 +194,7 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 		if (!partition_stats.empty()) {
 			auto offset_puning_result =
 			    RowGroupReorderer::GetOffsetAfterPruning(order_by, column_type, order_type, null_order, storage_index,
-			                                             row_offset.GetIndex(), partition_stats, has_secondary_order);
+				                                         row_offset.GetIndex(), partition_stats, has_secondary_order);
 			if (offset_puning_result.pruned_row_group_count > 0 || offset_puning_result.leading_null_group_offset > 0) {
 				// We can prune row groups and/or reduce the offset by consuming definite NULL-only groups
 				if (!logical_limit.unpruned_offset.IsValid()) {

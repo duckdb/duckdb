@@ -479,7 +479,7 @@ public:
 	SortLocalSourceState(const Sort &sort, ExecutionContext &context, SortGlobalSourceState &gstate)
 	    : merger_local_state(gstate.merger.total_count == 0
 	                             ? nullptr
-	                             : gstate.merger.GetLocalSourceState(context, *gstate.merger_global_state)) {
+								 : gstate.merger.GetLocalSourceState(context, *gstate.merger_global_state)) {
 		gstate.registered++;
 	}
 

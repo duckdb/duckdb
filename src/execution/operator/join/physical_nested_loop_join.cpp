@@ -17,12 +17,12 @@ PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, Clie
                                                idx_t estimated_cardinality,
                                                unique_ptr<JoinFilterPushdownInfo> pushdown_info_p)
     : PhysicalComparisonJoin(physical_plan, op, PhysicalOperatorType::NESTED_LOOP_JOIN, std::move(conds), join_type,
-                             estimated_cardinality) {
+	                         estimated_cardinality) {
 	filter_pushdown = std::move(pushdown_info_p);
 	D_ASSERT(join_type != JoinType::MARK || (conditions.size() == 1 && !predicate));
 	track_unknown =
 	    join_type == JoinType::MARK && (conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::TUPLE ||
-	                                    conditions[0].GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM);
+		                                conditions[0].GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM);
 	children.push_back(left);
 	children.push_back(right);
 	if (join_type == JoinType::MARK) {
@@ -41,7 +41,7 @@ PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, Clie
                                                PhysicalOperator &right, vector<JoinCondition> cond, JoinType join_type,
                                                idx_t estimated_cardinality)
     : PhysicalNestedLoopJoin(physical_plan, context, op, left, right, std::move(cond), join_type, estimated_cardinality,
-                             nullptr) {
+	                         nullptr) {
 }
 
 bool PhysicalJoin::HasNullValues(DataChunk &chunk) {
@@ -684,7 +684,7 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 		}
 		match_count =
 		    NestedLoopJoinInner::Perform(state.left_tuple, state.right_tuple, state.left_condition, right_condition,
-		                                 state.left_matches, state.right_matches, conditions);
+			                             state.left_matches, state.right_matches, conditions);
 		// we have finished resolving the join conditions
 		if (match_count > 0) {
 			auto &lvector = state.left_matches;

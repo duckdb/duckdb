@@ -455,7 +455,7 @@ static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) 
 	}
 	column.current_domain =
 	    DistinctCount(MinValue(column.current_domain.distinct_count, CardinalityValue(cap.GetIndex())),
-	                  DistinctCountSource::CARDINALITY);
+		              DistinctCountSource::CARDINALITY);
 	column.semi_anti_join_domain_evidence.TightenDomainBound(cap.GetIndex());
 }
 
@@ -662,7 +662,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			// Intersect same-column bounds before applying the default-selectivity floor.
 			auto range_cardinality =
 			    *fraction == 0 ? CardinalityValue(0)
-			                   : FilterFraction(base_table_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
+				               : FilterFraction(base_table_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
 			estimate.Combine({range_cardinality, true, *fraction == 0});
 		}
 	}

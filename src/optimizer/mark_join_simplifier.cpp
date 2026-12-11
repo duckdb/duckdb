@@ -537,9 +537,9 @@ bool MarkJoinSimplifier::TrySimplifyDisjunction(unique_ptr<LogicalOperator> &op,
 			    for (idx_t i = 0; i < top.conditions.size(); i++) {
 				    auto &condition = top.conditions[i];
 				    auto key = make_uniq<BoundColumnRefExpression>(condition.GetRHS().GetReturnType(),
-				                                                   ColumnBinding(union_index, ProjectionIndex(i)));
+					                                               ColumnBinding(union_index, ProjectionIndex(i)));
 				    semi->conditions.emplace_back(condition.GetLHS().Copy(), std::move(key),
-				                                  condition.GetComparisonType());
+					                              condition.GetComparisonType());
 			    }
 			    vector<unique_ptr<LogicalOperator>> builds;
 			    for (auto &join_ref : joins) {
@@ -554,7 +554,7 @@ bool MarkJoinSimplifier::TrySimplifyDisjunction(unique_ptr<LogicalOperator> &op,
 				    builds.push_back(std::move(build));
 			    }
 			    auto union_op = make_uniq<LogicalSetOperation>(union_index, semi->conditions.size(), std::move(builds),
-			                                                   LogicalOperatorType::LOGICAL_UNION, true);
+				                                               LogicalOperatorType::LOGICAL_UNION, true);
 			    union_op->ResolveOperatorTypesFromChildren();
 			    semi->children.push_back(std::move(joins.back().get().children[0]));
 			    semi->children.push_back(std::move(union_op));

@@ -2589,7 +2589,9 @@ TEST_CASE("BlockAllocator preserves cached blocks across allocator switches", "[
 	SECTION("Destroy another allocator while the first has cached blocks") {
 		auto pointer = first.AllocateData(BLOCK_SIZE);
 		first.FreeData(pointer, BLOCK_SIZE);
-		{ BlockAllocator second(fallback, BLOCK_SIZE, POOL_SIZE); }
+		{
+			BlockAllocator second(fallback, BLOCK_SIZE, POOL_SIZE);
+		}
 		vector<data_ptr_t> blocks;
 		for (idx_t i = 0; i < BLOCK_COUNT; i++) {
 			blocks.push_back(first.AllocateData(BLOCK_SIZE));

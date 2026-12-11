@@ -31,7 +31,7 @@ private:
 	    252, // 0b11111100,
 	    254, // 0b11111110,
 	    255, // 0b11111111,
-	    // These later masks are for the cases where index + SIZE exceeds 8
+		     // These later masks are for the cases where index + SIZE exceeds 8
 	    254, // 0b11111110,
 	    252, // 0b11111100,
 	    248, // 0b11111000,

@@ -237,7 +237,7 @@ void ParsedGrammar::AddTerminalRuleOverride(const string &rule_name, terminal_ru
 	}
 	terminal_rule_override_callbacks.emplace_back(
 	    [rule_name, matcher_factory = std::move(matcher_factory)](const PEGKeywordHelper &keyword_helper,
-	                                                              terminal_rule_overrides_t &overrides) {
+		                                                          terminal_rule_overrides_t &overrides) {
 		    AddTerminalRuleOverride(overrides, rule_name, matcher_factory(keyword_helper));
 	    });
 }

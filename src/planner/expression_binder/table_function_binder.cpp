@@ -85,10 +85,10 @@ BindResult TableFunctionBinder::BindColumnReference(unique_ptr<ParsedExpression>
 	auto warn_implicit_conversion = setting == TableFunctionIdentifierConversion::DEFAULT;
 	const auto msg =
 	    StringUtil::Format("Deprecated implicit conversion of unbound identifiers to strings in table function "
-	                       "arguments detected. Please use a string literal instead, e.g. %s.\n"
-	                       "Use SET table_function_identifier_conversion='ENABLE_IMPLICIT_STRING' to revert to the "
-	                       "deprecated behavior.",
-	                       SQLString::ToString(result_name));
+		                   "arguments detected. Please use a string literal instead, e.g. %s.\n"
+		                   "Use SET table_function_identifier_conversion='ENABLE_IMPLICIT_STRING' to revert to the "
+		                   "deprecated behavior.",
+		                   SQLString::ToString(result_name));
 	if (implicit_conversion_disabled) {
 		throw BinderException(query_location, msg);
 	}

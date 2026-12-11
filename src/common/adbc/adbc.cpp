@@ -771,7 +771,7 @@ AdbcStatusCode DatabaseSetOption(struct AdbcDatabase *database, const char *key,
 		auto &options = wrapper->config_options;
 		auto entry =
 		    std::find_if(options.begin(), options.end(),
-		                 [&](const std::pair<std::string, std::string> &option) { return option.first == key; });
+			             [&](const std::pair<std::string, std::string> &option) { return option.first == key; });
 		if (entry == options.end()) {
 			options.emplace_back(key, value);
 		} else {
@@ -3161,7 +3161,7 @@ AdbcStatusCode StatementSetSqlQuery(struct AdbcStatement *statement, const char 
 		duckdb_v2_prepared_statement_handle statement_internal = nullptr;
 		bool prepared =
 		    duckdb_v2_prepared_statement_create(wrapper->connection, statements[i], false, &statement_internal,
-		                                        api_error.Out()) == DUCKDB_V2_ERROR_NONE;
+			                                    api_error.Out()) == DUCKDB_V2_ERROR_NONE;
 		auto adbc_status = CheckResult(prepared, error, prepared ? std::string() : api_error.Message());
 		if (adbc_status != ADBC_STATUS_OK) {
 			if (statement_internal) {

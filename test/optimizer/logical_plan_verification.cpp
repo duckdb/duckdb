@@ -236,7 +236,7 @@ static unique_ptr<VerificationExtensionOperator> MalformedLeaf(TableIndex table_
 	return make_uniq<VerificationExtensionOperator>(
 	    "typed_verification_malformed_leaf", true,
 	    vector<ColumnBinding> {ColumnBinding(table_index, ProjectionIndex(0)),
-	                           ColumnBinding(table_index, ProjectionIndex(1))},
+		                       ColumnBinding(table_index, ProjectionIndex(1))},
 	    vector<LogicalType> {LogicalType::INTEGER}, vector<TableIndex> {table_index});
 }
 
@@ -296,7 +296,7 @@ TEST_CASE("Logical plan verification rejects unsafe logical operator slots", "[l
 		RequireInvariant(
 		    result.GetIssues()[0], "null_operator_expression",
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}});
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}});
 		REQUIRE(GetFact(result.GetIssues()[0], "expression_index") == Value::UBIGINT(0));
 	}
 }
@@ -438,7 +438,7 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 
@@ -448,7 +448,7 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 
@@ -458,7 +458,7 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 
@@ -471,8 +471,8 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
-		                                  {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
+			                              {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 
@@ -485,8 +485,8 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
-		                                  {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
+			                              {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 
@@ -499,8 +499,8 @@ TEST_CASE("Logical plan verification structures malformed expression bindings", 
 		VerifyInvalidBinding(
 		    std::move(plan),
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
-		                                  {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
+			                              {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}},
 		    binding);
 	}
 }
@@ -527,7 +527,7 @@ TEST_CASE("Logical plan verification isolates extension leaf input scope", "[log
 	SECTION("nested binary operator") {
 		auto cross_product =
 		    make_uniq<LogicalCrossProduct>(TypedLeaf(left_index, LogicalType::INTEGER),
-		                                   ExpressionLeaf(right_index, sibling_binding, "nested_sibling_reference"));
+			                               ExpressionLeaf(right_index, sibling_binding, "nested_sibling_reference"));
 		auto plan = ReferenceProjection(TableIndex(59), ColumnBinding(right_index, ProjectionIndex(0)),
 		                                LogicalType::INTEGER, std::move(cross_product));
 
@@ -550,7 +550,7 @@ TEST_CASE("Logical plan verification rejects malformed extension output and dupl
 		auto malformed = make_uniq<VerificationExtensionOperator>(
 		    "typed_verification_malformed", true,
 		    vector<ColumnBinding> {ColumnBinding(child_index, ProjectionIndex(0)),
-		                           ColumnBinding(child_index, ProjectionIndex(1))},
+			                       ColumnBinding(child_index, ProjectionIndex(1))},
 		    vector<LogicalType> {LogicalType::INTEGER}, vector<TableIndex> {child_index});
 		auto plan = ReferenceProjection(TableIndex(61), ColumnBinding(child_index, ProjectionIndex(0)),
 		                                LogicalType::INTEGER, std::move(malformed));
@@ -630,7 +630,7 @@ TEST_CASE("Logical plan verification rejects malformed extension output and dupl
 		auto plan = make_uniq<VerificationExtensionOperator>(
 		    "typed_verification_malformed_type", true,
 		    vector<ColumnBinding> {ColumnBinding(table_index, ProjectionIndex(0)),
-		                           ColumnBinding(table_index, ProjectionIndex(1))},
+			                       ColumnBinding(table_index, ProjectionIndex(1))},
 		    vector<LogicalType> {LogicalType::INVALID}, vector<TableIndex> {table_index});
 
 		auto result = LogicalPlanVerifier::VerifyAlways(*plan);
@@ -816,7 +816,7 @@ TEST_CASE("Logical plan verification rejects malformed extension output and dupl
 		auto plan = make_uniq<UnnamedVerificationExtensionOperator>(
 		    "non_serializable_verification_extension",
 		    vector<ColumnBinding> {ColumnBinding(table_index, ProjectionIndex(0)),
-		                           ColumnBinding(table_index, ProjectionIndex(1))},
+			                       ColumnBinding(table_index, ProjectionIndex(1))},
 		    vector<LogicalType> {LogicalType::INTEGER});
 
 		auto result = LogicalPlanVerifier::VerifyAlways(*plan);
@@ -1225,7 +1225,7 @@ TEST_CASE("Logical plan verification result records enforce their structural con
 	auto invalid_path_issue = projection_issue;
 	invalid_path_issue.path =
 	    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-	                                 {{static_cast<LogicalPlanVerificationPathComponentType>(255), 0}}};
+		                             {{static_cast<LogicalPlanVerificationPathComponentType>(255), 0}}};
 	auto invalid_path_result =
 	    LogicalPlanVerificationResult<LogicalPlanVerificationSuccess>::Failure({projection_issue, invalid_path_issue});
 	REQUIRE_FALSE(invalid_path_result.IsValid());
@@ -1245,7 +1245,7 @@ TEST_CASE("Logical plan verification result records enforce their structural con
 
 	auto forward = LogicalPlanVerificationResult<LogicalPlanVerificationSuccess>::Failure(
 	    {filter_issue, null_fact_issue, projection_issue, other_filter_issue, duplicate_filter_issue,
-	     duplicate_null_fact_issue});
+		 duplicate_null_fact_issue});
 	auto reverse = LogicalPlanVerificationResult<LogicalPlanVerificationSuccess>::Failure(
 	    {duplicate_null_fact_issue, other_filter_issue, projection_issue, filter_issue});
 	REQUIRE(forward.IsValid());

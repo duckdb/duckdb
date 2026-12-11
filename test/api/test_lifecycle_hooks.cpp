@@ -55,7 +55,7 @@ TEST_CASE("Test ClientContextState", "[api]") {
 		    throw std::runtime_error("This is a test exception.");
 	    },
 	    [](ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
-	       vector<Identifier> &names) -> unique_ptr<FunctionData> {
+		   vector<Identifier> &names) -> unique_ptr<FunctionData> {
 		    return_types.push_back(LogicalType::VARCHAR);
 		    names.push_back("message");
 		    return nullptr;
@@ -240,7 +240,9 @@ TEST_CASE("Task notifications observe registration separately at start and stop"
 	REQUIRE(registry.GetOrCreate<TaskHookState>("hook", first_counts) == second);
 	registry.Insert("hook", make_shared_ptr<TaskHookState>(first_counts));
 	registry.Remove("missing");
-	{ TaskNotifier task(&con.context->GetContext()); }
+	{
+		TaskNotifier task(&con.context->GetContext());
+	}
 	REQUIRE(first_counts.starts == 1);
 	REQUIRE(second_counts.starts == 1);
 	REQUIRE(second_counts.stops == 2);
@@ -289,7 +291,9 @@ TEST_CASE("Task hook callbacks can change registration without invalidating disp
 	REQUIRE(second_counts.stops == 1);
 	REQUIRE(second_counts.destroyed == 1);
 	REQUIRE(last_counts.stops == 0);
-	{ TaskNotifier task(&con.context->GetContext()); }
+	{
+		TaskNotifier task(&con.context->GetContext());
+	}
 	REQUIRE(last_counts.starts == 1);
 	REQUIRE(last_counts.stops == 1);
 }
@@ -314,7 +318,9 @@ TEST_CASE("Task hook dispatch remains usable after exceptions", "[api][task_noti
 	REQUIRE(counts.starts == 2);
 	REQUIRE(counts.stops == 1);
 	state->on_start = nullptr;
-	{ TaskNotifier task(&con.context->GetContext()); }
+	{
+		TaskNotifier task(&con.context->GetContext());
+	}
 	REQUIRE(counts.starts == 3);
 	REQUIRE(counts.stops == 2);
 }

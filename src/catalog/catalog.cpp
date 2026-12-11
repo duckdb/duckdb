@@ -452,7 +452,7 @@ struct CatalogLookup {
 	CatalogLookup(Catalog &catalog, const CatalogSearchEntry &entry, const EntryLookupInfo &lookup_p)
 	    : catalog(catalog),
 	      lookup_info(lookup_p, QualifiedName::FromCatalogSchema(catalog.GetName(), entry.GetSchemaPath(),
-	                                                             lookup_p.GetEntryIdentifier())) {
+		                                                         lookup_p.GetEntryIdentifier())) {
 	}
 
 	Catalog &catalog;
@@ -986,16 +986,16 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 				auto &function_type = other_types[0];
 				auto error =
 				    CatalogException("%s with name %s is not in the catalog, a function by this name exists "
-				                     "in the %s extension, but it's of a different type, namely %s",
-				                     CatalogTypeToString(type), entry_name, extension_for_error, function_type);
+					                 "in the %s extension, but it's of a different type, namely %s",
+					                 CatalogTypeToString(type), entry_name, extension_for_error, function_type);
 				return error;
 			} else {
 				D_ASSERT(!other_types.empty());
 				auto list_of_types = StringUtil::Join(other_types, ", ");
 				auto error =
 				    CatalogException("%s with name %s is not in the catalog, functions with this name exist "
-				                     "in the %s extension, but they are of different types, namely %s",
-				                     CatalogTypeToString(type), entry_name, extension_for_error, list_of_types);
+					                 "in the %s extension, but they are of different types, namely %s",
+					                 CatalogTypeToString(type), entry_name, extension_for_error, list_of_types);
 				return error;
 			}
 		} while (false);
@@ -1011,7 +1011,7 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 	if (!extension_name.empty()) {
 		auto error_message =
 		    StringUtil::Format("%s with name %s is not in the catalog, but it exists in the %s extension.",
-		                       CatalogTypeToString(type), entry_name, extension_name);
+			                   CatalogTypeToString(type), entry_name, extension_name);
 		error_message = ExtensionHelper::AddExtensionInstallHintToErrorMsg(context, error_message, extension_name);
 		return CatalogException(error_message);
 	}
@@ -1095,7 +1095,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 			auto result = TryLookupEntry(
 			    transaction,
 			    EntryLookupInfo(lookup_info, QualifiedName::FromCatalogSchema(GetName(), entry.GetSchemaPath(),
-			                                                                  lookup_info.GetEntryIdentifier())));
+				                                                              lookup_info.GetEntryIdentifier())));
 			if (result.Found()) {
 				return result;
 			}
@@ -1307,8 +1307,8 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 			string relation_name = schema_name + "." + lookup_info.GetEntryName();
 			auto except =
 			    CatalogException(lookup_info.GetErrorContext(),
-			                     "%s with name \"%s\" does not exist because schema \"%s\" does not exist.",
-			                     CatalogTypeToString(lookup_info.GetCatalogType()), relation_name, schema_name);
+				                 "%s with name \"%s\" does not exist because schema \"%s\" does not exist.",
+				                 CatalogTypeToString(lookup_info.GetCatalogType()), relation_name, schema_name);
 			return {nullptr, nullptr, ErrorData(except)};
 		}
 	}

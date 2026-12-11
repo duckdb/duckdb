@@ -162,7 +162,7 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 		    entry.first,
 		    [process_info](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
 			    return transformer.MakeProcess<GeneratedTransformProcess>(transformer, TransformInput {parse_result},
-			                                                              *process_info);
+				                                                          *process_info);
 		    },
 		    collapsible_rules.count(entry.first) > 0);
 	}

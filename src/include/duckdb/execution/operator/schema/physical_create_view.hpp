@@ -22,7 +22,7 @@ public:
 	explicit PhysicalCreateView(PhysicalPlan &physical_plan, unique_ptr<CreateViewInfo> info,
 	                            idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_VIEW, {LogicalType::BIGINT},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      info(std::move(info)) {
 	}
 

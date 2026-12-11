@@ -385,10 +385,10 @@ template <class T, bool LAST, bool SKIP_NULLS>
 AggregateFunction GetFirstAggregateTemplated(const LogicalType &type) {
 	auto result =
 	    AggregateFunction({type}, type, AggregateFunction::StateSize<FirstState<T>>,
-	                      AggregateFunction::StateInitialize<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::UnaryScatterUpdate<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>, nullptr,
-	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, FirstFunctionClusterUpdate<T, LAST, SKIP_NULLS>);
+		                  AggregateFunction::StateInitialize<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
+		                  AggregateFunction::UnaryScatterUpdate<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
+		                  AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>, nullptr,
+		                  FunctionNullHandling::DEFAULT_NULL_HANDLING, FirstFunctionClusterUpdate<T, LAST, SKIP_NULLS>);
 	AggregateFunction::WireStructStateType<FirstState<T>>(result);
 	AggregateFunction::UseStateLayoutFinalize<FirstState<T>>(result);
 	return result;

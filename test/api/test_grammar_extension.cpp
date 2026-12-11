@@ -922,7 +922,7 @@ public:
 		changes.push_back(GrammarChange::AddTerminalRuleOverride(
 		    "GrammarExtensionTestValue", [](const PEGKeywordHelper &keyword_helper) {
 			    if (DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword("ANSWER")) !=
-			        KeywordCategory::KEYWORD_UNRESERVED) {
+				    KeywordCategory::KEYWORD_UNRESERVED) {
 				    throw InternalException("Parser change keyword is missing from the compiled keyword helper");
 			    }
 			    return make_uniq<GrammarExtensionTestMatcher>();
@@ -943,7 +943,7 @@ public:
 		changes.push_back(
 		    GrammarChange::PrependChoice("SelectAtom", "GrammarExtensionTestAtom", [](const PEGExpression &expression) {
 			    return expression.type == PEGExpression::Type::REFERENCE &&
-			           expression.text.GetString() == "SelectParens";
+				       expression.text.GetString() == "SelectParens";
 		    }));
 		return changes;
 	}
@@ -2005,14 +2005,14 @@ TEST_CASE("The matchers of recovery rules share no packrat id with the matchers 
 	const string joined = "(t1 JOIN (t2 JOIN t3 USING (a)) ON t1.a = t2.a)";
 	vector<Case> cases {
 	    {"SELECT * FROM (" + nested_with + " SELECT a FROM c) AS q JOIN " + joined + " USING (a), t4 ON q.a = t4.a",
-	     "CommaJoinWithOn"},
+		 "CommaJoinWithOn"},
 	    {nested_with + " SELECT * FROM c JOIN " + joined + " USING (a), (" + nested_with + " SELECT a FROM c) ON true",
-	     "CommaJoinWithOn"},
+		 "CommaJoinWithOn"},
 	    {nested_with + " SELECT * FROM c JOIN " + joined + " USING (a) JOIN c AS c2", "JoinWithoutCondition"},
 	    {nested_with + " COPY (SELECT * FROM c JOIN " + joined + " USING (a)) TO 'file'", "CteBeforeOtherStatement"},
 	    {nested_with + ", e AS (SELECT * FROM c JOIN " + joined + " USING (a))", "CteWithoutStatement"},
 	    {"SELECT * FROM " + joined + " CROSS JOIN (" + nested_with + " SELECT a FROM c) ON true",
-	     "CrossJoinWithCondition"},
+		 "CrossJoinWithCondition"},
 	};
 	auto check_cases = [&]() {
 		for (auto &test_case : cases) {
@@ -2397,9 +2397,9 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t LIMIT10 5", ""},
 	    {"SELECT a FROM t AS2 x", "Missing \",\""},
 	    {"SELECT a FROM t ORDER BY a NULLS FAST",
-	     "\"FAST\" is not a keyword here; \"LAST\" and \"FIRST\" are spelled alike"},
+		 "\"FAST\" is not a keyword here; \"LAST\" and \"FIRST\" are spelled alike"},
 	    {"SELECT a FROM t WHERE a = 1 OND b = 2",
-	     "\"OND\" is not a keyword here; \"AND\" and \"OR\" are spelled alike"},
+		 "\"OND\" is not a keyword here; \"AND\" and \"OR\" are spelled alike"},
 	    // a keyword is not replaced by another keyword, and a word is not corrected into a keyword of two letters it
 	    // only ends with
 	    {"CREATE TABLE q (a INT GENERATED ALWAYS AS (1) NOT STORED)", "Expected \"NULL\""},
@@ -2444,7 +2444,7 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT"},
 	    {"SELECT a FROM t1 UNION ALL SELECT a FROM t2 ORDER BY a WHERE a > 1", "WHERE must come before ORDER BY"},
 	    {"SELECT * FROM (SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1) q",
-	     "WHERE must come before LIMIT"},
+		 "WHERE must come before LIMIT"},
 	    // a clause that fits in two places and means something else in each is not moved
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
@@ -2473,10 +2473,10 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t GROUP GROUP BY a", "Unexpected \"GROUP\"", "SELECT a FROM t GROUP BY a"},
 	    {"SELECT a FROM t ORDER BY a DESC DESC", "Unexpected \"DESC\"", "SELECT a FROM t ORDER BY a DESC"},
 	    {"SELECT * FROM a LEFT LEFT JOIN b ON a.x = b.x", "Unexpected \"LEFT\"",
-	     "SELECT * FROM a LEFT JOIN b ON a.x = b.x"},
+		 "SELECT * FROM a LEFT JOIN b ON a.x = b.x"},
 	    {"SELECT count(a FROM t", "Missing \")\"", "SELECT count(a ) FROM t"},
 	    {"SELECT a FROM t WHERE a IN (1, 2 ORDER BY a", "Missing \")\"",
-	     "SELECT a FROM t WHERE a IN (1, 2 ) ORDER BY a"},
+		 "SELECT a FROM t WHERE a IN (1, 2 ) ORDER BY a"},
 	    {"SELECT CASE WHEN a THEN 1 FROM t", "Missing \"END\"", "SELECT CASE WHEN a THEN 1 END FROM t"},
 	    {"SELECT a FROM t ORDER a", "Missing \"BY\"", "SELECT a FROM t ORDER BY a"},
 	    {"SELECT a FROM t WHERE a BETWEEN 1 5", "Missing \"AND\"", "SELECT a FROM t WHERE a BETWEEN 1 AND 5"},
@@ -2491,27 +2491,27 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"a, b FROM t", "Missing \"SELECT\"", "SELECT a, b FROM t"},
 	    // what a string or a comment says and what the statements around the failing one are has no say
 	    {"SELECT 'GROUP a' FROM t GROUP a -- GROUP a", "Missing \"BY\"",
-	     "SELECT 'GROUP a' FROM t GROUP BY a -- GROUP a"},
+		 "SELECT 'GROUP a' FROM t GROUP BY a -- GROUP a"},
 	    {"SELECT 'form'; SELECT a FORM t /* form */; SELECT form", "Did you mean \"FROM\"?",
-	     "SELECT a FROM t /* form */"},
+		 "SELECT a FROM t /* form */"},
 	    // a clause of a query that is not a set operation is moved, also behind a keyword a statement can start with
 	    {"SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT", "SELECT a FROM t WHERE a > 1 LIMIT 3"},
 	    {"CREATE TABLE x AS SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "CREATE TABLE x AS SELECT a FROM t WHERE a > 1 LIMIT 3"},
+		 "CREATE TABLE x AS SELECT a FROM t WHERE a > 1 LIMIT 3"},
 	    {"SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q WHERE a > 1 LIMIT 3"},
+		 "SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q WHERE a > 1 LIMIT 3"},
 	    {"WITH q AS (SELECT 1 AS a) SELECT a FROM q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "WITH q AS (SELECT 1 AS a) SELECT a FROM q WHERE a > 1 LIMIT 3"},
+		 "WITH q AS (SELECT 1 AS a) SELECT a FROM q WHERE a > 1 LIMIT 3"},
 	    // a clause that fits in two places which give the same statement is moved to the nearest one
 	    {"SELECT a WHERE b > 1 FROM t", "FROM must come before WHERE", "SELECT a FROM t WHERE b > 1"},
 	    // in front of a keyword that starts no clause (the AS of an alias) a clause has no second place
 	    {"SELECT a, count(*) AS n GROUP BY a FROM t", "FROM must come before GROUP BY",
-	     "SELECT a, count(*) AS n FROM t GROUP BY a"},
+		 "SELECT a, count(*) AS n FROM t GROUP BY a"},
 	    // a word that differs from a keyword in its first letter is that keyword if no other one starts like it
 	    {"MELECT a FROM t", "Did you mean \"SELECT\"?", "SELECT a FROM t"},
 	    {"SELECT a AROM t", "Did you mean \"FROM\"?", "SELECT a FROM t"},
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT DO NOTHING WHERE a > 1", "WHERE must come before ON",
-	     "INSERT INTO t SELECT a FROM u WHERE a > 1 ON CONFLICT DO NOTHING"},
+		 "INSERT INTO t SELECT a FROM u WHERE a > 1 ON CONFLICT DO NOTHING"},
 	};
 	for (auto &test_case : suggested) {
 		INFO(test_case.sql);
@@ -2789,11 +2789,11 @@ TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extens
 	// flagged: a client that parses on its own cannot rebuild it
 	ExpectedChange expected[] = {
 	    {"extension_test_value", 0, "ADD_RULE", "GrammarExtensionTestValue", "GrammarExtensionTestValue <- 'WRONG'",
-	     false},
+		 false},
 	    {"extension_test_value", 1, "ADD_CHOICE", "UnreservedKeyword", "'ANSWER'", false},
 	    {"extension_test_value", 2, "ADD_TERMINAL_RULE_OVERRIDE", "GrammarExtensionTestValue", "", true},
 	    {"extension_test_atom", 0, "ADD_RULE", "GrammarExtensionTestAtom",
-	     "GrammarExtensionTestAtom <- GrammarExtensionTestValue", false},
+		 "GrammarExtensionTestAtom <- GrammarExtensionTestValue", false},
 	    {"extension_test_atom", 1, "PREPEND_CHOICE", "SelectAtom", "GrammarExtensionTestAtom", true},
 	};
 	for (idx_t row = 0; row < 5; row++) {
@@ -4690,7 +4690,7 @@ class SuppressSuggestionsTestStatement final : public GrammarExtension {
 public:
 	explicit SuppressSuggestionsTestStatement(bool suppress_suggestions)
 	    : GrammarExtension(suppress_suggestions ? "suppressed_test_statement" : "suggested_test_statement",
-	                       "Grammar extension test statement"),
+		                   "Grammar extension test statement"),
 	      suppress_suggestions(suppress_suggestions) {
 	}
 

@@ -573,13 +573,13 @@ BuildMatcherInputs(BoundSelectNode &define_node, const vector<MatchRecognizeNavi
 			    // the match number is the first of them, an aggregate's value one of the rest
 			    const auto slot = colref.Binding().column_index;
 			    child = make_uniq<BoundReferenceExpression>(colref.GetAlias(), colref.GetReturnType(),
-			                                                match_data.match_number_field + slot);
+				                                            match_data.match_number_field + slot);
 			    reads_match_number = reads_match_number || slot == 0;
 		    });
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    *condition, [&](const BoundReferenceExpression &bound_ref) {
 			    reads_navigation = reads_navigation || navigation_fields.count(bound_ref.Index()) > 0 ||
-			                       aggregate_fields.count(bound_ref.Index()) > 0;
+				                   aggregate_fields.count(bound_ref.Index()) > 0;
 		    });
 		match_data.row_scoped.push_back(reads_navigation || reads_match_number);
 		match_data.depends_on_match_number = match_data.depends_on_match_number || reads_match_number;
@@ -1089,8 +1089,8 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	                                          std::move(bound_orders)};
 	auto spans_node =
 	    PlanPatternWindow(*this, context, std::move(bound_define), define_node.GetRootIndex(), std::move(window_inputs),
-	                      names, spans_column, state_column,
-	                      ref.config->rows_per_match == MatchRecognizeRows::MATCH_RECOGNIZE_ROWS_ALL_UNMATCHED);
+		                  names, spans_column, state_column,
+		                  ref.config->rows_per_match == MatchRecognizeRows::MATCH_RECOGNIZE_ROWS_ALL_UNMATCHED);
 
 	// MEASURES are projected on top of the pattern window, where the match a row belongs to is known,
 	// by a binder of their own. It stays here rather than in a stage of its own because binding a

@@ -147,9 +147,9 @@ LogicalPlanSQLExportResult LogicalPivot::ToSQL(LogicalPlanSQLExportContext &expo
 	auto key_name = export_context.NextRelationAlias();
 	auto encoded_keys =
 	    call("list_transform",
-	         LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), info.group_count + aggregate_count),
-	         make_uniq<LambdaExpression>(vector<string> {key_name.GetIdentifierName()},
-	                                     call("encode", make_uniq<ColumnRefExpression>(key_name))));
+		     LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), info.group_count + aggregate_count),
+		     make_uniq<LambdaExpression>(vector<string> {key_name.GetIdentifierName()},
+		                                 call("encode", make_uniq<ColumnRefExpression>(key_name))));
 	auto reversed_keys = call("list_reverse", std::move(encoded_keys));
 	auto length =
 	    call("len", LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), info.group_count + aggregate_count));
@@ -173,8 +173,8 @@ LogicalPlanSQLExportResult LogicalPivot::ToSQL(LogicalPlanSQLExportContext &expo
 		for (idx_t aggregate_idx = 0; aggregate_idx < aggregate_count; aggregate_idx++) {
 			auto expression =
 			    call("list_extract",
-			         LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), info.group_count + aggregate_idx),
-			         index->Copy());
+				     LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), info.group_count + aggregate_idx),
+				     index->Copy());
 			auto fallback = make_uniq<ColumnRefExpression>(LogicalPlanSQLExportHelpers::FieldIdentifier(aggregate_idx),
 			                                               defaults_name);
 			if (!first_target) {

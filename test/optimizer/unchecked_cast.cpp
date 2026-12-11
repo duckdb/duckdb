@@ -348,10 +348,10 @@ TEST_CASE("Statistics specialize the child casts of nested casts", "[optimizer][
 	Connection connection(db);
 	REQUIRE_NO_FAIL(
 	    connection.Query("CREATE TABLE safe_values AS SELECT [i, i + 1]::BIGINT[] l, [i, i + 1]::BIGINT[2] a, "
-	                     "{'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(126) t(i)"));
+		                 "{'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(126) t(i)"));
 	REQUIRE_NO_FAIL(
 	    connection.Query("CREATE TABLE unsafe_values AS SELECT [i, i + 1]::BIGINT[] l, [i, i + 1]::BIGINT[2] "
-	                     "a, {'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(255) t(i)"));
+		                 "a, {'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(255) t(i)"));
 
 	auto checked_element_cast = GetDefaultCast(LogicalType::BIGINT, LogicalType::TINYINT);
 	struct NestedCastQuery {
@@ -443,7 +443,7 @@ TEST_CASE("Join filters preserve registered integer casts", "[optimizer][cast]")
 	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT, BoundCastInfo(BigintToTinyintOffsetCast));
 	REQUIRE_NO_FAIL(
 	    connection.Query("SET disabled_optimizers="
-	                     "'statistics_propagation,join_order,build_side_probe_side,compressed_materialization'"));
+		                 "'statistics_propagation,join_order,build_side_probe_side,compressed_materialization'"));
 	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE probe AS SELECT 100::BIGINT k FROM range(10000)"));
 	unique_ptr<QueryResult> result;
 	SECTION("An intermediate cast changes the value") {

@@ -457,7 +457,7 @@ static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input
 	children.push_back(std::move(exported_key.GetValue()));
 	children.push_back(ConstantExpression::String(
 	    StringUtil::Format("%s NULLS %s", data.order_type == OrderType::ASCENDING ? "ASC" : "DESC",
-	                       data.null_order == OrderByNullType::NULLS_FIRST ? "FIRST" : "LAST")));
+		                   data.null_order == OrderByNullType::NULLS_FIRST ? "FIRST" : "LAST")));
 	auto element_key =
 	    make_uniq<LambdaExpression>(vector<string> {"e"}, SystemFunction("create_sort_key", std::move(children)));
 	children.clear();

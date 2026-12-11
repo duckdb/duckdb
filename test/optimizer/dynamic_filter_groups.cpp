@@ -75,7 +75,7 @@ TEST_CASE("Large flat scan filters preserve selected rows and NULL policy", "[dy
 		}
 		auto hint = CreateOptionalFilterExpression(
 		    ExpressionFilter::CreateInExpression(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
-		                                         std::move(members)),
+			                                     std::move(members)),
 		    LogicalType::BIGINT);
 		auto hints = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 		hints->GetChildrenMutable().push_back(hint->Copy());
@@ -292,7 +292,7 @@ struct FilterGroupTest {
 	                   vector<LogicalType> {type, type}, vector<ColumnIndex> {ColumnIndex(0), ColumnIndex(1)},
 	                   vector<idx_t> {0, 1}, vector<string> {"a", "b"}, nullptr, 100, ExtraOperatorInfo(),
 	                   vector<Value> {}, virtual_column_map_t {})
-	               .Cast<PhysicalTableScan>()) {
+		           .Cast<PhysicalTableScan>()) {
 	}
 
 	void Push(DynamicTableFilterSet &filters, const PhysicalOperator &producer, idx_t column, int32_t value) {
@@ -424,7 +424,7 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	auto &allocator = Allocator::Get(context);
 	const vector<Value> values =
 	    strings ? vector<Value> {Value(wide_span ? "a" : "same-a"), Value(wide_span ? "z" : "same-z")}
-	            : vector<Value> {Value::INTEGER(2), Value::INTEGER(wide_span ? 2147483647 : 8)};
+		        : vector<Value> {Value::INTEGER(2), Value::INTEGER(wide_span ? 2147483647 : 8)};
 	const vector<LogicalType> key_types = multiple_keys ? vector<LogicalType> {type, type} : vector<LogicalType> {type};
 	auto &probe = test.plan.Make<PhysicalDummyScan>(key_types, 1);
 	auto &build = test.plan.Make<PhysicalDummyScan>(key_types, build_count);

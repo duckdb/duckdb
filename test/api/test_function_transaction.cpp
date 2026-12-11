@@ -55,8 +55,8 @@ vector<FunctionKind> AllFunctionKinds() {
 	kinds.push_back({CatalogType::AGGREGATE_FUNCTION_ENTRY,
 	                 [](Connection &con, const string &name) {
 		                 AggregateFunction function(Identifier(name), {}, LogicalType::BIGINT, nullptr, nullptr,
-		                                            nullptr, nullptr, nullptr,
-		                                            FunctionNullHandling::DEFAULT_NULL_HANDLING);
+						                            nullptr, nullptr, nullptr,
+						                            FunctionNullHandling::DEFAULT_NULL_HANDLING);
 		                 CreateAggregateFunctionInfo info(function);
 		                 InSystemCatalog(con, [&](Catalog &catalog, ClientContext &context) {
 			                 catalog.CreateFunction(context, info);
@@ -65,13 +65,13 @@ vector<FunctionKind> AllFunctionKinds() {
 	                 false});
 	kinds.push_back(
 	    {CatalogType::WINDOW_FUNCTION_ENTRY,
-	     [](Connection &con, const string &name) {
+		 [](Connection &con, const string &name) {
 		     WindowFunction function(Identifier(name), {}, LogicalType::BIGINT, ExpressionType::WINDOW_FUNCTION);
 		     CreateWindowFunctionInfo info(function);
 		     InSystemCatalog(con,
-		                     [&](Catalog &catalog, ClientContext &context) { catalog.CreateFunction(context, info); });
+			                 [&](Catalog &catalog, ClientContext &context) { catalog.CreateFunction(context, info); });
 	     },
-	     false});
+		 false});
 	kinds.push_back({CatalogType::TABLE_FUNCTION_ENTRY,
 	                 [](Connection &con, const string &name) {
 		                 TableFunction function(Identifier(name), vector<LogicalType>(), nullptr);
@@ -99,8 +99,8 @@ vector<FunctionKind> AllFunctionKinds() {
 	                 false});
 	kinds.push_back(
 	    {CatalogType::MACRO_ENTRY,
-	     [](Connection &con, const string &name) { REQUIRE_NO_FAIL(con.Query("CREATE MACRO " + name + "() AS 42")); },
-	     true});
+		 [](Connection &con, const string &name) { REQUIRE_NO_FAIL(con.Query("CREATE MACRO " + name + "() AS 42")); },
+		 true});
 	kinds.push_back({CatalogType::TABLE_MACRO_ENTRY,
 	                 [](Connection &con, const string &name) {
 		                 REQUIRE_NO_FAIL(con.Query("CREATE MACRO " + name + "() AS TABLE SELECT 42"));

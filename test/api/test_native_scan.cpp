@@ -113,9 +113,9 @@ TEST_CASE("Native scan affinity returns cached rows while remote reads are pendi
 		REQUIRE(CHECK_COLUMN(groups, 0, {6}));
 		auto overlap =
 		    con.Query("SELECT count(*) FROM (SELECT block_id FROM pragma_storage_info('t') "
-		              "WHERE column_name='i' AND segment_type='BIGINT' AND row_group_id<4 AND block_id>=0 "
-		              "INTERSECT SELECT block_id FROM pragma_storage_info('t') "
-		              "WHERE column_name='i' AND segment_type='BIGINT' AND row_group_id>=4 AND block_id>=0)");
+			          "WHERE column_name='i' AND segment_type='BIGINT' AND row_group_id<4 AND block_id>=0 "
+			          "INTERSECT SELECT block_id FROM pragma_storage_info('t') "
+			          "WHERE column_name='i' AND segment_type='BIGINT' AND row_group_id>=4 AND block_id>=0)");
 		REQUIRE_NO_FAIL(*overlap);
 		REQUIRE(CHECK_COLUMN(overlap, 0, {0}));
 	}
@@ -242,7 +242,7 @@ TEST_CASE("Native scan affinity resumes asynchronous reads and releases abandone
 	stream.reset();
 	auto scheduled =
 	    con.Query("SELECT count(*) FILTER (WHERE pool='ASYNC') > 0, "
-	              "count(*) FILTER (WHERE pool='READ_AHEAD') FROM duckdb_logs_parsed('AsyncTaskSchedule')");
+		          "count(*) FILTER (WHERE pool='READ_AHEAD') FROM duckdb_logs_parsed('AsyncTaskSchedule')");
 	REQUIRE_NO_FAIL(*scheduled);
 	REQUIRE(CHECK_COLUMN(scheduled, 0, {true}));
 	REQUIRE(CHECK_COLUMN(scheduled, 1, {0}));

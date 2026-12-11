@@ -449,7 +449,7 @@ void ListUniqueFunction(DataChunk &args, ExpressionState &state, Vector &result)
 AggregateFunctionCatalogEntry &GetListAggregateEntry(ClientContext &context, const string &function_name) {
 	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
 	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
-	                           Identifier(function_name)));
+		                       Identifier(function_name)));
 	D_ASSERT(func.type == CatalogType::AGGREGATE_FUNCTION_ENTRY);
 	return func;
 }

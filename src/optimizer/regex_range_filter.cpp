@@ -44,10 +44,10 @@ unique_ptr<LogicalOperator> RegexRangeFilter::Rewrite(unique_ptr<LogicalOperator
 			auto blob_input = BindBuiltinScalarExpression(context, "encode", std::move(arguments));
 			auto filter_left =
 			    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, blob_input->Copy(),
-			                                      make_uniq<BoundConstantExpression>(Value::BLOB_RAW(info.range_min)));
+				                                  make_uniq<BoundConstantExpression>(Value::BLOB_RAW(info.range_min)));
 			auto filter_right =
 			    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, std::move(blob_input),
-			                                      make_uniq<BoundConstantExpression>(Value::BLOB_RAW(info.range_max)));
+				                                  make_uniq<BoundConstantExpression>(Value::BLOB_RAW(info.range_max)));
 			auto filter_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
 			                                                         std::move(filter_left), std::move(filter_right));
 

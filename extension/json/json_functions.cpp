@@ -358,7 +358,7 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    // Figure out if the cast can succeed
 		    yyjson_read_err error;
 		    const auto doc = JSONCommon::ReadDocumentUnsafe(input.GetDataWriteable(), input.GetSize(),
-		                                                    JSONCommon::READ_FLAG, alc, &error);
+			                                                JSONCommon::READ_FLAG, alc, &error);
 		    if (!doc || !unsafe_yyjson_is_arr(doc->root)) {
 			    if (success) {
 				    if (!doc) {
@@ -367,8 +367,8 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 				    } else if (!unsafe_yyjson_is_arr(doc->root)) {
 					    auto truncated_input =
 					        input.GetSize() > 50
-					            ? StringUtil::TruncateUTF8TOByteLength(input.GetData(), input.GetSize(), 47)
-					            : input.GetString();
+						        ? StringUtil::TruncateUTF8TOByteLength(input.GetData(), input.GetSize(), 47)
+						        : input.GetString();
 					    HandleCastError::AssignError(
 					        StringUtil::Format("Cannot cast to list of JSON. Input \"%s\"", truncated_input),
 					        parameters);

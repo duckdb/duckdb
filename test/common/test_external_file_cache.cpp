@@ -452,7 +452,7 @@ TEST_CASE("Uncached remote reads honor EXACT request sizing", "[external_file_ca
 	CachingFileSystem cfs(cfs_bound, *db.instance);
 	auto handle =
 	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
-	                 FileFlags::FILE_FLAGS_READ);
+		             FileFlags::FILE_FLAGS_READ);
 
 	REQUIRE(ReadFull(*handle, READ_SIZE, READ_OFFSET) == content.substr(READ_OFFSET));
 	REQUIRE(recording_fs.TakeReads() == vector<FileRange> {{READ_OFFSET, BLOCK_SIZE},
@@ -778,7 +778,7 @@ TEST_CASE("Reads of remote files are rounded out to the minimum blocks around th
 	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto handle =
 	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
-	                 ReaderSizedFlags());
+		             ReaderSizedFlags());
 
 	REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
 	REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});

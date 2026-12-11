@@ -69,7 +69,7 @@ TEST_CASE("Parser statement copies round-trip through SQL", "[parser]") {
 	    {"INSTALL AND LOAD json FROM core", StatementType::LOAD_STATEMENT},
 	    {"FORCE INSTALL AND LOAD json", StatementType::LOAD_STATEMENT},
 	    {"CREATE OR REPLACE EXTENSION REPOSITORY repo WITH PREFIX 'https://example.com' USING PUBLIC KEYS 'a', 'b'",
-	     StatementType::LOAD_STATEMENT},
+		 StatementType::LOAD_STATEMENT},
 	    {"DROP EXTENSION REPOSITORY IF EXISTS repo", StatementType::LOAD_STATEMENT},
 	    {"UPDATE EXTENSIONS", StatementType::UPDATE_EXTENSIONS_STATEMENT},
 	    {"UPDATE EXTENSIONS (json, parquet)", StatementType::UPDATE_EXTENSIONS_STATEMENT},
@@ -86,8 +86,8 @@ TEST_CASE("Parser statement copies round-trip through SQL", "[parser]") {
 TEST_CASE("Parser query nodes remain equal after copying and reparsing", "[parser]") {
 	duckdb::vector<pair<string, StatementType>> statements {
 	    {"SELECT DISTINCT ON (a) a, sum(b) FROM tbl WHERE a > 0 GROUP BY GROUPING SETS ((a), ()) "
-	     "HAVING sum(b) > 0 QUALIFY row_number() OVER () = 1 ORDER BY a DESC NULLS LAST LIMIT 10 OFFSET 1",
-	     StatementType::SELECT_STATEMENT},
+		 "HAVING sum(b) > 0 QUALIFY row_number() OVER () = 1 ORDER BY a DESC NULLS LAST LIMIT 10 OFFSET 1",
+		 StatementType::SELECT_STATEMENT},
 	    {"SELECT * FROM tbl AT (VERSION => 42)", StatementType::SELECT_STATEMENT},
 	    {"DESCRIBE SELECT 42 AS answer", StatementType::SELECT_STATEMENT},
 	    {"SUMMARIZE SELECT 42 AS answer", StatementType::SELECT_STATEMENT},
@@ -95,21 +95,21 @@ TEST_CASE("Parser query nodes remain equal after copying and reparsing", "[parse
 	    {"UNPIVOT sales ON jan, feb INTO NAME month VALUE amount", StatementType::SELECT_STATEMENT},
 	    {"SELECT 1 AS a UNION BY NAME SELECT 2 AS b ORDER BY ALL LIMIT 2", StatementType::SELECT_STATEMENT},
 	    {"WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3) SELECT * FROM r",
-	     StatementType::SELECT_STATEMENT},
+		 StatementType::SELECT_STATEMENT},
 	    {"INSERT INTO target AS t (id, value) VALUES (1, DEFAULT) ON CONFLICT (id) DO UPDATE SET "
-	     "value = excluded.value WHERE t.value <> excluded.value RETURNING id, value",
-	     StatementType::INSERT_STATEMENT},
+		 "value = excluded.value WHERE t.value <> excluded.value RETURNING id, value",
+		 StatementType::INSERT_STATEMENT},
 	    {"UPDATE target AS t SET value = s.value, id = t.id + 1 FROM source AS s WHERE t.id = s.id RETURNING t.*",
-	     StatementType::UPDATE_STATEMENT},
+		 StatementType::UPDATE_STATEMENT},
 	    {"DELETE FROM target AS t USING source AS s WHERE t.id = s.id RETURNING t.id", StatementType::DELETE_STATEMENT},
 	    {"MERGE INTO target AS t USING source AS s ON t.id = s.id "
-	     "WHEN MATCHED AND s.value IS NULL THEN DELETE "
-	     "WHEN MATCHED THEN UPDATE SET value = s.value "
-	     "WHEN NOT MATCHED THEN INSERT (id, value) VALUES (s.id, s.value) "
-	     "WHEN NOT MATCHED BY SOURCE THEN UPDATE SET value = 'missing' RETURNING merge_action, t.*",
-	     StatementType::MERGE_INTO_STATEMENT},
+		 "WHEN MATCHED AND s.value IS NULL THEN DELETE "
+		 "WHEN MATCHED THEN UPDATE SET value = s.value "
+		 "WHEN NOT MATCHED THEN INSERT (id, value) VALUES (s.id, s.value) "
+		 "WHEN NOT MATCHED BY SOURCE THEN UPDATE SET value = 'missing' RETURNING merge_action, t.*",
+		 StatementType::MERGE_INTO_STATEMENT},
 	    {"WITH copied AS (COPY (SELECT 42 AS i) TO 'out.csv' (FORMAT CSV, RETURN_STATS)) SELECT * FROM copied",
-	     StatementType::SELECT_STATEMENT},
+		 StatementType::SELECT_STATEMENT},
 	};
 
 	for (auto &entry : statements) {

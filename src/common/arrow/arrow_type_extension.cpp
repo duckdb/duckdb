@@ -107,7 +107,7 @@ bool ArrowExtensionMetadata::operator==(const ArrowExtensionMetadata &other) con
 ArrowTypeExtension::ArrowTypeExtension(string vendor_name, string type_name, string arrow_format,
                                        shared_ptr<ArrowTypeExtensionData> type)
     : extension_metadata(ArrowExtensionMetadata::ARROW_EXTENSION_NON_CANONICAL, std::move(vendor_name),
-                         std::move(type_name), std::move(arrow_format)),
+	                     std::move(type_name), std::move(arrow_format)),
       type_extension(std::move(type)) {
 }
 
@@ -123,7 +123,7 @@ ArrowTypeExtension::ArrowTypeExtension(string vendor_name, string type_name,
                                        cast_duck_arrow_t duckdb_to_arrow)
     : populate_arrow_schema(populate_arrow_schema), get_type(get_type),
       extension_metadata(ArrowExtensionMetadata::ARROW_EXTENSION_NON_CANONICAL, std::move(vendor_name),
-                         std::move(type_name), {}),
+	                     std::move(type_name), {}),
       type_extension(std::move(type)) {
 	type_extension->arrow_to_duckdb = arrow_to_duckdb;
 	type_extension->duckdb_to_arrow = duckdb_to_arrow;
@@ -772,8 +772,8 @@ void ArrowTypeExtensionSet::Initialize(const DBConfig &config) {
 	config.RegisterArrowExtension({"arrow.uuid", "w:16", make_shared_ptr<ArrowTypeExtensionData>(LogicalType::UUID)});
 	config.RegisterArrowExtension(
 	    {"arrow.bool8", "c",
-	     make_shared_ptr<ArrowTypeExtensionData>(LogicalType::BOOLEAN, LogicalType::TINYINT, ArrowBool8::ArrowToDuck,
-	                                             ArrowBool8::DuckToArrow)});
+		 make_shared_ptr<ArrowTypeExtensionData>(LogicalType::BOOLEAN, LogicalType::TINYINT, ArrowBool8::ArrowToDuck,
+		                                         ArrowBool8::DuckToArrow)});
 
 	config.RegisterArrowExtension(
 	    {"DuckDB", "hugeint", "w:16", make_shared_ptr<ArrowTypeExtensionData>(LogicalType::HUGEINT)});
@@ -784,8 +784,8 @@ void ArrowTypeExtensionSet::Initialize(const DBConfig &config) {
 
 	config.RegisterArrowExtension(
 	    {"geoarrow.wkb", ArrowGeometry::PopulateSchema, ArrowGeometry::GetType,
-	     make_shared_ptr<ArrowTypeExtensionData>(LogicalType::GEOMETRY(), LogicalType::BLOB, ArrowGeometry::ArrowToDuck,
-	                                             ArrowGeometry::DuckToArrow)});
+		 make_shared_ptr<ArrowTypeExtensionData>(LogicalType::GEOMETRY(), LogicalType::BLOB, ArrowGeometry::ArrowToDuck,
+		                                         ArrowGeometry::DuckToArrow)});
 
 	// GEOGRAPHY shares the geoarrow.wkb encoding with GEOMETRY; the "edges" metadata distinguishes them on import
 	// (spherical -> GEOGRAPHY). It is registered under a distinct internal key so the registry does not see a
@@ -794,8 +794,8 @@ void ArrowTypeExtensionSet::Initialize(const DBConfig &config) {
 	// GetType inspects the edges to pick GEOMETRY vs GEOGRAPHY.
 	config.RegisterArrowExtension(
 	    {"geoarrow.wkb.geography", ArrowGeometry::PopulateSchema, ArrowGeometry::GetType,
-	     make_shared_ptr<ArrowTypeExtensionData>(LogicalType::GEOGRAPHY(), LogicalType::BLOB,
-	                                             ArrowGeometry::ArrowToDuck, ArrowGeometry::DuckToArrow)});
+		 make_shared_ptr<ArrowTypeExtensionData>(LogicalType::GEOGRAPHY(), LogicalType::BLOB,
+		                                         ArrowGeometry::ArrowToDuck, ArrowGeometry::DuckToArrow)});
 
 	// Types that are 1:n
 	config.RegisterArrowExtension({"arrow.json", &ArrowJson::PopulateSchema, &ArrowJson::GetType,
@@ -809,7 +809,7 @@ void ArrowTypeExtensionSet::Initialize(const DBConfig &config) {
 
 	config.RegisterArrowExtension(
 	    {"arrow.parquet.variant", &ArrowVariant::PopulateSchema, &ArrowVariant::GetType,
-	     make_shared_ptr<ArrowTypeExtensionData>(LogicalType::VARIANT(), ArrowVariant::StorageType(),
-	                                             ArrowVariant::ArrowToDuck, ArrowVariant::DuckToArrow)});
+		 make_shared_ptr<ArrowTypeExtensionData>(LogicalType::VARIANT(), ArrowVariant::StorageType(),
+		                                         ArrowVariant::ArrowToDuck, ArrowVariant::DuckToArrow)});
 }
 } // namespace duckdb

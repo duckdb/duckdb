@@ -205,9 +205,9 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 					string csv_row = current_line_position.ReconstructCurrentLine(mock, result.buffer_handles, true);
 					auto error =
 					    CSVError::LineSizeError(result.state_machine.options, lines_per_batch, csv_row,
-					                            result.last_position.GetGlobalPosition(
+						                        result.last_position.GetGlobalPosition(
 					                                result.state_machine.options.buffer_size_option.GetValue(), false),
-					                            result.state_machine.options.file_path);
+						                        result.state_machine.options.file_path);
 					error_handler->Error(error);
 					result.error = true;
 					return;

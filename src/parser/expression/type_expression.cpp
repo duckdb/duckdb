@@ -141,7 +141,7 @@ string TypeExpression::ToString() const {
 				auto &collate_expr = params.back()->Cast<ConstantExpression>();
 				stack.push_back(
 				    StackItem {nullptr, StringUtil::Format("VARCHAR(%s)",
-				                                           SQLString(collate_expr.GetLiteral().ToValue().ToString()))});
+					                                       SQLString(collate_expr.GetLiteral().ToValue().ToString()))});
 			} else if (qual.empty() && type_name == "INTERVAL" && !params.empty()) {
 				// We ignore interval types parameters.
 				stack.push_back(StackItem {nullptr, "INTERVAL"});

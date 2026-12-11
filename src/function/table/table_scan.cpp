@@ -1078,7 +1078,7 @@ static unique_ptr<IndexScanState> TryInitializeIndexScan(const IndexReadHandle<A
 	if (key_columns->size() == 1) {
 		auto filter_expr =
 		    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, bound_ref.Copy(),
-		                                      make_uniq<BoundConstantExpression>(key_columns->GetValue(0, 0)));
+			                                  make_uniq<BoundConstantExpression>(key_columns->GetValue(0, 0)));
 		return art->TryInitializeScan(index_expr, *filter_expr);
 	}
 

@@ -135,7 +135,7 @@ TEST_CASE("RelationProperties uses the same cast proof for projected keys", "[ap
 		if (registered_override) {
 			CastFunctionSet::Get(*connection.context)
 			    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT,
-			                          BoundCastInfo(SingletonCollapsingCast));
+				                      BoundCastInfo(SingletonCollapsingCast));
 		}
 		connection.BeginTransaction();
 		Parser parser(*connection.context);

@@ -13,7 +13,7 @@ void DuckDBLogSinkTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	    [](ClientContext &context, RowAppender &rows) {
 		    for (auto &sink : LogManager::Get(context).GetLogSinkTypes()) {
 			    rows.Append(sink.name, Value::BOOLEAN(sink.internal),
-			                sink.extension_name.empty() ? Value() : Value(sink.extension_name));
+				            sink.extension_name.empty() ? Value() : Value(sink.extension_name));
 		    }
 	    });
 	// another connection can register a log sink between two scans

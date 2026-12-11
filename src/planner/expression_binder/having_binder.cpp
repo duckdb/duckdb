@@ -55,7 +55,7 @@ BindResult HavingBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, i
 		ErrorData local_error(
 		    ExceptionType::BINDER,
 		    StringUtil::Format("column %s must appear in the GROUP BY clause or be used in an aggregate function",
-		                       column_name));
+			                   column_name));
 		return BindInEnclosingScope(expr_ptr->Cast<ColumnRefExpression>(), depth, expr_ptr, std::move(local_error));
 	}
 

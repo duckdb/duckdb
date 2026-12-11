@@ -20,7 +20,7 @@ static const DefaultCompressionMethod internal_compression_methods[] = {
     {CompressionType::COMPRESSION_RLE, RLEFun::GetFunction, RLEFun::TypeIsSupported},
     {CompressionType::COMPRESSION_BITPACKING, BitpackingFun::GetFunction, BitpackingFun::TypeIsSupported},
     {CompressionType::COMPRESSION_DICTIONARY, DictionaryCompressionFun::GetFunction,
-     DictionaryCompressionFun::TypeIsSupported},
+	 DictionaryCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_CHIMP, ChimpCompressionFun::GetFunction, ChimpCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_PATAS, PatasCompressionFun::GetFunction, PatasCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_ALP, AlpCompressionFun::GetFunction, AlpCompressionFun::TypeIsSupported},
@@ -29,9 +29,9 @@ static const DefaultCompressionMethod internal_compression_methods[] = {
     {CompressionType::COMPRESSION_ZSTD, ZSTDFun::GetFunction, ZSTDFun::TypeIsSupported},
     {CompressionType::COMPRESSION_ROARING, RoaringCompressionFun::GetFunction, RoaringCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_EMPTY, EmptyValidityCompressionFun::GetFunction,
-     EmptyValidityCompressionFun::TypeIsSupported},
+	 EmptyValidityCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_DICT_FSST, DictFSSTCompressionFun::GetFunction,
-     DictFSSTCompressionFun::TypeIsSupported},
+	 DictFSSTCompressionFun::TypeIsSupported},
     {CompressionType::COMPRESSION_AUTO, nullptr, nullptr}};
 
 idx_t CompressionFunctionSet::GetCompressionIndex(PhysicalType physical_type) {

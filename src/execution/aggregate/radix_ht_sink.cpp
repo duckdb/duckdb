@@ -355,7 +355,7 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
 	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
-	                    temporary_memory_state.GetRemainingSize());
+		                temporary_memory_state.GetRemainingSize());
 	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context.GetContext(), remaining_size);
 }
 
@@ -546,7 +546,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		if (gstate.combined_hll_complete && !gstate.external && !gstate.partitions.empty()) {
 			const auto estimate =
 			    std::ceil(RadixHTConfig::FINALIZE_DISTINCT_HEADROOM * static_cast<double>(gstate.combined_hll.Count()) /
-			              static_cast<double>(gstate.partitions.size()));
+				          static_cast<double>(gstate.partitions.size()));
 			gstate.estimated_groups_per_partition = estimate < static_cast<double>(gstate.count_before_combining)
 			                                            ? LossyNumericCast<idx_t>(estimate)
 			                                            : gstate.count_before_combining;

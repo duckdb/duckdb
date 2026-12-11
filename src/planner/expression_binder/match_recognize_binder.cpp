@@ -791,7 +791,7 @@ BindResult MatchRecognizeDefineBinder::BindNavigated(unique_ptr<ParsedExpression
 		auto &supplied = match_number->Cast<BoundColumnRefExpression>();
 		return BindResult(
 		    make_uniq<BoundColumnRefExpression>(Identifier("__mr_classifier"), LogicalType::VARCHAR,
-		                                        ColumnBinding(supplied.Binding().table_index, ProjectionIndex(slot))));
+			                                    ColumnBinding(supplied.Binding().table_index, ProjectionIndex(slot))));
 	}
 	if (step != 0) {
 		throw InternalException("MATCH_RECOGNIZE stepped a navigation that is not over CLASSIFIER()");

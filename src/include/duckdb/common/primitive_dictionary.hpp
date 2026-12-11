@@ -67,7 +67,7 @@ public:
 	      allocated_dictionary(allocator.Allocate(capacity * sizeof(primitive_dictionary_entry_t))),
 	      allocated_target(allocator.Allocate(std::is_same<TGT, string_t>::value
 	                                              ? MinValue(INITIAL_TARGET_CAPACITY, maximum_target_capacity)
-	                                              : capacity * sizeof(TGT))),
+												  : capacity * sizeof(TGT))),
 	      target_stream(allocated_target.get(), allocated_target.GetSize()),
 	      dictionary(reinterpret_cast<primitive_dictionary_entry_t *>(allocated_dictionary.get())), full(false) {
 		ClearAllSlots();

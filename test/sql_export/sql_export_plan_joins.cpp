@@ -142,9 +142,9 @@ TEST_CASE("Logical plan SQL export preserves join output maps and empty sides",
 			join->right_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
 			join->conditions.emplace_back(
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(1010), ProjectionIndex(0))),
+				                                    ColumnBinding(TableIndex(1010), ProjectionIndex(0))),
 			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
-			                                        ColumnBinding(TableIndex(1011), ProjectionIndex(0))),
+				                                    ColumnBinding(TableIndex(1011), ProjectionIndex(0))),
 			    ExpressionType::COMPARE_EQUAL);
 			join->children.push_back(std::move(left));
 			join->children.push_back(std::move(right));

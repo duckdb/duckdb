@@ -351,7 +351,7 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 			// UPDATE captures OLD as reserved columns that must be renamed; INSERT/DELETE expose it as-is.
 			body_map[trigger.referencing_old_table] =
 			    update_old_capture ? MakeUpdateOldAliasCTE(table, base_cte_name, old_capture_names)
-			                       : MakeTransitionTableAliasCTE(base_cte_name, injected_names);
+				                   : MakeTransitionTableAliasCTE(base_cte_name, injected_names);
 		}
 
 		outer.cte_map.map[body_cte_name] = std::move(trig_cte);
@@ -713,7 +713,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 
 	auto trigger_mat_cte =
 	    make_uniq<LogicalMaterializedCTE>(trigger_cte_name, trigger_cte_idx, col_types.size(), std::move(trigger_plan),
-	                                      std::move(outer_query), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+		                                  std::move(outer_query), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
 	trigger_mat_cte->ResolveOperatorTypes();
 
 	bound.plan->children[1] = std::move(trigger_mat_cte);

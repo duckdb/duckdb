@@ -684,7 +684,7 @@ static bool ConvertVariantToList(FromVariantConversionData &conversion_data, Vec
 	if (!collection_result.success) {
 		conversion_data.error =
 		    StringUtil::Format("Expected to find VARIANT(ARRAY), found VARIANT(%s) instead, can't convert",
-		                       EnumUtil::ToString(collection_result.wrong_type));
+			                   EnumUtil::ToString(collection_result.wrong_type));
 		return false;
 	}
 	idx_t total_children = 0;
@@ -757,7 +757,7 @@ static bool ConvertVariantToArray(FromVariantConversionData &conversion_data, Ve
 	if (!collection_result.success) {
 		conversion_data.error =
 		    StringUtil::Format("Expected to find VARIANT(ARRAY), found VARIANT(%s) instead, can't convert",
-		                       EnumUtil::ToString(collection_result.wrong_type));
+			                   EnumUtil::ToString(collection_result.wrong_type));
 		return false;
 	}
 
@@ -770,7 +770,7 @@ static bool ConvertVariantToArray(FromVariantConversionData &conversion_data, Ve
 		if (child_data_entry.child_count != array_size) {
 			conversion_data.error =
 			    StringUtil::Format("Array size '%d' was expected, found '%d', can't convert VARIANT", array_size,
-			                       child_data_entry.child_count);
+				                   child_data_entry.child_count);
 			return false;
 		}
 	}
@@ -820,7 +820,7 @@ static bool ConvertVariantToStruct(FromVariantConversionData &conversion_data, V
 	if (!collection_result.success) {
 		conversion_data.error =
 		    StringUtil::Format("Expected to find VARIANT(OBJECT), found VARIANT(%s) instead, can't convert",
-		                       EnumUtil::ToString(collection_result.wrong_type));
+			                   EnumUtil::ToString(collection_result.wrong_type));
 		return false;
 	}
 
@@ -901,7 +901,7 @@ static bool ConvertVariantToTuple(FromVariantConversionData &conversion_data, Ve
 	if (!collection_result.success) {
 		conversion_data.error =
 		    StringUtil::Format("Expected to find VARIANT(ARRAY), found VARIANT(%s) instead, can't convert",
-		                       EnumUtil::ToString(collection_result.wrong_type));
+			                   EnumUtil::ToString(collection_result.wrong_type));
 		return false;
 	}
 

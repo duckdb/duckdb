@@ -177,11 +177,15 @@ TEST_CASE("Both close phases use the same callback snapshot", "[api][connection_
 	first->register_on_close = make_shared_ptr<OrderedCallback>(events, "c");
 	ExtensionCallback::Register(DBConfig::GetConfig(*db.instance), first);
 	ExtensionCallback::Register(DBConfig::GetConfig(*db.instance), second);
-	{ Connection connection(db); }
+	{
+		Connection connection(db);
+	}
 	vector<string> expected {"a:open:1", "b:open:1", "a:close:2", "b:close:2", "a:unregistered:1", "b:unregistered:1"};
 	CHECK(events == expected);
 	events.clear();
-	{ Connection connection(db); }
+	{
+		Connection connection(db);
+	}
 	expected = {"a:open:1",  "b:open:1",         "c:open:1",         "a:close:2",       "b:close:2",
 	            "c:close:2", "a:unregistered:1", "b:unregistered:1", "c:unregistered:1"};
 	CHECK(events == expected);

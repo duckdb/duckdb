@@ -56,7 +56,7 @@ BlockMemory::~BlockMemory() { // NOLINT: allow internal exceptions
 			GetBufferManager().DeleteTemporaryFile(*this);
 		}
 	} catch (...) { // NOLINT
-		            // FIXME: log silent exceptions.
+	                // FIXME: log silent exceptions.
 	}
 }
 
@@ -166,7 +166,7 @@ BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, Mem
     : block_manager(block_manager), block_alloc_size(block_manager.GetBlockAllocSize()),
       block_header_size(block_manager.GetBlockHeaderSize()), block_id(block_id_p),
       memory_p(make_shared_ptr<BlockMemory>(block_manager.GetBufferManager(), block_id_p, tag_p, std::move(buffer_p),
-                                            destroy_buffer_upon_p, size_p, std::move(reservation))),
+	                                        destroy_buffer_upon_p, size_p, std::move(reservation))),
       memory(*memory_p) {
 }
 
@@ -178,7 +178,7 @@ BlockHandle::~BlockHandle() { // NOLINT: allow internal exceptions
 	try {
 		block_manager.UnregisterPersistentBlock(*this);
 	} catch (...) { // NOLINT
-		            // FIXME: log silent exceptions.
+	                // FIXME: log silent exceptions.
 	}
 }
 

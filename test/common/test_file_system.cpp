@@ -370,7 +370,9 @@ TEST_CASE("Extended directory operations report target ownership", "[file_system
 
 	auto file_path = TestCreatePath("try_create_directory_file");
 	fs.TryRemoveFile(file_path);
-	{ auto handle = fs.OpenFile(file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW); }
+	{
+		auto handle = fs.OpenFile(file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	}
 	REQUIRE_THROWS(fs.CreateDirectoryExtended(file_path, {CreateDirectoryMode::SINGLE}));
 	REQUIRE_THROWS(fs.RemoveDirectoryExtended(file_path, {RemoveDirectoryMode::SINGLE}));
 	fs.RemoveFile(file_path);
@@ -845,7 +847,7 @@ void CanonicalizationTest::Test(const std::vector<CanonicalizationTest> &test_ca
 			if (canonical_abs_a != canonical_a) {
 				failures.emplace_back(
 				    StringUtil::Format("Canonical abs - relative path mismatch %s <> %s (original: %s)",
-				                       canonical_abs_a, canonical_a, test.a));
+					                   canonical_abs_a, canonical_a, test.a));
 			}
 			REQUIRE(1 == 1);
 		}

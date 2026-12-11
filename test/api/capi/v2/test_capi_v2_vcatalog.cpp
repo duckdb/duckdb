@@ -646,7 +646,7 @@ void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vca
 	}
 	recorder->invalid_order_rejected =
 	    duckdb_v2_vcatalog_table_scan_bind_set_order_preservation(info, static_cast<DUCKDB_V2_ORDER_PRESERVATION>(99),
-	                                                              nullptr) != DUCKDB_V2_ERROR_NONE;
+		                                                          nullptr) != DUCKDB_V2_ERROR_NONE;
 	if (duckdb_v2_vcatalog_table_scan_bind_set_cardinality(info, TABLE_ROWS, true, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_table_scan_bind_set_order_preservation(info, DUCKDB_V2_ORDER_PRESERVATION_INSERTION_ORDER,
 	                                                              err) != DUCKDB_V2_ERROR_NONE) {
@@ -903,7 +903,7 @@ bool RejectsInvalidViews(CatalogState &state) {
 	duckdb_v2_vcatalog_entry_handle view = nullptr;
 	auto rejected =
 	    duckdb_v2_vcatalog_view_builder_create_from_sql(state.schemas[0], not_a_view.data(), not_a_view.size(),
-	                                                    &builder, nullptr) != DUCKDB_V2_ERROR_NONE &&
+		                                                &builder, nullptr) != DUCKDB_V2_ERROR_NONE &&
 	    !builder;
 	if (duckdb_v2_vcatalog_view_builder_create(state.schemas[0], name.data(), name.size(), &builder, nullptr) !=
 	    DUCKDB_V2_ERROR_NONE) {

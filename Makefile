@@ -848,23 +848,24 @@ format_venv:
 		mkdir -p "$(dir $(FORMAT_VENV))" && \
 		$(PYTHON) -m venv "$(FORMAT_VENV)"; \
 	fi
-	@$(FORMAT_PYTHON) -m pip show black >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install black==24.*
-	@$(FORMAT_PYTHON) -m pip show cmake-format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install cmake-format
-	@$(FORMAT_PYTHON) -m pip show clang_format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install clang_format==11.0.1
-	@$(FORMAT_PYTHON) -m pip show ruamel.yaml >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install ruamel.yaml==0.18.16
-	@$(FORMAT_PYTHON) -m pip show mdformat >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install mdformat==0.7.22
-	@$(FORMAT_PYTHON) -m pip show typos >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install typos==1.45.1
+	@"$(FORMAT_PYTHON)" scripts/format_dependencies.py
 
 # Venv holding capigen (the C API generator) and the formatters it needs, pinned by api_spec/pyproject.toml
 .PHONY: capigen_venv
+# Serialize setup when generation and formatting share a venv.
+ifeq ($(abspath $(CAPIGEN_VENV)),$(abspath $(FORMAT_VENV)))
+capigen_venv: format_venv
+endif
 capigen_venv:
 	@if [ ! -x "$(CAPIGEN_PYTHON)" ]; then \
 		mkdir -p "$(dir $(CAPIGEN_VENV))" && \
 		$(PYTHON) -m venv "$(CAPIGEN_VENV)" && \
 		$(CAPIGEN_PYTHON) -m pip install -U pip; \
 	fi
+	@"$(CAPIGEN_PYTHON)" scripts/format_dependencies.py
 	@for package in capigen ruamel.yaml mdformat typos; do \
 		$(CAPIGEN_PYTHON) -m pip show "$$package" >/dev/null 2>&1 || { \
+			$(CAPIGEN_PYTHON) -m pip install -U pip && \
 			$(CAPIGEN_PYTHON) -m pip install --group api_spec/pyproject.toml:generate; \
 			exit $$?; \
 		}; \

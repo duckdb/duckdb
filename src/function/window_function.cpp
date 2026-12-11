@@ -83,7 +83,7 @@ BindWindowFunctionInput::BindWindowFunctionInput(ClientContext &context_p, Bound
                                                  OptionalOrderTypes order_types_p, OptionalOrderTypes arg_order_types_p,
                                                  optional_ptr<Binder> binder_p)
     : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
-                        binder_p),
+	                    binder_p),
       bound_function(bound_function_p), order_types(order_types_p), arg_order_types(arg_order_types_p) {
 }
 
