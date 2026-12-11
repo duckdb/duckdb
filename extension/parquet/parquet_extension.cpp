@@ -266,7 +266,7 @@ static vector<ParquetSortingColumn> DeriveSortingColumns(const vector<BoundOrder
 		sorting_column.column_index = reference.Index();
 		sorting_column.descending = order_column.type == OrderType::DESCENDING;
 		sorting_column.nulls_first = order_column.null_order == OrderByNullType::NULLS_FIRST;
-		result.push_back(std::move(sorting_column));
+		result.push_back(sorting_column);
 	}
 	return result;
 }
