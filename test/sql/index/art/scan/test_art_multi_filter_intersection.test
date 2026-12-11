@@ -232,6 +232,54 @@ SELECT a FROM multifilter WHERE a BETWEEN 1 AND 25 AND b = 3 ORDER BY a;
 statement ok
 RESET index_scan_max_count;
 
+# A probe that exceeds its capacity is dropped and the earlier candidates are kept.
+
+statement ok
+SET index_scan_percentage = 0;
+
+statement ok
+SET index_scan_max_count = 25;
+
+statement ok
+CREATE TABLE skewed(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO skewed SELECT i, CASE WHEN i % 2 = 0 THEN 1000000 ELSE 0 END FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX skewed_a ON skewed(a);
+
+statement ok
+CREATE INDEX skewed_b ON skewed(b);
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_skewed.json'
+
+query I
+SELECT list(a ORDER BY a) FROM skewed WHERE a BETWEEN 0 AND 9 AND b > 999900
+----
+[0, 2, 4, 6, 8]
+
+statement ok
+RESET enable_profiling
+
+query I
+SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_skewed.json'
+----
+10
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
 # A NULL constant is not a bound the estimate can use, and the scan stays on the single-ART path.
 
 statement ok
