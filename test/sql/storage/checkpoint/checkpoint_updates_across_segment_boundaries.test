@@ -36,3 +36,25 @@ query III
 SELECT count(*) FILTER (WHERE s IS NULL AND i % 15 = 0), count(*) FILTER (WHERE s = 'updated' || i), count(*) FILTER (WHERE s = repeat('x', 500) || i) FROM t
 ----
 667	1333	8000
+
+# strings too long to be inlined live in the update segment's string heap
+statement ok
+UPDATE t SET s = CASE WHEN i % 3 = 0 THEN NULL ELSE repeat('u', 40) || i END WHERE i % 5 = 0
+
+statement ok
+UPDATE t SET s = repeat('w', 3000) || i WHERE i % 7 = 1
+
+statement ok
+CHECKPOINT
+
+query IIII
+SELECT count(*) FILTER (WHERE s IS NULL), count(*) FILTER (WHERE s = repeat('u', 40) || i), count(*) FILTER (WHERE s = repeat('w', 3000) || i), count(*) FILTER (WHERE s = repeat('x', 500) || i) FROM t
+----
+571	1143	1429	6857
+
+restart
+
+query IIII
+SELECT count(*) FILTER (WHERE s IS NULL), count(*) FILTER (WHERE s = repeat('u', 40) || i), count(*) FILTER (WHERE s = repeat('w', 3000) || i), count(*) FILTER (WHERE s = repeat('x', 500) || i) FROM t
+----
+571	1143	1429	6857
