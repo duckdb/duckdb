@@ -31,7 +31,7 @@ unique_ptr<Expression> ConjunctionSimplificationRule::RemoveExpression(BoundConj
 	return nullptr;
 }
 
-//! Whether a volatile child stands in front of the constant: replacing the conjunction would drop its evaluation
+//! Whether a volatile child stands in front of the constant, whose evaluation replacing the conjunction would drop
 static bool HasVolatileChildBefore(const BoundConjunctionExpression &conj, const Expression &constant_expr) {
 	for (auto &child : conj.GetChildren()) {
 		if (child.get() == &constant_expr) {

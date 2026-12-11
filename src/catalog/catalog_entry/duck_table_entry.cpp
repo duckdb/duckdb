@@ -56,7 +56,7 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 }
 
 //! Throws when an expression an ALTER writes to the WAL holds an empty member name that the storage version of the
-//! database cannot replay; a replayed ALTER was checked when it was issued
+//! database cannot replay, while a replayed ALTER was checked when it was issued
 static void CheckAlterExpressionCanBeReplayed(const AlterInfo &info, const ParsedExpression &expression,
                                               AttachedDatabase &db) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {

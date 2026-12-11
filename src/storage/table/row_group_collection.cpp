@@ -2531,7 +2531,7 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 	InitializeCreateIndexScan(state);
 
 	// Rows inserted by any transaction are verified (ALL_ROWS), so only the deletes depend on the snapshot.
-	// Skip only the rows whose delete this transaction sees: a row that a concurrent transaction deleted after this
+	// Skip only the rows whose delete this transaction sees. A row that a concurrent transaction deleted after this
 	// transaction started is still visible to it, and the optimizer relies on NOT NULL for every row the
 	// transaction can read.
 	ScanOptions scan_options {TransactionData(transaction)};

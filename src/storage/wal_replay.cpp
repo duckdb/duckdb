@@ -266,7 +266,7 @@ public:
 		return deserializer.ReadProperty<WALType>(100, "wal_type") == WALType::WAL_FLUSH;
 	}
 
-	//! Whether a WAL_FLUSH entry follows in the WAL: the transaction of the entries before it was committed
+	//! Whether a WAL_FLUSH entry follows in the WAL, so that the entries before it belong to a committed transaction
 	static bool FlushEntryFollows(ReplayState &state_p, BufferedFileReader &stream) {
 		try {
 			while (!stream.Finished()) {
@@ -276,7 +276,7 @@ public:
 						return true;
 					}
 				} catch (std::exception &ex) {
-					// another entry that was read in full but cannot be deserialized: keep looking
+					// keep looking past another entry that was read in full but cannot be deserialized
 					if (ErrorData(ex).Type() != ExceptionType::SERIALIZATION) {
 						throw;
 					}
@@ -744,7 +744,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		con.Query("ROLLBACK");
 		ErrorData error(ex);
 		// The entries up to the last WAL_FLUSH were read in full by the scan above, so a failure to replay one of them
-		// is not a truncated WAL: ignoring it would silently drop its transaction and every transaction behind it.
+		// is not a truncated WAL. Ignoring it would silently drop its transaction and every transaction behind it.
 		error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 	} catch (...) {
 		// exception thrown in WAL replay: rollback
@@ -995,8 +995,8 @@ static vector<StorageIndex> IndexedColumnIds(const Index &index) {
 }
 
 //! Removes rows the replayed transaction deleted from an index it created. The image of the index in the WAL still
-//! holds them: it was written before the commit removed them from the index. The columns in fetched are the indexed
-//! columns, in table order.
+//! holds them, as it was written before the commit removed them from the index. The columns in fetched are the
+//! indexed columns, in table order.
 static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table_types,
                                   const vector<StorageIndex> &column_ids, DataChunk &fetched, Vector &row_ids) {
 	// the index expressions refer to all table columns
@@ -1048,7 +1048,7 @@ void WriteAheadLogDeserializer::RemoveDeletesFromReplayIndexes(DataTable &storag
 		ColumnFetchState fetch_state(context.GetContext());
 		storage.Fetch(transaction, fetched, column_ids, row_ids, count, fetch_state);
 		if (fetched.size() != count) {
-			// a row the transaction cannot see: the delete reports the conflict
+			// the delete reports the conflict for a row the transaction cannot see
 			continue;
 		}
 		RemoveFromReplayIndex(*info.index, table_types, column_ids, fetched, row_ids);

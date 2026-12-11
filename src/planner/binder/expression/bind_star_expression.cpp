@@ -438,7 +438,7 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 		return nullptr;
 	}
 	struct_relation = struct_binding;
-	// a NULL struct is still a row of the relation that holds the column: count by that relation's marker
+	// a NULL struct is still a row of the relation that holds the column, so count by that relation's marker
 	auto row_id = GetRowIdColumn(*struct_binding);
 	if (row_id) {
 		return row_id;

@@ -273,7 +273,7 @@ private:
 	atomic<bool> building;
 	//! The transaction building the index (0 if not built in place)
 	const transaction_t build_transaction;
-	//! The query building the index: connections that share a transaction can build indexes at the same time
+	//! The query building the index, as connections that share a transaction can build indexes at the same time
 	const idx_t build_query;
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;

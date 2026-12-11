@@ -60,7 +60,7 @@ void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t>
 	D_ASSERT(select_columns.size() == select_list.size());
 	for (idx_t i = 0; i < select_list.size(); i++) {
 		auto &expr = select_list[i];
-		// use the result column of the expression: a preceding expression might have been expanded
+		// use the result column of the expression, as a preceding expression might have been expanded
 		idx_t index = reorder_idx[select_columns[i]];
 		// now check if the node is already in the set of expressions
 		auto expr_entry = bind_state.projection_map.find(*expr);

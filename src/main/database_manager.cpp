@@ -271,9 +271,9 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 		context.CountWrite();
 		return db_ref;
 	} catch (...) {
-		// the attach is refused after the database was added to the list of databases (e.g. the transaction already
-		// used the name for another database): the transaction has no record of it, so a rollback would not detach
-		// it - take it out of the list again
+		// The attach is refused after the database was added to the list of databases, e.g. because the transaction
+		// already used the name for another database. The transaction has no record of it, so a rollback would not
+		// detach it. Take it out of the list again.
 		DetachInternal(name, attached_db.get());
 		throw;
 	}

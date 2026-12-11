@@ -73,7 +73,7 @@ public:
 	virtual unique_ptr<QueryNode> Copy() const = 0;
 
 	//! Appends the result modifiers to the printed node. Modifiers that do not fit one ORDER BY / LIMIT / OFFSET
-	//! level were written behind a parenthesized select: the levels in front of them are printed in parentheses
+	//! level were written behind a parenthesized select. The levels in front of them are printed in parentheses
 	//! again, so that the printed statement parses back to this node.
 	string ResultModifiersToString(const string &node) const;
 

@@ -189,7 +189,7 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	// an ALTER publishes to the new table, which shares the index list
 	auto &target = alter_table_info ? table.Parent().Cast<DuckTableEntry>().GetStorage() : storage;
 	auto index_entry = target.FinishIndexBuild(context, transaction, std::move(bound_index), index_oid, check_mode);
-	// the transaction may have changed the table before: the index gets transaction-local indexes for those changes
+	// the index gets transaction-local indexes for the changes the transaction made to the table before
 	local_storage.InitializeIndexesOfNewIndex(context, target, *index_entry);
 
 	return SinkFinalizeType::READY;

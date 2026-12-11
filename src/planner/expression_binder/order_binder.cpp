@@ -147,7 +147,7 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		return BindConstant(*expr);
 	}
 	case ExpressionClass::POSITIONAL_REFERENCE: {
-		// ORDER BY #n: a positional reference names a result column, as the ordinal does (e.g. ORDER BY 1)
+		// a positional reference (ORDER BY #n) names a result column, as the ordinal does (e.g. ORDER BY 1)
 		return BindConstant(*expr);
 	}
 	case ExpressionClass::COLUMN_REF: {

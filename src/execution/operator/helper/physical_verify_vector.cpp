@@ -94,7 +94,7 @@ static bool CanShareConstantValue(const Value &left, const Value &right) {
 		return true;
 	}
 	case PhysicalType::INTERVAL: {
-		// equal intervals need not be the same value: 1 month and 30 days are equal
+		// equal intervals need not be the same value, as 1 month and 30 days are equal
 		auto left_interval = left.GetValueUnsafe<interval_t>();
 		auto right_interval = right.GetValueUnsafe<interval_t>();
 		return left_interval.months == right_interval.months && left_interval.days == right_interval.days &&

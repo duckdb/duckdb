@@ -507,7 +507,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// order row groups by their statistics and prune them for ORDER BY + LIMIT/OFFSET
-	// Skip when the plan contains a DML CTE: the row groups to skip for the OFFSET are chosen from the
+	// Skip when the plan contains a DML CTE. The row groups to skip for the OFFSET are chosen from the
 	// row group statistics at plan time, which the DML CTE can invalidate before the scan runs.
 	if (!plan->CTEContainsDML()) {
 		RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {

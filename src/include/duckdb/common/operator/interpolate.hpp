@@ -25,7 +25,7 @@ struct InterpolateOperator {
 
 template <>
 double InterpolateOperator::Operation(const double &lo, const double d, const double &hi);
-//! 64-bit integers (DECIMALs of 10 to 18 digits): exact where a value is not a double exactly
+//! 64-bit integers (DECIMALs of 10 to 18 digits) stay exact where a value is not a double exactly
 template <>
 int64_t InterpolateOperator::Operation(const int64_t &lo, const double d, const int64_t &hi);
 template <>

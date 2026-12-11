@@ -6,7 +6,7 @@ namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
 
-//! Whether a constant stands behind a volatile predicate: stripping the tree would drop the predicate's evaluation
+//! Whether a constant stands behind a volatile predicate, whose evaluation stripping the tree would drop
 static bool HasConstantBehindVolatile(const vector<unique_ptr<Expression>> &expressions) {
 	bool volatile_seen = false;
 	for (auto &expr : expressions) {

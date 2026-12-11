@@ -78,7 +78,7 @@ public:
 	MangledDependencyName() = delete;
 
 public:
-	//! Format: MangledEntryName\0\0MangledEntryName
+	//! The mangled names of both entries, joined by two null bytes
 	Identifier name;
 };
 

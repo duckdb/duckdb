@@ -131,8 +131,8 @@ bool JoinSimplification::GetColumnBinding(const Expression &expr, ColumnBinding 
 			auto &func = expr.Cast<BoundFunctionExpression>();
 			return func.GetChildren().size() == 1 && GetColumnBinding(*func.GetChildren()[0], binding);
 		}
-		// a cast is only non-NULL if its input is when it propagates NULLs: a cast to UNION turns a NULL into a union
-		// with a NULL member
+		// a cast is only non-NULL if its input is when it propagates NULLs, while a cast to UNION turns a NULL into
+		// a union with a NULL member
 		if (!expr.PropagatesNullValues()) {
 			return false;
 		}

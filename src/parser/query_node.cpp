@@ -84,7 +84,7 @@ string CommonTableExpressionMap::ToString() const {
 }
 
 string QueryNode::ResultModifiersToString(const string &node) const {
-	// a statement level holds one ORDER BY followed by one LIMIT / OFFSET: a modifier that does not fit the level
+	// a statement level holds one ORDER BY followed by one LIMIT / OFFSET, so a modifier that does not fit the level
 	// was written behind a parenthesized select, and everything in front of it is printed in parentheses again
 	string result;
 	idx_t parenthesized_levels = 0;

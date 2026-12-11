@@ -89,7 +89,7 @@ ProjectionIndex GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState 
 	if (used_entry != used_aliases.end()) {
 		// the select list entry has already been bound to before!
 		// this happens if we group on the same entry twice, e.g. GROUP BY k, 1 or GROUP BY 1, k
-		// the second grouping has no effect: the caller folds it into the group that took over the entry
+		// the second grouping has no effect, and the caller folds it into the group that took over the entry
 		return used_entry->second;
 	}
 	if (select_list_idx >= node.select_list.size()) {
@@ -99,7 +99,7 @@ ProjectionIndex GroupBinder::ReplaceSelectRef(SelectNode &node, SelectBindState 
 	expr_ptr = std::move(node.select_list[select_list_idx]);
 	// now replace the original expression in the select list with a reference to this group
 	// the reference is resolved by the position of the select list entry (BaseSelectBinder::BindGroupReference),
-	// never by the name of this placeholder: a name could collide with an alias or a column of the query
+	// never by the name of this placeholder, which could collide with an alias or a column of the query
 	node.select_list[select_list_idx] = make_uniq<ColumnRefExpression>(Identifier(to_string(select_list_idx)));
 	// remember which group took over the select list entry
 	used_aliases[select_list_idx] = group_index;

@@ -171,10 +171,10 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	}
 
-	// Dropping a table with foreign keys takes several steps: the foreign key constraint is removed from every main
+	// Dropping a table with foreign keys takes several steps. The foreign key constraint is removed from every main
 	// key table and the entry itself is dropped. Any of these steps can fail with an error that does not invalidate
 	// the transaction, so a failure has to leave none of the other steps behind. The main key tables are altered
-	// first: if a later step fails, the constraints that were removed are added back
+	// first, so that the constraints that were removed can be added back if a later step fails.
 	idx_t altered_count = 0;
 	auto restore_foreign_keys = [&]() {
 		for (idx_t i = altered_count; i > 0; i--) {

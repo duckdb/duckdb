@@ -600,9 +600,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			earlier = GroupBinder::FindDuplicateGroup(bind_state, ProjectionIndex(i), *grp);
 		}
 		if (earlier.IsValid()) {
-			// this term is an earlier term again: it refers to the same select list entry (GROUP BY 1, k), or it is
+			// this term is an earlier term again, as it refers to the same select list entry (GROUP BY 1, k), or it is
 			// the same expression now that select list references are replaced (GROUP BY 1, a % 2).
-			// the parser keeps one group for a term that is written twice (GROUP BY k, k): do the same here
+			// the parser keeps one group for a term that is written twice (GROUP BY k, k), and so does the binder
 			GroupBinder::FoldDuplicateGroup(statement.groups, bind_state, ProjectionIndex(i), earlier);
 			continue;
 		}
@@ -733,7 +733,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		unique_ptr<Expression> expr;
 		auto group_entry = bind_state.used_group_aliases.find(i);
 		if (group_entry != bind_state.used_group_aliases.end()) {
-			// a GROUP BY term took over this entry: it refers to that group, by position and not by a name
+			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
 			expr = select_binder.BindGroupReference(statement.select_list[i], group_entry->second, &result_type);
 		} else {
 			expr = select_binder.Bind(statement.select_list[i], &result_type, true);

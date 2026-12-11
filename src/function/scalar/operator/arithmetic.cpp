@@ -2199,7 +2199,7 @@ int64_t InterpolateOperator::Operation(const int64_t &lo, const double d, const 
 	} else {
 		sum += magnitude;
 	}
-	//	Truncation towards zero: a negative sum with a dropped fraction is one above its floor
+	//	Truncation towards zero puts a negative sum with a dropped fraction one above its floor
 	if (sum.upper < 0 && inexact) {
 		sum += hugeint_t(1);
 	}

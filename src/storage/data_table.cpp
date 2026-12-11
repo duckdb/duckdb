@@ -589,7 +589,7 @@ void DataTable::ScanTransactionDeletes(DuckTransaction &transaction, const vecto
 	bool visible_done = false;
 	// the row ids of a vector without deletes come as a sequence vector
 	unique_ptr<VectorIterator<row_t>> visible_row_ids;
-	// both scans deliver their rows in row id order: a row of the first scan missing from the second is deleted
+	// both scans deliver their rows in row id order, so a row of the first scan missing from the second is deleted
 	auto next_visible = [&](row_t &row_id) {
 		while (!visible_done) {
 			if (visible_pos < visible_chunk.size()) {
@@ -918,7 +918,7 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	bool local_error = false;
 	auto local_verification = sibling_storage != nullptr;
 	if (local_verification) {
-		// a deferred key has no transaction-local index: its rows are verified when committing
+		// a deferred key has no transaction-local index, as its rows are verified when committing
 		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
 		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
 	}

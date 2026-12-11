@@ -201,7 +201,7 @@ static bool SortKeyOrderDiffers(const LogicalType &type) {
 	});
 }
 
-//! The keys the comparison operators compare: the arguments with their collations pushed, e.g. a TIMETZ by its instant
+//! The keys the comparison operators compare, the arguments with their collations pushed (a TIMETZ by its instant)
 struct LeastGreatestNestedState : public FunctionLocalState {
 	LeastGreatestNestedState(ClientContext &context, const BoundFunctionExpression &expr) : executor(context) {
 		auto &children = expr.GetChildren();
@@ -222,7 +222,7 @@ struct LeastGreatestNestedState : public FunctionLocalState {
 		key_chunk.Initialize(Allocator::Get(context), key_types);
 	}
 
-	//! Whether a collation was pushed: otherwise the arguments are their own keys
+	//! Whether a collation was pushed, as otherwise the arguments are their own keys
 	bool collated = false;
 	vector<unique_ptr<Expression>> keys;
 	ExpressionExecutor executor;
@@ -234,7 +234,7 @@ unique_ptr<FunctionLocalState> LeastGreatestNestedInit(ExpressionState &state, c
 	return make_uniq<LeastGreatestNestedState>(state.GetClientContext(), expr);
 }
 
-//! least / greatest over a nested type that sort keys order differently: compares the arguments as the operators do
+//! least / greatest over a nested type that sort keys order differently, comparing the arguments as the operators do
 template <class OP>
 void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	if (args.ColumnCount() == 1) {
@@ -276,7 +276,7 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 	auto &values = stacked_values.data[0];
 	auto &stacked_key_values = lstate.collated ? stacked_keys.data[0] : values;
 
-	// the pick of every row: the first argument that is not NULL, until a later one compares better
+	// the pick of every row, the first argument that is not NULL until a later one compares better
 	SelectionVector pick(count);
 	bool has_pick[STANDARD_VECTOR_SIZE];
 	auto first_validity = args.data[0].Validity();
@@ -308,7 +308,7 @@ void LeastGreatestNestedFunction(DataChunk &args, ExpressionState &state, Vector
 		if (candidate_count == 0) {
 			continue;
 		}
-		// the rows to compare, flat and dense: the nested comparators expect no dictionary over the stacked rows
+		// the rows to compare, flat and dense since the nested comparators expect no dictionary over stacked rows
 		Vector candidate_keys(keys.get().data[c], candidates, candidate_count);
 		candidate_keys.Flatten();
 		Vector current_keys(stacked_key_values, current, candidate_count);
@@ -339,7 +339,7 @@ unique_ptr<BaseStatistics> PropagateLeastGreatestStats(ClientContext &context, F
 	}
 	if (return_type.id() == LogicalTypeId::TIME_TZ) {
 		// the min/max of TIMETZ statistics follow the stored bits (time first, then offset), while least/greatest
-		// pick by the instant: the bounds of the arguments do not bound the value that is picked
+		// pick by the instant, so the bounds of the arguments do not bound the value that is picked
 		return nullptr;
 	}
 	constexpr bool IS_LEAST = std::is_same_v<LEAST_GREATER_OP, LeastOp>;

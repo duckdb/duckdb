@@ -31,7 +31,7 @@ public:
 	//! Returns the earlier group that has the same expression as the group at the given index, if any
 	static ProjectionIndex FindDuplicateGroup(SelectBindState &bind_state, ProjectionIndex index,
 	                                          ParsedExpression &expr);
-	//! Removes the group at the given index: everything that refers to it refers to the earlier group instead
+	//! Removes the group at the given index and points everything that referred to it at the earlier group
 	static void FoldDuplicateGroup(GroupByNode &groups, SelectBindState &bind_state, ProjectionIndex index,
 	                               ProjectionIndex earlier);
 

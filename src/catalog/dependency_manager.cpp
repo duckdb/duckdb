@@ -58,7 +58,7 @@ MangledEntryName::MangledEntryName(const CatalogEntryInfo &info) {
 }
 
 MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const MangledEntryName &to) {
-	// the two names are joined by two null bytes: a mangled entry name is a list of non-empty parts joined by single
+	// the two names are joined by two null bytes. A mangled entry name is a list of non-empty parts joined by single
 	// null bytes, so it never holds two null bytes in a row and the key gives back both names. With a single null
 	// byte two different pairs can share a key when schema paths are nested, e.g. ("Sequence\0a\0s",
 	// "Table\0Table\0q\0t") and ("Sequence\0a\0s\0Table", "Table\0q\0t")
@@ -578,13 +578,13 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 		                          object.SourceInfo().name);
 	}
 	// The subject can also be gone without a deleted entry in its place, when its schema was dropped (and possibly
-	// created again): it is not found now, but it was there for the transaction that created the dependency
+	// created again). It is not found now, but it was there for the transaction that created the dependency.
 	if (!lookup_result.result && !LookupEntry(transaction, info) && LookupEntry(snapshot_transaction, info)) {
 		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted", name);
 	}
 	if (subject.flags.IsOwnership()) {
-		// The rules of an ownership link were checked when the statement ran: check the owned entry and the rules
-		// again, against everything that has been committed since
+		// The rules of an ownership link were checked when the statement ran. Check the owned entry and the rules
+		// again, against everything that has been committed since.
 		auto owner = LookupEntry(transaction, object.SourceInfo());
 		auto owned_entry = LookupEntry(transaction, object.EntryInfo());
 		if (owner && !owned_entry) {

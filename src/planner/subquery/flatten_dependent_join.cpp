@@ -1712,8 +1712,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_UNNEST: {
-		// a NULL list unnests to no row; any other list emits rows for an all-NULL input row, and a row that is not
-		// all-NULL (e.g. [coalesce(sum(x), 0)]) or more than one row is not "no row" to the operators above
+		// a NULL list unnests to no row, but any other list emits rows for an all-NULL input row, and a row that
+		// is not all-NULL (e.g. [coalesce(sum(x), 0)]) or more than one row is not "no row" to the operators above
 		propagate_null_values = propagate_null_values && ExpressionsBecomeNull(binder.context, *plan);
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}

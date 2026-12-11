@@ -630,7 +630,7 @@ unique_ptr<BaseStatistics> ILikePropagateStats(ClientContext &context, FunctionS
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
 	D_ASSERT(child_stats.size() >= 2);
-	// the ASCII operator lowercases byte-wise: neither the string nor the pattern may contain unicode
+	// the ASCII operator lowercases byte-wise, so neither the string nor the pattern may contain unicode
 	if (!StringStats::CanContainUnicode(child_stats[0]) && !StringStats::CanContainUnicode(child_stats[1])) {
 		expr.FunctionMutable().SetFunctionCallback(ScalarFunction::BinaryFunction<string_t, string_t, bool, ASCII_OP>);
 	}
