@@ -7,6 +7,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
@@ -1025,6 +1026,17 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	if (!GetIntegralCastChain(context, *column.input_expression, casts) || casts.size() < 2 ||
 	    cast_functions.CanOverrideDefaultCast(column.storage_type, column.input_expression->GetReturnType())) {
 		return;
+	}
+	if (!column.value_preserving_input) {
+		for (auto &cast : casts) {
+			auto &cast_expr = cast.get();
+			if (CMUtils::GetExpressionType(cast_expr) != CMExpressionType::CAST &&
+			    !BoundCastExpression::IsTryCast(cast_expr) &&
+			    RuntimeFilterCastUtil::RuntimeFilterCastCanFail(BoundCastExpression::Child(cast_expr).GetReturnType(),
+			                                                    cast_expr.GetReturnType())) {
+				return;
+			}
+		}
 	}
 	// Successful integer casts preserve the value; extra filter matches are harmless.
 	auto target_type = column.input_expression->GetReturnType();

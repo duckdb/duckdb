@@ -254,7 +254,7 @@ SELECT COUNT(*) FROM (
 ----
 3
 
-# Join filters may hide narrowing cast errors.
+# Nested casts must be reconstructed in order, even when the final type matches storage.
 statement ok
 CREATE TABLE probe_nested_cast (k BIGINT);
 
@@ -262,12 +262,15 @@ statement ok
 INSERT INTO probe_nested_cast VALUES (1), (3), (3000000000);
 
 statement ok
+INSERT INTO probe_nested_cast SELECT range FROM range(10, 100010);
+
+statement ok
 CREATE TABLE build_nested_cast (k BIGINT);
 
 statement ok
 INSERT INTO build_nested_cast VALUES (1), (3);
 
-statement maybe
+statement error
 SELECT count(*)
 FROM probe_nested_cast p
 JOIN build_nested_cast b
@@ -285,7 +288,7 @@ JOIN build_nested_cast b
 2
 
 # Cast paths discovered in separate projections must compose from storage to the join key.
-statement maybe
+statement error
 SELECT count(*)
 FROM (
   SELECT CAST(k AS BIGINT) AS k
@@ -296,7 +299,7 @@ JOIN build_nested_cast b USING (k)
 <REGEX>:Conversion Error:.*out of range.*
 
 # The same composition applies to aggregate group expressions.
-statement maybe
+statement error
 SELECT count(*)
 FROM (
   SELECT CAST(CAST(k AS INTEGER) AS BIGINT) AS k
@@ -306,3 +309,42 @@ FROM (
 JOIN build_nested_cast b USING (k)
 ----
 <REGEX>:Conversion Error:.*out of range.*
+
+# Shared CTE runtime filters must also preserve throwing cast chains.
+statement error
+WITH c AS MATERIALIZED (SELECT k FROM probe_nested_cast)
+SELECT count(*) FROM (
+  SELECT c.k FROM c JOIN (SELECT k FROM build_nested_cast WHERE k = 1) d1
+    ON CAST(CAST(c.k AS INTEGER) AS BIGINT) = d1.k
+  UNION ALL
+  SELECT c.k FROM c JOIN (SELECT k FROM build_nested_cast WHERE k = 3) d2
+    ON CAST(CAST(c.k AS INTEGER) AS BIGINT) = d2.k
+);
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+# Mixed TRY_CAST and throwing CAST chains must preserve conversion errors.
+statement error
+SELECT count(*)
+FROM probe_nested_cast p
+JOIN build_nested_cast b
+  ON TRY_CAST(CAST(p.k AS SMALLINT) AS UTINYINT) = b.k::UTINYINT;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO probe_nested_cast VALUES (-1);
+
+statement error
+SELECT count(*)
+FROM probe_nested_cast p
+JOIN build_nested_cast b
+  ON CAST(TRY_CAST(p.k AS SMALLINT) AS UTINYINT) = b.k::UTINYINT;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement ok
+ROLLBACK;

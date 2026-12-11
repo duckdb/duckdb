@@ -132,6 +132,44 @@ TEST_CASE("Runtime filter input preserves the original bound cast", "[api][runti
 	REQUIRE(ExpressionExecutor::EvaluateScalar(*con.context, *input) == Value::BIGINT(17));
 }
 
+TEST_CASE("RuntimeFilterUsesTryCast inspects nested casts", "[api][runtime_filter_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("Inner narrowing cast wrapped in widening cast") {
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+		auto inner = BoundCastExpression::AddCastToType(*con.context, std::move(ref), LogicalType::INTEGER, false);
+		auto outer = BoundCastExpression::AddCastToType(*con.context, std::move(inner), LogicalType::BIGINT, false);
+		JoinFilterPushdownColumn column;
+		REQUIRE(JoinFilterPushdownUtil::PushdownJoinFilterExpression(*outer, column));
+		column.storage_type = LogicalType::BIGINT;
+		REQUIRE(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(column));
+	}
+
+	SECTION("Inner TRY_CAST wrapped in widening cast") {
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+		auto inner = BoundCastExpression::AddCastToType(*con.context, std::move(ref), LogicalType::INTEGER, true);
+		auto outer = BoundCastExpression::AddCastToType(*con.context, std::move(inner), LogicalType::BIGINT, false);
+		JoinFilterPushdownColumn column;
+		REQUIRE(JoinFilterPushdownUtil::PushdownJoinFilterExpression(*outer, column));
+		column.storage_type = LogicalType::BIGINT;
+		REQUIRE(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(column));
+	}
+
+	SECTION("Widening cast chain does not need TRY_CAST") {
+		auto ref = make_uniq<BoundColumnRefExpression>(LogicalType::SMALLINT,
+		                                               ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+		auto inner = BoundCastExpression::AddCastToType(*con.context, std::move(ref), LogicalType::INTEGER, false);
+		auto outer = BoundCastExpression::AddCastToType(*con.context, std::move(inner), LogicalType::BIGINT, false);
+		JoinFilterPushdownColumn column;
+		REQUIRE(JoinFilterPushdownUtil::PushdownJoinFilterExpression(*outer, column));
+		column.storage_type = LogicalType::SMALLINT;
+		REQUIRE_FALSE(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(column));
+	}
+}
+
 TEST_CASE("Runtime filter target cache reuses nested aggregate answers", "[api][runtime_filter_input]") {
 	for (bool supported : {false, true}) {
 		for (idx_t depth : {idx_t(8), idx_t(64)}) {

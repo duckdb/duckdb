@@ -457,8 +457,8 @@ JOIN phj_build_narrow_cast b
 ----
 analyzed_plan	<REGEX>:(?s).*PRF.*
 
-# Removing intermediate runtime-filter casts may hide conversion errors.
-statement maybe
+# Unproven narrowing cast chains must retain conversion errors.
+statement error
 SELECT count(*)
 FROM phj_probe_narrow_cast p
 JOIN phj_build_narrow_cast b
@@ -544,7 +544,7 @@ JOIN bf_build_narrow_cast_errors b
 ----
 analyzed_plan	<REGEX>:(?s).*BF.*
 
-statement maybe
+statement error
 SELECT count(*)
 FROM phj_probe_narrow_cast p
 JOIN bf_build_narrow_cast_errors b
