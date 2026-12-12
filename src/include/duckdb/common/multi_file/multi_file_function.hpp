@@ -16,6 +16,7 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/statistics/distinct_statistics.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -1265,10 +1266,10 @@ public:
 		if (multiple_files && bind_data.union_readers.size() != bind_data.file_list->GetTotalFileCount()) {
 			return nullptr;
 		}
-		auto get_statistics = [&](BaseUnionData &reader) {
+		auto get_statistics = [&](BaseUnionData &reader, unique_ptr<DistinctStatistics> &distinct_statistics) {
 			unique_ptr<BaseStatistics> stats;
 			try {
-				stats = reader.GetStatistics(context, col_name);
+				stats = reader.GetStatisticsWithDistinct(context, col_name, distinct_statistics);
 			} catch (std::exception &ex) {
 				// statistics that cannot be decoded just mean there are none - the data itself may still read fine
 				if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
@@ -1276,31 +1277,47 @@ public:
 				}
 				return unique_ptr<BaseStatistics>();
 			}
-			if (stats && (stats->GetType() != bind_data.types[primary_index] ||
+			if (stats && (!stats->GetType().EqualsIncludingCollation(bind_data.types[primary_index]) ||
 			              (!bind_data.file_options.bound_schema.empty() &&
 			               !bind_data.MatchesPhysicalColumn(primary_index, col_name, stats->GetType())))) {
-				// Positional child statistics require the physical root to match the scan's output layout.
+				// Statistics require the physical column to match the output layout and value semantics.
 				return unique_ptr<BaseStatistics>();
 			}
 			return stats;
 		};
 		unique_ptr<BaseStatistics> result;
 		if (multiple_files) {
+			unique_ptr<DistinctStatistics> distinct_statistics;
 			for (auto &union_reader : bind_data.union_readers) {
 				auto rows = union_reader->TryGetCardinalityEstimate();
 				if (rows.IsValid() && rows.GetIndex() == 0) {
 					// an empty file has no statistics, and no values the merged bounds must cover
 					continue;
 				}
-				auto stats = get_statistics(*union_reader);
+				unique_ptr<DistinctStatistics> file_distinct_statistics;
+				auto stats = get_statistics(*union_reader, file_distinct_statistics);
 				if (!stats) {
 					return nullptr;
+				}
+				if (stats->CanHaveNoNull()) {
+					if (!result || !result->CanHaveNoNull()) {
+						distinct_statistics = std::move(file_distinct_statistics);
+					} else if (distinct_statistics && file_distinct_statistics) {
+						distinct_statistics->Merge(*file_distinct_statistics);
+					} else {
+						// A partial sketch does not describe the whole scan.
+						distinct_statistics.reset();
+					}
 				}
 				if (!result) {
 					result = std::move(stats);
 				} else {
 					result->Merge(*stats);
 				}
+			}
+			if (distinct_statistics) {
+				D_ASSERT(result);
+				result->SetDistinctCount(distinct_statistics->GetCount());
 			}
 		} else {
 			result = bind_data.initial_reader ? bind_data.initial_reader->GetStatistics(context, col_name)

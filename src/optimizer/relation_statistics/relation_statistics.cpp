@@ -2,8 +2,8 @@
 
 namespace duckdb {
 
-DistinctCount::DistinctCount(CardinalityValue distinct_count, DistinctCountSource source)
-    : distinct_count(distinct_count), source(source) {
+DistinctCount::DistinctCount(CardinalityValue distinct_count, DistinctCountSource source, idx_t lower_bound)
+    : distinct_count(distinct_count), source(source), lower_bound(lower_bound) {
 }
 
 void SemiAntiJoinDomainEvidence::TightenDomainBound(idx_t bound) {
@@ -46,6 +46,11 @@ RelationColumnStats::RelationColumnStats(ColumnBinding binding, DistinctCount to
                                          SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence)
     : binding(binding), total_domain(total_domain), current_domain(current_domain),
       semi_anti_join_domain_evidence(semi_anti_join_domain_evidence), name(std::move(name)) {
+	// Filtering can shrink the current domain below the source's observed floor.
+	this->current_domain.lower_bound = 0;
+	if (this->total_domain.source != DistinctCountSource::UPPER_BOUND) {
+		this->total_domain.lower_bound = 0;
+	}
 }
 
 optional<CardinalityValue> RelationColumnStats::GetSupportedSemiAntiDomainSize() const {
@@ -138,6 +143,8 @@ void RelationStats::Verify(const vector<ColumnBinding> &bindings) const {
 		(void)column;
 		D_ASSERT(column.current_domain.distinct_count <= column.total_domain.distinct_count);
 		D_ASSERT(column.current_domain.distinct_count <= cardinality);
+		D_ASSERT(column.current_domain.lower_bound == 0);
+		D_ASSERT(column.total_domain.distinct_count >= CardinalityValue(column.total_domain.lower_bound));
 	}
 }
 

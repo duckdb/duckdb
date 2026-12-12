@@ -1689,6 +1689,10 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 		SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
 		row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
 		                   updates_slice);
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			transaction.StageDistinctUpdate(row_groups, column_ids[i].index, updates_slice.data[i],
+			                                updates_slice.size());
+		}
 	}
 }
 
@@ -1713,16 +1717,20 @@ void DataTable::UpdateColumn(DuckTableEntry &table, ClientContext &context, Vect
 	updates.Flatten();
 	row_ids.Flatten();
 	row_groups->UpdateColumn(transaction, table, row_ids, column_path, updates);
+	if (column_path.size() == 1) {
+		transaction.StageDistinctUpdate(row_groups, column_path[0], updates.data[0], updates.size());
+	}
 }
 
 //===--------------------------------------------------------------------===//
 // Statistics
 //===--------------------------------------------------------------------===//
-unique_ptr<BaseStatistics> DataTable::GetStatistics(ClientContext &context, const StorageIndex &column_id) {
+unique_ptr<BaseStatistics> DataTable::GetStatistics(ClientContext &context, const StorageIndex &column_id,
+                                                    optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	if (column_id.IsRowIdColumn()) {
 		return nullptr;
 	}
-	return row_groups->CopyStats(column_id);
+	return row_groups->CopyStats(column_id, distinct_statistics);
 }
 
 void DataTable::SetDistinct(column_t column_id, unique_ptr<DistinctStatistics> distinct_stats) {

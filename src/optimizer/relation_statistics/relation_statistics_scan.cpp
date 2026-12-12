@@ -11,6 +11,7 @@
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -50,14 +51,25 @@ static idx_t GetMinMaxDistinctCount(const BaseStatistics &base_stats, idx_t base
 	return CapMinMaxDistinctCount(distinct_count.GetIndex(), base_table_cardinality);
 }
 
-static DistinctCount GetDistinctCountFromStats(BaseStatistics &base_stats, idx_t base_table_cardinality) {
+static DistinctCount GetDistinctCountFromStats(const BaseStatistics &base_stats, idx_t base_table_cardinality,
+                                               bool binary_equality) {
 	auto distinct_count = base_stats.GetDistinctCount();
-	if (distinct_count > 0) {
-		return DistinctCount(distinct_count, DistinctCountSource::HLL);
+	const bool exact = base_stats.GetDistinctCountType() == DistinctCountType::EXACT;
+	if (distinct_count > 0 && binary_equality) {
+		auto source = exact ? DistinctCountSource::EXACT : DistinctCountSource::HLL;
+		return DistinctCount(distinct_count, source);
 	}
+	// Collation can collapse bytewise values. An exact raw count still bounds the collated domain.
+	auto upper_bound =
+	    !binary_equality && exact ? optional_idx(distinct_count) : base_stats.GetDistinctCountUpperBound();
 	distinct_count = GetMinMaxDistinctCount(base_stats, base_table_cardinality);
 	if (distinct_count > 0) {
 		return DistinctCount(distinct_count, DistinctCountSource::MIN_MAX);
+	}
+	if (upper_bound.IsValid() && upper_bound.GetIndex() > 0) {
+		auto lower_bound = binary_equality ? base_stats.GetDistinctCountLowerBound() : 0;
+		auto estimate = MaxValue(lower_bound, MinValue(base_table_cardinality, upper_bound.GetIndex()));
+		return DistinctCount(estimate, DistinctCountSource::UPPER_BOUND, lower_bound);
 	}
 	return DistinctCount(0, DistinctCountSource::CARDINALITY);
 }
@@ -625,19 +637,23 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		ColumnIndex fallback_column(get.GetAnyColumn());
 		auto column_id = get.GetColumnIds().empty() ? fallback_column : get.GetColumnIndex(binding);
 		auto column_statistics = GetColumnStatistics(get, context, column_id);
-		auto total_domain = column_statistics ? GetDistinctCountFromStats(*column_statistics, base_table_cardinality)
-		                                      : DistinctCount(0, DistinctCountSource::CARDINALITY);
+		auto &column_type = get.GetColumnType(column_id);
+		const bool binary_equality = column_type.id() != LogicalTypeId::VARCHAR ||
+		                             CollationBinding::IsBinaryVarcharCollation(context, column_type);
+		auto total_domain = column_statistics
+		                        ? GetDistinctCountFromStats(*column_statistics, base_table_cardinality, binary_equality)
+		                        : DistinctCount(0, DistinctCountSource::CARDINALITY);
 		if (total_domain.distinct_count == 0) {
 			total_domain = DistinctCount(base_table_cardinality, DistinctCountSource::CARDINALITY);
 		}
 		result.columns.emplace_back(binding, total_domain,
 		                            Identifier(get.GetName() + "." + get.GetColumnName(column_id)));
-		if (column_statistics && column_statistics->GetType().EqualsIncludingCollation(get.GetColumnType(column_id))) {
+		if (column_statistics && column_statistics->GetType().EqualsIncludingCollation(column_type)) {
 			scan_statistics.push_back(std::move(*column_statistics));
 			// kept so a projection above the scan can bound keys derived from this column
 			result.columns.back().base_stats = make_shared_ptr<BaseStatistics>(scan_statistics.back().Copy());
 		} else {
-			scan_statistics.push_back(BaseStatistics::CreateUnknown(get.GetColumnType(column_id)));
+			scan_statistics.push_back(BaseStatistics::CreateUnknown(column_type));
 		}
 	}
 	RelationColumnStatsLookup columns(result);

@@ -696,12 +696,24 @@ static unique_ptr<BaseStatistics> ReadColumnStatistics(const FileMetaData &file_
                                                        const ParquetColumnSchema &column,
                                                        const ParquetOptions &parquet_options) {
 	unique_ptr<BaseStatistics> column_stats;
+	const bool read_distinct_count = column.type.id() == LogicalTypeId::VARCHAR &&
+	                                 column.parquet_type == Type::BYTE_ARRAY && column.max_repeat == 0 &&
+	                                 !parquet_options.RepairsInvalidUTF8();
 
 	for (idx_t row_group_idx = 0; row_group_idx < file_meta_data.row_groups.size(); row_group_idx++) {
 		auto &row_group = file_meta_data.row_groups[row_group_idx];
 		auto chunk_stats = column.Stats(file_meta_data, parquet_options, row_group_idx, row_group.columns);
 		if (!chunk_stats) {
 			return nullptr;
+		}
+		// A footer count describes the stored values, and its treatment of NULLs can vary by writer.
+		if (read_distinct_count && !chunk_stats->CanHaveNull()) {
+			const auto &metadata = row_group.columns[column.column_index].meta_data;
+			const auto &stats = metadata.statistics;
+			if (stats.__isset.distinct_count && stats.distinct_count > 0 &&
+			    stats.distinct_count <= metadata.num_values) {
+				chunk_stats->SetDistinctCount(NumericCast<idx_t>(stats.distinct_count), DistinctCountType::EXACT);
+			}
 		}
 		if (!column_stats) {
 			column_stats = std::move(chunk_stats);

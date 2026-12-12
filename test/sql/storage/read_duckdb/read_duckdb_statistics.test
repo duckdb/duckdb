@@ -1,0 +1,169 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_statistics.test
+# description: read_duckdb forwards native column statistics
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats.db' AS rd
+
+statement ok
+CREATE TABLE rd.items (id INTEGER, doubled AS (id * 2), g VARCHAR);
+
+statement ok
+INSERT INTO rd.items SELECT i, 'G' || (i // 2000) FROM range(12000) r(i);
+
+statement ok
+DETACH rd
+
+# The requested column follows a generated column in the file's logical schema.
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (SELECT stats(g) AS s FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db') LIMIT 1);
+----
+6	G0	G5
+
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (
+  SELECT stats(g) AS s FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db'], union_by_name=true) LIMIT 1
+);
+----
+6	G0	G5
+
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db') WHERE g = 'G0';
+----
+2000
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_overlap.db' AS other;
+CREATE TABLE other.items AS SELECT 'G' || (i // 2000) AS g FROM range(12000) r(i);
+DETACH other;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_disjoint.db' AS disjoint;
+CREATE TABLE disjoint.items AS SELECT 'G' || (6 + i // 2000) AS g FROM range(12000) r(i);
+DETACH disjoint;
+
+# Overlapping values count once, while disjoint values from both files contribute.
+query I
+SELECT stats(g)['approx_unique']::UBIGINT
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_overlap.db'], union_by_name=true)
+LIMIT 1;
+----
+6
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT > 6
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true)
+LIMIT 1;
+----
+true
+
+query II
+SELECT count(*), count(DISTINCT g)
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true);
+----
+24000	12
+
+# UNION ALL has the input estimates but no sketches with which to combine them.
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM (
+  SELECT g FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db')
+  UNION ALL
+  SELECT g FROM read_duckdb('{TEST_DIR}/read_duckdb_stats_disjoint.db')
+) LIMIT 1;
+----
+NULL
+
+# If an input is absent from the bind-time cache, its domain is unknown.
+query I
+SELECT stats(g)['approx_unique']::UBIGINT
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_disjoint.db'])
+LIMIT 1;
+----
+NULL
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_incompatible.db' AS incompatible;
+CREATE TABLE incompatible.items AS SELECT (i % 6)::INTEGER AS g FROM range(12000) r(i);
+DETACH incompatible;
+
+# The integer sketch describes integer hashes, not the resulting strings.
+query I
+SELECT stats(g)['approx_unique']::UBIGINT
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_incompatible.db'],
+                 union_by_name=true)
+LIMIT 1;
+----
+NULL
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_nulls.db' AS nulls_file;
+CREATE TABLE nulls_file.items AS SELECT NULL::VARCHAR AS g FROM range(12000);
+DETACH nulls_file;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM (
+  SELECT g FROM read_duckdb('{TEST_DIR}/read_duckdb_stats_nulls.db')
+  UNION ALL
+  SELECT g FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db')
+) LIMIT 1;
+----
+6
+
+# A file with only NULLs contributes no values to the sketch.
+query I
+WITH baseline AS (
+  SELECT stats(g)['approx_unique']::UBIGINT AS ndv
+  FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true)
+  LIMIT 1
+), with_nulls AS (
+  SELECT stats(g)['approx_unique']::UBIGINT AS ndv
+  FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_nulls.db',
+                    '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true)
+  LIMIT 1
+)
+SELECT baseline.ndv = with_nulls.ndv FROM baseline, with_nulls;
+----
+true
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_unobserved.db' AS unobserved;
+CREATE TABLE unobserved.items AS SELECT NULL::VARCHAR AS g FROM range(12000);
+UPDATE unobserved.items SET g = 'New' || (rowid // 2000);
+DETACH unobserved;
+
+# Updating values added distinct keys outside the append-time sketch.
+query II
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_stats_unobserved.db')
+LIMIT 1;
+----
+6	6
+
+# The updated sketch contributes to the combined scan.
+query I
+SELECT stats(g)['approx_unique']::UBIGINT > 12
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_unobserved.db',
+                  '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true)
+LIMIT 1;
+----
+true
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_nocase.db' AS nocase_file;
+CREATE TABLE nocase_file.items (g VARCHAR COLLATE NOCASE);
+INSERT INTO nocase_file.items SELECT NULL FROM range(12000);
+DETACH nocase_file;
+ATTACH '{TEST_DIR}/read_duckdb_stats_binary.db' AS binary_file;
+CREATE TABLE binary_file.items AS SELECT CASE i // 6000 WHEN 0 THEN 'A' ELSE 'a' END AS g FROM range(12000) r(i);
+DETACH binary_file;
+
+# A case-insensitive union cannot reuse the binary column's scalar count or sketch.
+query II
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats_nocase.db', '{TEST_DIR}/read_duckdb_stats_binary.db'],
+                 union_by_name=true)
+LIMIT 1;
+----
+NULL	1

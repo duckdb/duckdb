@@ -248,13 +248,15 @@ const ColumnList &DuckTableEntry::GetColumns() const {
 	return columns;
 }
 
-unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context, const StorageIndex &column_id) {
+unique_ptr<BaseStatistics>
+DuckTableEntry::GetStatistics(ClientContext &context, const StorageIndex &column_id,
+                              optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	if (context.transaction.HasActiveTransaction() && context.transaction.ActiveTransaction().IsShared()) {
 		// connections sharing the transaction can write values outside of the statistics before the query reads them
 		return nullptr;
 	}
 	// Get the committed statistics
-	auto stats = storage->GetStatistics(context, column_id);
+	auto stats = storage->GetStatistics(context, column_id, distinct_statistics);
 	if (!stats) {
 		return nullptr;
 	}
@@ -263,6 +265,10 @@ unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context,
 	auto local_table_storage = local_storage.GetStorage(*storage);
 	if (!local_table_storage) {
 		return stats;
+	}
+	if (distinct_statistics) {
+		// The stored sketch only describes committed data.
+		distinct_statistics->reset();
 	}
 	auto local_stats = local_table_storage->GetCollection().CopyStats(column_id);
 	if (!local_stats) {
@@ -273,6 +279,12 @@ unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context,
 }
 
 unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
+	return GetStatistics(context, column_id, nullptr);
+}
+
+unique_ptr<BaseStatistics>
+DuckTableEntry::GetStatistics(ClientContext &context, column_t column_id,
+                              optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	if (IsVirtualColumn(column_id)) {
 		// no stats for virtual columns (yet?)
 		return nullptr;
@@ -282,7 +294,7 @@ unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context,
 		return nullptr;
 	}
 	auto storage_index = GetStorageIndex(ColumnIndex(column_id));
-	return GetStatistics(context, storage_index);
+	return GetStatistics(context, storage_index, distinct_statistics);
 }
 
 unique_ptr<BlockingSample> DuckTableEntry::GetSample() {

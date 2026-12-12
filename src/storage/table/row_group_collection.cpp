@@ -1117,13 +1117,24 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 	} while (pos < updates.size());
 
 	auto l = stats.GetLock();
-	for (auto &row_group : updated_row_groups) {
-		for (auto &column_id : column_ids) {
+	for (auto &column_id : column_ids) {
+		for (auto &row_group : updated_row_groups) {
 			// Use EXPAND_BOUNDS here: the row group stats include original data already counted in collection stats,
 			// so additive stats (like total_string_length) cannot be maintained correctly here. EXPAND_BOUNDS
 			// correctly expands min/max bounds while invalidating total_string_length until the next checkpoint.
 			stats.MergeStats(*l, column_id.index, *row_group.get().GetStatistics(column_id.index),
 			                 StatsMergeType::EXPAND_BOUNDS);
+		}
+	}
+	if (!transaction.transaction) {
+		// Appended rows being updated belong to this transaction alone.
+		Vector hashes(LogicalType::HASH);
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			auto &column_stats = stats.GetStats(*l, column_ids[i].index);
+			if (column_stats.HasDistinctStats()) {
+				DistinctStatistics::UpdateSampleSketch(*column_stats.DistinctStats().log, updates.data[i],
+				                                       updates.size(), hashes);
+			}
 		}
 	}
 }
@@ -1195,8 +1206,8 @@ void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntr
 
 		auto lock = stats.GetLock();
 		auto primary_column_idx = column_path[0];
-		current_row_group.MergeIntoStatistics(primary_column_idx,
-		                                      stats.GetStats(*lock, primary_column_idx).Statistics());
+		auto &column_stats = stats.GetStats(*lock, primary_column_idx);
+		current_row_group.MergeIntoStatistics(primary_column_idx, column_stats.Statistics());
 	} while (pos < updates.size());
 }
 
@@ -2560,8 +2571,14 @@ void RowGroupCollection::CopyStats(TableStatistics &other_stats) {
 	stats.CopyStats(other_stats);
 }
 
-unique_ptr<BaseStatistics> RowGroupCollection::CopyStats(const StorageIndex &column_id) {
-	return stats.CopyStats(column_id);
+unique_ptr<BaseStatistics>
+RowGroupCollection::CopyStats(const StorageIndex &column_id,
+                              optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
+	return stats.CopyStats(column_id, distinct_statistics);
+}
+
+void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, HyperLogLog> &updates) {
+	stats.MergeDistinctUpdates(updates);
 }
 
 unique_ptr<BlockingSample> RowGroupCollection::GetSample() {

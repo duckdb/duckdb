@@ -21,6 +21,7 @@
 namespace duckdb {
 
 class BaseStatistics;
+class DistinctStatistics;
 class BaseUnionData;
 class AsyncResult;
 class DataChunk;
@@ -193,6 +194,8 @@ public:
 		return optional_idx();
 	}
 	virtual unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name);
+	virtual unique_ptr<BaseStatistics> GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                                                             unique_ptr<DistinctStatistics> &distinct_statistics);
 	DUCKDB_API virtual unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context,
 	                                                                         column_t virtual_column_id);
 

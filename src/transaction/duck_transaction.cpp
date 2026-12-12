@@ -26,9 +26,22 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 
 namespace duckdb {
+
+struct DistinctUpdateState {
+	struct CollectionUpdates {
+		explicit CollectionUpdates(shared_ptr<RowGroupCollection> collection_p) : collection(std::move(collection_p)) {
+		}
+
+		shared_ptr<RowGroupCollection> collection;
+		unordered_map<idx_t, HyperLogLog> columns;
+	};
+
+	reference_map_t<RowGroupCollection, CollectionUpdates> collections;
+};
 
 TransactionData::TransactionData(DuckTransaction &transaction_p) // NOLINT
     : transaction(&transaction_p), view(transaction_p.GetSnapshotView()) {
@@ -134,6 +147,22 @@ UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entr
 	auto &update_info = UpdateInfo::Get(undo_entry);
 	UpdateInfo::Initialize(update_info, table_entry, GetTransactionId(), row_group_start, capacity, value_capacity);
 	return undo_entry;
+}
+
+void DuckTransaction::StageDistinctUpdate(const shared_ptr<RowGroupCollection> &collection, idx_t column_index,
+                                          const Vector &values, idx_t count) {
+	if (!DistinctStatistics::TypeIsSupported(values.GetType())) {
+		return;
+	}
+	HyperLogLog sketch;
+	Vector hashes(LogicalType::HASH);
+	DistinctStatistics::UpdateSampleSketch(sketch, values, count, hashes);
+	lock_guard<mutex> lock(distinct_update_lock);
+	if (!distinct_updates) {
+		distinct_updates = make_uniq<DistinctUpdateState>();
+	}
+	auto &updates = distinct_updates->collections.try_emplace(*collection, collection).first->second;
+	updates.columns[column_index].Merge(sketch);
 }
 
 void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {
@@ -280,6 +309,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	this->commit_id = commit_info.commit_id;
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
+		distinct_updates.reset();
 		return ErrorData();
 	}
 	D_ASSERT(db.IsSystem() || db.IsTemporary() || !IsReadOnly());
@@ -307,6 +337,12 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
 		}
 		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
+		if (distinct_updates) {
+			for (auto &entry : distinct_updates->collections) {
+				entry.second.collection->MergeDistinctUpdates(entry.second.columns);
+			}
+			distinct_updates.reset();
+		}
 		return ErrorData();
 	} catch (std::exception &ex) {
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
@@ -340,6 +376,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 }
 
 ErrorData DuckTransaction::Rollback() {
+	distinct_updates.reset();
 	try {
 		storage->Rollback();
 		undo_buffer.Rollback();

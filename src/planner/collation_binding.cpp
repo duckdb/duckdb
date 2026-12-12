@@ -65,24 +65,31 @@ vector<string> CollationFunctions::GetCollations(ClientContext &context) {
 	return result;
 }
 
+static string GetVarcharCollationName(ClientContext &context, const LogicalType &sql_type, CollationType type) {
+	auto collation = StringType::GetCollation(sql_type);
+	if (collation.empty() && type != CollationType::EXPLICIT_COLLATIONS) {
+		collation = Settings::Get<DefaultCollationSetting>(context);
+	}
+	return StringUtil::Lower(collation);
+}
+
+static bool IsBinaryCollationName(const string &collation) {
+	return collation.empty() || collation == "binary" || collation == "c" || collation == "posix";
+}
+
+bool CollationBinding::IsBinaryVarcharCollation(ClientContext &context, const LogicalType &sql_type,
+                                                CollationType type) {
+	D_ASSERT(sql_type.id() == LogicalTypeId::VARCHAR);
+	return IsBinaryCollationName(GetVarcharCollationName(context, sql_type, type));
+}
+
 static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
                                                                   CollationType type) {
 	if (sql_type.id() != LogicalTypeId::VARCHAR) {
-		// only VARCHAR columns require collation
 		return vector<CollationFunctionName>();
 	}
-	// replace default collation with system collation
-	auto str_collation = StringType::GetCollation(sql_type);
-	string collation;
-	if (str_collation.empty() && type != CollationType::EXPLICIT_COLLATIONS) {
-		collation = Settings::Get<DefaultCollationSetting>(context);
-	} else {
-		collation = str_collation;
-	}
-	collation = StringUtil::Lower(collation);
-	// bind the collation
-	if (collation.empty() || collation == "binary" || collation == "c" || collation == "posix") {
-		// no collation or binary collation: skip
+	auto collation = GetVarcharCollationName(context, sql_type, type);
+	if (IsBinaryCollationName(collation)) {
 		return vector<CollationFunctionName>();
 	}
 	vector<CollationFunctionName> functions;

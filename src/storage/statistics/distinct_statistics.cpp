@@ -107,8 +107,7 @@ void DistinctStatistics::Merge(const DistinctStatistics &other) {
 	total_count += other.total_count;
 }
 
-void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {
-	total_count += count;
+idx_t DistinctStatistics::UpdateSampleSketch(HyperLogLog &sketch, const Vector &new_data, idx_t count, Vector &hashes) {
 	const auto original_count = count;
 	const auto sample_rate = new_data.GetType().IsIntegral() ? INTEGRAL_SAMPLE_RATE : BASE_SAMPLE_RATE;
 	// Sample up to 'sample_rate' of STANDARD_VECTOR_SIZE of this vector (at least 1)
@@ -117,8 +116,9 @@ void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vecto
 	count = MinValue<idx_t>(count, original_count);
 
 	if (original_count != STANDARD_VECTOR_SIZE || count == original_count) {
-		UpdateInternal(new_data, count, hashes);
-		return;
+		VectorOperations::Hash(new_data, hashes, count);
+		sketch.Update(new_data, hashes);
+		return count;
 	}
 
 	static NoDestructor<SelectionVector> integral_sample(CreateSampleSelection(
@@ -126,14 +126,20 @@ void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vecto
 	static NoDestructor<SelectionVector> other_sample(
 	    CreateSampleSelection(MaxValue<idx_t>(LossyNumericCast<idx_t>(BASE_SAMPLE_RATE * STANDARD_VECTOR_SIZE), 1)));
 	auto &sample_selection = new_data.GetType().IsIntegral() ? *integral_sample : *other_sample;
-	if (TryUpdateSampleValues(*log, new_data, sample_selection, count)) {
-		sample_count += count;
-		return;
+	if (TryUpdateSampleValues(sketch, new_data, sample_selection, count)) {
+		return count;
 	}
 	// Borrow the static indices to avoid reference-count contention between insertion threads.
 	SelectionVector selection(sample_selection.data(), count);
 	Vector sample(new_data, selection, count);
-	UpdateInternal(sample, count, hashes);
+	VectorOperations::Hash(sample, hashes, count);
+	sketch.Update(sample, hashes);
+	return count;
+}
+
+void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {
+	total_count += count;
+	sample_count += UpdateSampleSketch(*log, new_data, count, hashes);
 }
 
 void DistinctStatistics::Update(const Vector &new_data, idx_t count, Vector &hashes) {

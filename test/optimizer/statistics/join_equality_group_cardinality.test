@@ -302,7 +302,7 @@ EXPLAIN (FORMAT JSON) SELECT a.k,bigs.k,count(*) FROM a JOIN bigs ON a.k=bigs.k 
 ----
 physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
 
-# Collated comparisons do not establish value identity.
+# Collated comparisons do not establish value identity or reuse bytewise sketches.
 query I
 SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k);
 ----
@@ -311,4 +311,4 @@ SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l
 query II
 EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k;
 ----
-physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "8192".*
+physical_plan	<REGEX>:(?s).*"Groups": \[\s*"#0",\s*"#1"\s*\][^}]*"Estimated Cardinality": "640".*

@@ -49,6 +49,8 @@ enum class StatisticsType : uint8_t {
 	BIGNUM_STATS
 };
 
+enum class DistinctCountType : uint8_t { ESTIMATE, EXACT, UPPER_BOUND };
+
 struct ExtraStatsData {
 	virtual ~ExtraStatsData() = default;
 
@@ -98,7 +100,12 @@ public:
 	DUCKDB_API bool CanHaveNull() const;
 	DUCKDB_API bool CanHaveNoNull() const;
 
-	void SetDistinctCount(idx_t distinct_count);
+	void SetDistinctCount(idx_t distinct_count, DistinctCountType count_type = DistinctCountType::ESTIMATE);
+	DistinctCountType GetDistinctCountType() const {
+		return distinct_count_type;
+	}
+	optional_idx GetDistinctCountUpperBound() const;
+	idx_t GetDistinctCountLowerBound() const;
 
 	bool IsConstant() const;
 
@@ -150,7 +157,7 @@ public:
 	//! `path` prefixes the field names in error messages
 	DUCKDB_API void SetFromStruct(const Value &value, const string &path = string());
 
-	idx_t GetDistinctCount();
+	idx_t GetDistinctCount() const;
 	static BaseStatistics FromConstant(const Value &input);
 
 	template <class T>
@@ -167,6 +174,7 @@ private:
 
 	void InitializeUnknown();
 	void InitializeEmpty();
+	void MergeDistinctCount(const BaseStatistics &other);
 
 	static BaseStatistics CreateUnknownType(LogicalType type);
 	static BaseStatistics CreateEmptyType(LogicalType type);
@@ -179,8 +187,11 @@ private:
 	bool has_null;
 	//! Whether or not the segment can contain values that are not null
 	bool has_no_null;
-	//! estimate that one may have even if distinct_stats==nullptr
+	DistinctCountType distinct_count_type = DistinctCountType::ESTIMATE;
+	//! Distinct non-NULL values, interpreted according to distinct_count_type.
 	idx_t distinct_count;
+	//! Largest observed distinct count among contributing groups, kept in memory.
+	idx_t distinct_count_lower_bound = 0;
 	//! Numeric and String stats
 	union {
 		//! Numeric stats data, for numeric stats

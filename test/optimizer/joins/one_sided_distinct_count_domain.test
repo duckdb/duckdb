@@ -141,7 +141,8 @@ statement ok
 ANALYZE od_sfact;
 
 statement ok
-COPY (SELECT ((range % 50) * 20)::VARCHAR k FROM range(50000)) TO '{TEST_DIR}/od_lowndv.parquet' (FORMAT parquet);
+COPY (SELECT ((range % 50) * 20)::VARCHAR k FROM range(50000))
+TO '{TEST_DIR}/od_lowndv.parquet' (FORMAT parquet, DICTIONARY_SIZE_LIMIT 0);
 
 query II
 EXPLAIN SELECT * FROM od_sfact JOIN read_parquet('{TEST_DIR}/od_lowndv.parquet') f ON od_sfact.k = f.k;

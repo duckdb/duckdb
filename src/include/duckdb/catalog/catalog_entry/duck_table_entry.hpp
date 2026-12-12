@@ -15,6 +15,7 @@
 namespace duckdb {
 
 class CommitDropState;
+class DistinctStatistics;
 
 struct AddConstraintInfo;
 struct CreateTriggerInfo;
@@ -40,8 +41,12 @@ public:
 	DataTable &GetStorage() override;
 
 	//! Get statistics of a column (physical or virtual) within the table
-	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const StorageIndex &storage_index);
+	unique_ptr<BaseStatistics>
+	GetStatistics(ClientContext &context, const StorageIndex &storage_index,
+	              optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics = nullptr);
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
+	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id,
+	                                         optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics);
 
 	unique_ptr<BlockingSample> GetSample() override;
 

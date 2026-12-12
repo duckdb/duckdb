@@ -1,0 +1,173 @@
+# name: test/sql/copy/parquet/parquet_distinct_count.test
+# description: Parquet distinct counts inform join ordering at their valid population scope
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+statement ok
+COPY (SELECT 'G' || (i % 6) AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_single.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 'G' || (i % 6) AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_overlapping.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT 'G' || (6 * (i // 2048) + i % 6) AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_disjoint.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT 'G' || (i % 6) AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_missing.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 0);
+
+statement ok
+COPY (SELECT 'H' || (i % 6) AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_second.parquet' (FORMAT PARQUET);
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM '{TEST_DIR}/parquet_ndv_single.parquet' LIMIT 1;
+----
+6
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT
+FROM read_parquet('{TEST_DIR}/parquet_ndv_single.parquet', utf8_validation='replace') LIMIT 1;
+----
+NULL
+
+# Identical footer counts can describe overlapping or disjoint domains.
+foreach domain overlapping disjoint
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM '{TEST_DIR}/parquet_ndv_{domain}.parquet' LIMIT 1;
+----
+NULL
+
+endloop
+
+foreach second overlapping second missing
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM read_parquet(
+    ['{TEST_DIR}/parquet_ndv_single.parquet', '{TEST_DIR}/parquet_ndv_{second}.parquet'],
+    union_by_name=true) LIMIT 1;
+----
+NULL
+
+endloop
+
+# The sum of the three chunk counts bounds the domain used for costing either file.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_overlapping.parquet' a
+JOIN '{TEST_DIR}/parquet_ndv_disjoint.parquet' b USING (g);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "2097152"[\s\S]*
+
+# The observed range is [6, 18] for either file.
+foreach domain overlapping disjoint
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM read_parquet('{TEST_DIR}/parquet_ndv_{domain}.parquet', explicit_cardinality=6) a
+JOIN read_parquet('{TEST_DIR}/parquet_ndv_{domain}.parquet', explicit_cardinality=6) b USING (g);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "6"[\s\S]*
+
+endloop
+
+foreach group_size 2048 6144
+
+statement ok
+COPY (SELECT 'K' || (i % 128) AS k FROM range(12288) t(i))
+TO '{TEST_DIR}/parquet_ndv_fact_{group_size}.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE {group_size});
+
+endloop
+
+statement ok
+COPY (SELECT 'K' || i AS k FROM range(128) t(i))
+TO '{TEST_DIR}/parquet_ndv_dimension.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 0);
+
+# Splitting the same repeated keys across more row groups does not change the join estimate.
+foreach group_size 2048 6144
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_fact_{group_size}.parquet' a
+JOIN '{TEST_DIR}/parquet_ndv_dimension.parquet' b USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "12288"[\s\S]*
+
+endloop
+
+# An estimated 64 input rows cannot override the 128 values observed in one row group.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM read_parquet('{TEST_DIR}/parquet_ndv_fact_2048.parquet', explicit_cardinality=64) a
+JOIN read_parquet('{TEST_DIR}/parquet_ndv_fact_2048.parquet', explicit_cardinality=64) b USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "32"[\s\S]*
+
+statement ok
+COPY (SELECT 'K' AS k)
+TO '{TEST_DIR}/parquet_ndv_prefix.parquet' (FORMAT PARQUET, DICTIONARY_SIZE_LIMIT 0);
+
+# A derived key can collapse the values that established the scan's floor.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM (SELECT left(k, 1) AS k FROM '{TEST_DIR}/parquet_ndv_fact_2048.parquet') a
+JOIN '{TEST_DIR}/parquet_ndv_prefix.parquet' b USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "12288"[\s\S]*
+
+# Dictionary fallback in one chunk leaves the whole-file distinct count unknown.
+statement ok
+COPY (SELECT CASE WHEN i < 4096 THEN 'G' || (i % 6) ELSE 'H' || i END AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_mixed.parquet'
+(FORMAT PARQUET, ROW_GROUP_SIZE 2048, DICTIONARY_SIZE_LIMIT 128, PARQUET_VERSION V1);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_mixed.parquet' a
+JOIN '{TEST_DIR}/parquet_ndv_mixed.parquet' b USING (g);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "[0-9]{1,5}"[\s\S]*
+
+# A low-cardinality join must wait until the selective bridge join has supplied the other key.
+statement ok
+COPY (SELECT 'K' || i AS k1, 'V' || i AS k2 FROM range(8000) t(i))
+TO '{TEST_DIR}/parquet_ndv_bridge.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 'G' || (i % 6) AS g, 'K' || (i % 8000) AS k1, i AS ord FROM range(54000) t(i))
+TO '{TEST_DIR}/parquet_ndv_a.parquet' (FORMAT PARQUET);
+
+statement ok
+COPY (SELECT 'G' || (i % 6) AS g, 'V' || (i % 8000) AS k2, 'T' || i AS tag, i % 500 AS ord
+      FROM range(200000) t(i))
+TO '{TEST_DIR}/parquet_ndv_b.parquet' (FORMAT PARQUET);
+
+statement ok
+CREATE VIEW parquet_ndv_join AS
+WITH
+    a AS (SELECT g, k1, row_number() OVER (PARTITION BY g, k1 ORDER BY ord DESC) AS rn
+          FROM '{TEST_DIR}/parquet_ndv_a.parquet'),
+    b AS (SELECT g, k2, tag, row_number() OVER (PARTITION BY g, k2 ORDER BY ord DESC) AS rn
+          FROM '{TEST_DIR}/parquet_ndv_b.parquet')
+SELECT count(*) FROM a
+LEFT JOIN '{TEST_DIR}/parquet_ndv_bridge.parquet' m ON a.k1 = m.k1
+LEFT JOIN b ON a.g = b.g AND m.k2 = b.k2 AND b.rn = 1
+WHERE a.rn = 1 AND b.tag IS NOT NULL;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM parquet_ndv_join;
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k1 = k1"[\s\S]*"Conditions": \[\s*("g = g",\s*"k2 = k2"|"k2 = k2",\s*"g = g")\s*\][\s\S]*
+
+query I
+SELECT * FROM parquet_ndv_join;
+----
+24000
