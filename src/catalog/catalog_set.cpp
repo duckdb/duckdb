@@ -446,6 +446,13 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	if (entry->internal && !allow_drop_internal) {
 		throw CatalogException("Cannot drop entry %s because it is an internal system entry", entry->name);
 	}
+	if (transaction.transaction && entry->type == CatalogType::TABLE_ENTRY) {
+		auto table = entry->Cast<TableCatalogEntry>().TryGetDuckTableEntry();
+		if (table) {
+			// the transaction-local appends to the version of the table that is dropped here are discarded at commit
+			LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>()).DropTable(table->GetStorage());
+		}
+	}
 
 	// create a new tombstone entry and replace the currently stored one
 	// set the timestamp to the timestamp of the current transaction
