@@ -1,0 +1,147 @@
+# name: test/sql/aggregate/aggregates/minmax_n_unsigned.test
+# description: Test min/max(x, n) and arg_min/arg_max(arg, val, n) on unsigned, INT128, and UINT128 types
+# group: [aggregates]
+
+# Signed and unsigned small integers on both sides of the most significant bit
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (-128::TINYINT), (-1::TINYINT), (0::TINYINT), (127::TINYINT), (NULL)) t(v);
+----
+[-128, -1, 0]	[127, 0, -1]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (-32768::SMALLINT), (-1::SMALLINT), (0::SMALLINT), (32767::SMALLINT), (NULL)) t(v);
+----
+[-32768, -1, 0]	[32767, 0, -1]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (0::UTINYINT), (127::UTINYINT), (128::UTINYINT), (255::UTINYINT), (NULL)) t(v);
+----
+[0, 127, 128]	[255, 128, 127]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (0::USMALLINT), (32767::USMALLINT), (32768::USMALLINT), (65535::USMALLINT), (NULL)) t(v);
+----
+[0, 32767, 32768]	[65535, 32768, 32767]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (0::UINTEGER), (2147483647::UINTEGER), (2147483648::UINTEGER), (4294967295::UINTEGER), (NULL)) t(v);
+----
+[0, 2147483647, 2147483648]	[4294967295, 2147483648, 2147483647]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (0::UBIGINT), (9223372036854775807::UBIGINT), (9223372036854775808::UBIGINT), (18446744073709551615::UBIGINT), (NULL)) t(v);
+----
+[0, 9223372036854775807, 9223372036854775808]	[18446744073709551615, 9223372036854775808, 9223372036854775807]
+
+query II
+SELECT min(v, 3), max(v, 3)
+FROM (VALUES (0::UHUGEINT), ('170141183460469231731687303715884105727'::UHUGEINT),
+             ('170141183460469231731687303715884105728'::UHUGEINT),
+             ('340282366920938463463374607431768211455'::UHUGEINT), (NULL)) t(v);
+----
+[0, 170141183460469231731687303715884105727, 170141183460469231731687303715884105728]	[340282366920938463463374607431768211455, 170141183460469231731687303715884105728, 170141183460469231731687303715884105727]
+
+# arg_min / arg_max with INT128, UINT128, and unsigned keys + width-collapsed payloads
+query II
+SELECT arg_min(k, v, 2), arg_max(k, v, 2)
+FROM (VALUES ('min', '-170141183460469231731687303715884105728'::HUGEINT),
+             ('max', '170141183460469231731687303715884105727'::HUGEINT),
+             ('neg', -1::HUGEINT), ('pos', 1::HUGEINT), ('null', NULL)) t(k, v);
+----
+[min, neg]	[max, pos]
+
+query II
+SELECT arg_min(v, v, 2), arg_max(v, v, 2)
+FROM (VALUES (0::UHUGEINT), ('170141183460469231731687303715884105727'::UHUGEINT),
+             ('170141183460469231731687303715884105728'::UHUGEINT),
+             ('340282366920938463463374607431768211455'::UHUGEINT), (NULL)) t(v);
+----
+[0, 170141183460469231731687303715884105727]	[340282366920938463463374607431768211455, 170141183460469231731687303715884105728]
+
+query II
+SELECT arg_min(k, v, 2), arg_max(k, v, 2)
+FROM (VALUES (1::UINTEGER, '00000000-0000-0000-0000-000000000000'::UUID),
+             (2::UINTEGER, '7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID),
+             (3::UINTEGER, '80000000-0000-0000-0000-000000000000'::UUID),
+             (4::UINTEGER, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::UUID),
+             (5::UINTEGER, NULL)) t(k, v);
+----
+[1, 2]	[4, 3]
+
+query II
+SELECT arg_min(v, k, 2), arg_max(v, k, 2)
+FROM (VALUES (99999999999999999999999999999999999.99::DECIMAL(38,2), 18446744073709551615::UBIGINT),
+             (-99999999999999999999999999999999999.99::DECIMAL(38,2), 0::UBIGINT),
+             (0.01::DECIMAL(38,2), 9223372036854775808::UBIGINT),
+             (-0.01::DECIMAL(38,2), 9223372036854775807::UBIGINT),
+             (NULL, 1::UBIGINT)) t(v, k);
+----
+[-99999999999999999999999999999999999.99, -0.01]	[99999999999999999999999999999999999.99, 0.01]
+
+# arg_min_nulls_last / arg_max_nulls_last with NULL payloads and NULL keys
+query II
+SELECT arg_min_nulls_last(a, v, 4), arg_max_nulls_last(a, v, 4)
+FROM (VALUES (NULL::UINTEGER, 2147483648::UINTEGER), (10::UINTEGER, 0::UINTEGER),
+             (20::UINTEGER, 4294967295::UINTEGER), (30::UINTEGER, NULL::UINTEGER)) t(a, v);
+----
+[10, NULL, 20, 30]	[20, NULL, 10, 30]
+
+query II
+SELECT arg_min_nulls_last(a, v, 4), arg_max_nulls_last(a, v, 4)
+FROM (VALUES (NULL::HUGEINT, 0::UBIGINT), (1::HUGEINT, 18446744073709551615::UBIGINT),
+             (-1::HUGEINT, 9223372036854775808::UBIGINT), (2::HUGEINT, NULL::UBIGINT)) t(a, v);
+----
+[NULL, -1, 1, 2]	[1, -1, NULL, 2]
+
+# Width-collapsed payload handles FLOAT/DOUBLE and INTERVAL payloads
+query II
+SELECT arg_min(a, v, 3), arg_max(a, v, 3)
+FROM (VALUES (-2.5::DOUBLE, 0::UHUGEINT), (1.5::DOUBLE, 1::UHUGEINT), ('NaN'::DOUBLE, 2::UHUGEINT)) t(a, v);
+----
+[-2.5, 1.5, nan]	[nan, 1.5, -2.5]
+
+query II
+SELECT arg_min(a, v, 2), arg_max(a, v, 2)
+FROM (VALUES (INTERVAL 1 DAY, 0::UHUGEINT), (INTERVAL 2 MONTHS, 1::UHUGEINT), (INTERVAL 3 HOURS, 2::UHUGEINT)) t(a, v);
+----
+[1 day, 2 months]	['03:00:00', 2 months]
+
+# Width-collapsed payload preserves -0.0 sign bit for FLOAT and DOUBLE
+query II
+SELECT 1.0::FLOAT / arg_min(a, v, 1)[1], 1.0::DOUBLE / arg_min(b, v, 1)[1]
+FROM (VALUES (-0.0::FLOAT, -0.0::DOUBLE, 1::UINTEGER), (0.0::FLOAT, 0.0::DOUBLE, 2::UINTEGER)) t(a, b, v);
+----
+-inf	-inf
+
+# EXPORT_STATE / combine_aggr / finalize roundtrip for width-collapsed payloads
+query II
+SELECT finalize(combine_aggr(s1)), finalize(combine_aggr(s2))
+FROM (
+	SELECT g,
+	       arg_min(a, v, 3) EXPORT_STATE AS s1,
+	       arg_min_nulls_last(a, v, 4) EXPORT_STATE AS s2
+	FROM (VALUES (0, INTERVAL 1 DAY, 2::UHUGEINT),
+	             (0, NULL::INTERVAL, 0::UHUGEINT),
+	             (1, INTERVAL 2 MONTHS, 1::UHUGEINT),
+	             (1, INTERVAL 3 HOURS, NULL::UHUGEINT)) t(g, a, v)
+	GROUP BY g
+);
+----
+[2 months, 1 day]	[NULL, 2 months, 1 day, '03:00:00']
+
+# Grouped parallel combine path
+query III
+SELECT g, min(v, 2), arg_max(v, k, 2)
+FROM (SELECT i % 3 AS g, i::UHUGEINT AS v, (10000 - i)::UBIGINT AS k FROM range(10000) r(i))
+GROUP BY g
+ORDER BY g;
+----
+0	[0, 3]	[0, 3]
+1	[1, 4]	[1, 4]
+2	[2, 5]	[2, 5]
