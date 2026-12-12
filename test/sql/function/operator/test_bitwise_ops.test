@@ -72,6 +72,32 @@ SELECT 8::TINYINT >> -1::TINYINT
 ----
 Out of Range Error: Cannot right-shift by negative number -1
 
+statement error
+SELECT 8::SMALLINT >> -1::SMALLINT
+----
+Out of Range Error: Cannot right-shift by negative number -1
+
+statement error
+SELECT 8::BIGINT >> (-1)::BIGINT
+----
+Out of Range Error: Cannot right-shift by negative number -1
+
+# a column with mixed valid and negative counts checks the per-row error;
+# TRY distinguishes NULL (new error) from the old silent 0
+query II
+SELECT j, TRY(i >> j) FROM (VALUES (8, 1), (8, -1), (8, 2)) t(i, j) ORDER BY j
+----
+-1	NULL
+1	4
+2	2
+
+# a provably nonnegative constant count swaps in the unchecked kernel; results stay correct
+query I
+SELECT i >> 3 FROM (VALUES (8), (16)) t(i)
+----
+1
+2
+
 # test invalid bitwise ops
 statement error
 SELECT 'hello' << 3
