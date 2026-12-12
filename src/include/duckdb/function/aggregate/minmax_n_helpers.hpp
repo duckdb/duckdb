@@ -517,6 +517,75 @@ struct MinMaxFixedValueOrNull {
 	}
 };
 
+// Width-erased fixed-size payload for arg_min/arg_max (never compared, only stored and copied)
+template <class T>
+struct MinMaxFixedPayload {
+	static_assert(std::is_trivially_copyable_v<T>, "MinMaxFixedPayload requires a trivially copyable type");
+	using TYPE = T;
+	using EXTRA_STATE = bool;
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		D_ASSERT(TypeIsConstantSize(format.physical_type) && GetTypeIdSize(format.physical_type) == sizeof(T));
+		TYPE result;
+		memcpy(&result, format.data + idx * sizeof(T), sizeof(T));
+		return result;
+	}
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		D_ASSERT(TypeIsConstantSize(vector.GetType().InternalType()) &&
+		         GetTypeIdSize(vector.GetType().InternalType()) == sizeof(T));
+		memcpy(FlatVector::GetDataMutable(vector) + idx * sizeof(T), &value, sizeof(T));
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return false;
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &, UnifiedVectorFormat &format, const bool nulls_last) {
+		input.ToUnifiedFormat(format);
+	}
+};
+
+template <class T>
+struct PayloadOrNull {
+	T value;
+	bool is_valid;
+};
+
+template <class T>
+struct MinMaxFixedPayloadOrNull {
+	static_assert(std::is_trivially_copyable<T>::value, "MinMaxFixedPayloadOrNull requires a trivially copyable type");
+	using TYPE = PayloadOrNull<T>;
+	using EXTRA_STATE = bool;
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		D_ASSERT(TypeIsConstantSize(format.physical_type) && GetTypeIdSize(format.physical_type) == sizeof(T));
+		TYPE result {};
+		result.is_valid = format.validity.RowIsValid(idx);
+		if (result.is_valid) {
+			memcpy(&result.value, format.data + idx * sizeof(T), sizeof(T));
+		}
+		return result;
+	}
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		D_ASSERT(TypeIsConstantSize(vector.GetType().InternalType()) &&
+		         GetTypeIdSize(vector.GetType().InternalType()) == sizeof(T));
+		FlatVector::ValidityMutable(vector).Set(idx, value.is_valid);
+		if (value.is_valid) {
+			memcpy(FlatVector::GetDataMutable(vector) + idx * sizeof(T), &value.value, sizeof(T));
+		}
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return false;
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &, UnifiedVectorFormat &format, const bool nulls_last) {
+		input.ToUnifiedFormat(format);
+	}
+};
+
 //------------------------------------------------------------------------------
 // MinMaxN Operation (common for both ArgMinMaxN and MinMaxN)
 //------------------------------------------------------------------------------
