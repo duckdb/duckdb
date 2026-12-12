@@ -712,11 +712,6 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 
 	const idx_t group_by_size = op.grouped_aggregate_data.groups.size();
 
-	DataChunk aggregate_input_chunk;
-	if (!gstate.payload_types.empty()) {
-		aggregate_input_chunk.Initialize(executor.context, gstate.payload_types);
-	}
-
 	const auto &finalize_event = event->Cast<HashAggregateDistinctFinalizeEvent>();
 
 	auto &agg_idx = aggregation_idx;
@@ -745,6 +740,12 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 		auto &local_source = *radix_table_lstate;
 		OperatorSourceInput source_input {*finalize_event.global_source_states[grouping_idx][agg_idx], local_source,
 		                                  interrupt_state};
+
+		// Deferred aggregation can store the whole payload, including the other aggregates' columns.
+		DataChunk aggregate_input_chunk;
+		for (auto &type : gstate.payload_types) {
+			aggregate_input_chunk.data.emplace_back(Value(type), count_t(0));
+		}
 
 		// Create a duplicate of the output_chunk, because of multi-threading we cant alter the original
 		DataChunk output_chunk;

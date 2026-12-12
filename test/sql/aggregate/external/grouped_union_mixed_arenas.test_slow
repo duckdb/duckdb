@@ -1,0 +1,78 @@
+# name: test/sql/aggregate/external/grouped_union_mixed_arenas.test_slow
+# description: Overlapping aggregate tables handle groups that recur after a long distinct prefix
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET threads=1;
+SET scheduler_process_partial=false;
+SET read_ahead_depth=0;
+SET async_threads=0;
+SET debug_force_external=false;
+
+statement ok
+COPY (SELECT i % 50000 AS k, repeat(md5((i % 50000)::VARCHAR), 4) AS s FROM range(400000) t(i))
+TO '{TEST_DIR}/grouped_union_mixed_arenas.csv' (HEADER);
+
+statement ok
+CREATE VIEW file_rows AS
+SELECT * FROM read_csv('{TEST_DIR}/grouped_union_mixed_arenas.csv', header=true, auto_detect=false,
+                       columns={'k':'BIGINT','s':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
+
+statement ok
+CREATE VIEW scan_rows AS
+SELECT *, 0 AS branch FROM file_rows UNION ALL SELECT *, 1 FROM file_rows UNION ALL
+SELECT *, 2 FROM file_rows UNION ALL SELECT *, 3 FROM file_rows UNION ALL
+SELECT *, 4 FROM file_rows UNION ALL SELECT *, 5 FROM file_rows UNION ALL
+SELECT *, 6 FROM file_rows UNION ALL SELECT *, 7 FROM file_rows;
+
+statement ok
+SET memory_limit='768MB';
+
+statement ok
+SET max_temp_directory_size='512MB';
+
+foreach worker_count 1 2
+
+statement ok
+SET threads={worker_count};
+
+# Each scan sees 50,000 distinct keys before it revisits the same arena-backed states.
+query III
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM scan_rows GROUP BY k
+) groups;
+----
+50000	6400000	50000
+
+endloop
+
+statement ok
+RESET max_temp_directory_size;
+
+# The highest qualifying branch must be selected regardless of scan order.
+query III
+SELECT count(*), count(*) FILTER (WHERE picked = 6 AND fs = repeat(md5(k::VARCHAR), 4)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, first(branch ORDER BY branch DESC) FILTER (WHERE branch IN (1, 6)) AS picked,
+           bitstring_agg(((k + branch) % 4096)::INTEGER, 0, 4095) FILTER (WHERE branch % 2 = 1) AS b
+    FROM scan_rows GROUP BY k HAVING count(*) = 64
+) groups;
+----
+50000	50000	200000
+
+# Keep DISTINCT in the same hash aggregate so its replay updates only the count.
+statement ok
+SET threads=1;
+SET disabled_optimizers='distinct_aggregate_rewrite';
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM scan_rows GROUP BY k
+    HAVING length(first(s)) = 128
+       AND bit_count(bitstring_agg((k % 4096)::INTEGER, 0, 4095)) = 1
+       AND count(DISTINCT branch % 3) FILTER (WHERE branch IN (2, 3, 5, 6)) = 2
+) groups;
+----
+50000

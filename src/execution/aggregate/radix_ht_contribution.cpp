@@ -21,6 +21,11 @@ void RadixHTContribution::Append(GroupedAggregateHashTable &ht, optional_idx nex
 }
 
 bool RadixHTContribution::CanScanDirectly() const {
+	for (auto &partitions : raw) {
+		if (!partitions.empty()) {
+			return false;
+		}
+	}
 	return exported_bytes == 0 && NativeCount() == indexed_groups;
 }
 
@@ -39,7 +44,7 @@ idx_t RadixHTContribution::NativeCount() const {
 idx_t RadixHTContribution::MaximumRadixBits() const {
 	idx_t result = 0;
 	for (idx_t bits = 0; bits < native.size(); bits++) {
-		if (!native[bits].empty() || !exported[bits].empty()) {
+		if (!native[bits].empty() || !exported[bits].empty() || !raw[bits].empty()) {
 			result = bits;
 		}
 	}
@@ -55,6 +60,9 @@ void RadixHTContribution::Clear() {
 		partitions.clear();
 	}
 	for (auto &partitions : exported) {
+		partitions.clear();
+	}
+	for (auto &partitions : raw) {
 		partitions.clear();
 	}
 	exported_bytes = 0;

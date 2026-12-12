@@ -39,7 +39,7 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 	const auto required = RadixPartitioning::NumberOfPartitions(reserve_bits) * PartitioningBytesPerPartition();
 	auto &memory = *sink.temporary_memory_state;
 	const auto should_reserve = [&](const idx_t bits) {
-		return reserve_bits > bits && !sink.external && required > memory.GetRemainingSize();
+		return reserve_bits > bits && !sink.IsExternal() && required > memory.GetRemainingSize();
 	};
 	auto available_bits = ExternalRadixBits(true);
 	if (should_reserve(available_bits)) {
@@ -51,11 +51,11 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 			available_bits = ExternalRadixBits(true);
 		}
 	}
-	SetRadixBitsInternal(MinValue(requested_bits, available_bits), false);
+	SetRadixBitsInternal(MinValue(requested_bits, available_bits), RadixHTSinkMode::NATIVE);
 }
 
 void RadixHTConfig::ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht) {
-	if (sink.external) {
+	if (sink.IsExternal()) {
 		return;
 	}
 	const auto rows = ht.GetMaterializedCount();
@@ -72,7 +72,7 @@ void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht) {
 		data_size = ht.GetMaterializedSize();
 	}
 	GrowForSize(data_size);
-	if (!sink.external) {
+	if (!sink.IsExternal()) {
 		GrowForParallelism();
 	}
 }
@@ -125,8 +125,9 @@ idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const id
 	return target;
 }
 
-void RadixHTConfig::SetRadixBitsToExternal() {
-	SetRadixBitsInternal(ExternalRadixBits(true), true);
+void RadixHTConfig::SetRadixBitsToExternal(RadixHTSinkMode mode) {
+	D_ASSERT(mode != RadixHTSinkMode::NATIVE);
+	SetRadixBitsInternal(ExternalRadixBits(true), mode);
 }
 
 idx_t RadixHTConfig::GetRadixBits() const {
@@ -137,7 +138,8 @@ idx_t RadixHTConfig::GetMaximumSinkRadixBits() const {
 	return maximum_sink_radix_bits;
 }
 
-void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external) {
+void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, RadixHTSinkMode requested_mode) {
+	const auto external = requested_mode != RadixHTSinkMode::NATIVE;
 	if (!external && sink_radix_bits > radix_bits_p) {
 		return;
 	}
@@ -152,7 +154,6 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 		const auto partition_multiplier =
 		    RadixPartitioning::NumberOfPartitions(radix_bits) / RadixPartitioning::NumberOfPartitions(sink_radix_bits);
 		sink.minimum_reservation = sink.minimum_reservation * partition_multiplier;
-		sink.external = true;
 	} else if (sink.iteration_reused && radix_bits > sink_radix_bits) {
 		// A recursive iteration can restart below the maximum partition count: growing the partitions
 		// grows the working set, so the reservation floor must cover the new configuration again.
@@ -169,6 +170,9 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 	}
 
 	sink_radix_bits = radix_bits;
+	if (requested_mode > sink.sink_mode.load()) {
+		sink.sink_mode = requested_mode;
+	}
 }
 
 idx_t RadixHTConfig::InitialSinkRadixBits(const idx_t num_threads) const {

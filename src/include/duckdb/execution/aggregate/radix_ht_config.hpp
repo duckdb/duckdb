@@ -15,6 +15,9 @@ namespace duckdb {
 class GroupedAggregateHashTable;
 class RadixHTGlobalSinkState;
 
+//! Sink modes can only advance in this order until the next iteration.
+enum class RadixHTSinkMode { NATIVE, EXTERNAL, COMPACT_EXTERNAL };
+
 //! Shared partitioning policy, memory limits and observations for a radix HT sink.
 struct RadixHTConfig {
 public:
@@ -35,7 +38,14 @@ public:
 	//! Choose a partition count from the local data size and shared combine work.
 	void AdaptToData(const GroupedAggregateHashTable &ht);
 	void SetRadixBits(const idx_t &radix_bits_p);
-	void SetRadixBitsToExternal();
+	void SetRadixBitsToExternal(RadixHTSinkMode mode = RadixHTSinkMode::EXTERNAL);
+
+	static idx_t UsableMemory(idx_t reservation) {
+		return reservation / 10 * 8;
+	}
+	static idx_t RequiredReservation(idx_t demand) {
+		return (demand / 8 + (demand % 8 != 0)) * 10;
+	}
 
 	//! Current and maximum sink partition widths.
 	idx_t GetRadixBits() const;
@@ -47,7 +57,7 @@ private:
 	void GrowForParallelism();
 	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
 	idx_t PartitioningBytesPerPartition() const;
-	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
+	void SetRadixBitsInternal(idx_t radix_bits_p, RadixHTSinkMode requested_mode);
 
 	//! Initial capacity and radix limits for this sink.
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;

@@ -151,6 +151,12 @@ public:
 	//! Finds existing groups without changing the hash table. Returns the number of matches and writes input-row
 	//! indexes to found_groups_out. Matching row addresses are stored at their input-row indexes in state.addresses.
 	idx_t LookupGroups(DataChunk &groups, AggregateHTLookupState &state, SelectionVector &found_groups_out) const;
+	//! Verify that the matched groups can be updated without allocating aggregate state.
+	bool CanUpdateExistingGroups(const AggregateHTLookupState &lookup, const SelectionVector &found, idx_t count,
+	                             const unsafe_vector<idx_t> &filter) const;
+	//! Apply the selected updates while the table and matches from the preflight are still valid.
+	void UpdateExistingGroups(AggregateHTLookupState &lookup, const SelectionVector &found, idx_t count,
+	                          DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	//! Gathers matched group values from state.addresses in the order specified by found_groups.
 	void GatherGroups(AggregateHTLookupState &state, const SelectionVector &found_groups, idx_t found_count,
 	                  DataChunk &result) const;

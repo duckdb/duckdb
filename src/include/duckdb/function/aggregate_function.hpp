@@ -102,6 +102,8 @@ typedef void (*aggregate_initialize_t)(AggregateStateInput &input, data_ptr_t *s
 //! The type used for updating hashed aggregate functions
 typedef void (*aggregate_update_t)(Vector inputs[], AggregateInputData &aggr_input_data, idx_t input_count,
                                    Vector &state, idx_t count);
+//! Whether the current state can handle any number of subsequent updates without growing aggregate storage.
+typedef bool (*aggregate_update_without_allocation_t)(const_data_ptr_t state);
 //! The type used for combining hashed aggregate states
 typedef void (*aggregate_combine_t)(Vector &state, Vector &combined, AggregateInputData &aggr_input_data, idx_t count);
 //! The type used for finalizing hashed aggregate function payloads
@@ -236,11 +238,17 @@ public:
 
 	bool HasStateUpdateCallback() const { return update != nullptr; }
 	aggregate_update_t GetStateUpdateCallback() const { return update; }
-	void SetStateUpdateCallback(aggregate_update_t callback) { update = callback; }
+	void SetStateUpdateCallback(aggregate_update_t callback) {
+		update = callback;
+		update_without_allocation = nullptr;
+	}
 
 	bool HasStateClusterUpdateCallback() const { return cluster_update != nullptr; }
 	aggregate_cluster_update_t GetStateClusterUpdateCallback() const { return cluster_update; }
-	void SetStateClusterUpdateCallback(aggregate_cluster_update_t callback) { cluster_update = callback; }
+	void SetStateClusterUpdateCallback(aggregate_cluster_update_t callback) {
+		cluster_update = callback;
+		update_without_allocation = nullptr;
+	}
 
 	void SetStateCombineCallback(aggregate_combine_t callback) { combine = callback; }
 	aggregate_combine_t GetStateCombineCallback() const { return combine; }
@@ -302,6 +310,8 @@ public:
 	aggregate_initialize_t initialize = nullptr;
 	//! The hashed aggregate update state function (may be null, if window is set)
 	aggregate_update_t update = nullptr;
+	//! Optional proof that a given state can be updated without growing aggregate storage.
+	aggregate_update_without_allocation_t update_without_allocation = nullptr;
 	//! The hashed aggregate combine states function (may be null, if window is set)
 	aggregate_combine_t combine = nullptr;
 	//! The hashed aggregate finalization function (may be null, if window is set)
@@ -467,11 +477,20 @@ public: // Callbacks
 
 	auto HasStateUpdateCallback() const -> bool { return callbacks.update != nullptr; }
 	auto GetStateUpdateCallback() const -> aggregate_update_t { return callbacks.update; }
-	auto SetStateUpdateCallback(aggregate_update_t callback) -> void { callbacks.update = callback; }
+	auto SetStateUpdateCallback(aggregate_update_t callback) -> void { callbacks.SetStateUpdateCallback(callback); }
+
+	auto GetUpdateWithoutAllocationCallback() const -> aggregate_update_without_allocation_t {
+		return callbacks.update_without_allocation;
+	}
+	auto SetUpdateWithoutAllocationCallback(aggregate_update_without_allocation_t callback) -> void {
+		callbacks.update_without_allocation = callback;
+	}
 
 	auto HasStateClusterUpdateCallback() const -> bool { return callbacks.cluster_update != nullptr; }
 	auto GetStateClusterUpdateCallback() const -> aggregate_cluster_update_t { return callbacks.cluster_update; }
-	auto SetStateClusterUpdateCallback(aggregate_cluster_update_t callback) -> void { callbacks.cluster_update = callback; }
+	auto SetStateClusterUpdateCallback(aggregate_cluster_update_t callback) -> void {
+		callbacks.SetStateClusterUpdateCallback(callback);
+	}
 
 	auto HasStateCombineCallback() const -> bool { return callbacks.combine != nullptr; }
 	auto GetStateCombineCallback() const -> aggregate_combine_t { return callbacks.combine; }
@@ -707,7 +726,7 @@ public:
 	}
 
 	AggregateFunction &SetClusterCallback(aggregate_cluster_update_t cluster_update) {
-		callbacks.cluster_update = cluster_update;
+		SetStateClusterUpdateCallback(cluster_update);
 		return *this;
 	}
 

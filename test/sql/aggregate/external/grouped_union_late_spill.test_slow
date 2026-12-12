@@ -1,0 +1,35 @@
+# name: test/sql/aggregate/external/grouped_union_late_spill.test_slow
+# description: A grouped UNION can spill after the first input has finished combining
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET threads=2;
+SET scheduler_process_partial=false;
+
+statement ok
+COPY (SELECT md5('0') AS k) TO '{TEST_DIR}/late_spill_tiny.csv' (HEADER);
+COPY (SELECT md5(i::VARCHAR) AS k FROM range(2000000) t(i)) TO '{TEST_DIR}/late_spill_large.csv' (HEADER);
+
+statement ok
+CREATE MACRO file_keys(path) AS TABLE
+SELECT k FROM read_csv(path, header=true, auto_detect=false, columns={'k':'VARCHAR'},
+                       buffer_size=2097152, max_line_size=1024);
+
+statement ok
+CREATE MACRO group_files(first_file, second_file) AS TABLE
+SELECT k FROM (SELECT * FROM file_keys(first_file) UNION ALL SELECT * FROM file_keys(second_file)) input GROUP BY k;
+
+statement ok
+SET memory_limit='64MB';
+
+query II
+SELECT count(*), sum(length(k)) FROM group_files('{TEST_DIR}/late_spill_tiny.csv', '{TEST_DIR}/late_spill_large.csv');
+----
+2000000	64000000
+
+query II
+SELECT count(*), sum(length(k)) FROM group_files('{TEST_DIR}/late_spill_large.csv', '{TEST_DIR}/late_spill_tiny.csv');
+----
+2000000	64000000

@@ -1,0 +1,94 @@
+# name: test/sql/aggregate/external/grouped_union_live_memory.test_slow
+# description: A hash aggregate accounts for local tables retained across scan I/O waits
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET scheduler_process_partial=false;
+SET read_ahead_depth=0;
+SET async_threads=0;
+
+statement ok
+COPY (SELECT CASE WHEN i=0 THEN NULL ELSE md5(i::VARCHAR) END AS k FROM range(200000) t(i))
+TO '{TEST_DIR}/grouped_union_live_memory.csv' (HEADER);
+
+# With 2 MiB read buffers, this line limit keeps CSV task boundaries at 512 KiB.
+statement ok
+CREATE VIEW file_keys AS
+SELECT k FROM read_csv('{TEST_DIR}/grouped_union_live_memory.csv', header=true, auto_detect=false,
+                       columns={'k':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
+
+statement ok
+SET memory_limit='64MB';
+
+foreach worker_count 1 2 4
+
+statement ok
+SET threads={worker_count};
+
+query III
+SELECT count(*), count(k), sum(total_v) FROM (
+    SELECT k, sum(length(k)) AS total_v FROM (
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input
+    GROUP BY k HAVING count(*)=8
+) groups;
+----
+200000	199999	51199744
+
+query III
+SELECT count(*), count(k), sum(length(k)) FROM (
+    SELECT k FROM (
+        SELECT 'tiny' AS k UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input GROUP BY k
+) groups;
+----
+200001	200000	6399972
+
+endloop
+
+# The range spills and combines before the file scans start retaining local tables.
+statement ok
+SET threads=1;
+
+query IIII
+SELECT count(*), sum(n), count(*) FILTER (WHERE n = 8), count(*) FILTER (WHERE n = 1) FROM (
+    SELECT k, count(*) AS n FROM (
+        SELECT CASE WHEN i=0 THEN NULL ELSE md5(i::VARCHAR) END AS k FROM range(400000) t(i) UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input GROUP BY k
+) groups;
+----
+400000	1800000	200000	200000
+
+# Each group has one set bit. Its arena-backed state survives abandonment of the lookup table.
+statement ok
+SET memory_limit='384MB';
+
+foreach worker_count 1 2
+
+statement ok
+SET threads={worker_count};
+
+query II
+SELECT count(*), sum(bit_count(s)) FROM (
+    SELECT k, bitstring_agg((hash(coalesce(k, '')) % 1000)::INTEGER, 0, 999) AS s FROM (
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input GROUP BY k
+) groups;
+----
+200000	200000
+
+endloop

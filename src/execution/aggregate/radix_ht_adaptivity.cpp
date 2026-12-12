@@ -19,7 +19,7 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 		MaybeSkipLookups(gstate, lstate);
 	}
 
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.IsExternal()) {
 		// Keep the materialized rows and clear only the local pointer table.
 		ht.Abandon();
 		MaybeResumeLookups(ht);
@@ -29,7 +29,7 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 }
 
 bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
-	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.IsExternal()) {
 		return false;
 	}
 	auto &ht = *lstate.ht;
@@ -90,6 +90,9 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 		next_capacity /= 2;
 	}
 	if (next_capacity < minimum_capacity) {
+		return false;
+	}
+	if (lstate.CheckSharedPressure(gstate, next_capacity * sizeof(ht_entry_t)) != RadixHTSharedPressure::NONE) {
 		return false;
 	}
 

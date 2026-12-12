@@ -12,6 +12,7 @@
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/aggregate/aggregate_data.hpp"
+#include "duckdb/execution/aggregate/radix_ht_raw_input.hpp"
 
 namespace duckdb {
 
@@ -23,6 +24,7 @@ struct RadixHTContribution {
 public:
 	using NativePartitions = vector<vector<unique_ptr<AggregateData>>>;
 	using ExportedPartitions = vector<vector<unique_ptr<ColumnDataCollection>>>;
+	using RawPartitions = vector<vector<RadixHTRawInput>>;
 
 public:
 	//! Take the table's materialized rows, or export them to spillable storage.
@@ -40,6 +42,7 @@ public:
 	//! Contributions indexed by physical radix width, then partition index.
 	array<NativePartitions, RadixPartitioning::MAX_RADIX_BITS + 1> native;
 	array<ExportedPartitions, RadixPartitioning::MAX_RADIX_BITS + 1> exported;
+	array<RawPartitions, RadixPartitioning::MAX_RADIX_BITS + 1> raw;
 
 	//! Bytes exported by this local contribution.
 	idx_t exported_bytes = 0;

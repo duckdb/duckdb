@@ -1307,6 +1307,64 @@ idx_t GroupedAggregateHashTable::LookupGroups(DataChunk &groups, AggregateHTLook
 	return found_count;
 }
 
+bool GroupedAggregateHashTable::CanUpdateExistingGroups(const AggregateHTLookupState &lookup,
+                                                        const SelectionVector &found, idx_t count,
+                                                        const unsafe_vector<idx_t> &filter) const {
+	if (count == 0 || filter.empty()) {
+		return true;
+	}
+	D_ASSERT(lookup.owner.get() == this);
+	const auto addresses = FlatVector::GetData<data_ptr_t>(lookup.addresses);
+	const auto &aggregates = layout_ptr->GetAggregates();
+	auto offset = layout_ptr->GetAggrOffset();
+	idx_t aggregate_index = 0;
+	for (auto selected : filter) {
+		D_ASSERT(selected < aggregates.size());
+		while (aggregate_index < selected) {
+			offset += aggregates[aggregate_index++].payload_size;
+		}
+		const auto check = aggregates[selected].function.GetUpdateWithoutAllocationCallback();
+		if (!check) {
+			return false;
+		}
+		for (idx_t i = 0; i < count; i++) {
+			if (!check(addresses[found.get_index(i)] + offset)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void GroupedAggregateHashTable::UpdateExistingGroups(AggregateHTLookupState &lookup, const SelectionVector &found,
+                                                     idx_t count, DataChunk &payload,
+                                                     const unsafe_vector<idx_t> &filter) {
+	if (count == 0 || filter.empty()) {
+		return;
+	}
+	D_ASSERT(CanUpdateExistingGroups(lookup, found, count, filter));
+	const auto addresses = FlatVector::GetData<data_ptr_t>(lookup.addresses);
+	const auto offsets = FlatVector::GetData<uint64_t>(lookup.ht_offsets);
+	auto target_offsets = FlatVector::GetDataMutable<uint64_t>(state.ht_offsets);
+	const auto aggregate_offset = layout_ptr->GetAggrOffset();
+	{
+		auto writer = FlatVector::Writer<uintptr_t>(state.addresses, count);
+		for (idx_t i = 0; i < count; i++) {
+			const auto index = found.get_index(i);
+			writer.WriteValue(reinterpret_cast<uintptr_t>(addresses[index] + aggregate_offset));
+			target_offsets[i] = offsets[index];
+		}
+	}
+	if (count == payload.size()) {
+		UpdateAggregates(payload, filter, count);
+		return;
+	}
+	DataChunk selected;
+	selected.InitializeEmpty(payload.GetTypes());
+	selected.Slice(payload, found, count, 0);
+	UpdateAggregates(selected, filter, count);
+}
+
 void GroupedAggregateHashTable::GatherGroups(AggregateHTLookupState &state, const SelectionVector &found_groups,
                                              idx_t found_count, DataChunk &result) const {
 	D_ASSERT(result.ColumnCount() == layout_ptr->ColumnCount() - 1);
