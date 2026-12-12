@@ -375,3 +375,31 @@ query II
 SELECT x::UTINYINT, y::UTINYINT FROM pv3 ORDER BY x DESC LIMIT 1;
 ----
 3	3
+
+# Issue #30229: Nested cast to a different type must conflict with a top-level cast
+# regardless of projection order, so the inner cast is not stripped.
+statement ok
+COPY (SELECT '123.45' AS c) TO '{TEST_DIR}/repro_30229.csv' (HEADER, FORMAT CSV);
+
+query RI
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a,
+       CAST(c AS DECIMAL(9, 0)) AS b
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.45	123
+
+query IR
+SELECT CAST(c AS DECIMAL(9, 0)) AS b,
+       CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123	123.45
+
+# When both the nested cast and top-level cast target the exact same type,
+# pushdown remains valid regardless of expression order.
+query RR
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a,
+       CAST(c AS DECIMAL(9, 2)) AS b
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.45	123.45

@@ -151,6 +151,24 @@ static bool ReachesPushdownGet(const LogicalOperator &op) {
 }
 
 void CastCollect::VisitOperator(LogicalOperator &op) {
+	if (visit_depth == 0) {
+		visit_depth++;
+		VisitOperatorInternal(op);
+		visit_depth--;
+		// Drop any candidate that was only ever seen in a non-top-level cast.
+		for (auto &[_, analysis] : analyses) {
+			for (auto &[_, expr] : analysis.col_to_expr) {
+				if (expr != nullptr && top_level_casts.count(expr) == 0) {
+					expr = nullptr;
+				}
+			}
+		}
+		return;
+	}
+	VisitOperatorInternal(op);
+}
+
+void CastCollect::VisitOperatorInternal(LogicalOperator &op) {
 	/*
 	 * Logical projection expressions are columns which reference underlying
 	 * GETs. Don't process them, as they would add conflicts for every column
@@ -220,19 +238,24 @@ unique_ptr<Expression> CastCollect::VisitReplace(BoundFunctionExpression &expr, 
 		return nullptr;
 	}
 	auto &col_to_cast = binding->analysis.col_to_expr;
+	const bool is_top_level = top_level_casts.count(&expr) > 0;
 
 	if (auto it = col_to_cast.find(binding->column_index); it == col_to_cast.end()) {
-		// Only a top-level projection cast starts a candidate.
-		if (top_level_casts.count(&expr)) {
-			col_to_cast.emplace(binding->column_index, &expr);
-		}
+		// Record every cast (including non-top-level ones) so a later cast to a
+		// different type registers a conflict regardless of expression order.
+		// Non-top-level-only entries are cleared once traversal finishes.
+		col_to_cast.emplace(binding->column_index, &expr);
 	} else if (it->second == nullptr || it->second->GetReturnType() != expr.GetReturnType() ||
 	           BoundCastExpression::IsTryCast(it->second->Cast<BoundFunctionExpression>()) !=
 	               BoundCastExpression::IsTryCast(expr)) {
 		// Different target type, or already a conflict.
 		// If reader can push CAST but not TRY_CAST or vice versa, we can't
-		// pretend thery are the same
+		// pretend they are the same
 		it->second = nullptr;
+	} else if (is_top_level) {
+		// Promote a previously recorded matching non-top-level cast to a
+		// top-level pushdown candidate.
+		it->second = &expr;
 	}
 
 	return std::move(*ptr);

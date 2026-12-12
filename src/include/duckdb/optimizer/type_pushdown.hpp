@@ -63,9 +63,11 @@ struct CastCollect final : LogicalOperatorVisitor {
 	// start a pushdown candidate; a nested cast may push down a different value.
 	// See test/sql/copy/csv/auto/test_large_integer_detection.test
 	unordered_set<const Expression *> top_level_casts;
+	idx_t visit_depth = 0;
 
 	CastCollect(Analyses &analyses, const Projections &projections);
 	void VisitOperator(LogicalOperator &op) override;
+	void VisitOperatorInternal(LogicalOperator &op);
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *ptr) override;
 	unique_ptr<Expression> VisitReplace(BoundFunctionExpression &expr, unique_ptr<Expression> *ptr) override;
 };
