@@ -109,6 +109,19 @@ static string ParentDirectory(FileSystem &fs, const string &path) {
 	return pos == 0 ? separator : path.substr(0, pos);
 }
 
+void CopyOutputLifecycle::RegisterRemovedFiles(const vector<string> &paths) {
+	if (!fsync) {
+		return;
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	for (auto &path : paths) {
+		if (!FileSystem::IsRemoteFile(path)) {
+			removed_file_directories.insert(ParentDirectory(fs, path));
+		}
+	}
+}
+
 bool CopyOutputLifecycle::IsSynced(const string &path) {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	for (auto &file : files) {
@@ -160,6 +173,7 @@ void CopyOutputLifecycle::SyncDirectories() {
 				directories.insert(ParentDirectory(fs, directory));
 			}
 		}
+		directories.insert(removed_file_directories.begin(), removed_file_directories.end());
 	}
 	for (auto &directory : directories) {
 		fs.SyncDirectory(directory);

@@ -1732,7 +1732,8 @@ static string EvaluatePartitionPath(ClientContext &context, const PhysicalCopyTo
 	return StringValue::Get(path);
 }
 
-void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode overwrite_mode) {
+void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode overwrite_mode,
+                    CopyOutputLifecycle &output_lifecycle) {
 	if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE_OR_IGNORE ||
 	    overwrite_mode == CopyOverwriteMode::COPY_APPEND) {
 		// with overwrite or ignore we fully ignore the presence of any files instead of erasing them
@@ -1756,6 +1757,7 @@ void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode o
 		return;
 	}
 	if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE) {
+		output_lifecycle.RegisterRemovedFiles(file_list);
 		fs.RemoveFiles(file_list);
 	} else {
 		throw IOException("Directory \"%s\" is not empty! Enable OVERWRITE option to overwrite files", file_path);
@@ -4568,10 +4570,10 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
 		if (fs.CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE})) {
 			output_lifecycle.RegisterCreatedDirectory(directory);
 		} else {
-			CheckDirectory(fs, directory, overwrite_mode);
+			CheckDirectory(fs, directory, overwrite_mode, output_lifecycle);
 		}
 	} else {
-		CheckDirectory(fs, directory, overwrite_mode);
+		CheckDirectory(fs, directory, overwrite_mode, output_lifecycle);
 	}
 }
 

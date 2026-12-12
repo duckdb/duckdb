@@ -150,6 +150,20 @@ TEST_DIR/fsync_part/p=1/data_0.parquet
 statement ok
 CALL truncate_duckdb_logs()
 
+# an overwrite that drops a partition syncs the directory that lost its file
+statement ok
+COPY (SELECT 1 AS p, 99 AS i) TO '{TEST_DIR}/fsync_part' (FORMAT parquet, PARTITION_BY p, OVERWRITE, FSYNC)
+
+query I
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
+----
+TEST_DIR/fsync_part/p=0
+TEST_DIR/fsync_part/p=1
+TEST_DIR/fsync_part/p=1/data_0.parquet
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # rotated files
 statement ok
 COPY (SELECT i FROM range(10000) t(i)) TO '{TEST_DIR}/fsync_rotate'
