@@ -207,7 +207,7 @@ void AsyncResult::ExecuteTasksSynchronously(ClientContext &context) {
 
 SourceResultType AsyncResult::ScheduleOrExecute(ExecutionContext &context, OperatorSourceInput &input,
                                                 StateWithBlockableTasks &state) {
-	if (context.pipeline && input.interrupt_state.CanCallback()) {
+	if (input.interrupt_state.CanCallback()) {
 		annotated_lock_guard<annotated_mutex> guard(state.lock);
 		if (state.CanBlock()) {
 			ScheduleTasks(input.interrupt_state, context.pipeline->executor);

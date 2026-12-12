@@ -100,8 +100,7 @@ void CheckNestedPlan(Connection &con, const string &sql, idx_t expected_rows) {
 
 } // namespace
 
-TEST_CASE("A parallel hash join runs on a separate executor during optimization",
-          "[optimizer][nested_executor]") {
+TEST_CASE("A parallel hash join runs on a separate executor during optimization", "[optimizer][nested_executor]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
@@ -110,8 +109,7 @@ TEST_CASE("A parallel hash join runs on a separate executor during optimization"
 	CheckNestedPlan(con, "SELECT a.k FROM t a JOIN t b ON a.k = b.k", 10000);
 }
 
-TEST_CASE("An NDJSON scan crosses buffers on a separate executor during optimization",
-          "[optimizer][nested_executor]") {
+TEST_CASE("An NDJSON scan crosses buffers on a separate executor during optimization", "[optimizer][nested_executor]") {
 	DuckDB db(nullptr);
 	if (ExtensionHelper::LoadExtension(db, "json") != ExtensionLoadResult::LOADED_EXTENSION) {
 		SKIP_TEST("require json");
@@ -121,8 +119,8 @@ TEST_CASE("An NDJSON scan crosses buffers on a separate executor during optimiza
 
 	// Cross two 16 MiB buffer boundaries without relying on schema inference.
 	auto path = "'" + StringUtil::Replace(TestCreatePath("nested.ndjson"), "'", "''") + "'";
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i AS k, repeat('x', 1024) AS s FROM range(36000) t(i)) TO " + path +
-	                          " (FORMAT JSON)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT i AS k, repeat('x', 1024) AS s FROM range(36000) t(i)) TO " + path + " (FORMAT JSON)"));
 	CheckNestedPlan(con, "SELECT k FROM read_ndjson(" + path + ", columns = {k: 'BIGINT', s: 'VARCHAR'})", 36000);
 }
 
