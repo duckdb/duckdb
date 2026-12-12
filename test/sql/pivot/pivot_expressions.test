@@ -106,3 +106,19 @@ statement error
 PIVOT Cities ON (SELECT COUNTRY) USING SUM(Population) GROUP BY Year;
 ----
 Cannot pivot on subquery
+
+# Columns referenced only in the quantified list retain their implicit PIVOT grouping.
+query III
+SELECT * FROM (VALUES ([1], 10), ([2], 20), ([3], 30)) t(xs, n)
+PIVOT (sum(n) FOR (1 = ANY(xs)) IN (true, false))
+ORDER BY ALL;
+----
+[1]	10	NULL
+[2]	NULL	20
+[3]	NULL	30
+
+statement error
+SELECT * FROM (VALUES ([1])) t(xs)
+UNPIVOT (v FOR k IN ((1 = ANY(xs)) AS label));
+----
+UNPIVOT list cannot contain subqueries

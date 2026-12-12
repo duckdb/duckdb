@@ -49,6 +49,26 @@ string StarExpression::ToString() const {
 	return result;
 }
 
+optional_ptr<ParsedExpression> StarExpression::GetResolvedColumnExpression(ParsedExpression &root_expr) {
+	optional_ptr<ParsedExpression> expr = &root_expr;
+	while (expr) {
+		if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
+			break;
+		}
+		if (expr->GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+			auto &children = expr->Cast<OperatorExpression>().GetChildrenMutable();
+			if (children.empty()) {
+				return nullptr;
+			}
+			expr = children[0].get();
+		} else {
+			// unknown expression
+			return nullptr;
+		}
+	}
+	return expr;
+}
+
 bool StarExpression::IsStar(const ParsedExpression &a) {
 	if (a.GetExpressionClass() != ExpressionClass::STAR) {
 		return false;

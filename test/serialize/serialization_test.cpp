@@ -5,14 +5,201 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 namespace duckdb {
+
+static void CreateTableMacroWithoutCatalogTags(Connection &connection, const string &definition) {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery(definition);
+	auto &create = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();
+
+	// Serialize the macro body alone, as older readers skip the catalog tag with the typed definition.
+	MemoryStream stream;
+	SerializationOptions options;
+	options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
+	BinarySerializer::Serialize(*create.macros[0], stream, options);
+	MemoryStream input(stream.GetData(), stream.GetPosition());
+	create.macros[0] = BinaryDeserializer::Deserialize<MacroFunction>(input);
+	connection.Query(std::move(parser.statements[0]))->ThrowIfError();
+}
+
+TEST_CASE("Fixed table macro names in the v2.0 body", "[serialization]") {
+	const string shadowed = "CREATE MACRO m(x) AS TABLE "
+	                        "SELECT list_transform([1], lambda x: x)[1] = ANY(NULL::INTEGER[])";
+	const string scalar = "CREATE MACRO m(xs) AS TABLE SELECT (SELECT 5 = ANY(xs)) AS answer";
+	const string scalar_limit = "CREATE MACRO m(xs) AS TABLE SELECT (SELECT 5 = ANY(xs) LIMIT 1) AS answer";
+	const string scalar_distinct = "CREATE MACRO m(xs) AS TABLE SELECT (SELECT DISTINCT 5 = ANY(xs)) AS answer";
+	const string scalar_order = "CREATE MACRO m(xs) AS TABLE SELECT (SELECT 5 = ANY(xs) ORDER BY 1) AS answer";
+	const string exists = "CREATE MACRO m(xs) AS TABLE SELECT EXISTS (SELECT 5 = ANY(xs)) AS e, "
+	                      "5 = ANY(xs) AS answer";
+	const string derived = "CREATE MACRO m(xs) AS TABLE SELECT * FROM (SELECT 5 = ANY(xs)) AS t(answer)";
+	const string cte = "CREATE MACRO m(xs) AS TABLE WITH t(answer) AS (SELECT 5 = ANY(xs)) SELECT * FROM t";
+	const string struct_alias = "CREATE MACRO m(xs) AS TABLE "
+	                            "SELECT * FROM (SELECT unnest({'a': 1, 'b': 2}), 5 = ANY(xs) AS answer) AS t(a, b)";
+	const string setop = "CREATE MACRO m(xs) AS TABLE SELECT TRUE AS answer UNION ALL SELECT 5 = ANY(xs)";
+	const string setop_order = setop + " ORDER BY 1";
+	struct MacroCase {
+		string definition;
+		string query;
+	};
+	const vector<MacroCase> cases {{shadowed, "SELECT * FROM m(42)"},
+	                               {scalar, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_limit, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_distinct, "SELECT * FROM m(NULL::INT[])"},
+	                               {scalar_order, "SELECT * FROM m(NULL::INT[])"},
+	                               {exists, "SELECT * FROM m(NULL::INT[])"},
+	                               {derived, "SELECT * FROM m(NULL::INT[])"},
+	                               {cte, "SELECT * FROM m(NULL::INT[])"},
+	                               {struct_alias, "SELECT answer FROM m(NULL::INT[])"},
+	                               {setop, "SELECT * FROM m(NULL::INT[])"},
+	                               {setop_order, "SELECT * FROM m(NULL::INT[])"}};
+	for (const auto &test : cases) {
+		CAPTURE(test.definition);
+		DuckDB db(nullptr);
+		Connection connection(db);
+		DuckDB old_body_db(nullptr);
+		Connection old_body_connection(old_body_db);
+		connection.Query(test.definition)->ThrowIfError();
+		auto expected = connection.Query(test.query);
+		CreateTableMacroWithoutCatalogTags(old_body_connection, test.definition);
+		auto old_body = old_body_connection.Query(test.query);
+		expected->ThrowIfError();
+		old_body->ThrowIfError();
+		CHECK(old_body->Equals(*expected));
+	}
+}
+
+TEST_CASE("Struct expansion keeps inferred table macro names in the v2.0 body", "[serialization]") {
+	const string derived = "SELECT * FROM (SELECT unnest(payload), 5 = ANY(xs)) AS named(a, b)";
+	const string cte = "WITH named(a, b) AS (SELECT unlist(payload), 5 = ANY(xs)) SELECT * FROM named";
+	for (const auto &body : {derived, cte}) {
+		CAPTURE(body);
+		DuckDB db(nullptr);
+		Connection connection(db);
+		CreateTableMacroWithoutCatalogTags(connection, "CREATE MACRO m(payload, xs) AS TABLE " + body);
+		auto result = connection.Query("SELECT \"(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))\" "
+		                               "FROM m({'a': 1, 'b': 2}, NULL::INT[])");
+		result->ThrowIfError();
+		auto chunk = result->Fetch();
+		REQUIRE(chunk->size() == 1);
+		CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(false));
+	}
+}
+
+TEST_CASE("Table macros keep inferred names used by enclosing queries in the v2.0 body", "[serialization]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CreateTableMacroWithoutCatalogTags(connection, "CREATE MACRO m(x) AS TABLE "
+	                                               "SELECT COLUMNS('unnest\\(list_value\\(5\\)\\)') AS answer "
+	                                               "FROM (SELECT x = ANY([5]))");
+	auto result = connection.Query("SELECT answer FROM m(5)");
+	result->ThrowIfError();
+	auto chunk = result->Fetch();
+	REQUIRE(chunk->size() == 1);
+	CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(true));
+}
+
+TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery("CREATE MACRO m(lhs, xs) AS TABLE SELECT lhs = ANY(xs)");
+	auto &create = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();
+	auto &macro = *create.macros[0];
+
+	for (const auto property_version : {StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		CAPTURE(property_version);
+		MemoryStream stream;
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
+		// Adding newer optional fields must preserve the query form required by the target reader.
+		options.storage_compatibility.storage_version = property_version;
+		BinarySerializer::Serialize(macro, stream, options);
+		MemoryStream input(stream.GetData(), stream.GetPosition());
+		auto copy = BinaryDeserializer::Deserialize<MacroFunction>(input);
+		REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
+	}
+}
+
+TEST_CASE("COLUMNS replacement with a parameter keeps its name in the v2.0 body", "[serialization]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CreateTableMacroWithoutCatalogTags(connection,
+	                                   "CREATE MACRO m(x) AS TABLE "
+	                                   "SELECT COLUMNS(* REPLACE (x AS i)) = ANY([5]) FROM (VALUES (0)) t(i)");
+	auto result = connection.Query("SELECT * FROM m(5)");
+	result->ThrowIfError();
+	REQUIRE(result->GetNames() == vector<Identifier> {"(5 = ANY(SELECT unnest(list_value(5))))"});
+	auto chunk = result->Fetch();
+	REQUIRE(chunk->size() == 1);
+	CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(true));
+}
+
+TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {
+	const auto restores_quantifier = [](const string &sql, const string &storage_version, idx_t overload = 0) {
+		auto parser = Parser::GetBuiltinParser();
+		parser.ParseQuery(sql);
+		auto &create = parser.statements[0]->Cast<CreateStatement>();
+		MemoryStream stream;
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::FromString(storage_version);
+		BinarySerializer::Serialize(*create.info, stream, options);
+		MemoryStream input(stream.GetData(), stream.GetPosition());
+		auto copy = BinaryDeserializer::Deserialize<CreateInfo>(input);
+		if (copy->type == CatalogType::VIEW_ENTRY) {
+			return SelectNode::HasListQuantifier(*copy->Cast<CreateViewInfo>().query->node);
+		}
+		auto &macro = copy->Cast<CreateMacroInfo>().macros[overload]->Cast<TableMacroFunction>();
+		return SelectNode::HasListQuantifier(*macro.query_node);
+	};
+
+	const string deferred = "CREATE VIEW v AS SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t";
+	const string nested = "SELECT \"(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))\" "
+	                      "FROM (SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t AS src) AS source";
+	const string overloads = "CREATE MACRO m(xs) AS TABLE (SELECT 5 = ANY(xs) AS answer), "
+	                         "(lhs, xs) AS TABLE SELECT lhs = ANY(xs)";
+	for (const auto *version : {"v1.5.0", "v2.0.0"}) {
+		CAPTURE(version);
+		CHECK_FALSE(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE VIEW v AS SELECT (SELECT 5 = ANY([5])) AS answer", version));
+		CHECK(restores_quantifier(deferred, version));
+		CHECK(restores_quantifier("CREATE VIEW v AS SELECT (" + nested + ") AS answer", version));
+		CHECK(restores_quantifier("CREATE VIEW v AS SELECT FALSE = ANY(ARRAY(" + nested + ")) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 = ANY(xs) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m() AS TABLE SELECT 5 = ANY(NULL::INTEGER[])", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 AS answer WHERE 5 = ANY(xs)", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT COLUMNS(*) = ANY([5]) AS answer "
+		                                "FROM (VALUES (5)) t(i)",
+		                                version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT COLUMNS(*) = ANY(xs) FROM t", version));
+		CHECK_FALSE(restores_quantifier(overloads, version));
+		CHECK(restores_quantifier(overloads, version, 1));
+		CHECK(restores_quantifier("CREATE MACRO m(lhs, xs) AS TABLE SELECT lhs = ANY(xs)", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs := [5]) AS TABLE SELECT 5 = ANY(xs)", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT * FROM (SELECT 5 = ANY(xs))", version));
+		CHECK(
+		    restores_quantifier("CREATE MACRO m(xs) AS TABLE WITH q AS (SELECT 5 = ANY(xs)) SELECT * FROM q", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT true AS a UNION ALL BY NAME SELECT 5 = ANY(xs)",
+		                          version));
+		CHECK(restores_quantifier("CREATE MACRO m(x) AS TABLE SELECT "
+		                          "list_transform([1], lambda y: list_transform([y], lambda z: z + x))[1][1] "
+		                          "= ANY(NULL::INT[])",
+		                          version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT (SELECT 5 = ANY(xs)) AS answer", version));
+		CHECK(restores_quantifier("CREATE MACRO m() AS TABLE SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t", version));
+	}
+	CHECK(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", "v2.1.0"));
+	CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 = ANY(xs) AS answer", "v2.1.0"));
+}
 
 struct Bar {
 	uint32_t b;

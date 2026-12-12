@@ -124,6 +124,10 @@ enum class ExpressionType : uint8_t {
 	ARROW = 157,
 	OPERATOR_TRY = 158,
 	OPERATOR_HAS_ERROR = 159,
+	// ANY over a list operand, with one binary comparison child
+	LIST_QUANTIFIER = 160,
+	// Binder-only UNNEST for the list form of ANY
+	QUANTIFIED_LIST_UNNEST = 161,
 
 	// -----------------------------
 	// Subquery IN/EXISTS

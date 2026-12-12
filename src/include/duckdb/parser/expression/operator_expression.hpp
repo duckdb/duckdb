@@ -13,6 +13,8 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+class ComparisonExpression;
+
 //! Represents a built-in operator expression
 class OperatorExpression : public ParsedExpression {
 public:
@@ -36,6 +38,15 @@ public:
 	}
 	vector<unique_ptr<ParsedExpression>> &GetChildrenMutable() {
 		return children;
+	}
+	const ComparisonExpression &GetQuantifiedComparison() const;
+	ComparisonExpression &GetQuantifiedComparisonMutable();
+
+	bool HasSubquery() const override {
+		return type == ExpressionType::LIST_QUANTIFIER || ParsedExpression::HasSubquery();
+	}
+	bool IsScalar() const override {
+		return type != ExpressionType::LIST_QUANTIFIER && ParsedExpression::IsScalar();
 	}
 	string ToString() const override;
 

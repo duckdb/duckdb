@@ -91,6 +91,10 @@ string ExpressionTypeToString(ExpressionType type) {
 		return "NULLIF";
 	case ExpressionType::OPERATOR_COALESCE:
 		return "COALESCE";
+	case ExpressionType::LIST_QUANTIFIER:
+		return "LIST_QUANTIFIER";
+	case ExpressionType::QUANTIFIED_LIST_UNNEST:
+		return "QUANTIFIED_LIST_UNNEST";
 	case ExpressionType::OPERATOR_TRY:
 		return "TRY";
 	case ExpressionType::OPERATOR_HAS_ERROR:

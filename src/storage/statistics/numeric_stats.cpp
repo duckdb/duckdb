@@ -86,6 +86,15 @@ void NumericStats::Merge(BaseStatistics &stats, const BaseStatistics &other) {
 		return;
 	}
 	D_ASSERT(stats.GetType() == other.GetType());
+	const bool left_can_have_values = stats.CanHaveNoNull();
+	const bool right_can_have_values = other.CanHaveNoNull();
+	if (left_can_have_values != right_can_have_values) {
+		// An operand without non-NULL values contributes no numeric bounds.
+		if (right_can_have_values) {
+			GetDataUnsafe(stats) = GetDataUnsafe(other);
+		}
+		return;
+	}
 	// If the min and max of the stats are not valid, we need to merge the min and max of the other stats.
 	if (NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
 	    NumericStats::Min(stats) > NumericStats::Max(stats)) {

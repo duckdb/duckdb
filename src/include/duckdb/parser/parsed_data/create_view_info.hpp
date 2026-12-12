@@ -68,6 +68,7 @@ private:
 	CreateViewInfo(vector<Identifier> names, vector<Value> comments, identifier_map_t<Value> column_comments);
 
 	vector<Value> GetColumnCommentsList() const;
+	vector<Identifier> AliasesForSerialization(Serializer &serializer) const;
 };
 
 } // namespace duckdb

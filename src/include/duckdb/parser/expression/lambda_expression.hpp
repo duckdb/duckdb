@@ -54,6 +54,8 @@ public:
 	//! Returns a vector to the column references in the LHS expression, and fills the error message,
 	//! if the LHS is not a valid lambda parameter list
 	vector<reference<const ParsedExpression>> ExtractColumnRefExpressions(string &error_message) const;
+	//! Returns false if the expression has no valid lambda parameter list.
+	bool TryGetParameterNames(identifier_set_t &parameters) const;
 	//! Returns the error message for an invalid lambda parameter list
 	static string InvalidParametersErrorMessage();
 	//! Returns true, if the column_name is a lambda parameter name

@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -16,6 +17,17 @@
 #include "duckdb/function/function_binder.hpp"
 
 namespace duckdb {
+
+BindResult ExpressionBinder::BindListQuantifier(OperatorExpression &expr, idx_t depth, bool root_expression) {
+	auto stack_checker = StackCheck(expr);
+	auto comparison = expr.GetQuantifiedComparison().Copy();
+	unique_ptr<ParsedExpression> subquery =
+	    SubqueryExpression::FromQuantifiedList(comparison->Cast<ComparisonExpression>(), true);
+	subquery->SetAlias(expr.GetAlias());
+	subquery->SetQueryLocation(expr.GetQueryLocation());
+	// Re-enter the clause binder so its subquery rules apply to the generated rowset.
+	return BindExpression(subquery, depth, root_expression);
+}
 
 LogicalType ExpressionBinder::ResolveNotType(OperatorExpression &op, vector<unique_ptr<Expression>> &children) {
 	// NOT expression, cast child to BOOLEAN

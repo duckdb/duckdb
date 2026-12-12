@@ -1934,6 +1934,8 @@ public:
 	static arena_ptr<TransformResultValue> FinalizeAnyAllSubqueryTailTrampoline(PEGTransformer &transformer,
 	                                                                            GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
+	FinalizeAnyAllScalarSubqueryTailTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
 	FinalizeOtherOperatorExpressionTailTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSingleArrowTailTrampoline(PEGTransformer &transformer,
 	                                                                         GeneratedTransformProcess &process);
@@ -3817,6 +3819,9 @@ public:
 	static OtherOperatorTail TransformAnyAllSubqueryTail(PEGTransformer &transformer,
 	                                                     ParsedOperator any_all_parsed_operator,
 	                                                     unique_ptr<TableRef> subquery_reference);
+	static OtherOperatorTail TransformAnyAllScalarSubqueryTail(PEGTransformer &transformer,
+	                                                           ParsedOperator any_all_parsed_operator,
+	                                                           unique_ptr<TableRef> subquery_reference);
 	static OtherOperatorTail TransformOtherOperatorExpressionTail(PEGTransformer &transformer,
 	                                                              ParsedOperator other_operator,
 	                                                              unique_ptr<ParsedExpression> bitwise_expression);

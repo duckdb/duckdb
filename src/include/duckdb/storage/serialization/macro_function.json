@@ -68,7 +68,9 @@
       {
         "id": 200,
         "name": "query_node",
-        "type": "QueryNode*"
+        "type": "QueryNode*",
+        "serialize_type": "optionally_owned_ptr<const QueryNode>",
+        "serialize_property": "QueryForSerialization(serializer)"
       }
     ]
   }

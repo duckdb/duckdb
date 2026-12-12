@@ -61,7 +61,7 @@ unique_ptr<MacroFunction> ScalarMacroFunction::Deserialize(Deserializer &deseria
 
 void TableMacroFunction::Serialize(Serializer &serializer) const {
 	MacroFunction::Serialize(serializer);
-	serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(200, "query_node", query_node);
+	serializer.WritePropertyWithDefault<optionally_owned_ptr<const QueryNode>>(200, "query_node", QueryForSerialization(serializer));
 }
 
 unique_ptr<MacroFunction> TableMacroFunction::Deserialize(Deserializer &deserializer) {

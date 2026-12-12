@@ -1,0 +1,49 @@
+# name: test/sql/subquery/any_all/quantified_list_macro_table_input_names.test
+# description: Preserve inferred table macro names published by a table function after checkpoint
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_table_input.db' AS saved (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE MACRO saved.quantified(x) AS TABLE
+SELECT * FROM summary((SELECT x = ANY([5]), x = ANY(NULL::INT[])))
+
+statement ok
+CREATE MACRO saved.aliased(x) AS TABLE
+SELECT * FROM summary((SELECT x = ANY(NULL::INT[]) AS answer))
+
+query II
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
+       "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.quantified(5)
+----
+true	NULL
+
+statement ok
+CHECKPOINT saved
+
+statement ok
+DETACH saved
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_table_input.db' AS saved
+
+query II
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
+       "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.quantified(5)
+----
+true	NULL
+
+query II
+SELECT "(6 = ANY(SELECT unnest(list_value(5))))",
+       "(6 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.quantified(6)
+----
+false	NULL
+
+query I
+SELECT answer FROM saved.aliased(5)
+----
+NULL

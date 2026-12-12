@@ -484,6 +484,7 @@
     "class": "SubqueryExpression",
     "base": "ParsedExpression",
     "enum": "SUBQUERY",
+    "custom_implementation": true,
     "members": [
       {
         "id": 200,
@@ -507,6 +508,14 @@
         "id": 203,
         "name": "comparison_type",
         "type": "ExpressionType"
+      },
+      {
+        "id": 204,
+        "name": "list_syntax_v1",
+        "type": "bool",
+        "property": "serialize_list_syntax",
+        "equals_skip": true,
+        "hash_skip": true
       }
     ]
   },

@@ -1409,8 +1409,8 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 			// Map operator string to ExpressionType (INVALID if not a comparison operator)
 			auto expression_type = OperatorToExpressionType(op_string);
 
-			auto subquery_expr = make_uniq<SubqueryExpression>();
 			if (other_operator_expr.is_subquery) {
+				auto subquery_expr = make_uniq<SubqueryExpression>();
 				if (expression_type == ExpressionType::INVALID) {
 					throw ParserException("ANY and ALL operators require one of =,<>,>,<,>=,<= comparisons!");
 				}
@@ -1438,32 +1438,17 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 					                                regex_negated, regex_case_insensitive, is_any);
 					continue;
 				}
-				// left=ANY(right)
-				// we turn this into left=ANY((SELECT UNNEST(right)))
 				if (expression_type == ExpressionType::INVALID) {
 					throw ParserException("Unsupported comparison \"%s\" for ANY/ALL subquery", op_string);
 				}
-				auto select_statement = make_uniq<SelectStatement>();
-				auto select_node = make_uniq<SelectNode>();
-				vector<unique_ptr<ParsedExpression>> children;
-				children.push_back(std::move(right_expr));
-
-				select_node->select_list.push_back(make_uniq<FunctionExpression>("UNNEST", std::move(children)));
-				select_node->from_table = make_uniq<EmptyTableRef>();
-				select_statement->node = std::move(select_node);
-				subquery_expr->SubqueryMutable() = std::move(select_statement);
-				subquery_expr->GetSubqueryTypeMutable() = SubqueryType::ANY;
-				subquery_expr->GetChildMutable() = std::move(expr);
-				subquery_expr->GetComparisonTypeMutable() = expression_type;
+				auto comparison = make_uniq<ComparisonExpression>(is_any ? expression_type
+				                                                         : NegateComparisonExpression(expression_type),
+				                                                  std::move(expr), std::move(right_expr));
+				auto quantified = make_uniq<OperatorExpression>(ExpressionType::LIST_QUANTIFIER, std::move(comparison));
 				if (!is_any) {
-					// ALL sublink is equivalent to NOT(ANY) with inverted comparison
-					// e.g. [= ALL()] is equivalent to [NOT(<> ANY())]
-					// first invert the comparison type
-					subquery_expr->GetComparisonTypeMutable() =
-					    NegateComparisonExpression(subquery_expr->GetComparisonType());
-					return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(subquery_expr));
+					return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(quantified));
 				}
-				return std::move(subquery_expr);
+				return std::move(quantified);
 			}
 		} else {
 			auto other_operator = std::move(other_operator_expr.op.name);
@@ -1483,17 +1468,28 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCustomPrefixExpress
 	return TransformOperatorFunction(custom_prefix_operator, std::move(children));
 }
 
-OtherOperatorTail PEGTransformerFactory::TransformAnyAllSubqueryTail(PEGTransformer &transformer,
-                                                                     ParsedOperator any_all_parsed_operator,
-                                                                     unique_ptr<TableRef> subquery_reference) {
+static OtherOperatorTail MakeAnyAllSubqueryTail(ParsedOperator op, unique_ptr<TableRef> subquery_reference,
+                                                bool compare_rows) {
 	auto subquery = make_uniq<SubqueryExpression>();
 	subquery->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
 	subquery->SubqueryMutable() = std::move(subquery_reference->Cast<SubqueryRef>().subquery);
 	OtherOperatorTail result;
-	result.op = std::move(any_all_parsed_operator);
+	result.op = std::move(op);
 	result.expression = std::move(subquery);
-	result.is_subquery = true;
+	result.is_subquery = compare_rows;
 	return result;
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformAnyAllSubqueryTail(PEGTransformer &transformer,
+                                                                     ParsedOperator any_all_parsed_operator,
+                                                                     unique_ptr<TableRef> subquery_reference) {
+	return MakeAnyAllSubqueryTail(std::move(any_all_parsed_operator), std::move(subquery_reference), true);
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformAnyAllScalarSubqueryTail(PEGTransformer &transformer,
+                                                                           ParsedOperator any_all_parsed_operator,
+                                                                           unique_ptr<TableRef> subquery_reference) {
+	return MakeAnyAllSubqueryTail(std::move(any_all_parsed_operator), std::move(subquery_reference), false);
 }
 
 OtherOperatorTail

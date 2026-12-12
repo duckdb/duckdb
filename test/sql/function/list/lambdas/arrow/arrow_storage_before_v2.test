@@ -18,6 +18,23 @@ statement ok
 CREATE MACRO v15.m(l) AS list_transform(l, (x, i) -> x + i)
 
 statement ok
+CREATE MACRO v15.quantified(x) AS TABLE SELECT list_transform([1], y -> y + x)[1] = ANY([2])
+
+statement ok
+CREATE MACRO v15.quantified_null(x) AS TABLE
+SELECT list_transform([1], y -> y + x)[1] = ANY(NULL::INT[])
+
+statement ok
+CREATE TABLE v15.quantified_inputs AS SELECT 1 AS i, 2 AS j
+
+statement ok
+CREATE VIEW v15.quantified_columns AS
+SELECT COLUMNS(*) = ANY(list_transform([1], y -> y + 1)) FROM v15.quantified_inputs
+
+statement ok
+CHECKPOINT v15
+
+statement ok
 DETACH v15
 
 statement ok
@@ -25,6 +42,9 @@ ATTACH '{TEST_DIR}/arrow_v2_0.db' AS v20 (STORAGE_VERSION 'v2.0.0')
 
 statement ok
 CREATE VIEW v20.v AS SELECT list_transform([1, 2], x -> x + 1) AS r
+
+statement ok
+CREATE MACRO v20.quantified(x) AS TABLE SELECT list_transform([1], y -> y + x)[1] = ANY([2])
 
 statement ok
 DETACH v20
@@ -88,6 +108,11 @@ SELECT r FROM v20.v
 ----
 Deprecated lambda arrow (->) detected
 
+statement error
+SELECT * FROM v20.quantified(1)
+----
+Deprecated lambda arrow (->) detected
+
 # the new syntax only binds stored arrows, without a warning
 statement ok
 SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
@@ -104,6 +129,23 @@ query I
 SELECT v15.m([10, 20])
 ----
 [11, 22]
+
+# Restoring the quantified definitions also restores the legacy arrow syntax.
+# The NULL list distinguishes the restored definition from the legacy subquery.
+query I
+SELECT * FROM v15.quantified(1)
+----
+true
+
+query I
+SELECT * FROM v15.quantified_null(1)
+----
+NULL
+
+query II
+SELECT i, j FROM v15.quantified_columns
+----
+false	true
 
 query I
 SELECT count(*) FROM duckdb_logs WHERE log_level = 'WARNING' AND starts_with(message, 'Deprecated lambda arrow')
@@ -131,6 +173,20 @@ PRAGMA disable_checkpoint_on_shutdown
 statement ok
 CREATE VIEW wal15.v AS SELECT list_transform([1, 2], x -> x + 1) AS r
 
+statement ok
+CREATE MACRO wal15.quantified(x) AS TABLE SELECT list_transform([1], y -> y + x)[1] = ANY([2])
+
+statement ok
+CREATE MACRO wal15.quantified_null(x) AS TABLE
+SELECT list_transform([1], y -> y + x)[1] = ANY(NULL::INT[])
+
+statement ok
+CREATE TABLE wal15.quantified_inputs AS SELECT 1 AS i, 2 AS j
+
+statement ok
+CREATE VIEW wal15.quantified_columns AS
+SELECT COLUMNS(*) = ANY(list_transform([1], y -> y + 1)) FROM wal15.quantified_inputs
+
 restart
 
 query I
@@ -145,3 +201,21 @@ query I
 SELECT r FROM wal15.v
 ----
 [2, 3]
+
+statement ok
+SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
+
+query I
+SELECT * FROM wal15.quantified(1)
+----
+true
+
+query I
+SELECT * FROM wal15.quantified_null(1)
+----
+NULL
+
+query II
+SELECT i, j FROM wal15.quantified_columns
+----
+false	true

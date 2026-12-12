@@ -1,0 +1,71 @@
+# name: test/sql/match_recognize/test_match_recognize_quantified_lists.test
+# description: Preserve the subquery scope of quantified list operands in MEASURES
+# group: [match_recognize]
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_quantified_lists.db' AS quantifiers (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE quantifiers.events AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) t(o, v);
+
+statement error
+CREATE VIEW quantifiers.invalid_rhs AS
+SELECT o, q FROM quantifiers.events MATCH_RECOGNIZE (
+    ORDER BY o MEASURES v = ANY([PREV(v)]) AS q
+    ALL ROWS PER MATCH PATTERN (A B*) DEFINE B AS true
+);
+----
+Catalog Error: Scalar Function with name prev does not exist
+
+statement error
+SELECT q FROM quantifiers.events MATCH_RECOGNIZE (
+    ORDER BY o MEASURES v = ANY(SELECT unnest([PREV(v)])) AS q
+    ALL ROWS PER MATCH PATTERN (A B*) DEFINE B AS true
+);
+----
+Catalog Error: Scalar Function with name prev does not exist
+
+statement ok
+CREATE VIEW quantifiers.valid_measures AS
+SELECT o, previous, current FROM quantifiers.events MATCH_RECOGNIZE (
+    ORDER BY o MEASURES PREV(v) = ANY([10, 20]) AS previous, 10 = ANY([v]) AS current
+    ALL ROWS PER MATCH PATTERN (A B*) DEFINE B AS true
+);
+
+query ITT
+SELECT * FROM quantifiers.valid_measures ORDER BY o;
+----
+1	NULL	true
+2	true	false
+3	true	false
+
+statement ok
+CREATE MACRO prev(x) AS x + 1;
+
+# The inner prev is a scalar macro in the subquery, even inside a pattern navigation call.
+query ITT
+SELECT o, quantified, explicit_subquery FROM quantifiers.events MATCH_RECOGNIZE (
+    ORDER BY o MEASURES PREV(11 = ANY([prev(v)])) AS quantified,
+        PREV(11 = ANY(SELECT unnest([prev(v)]))) AS explicit_subquery
+    ALL ROWS PER MATCH PATTERN (A B*) DEFINE B AS true
+) ORDER BY o;
+----
+1	NULL	NULL
+2	true	true
+3	false	false
+
+statement ok
+CHECKPOINT quantifiers;
+
+statement ok
+DETACH quantifiers;
+
+statement ok
+ATTACH '{TEST_DIR}/match_recognize_quantified_lists.db' AS quantifiers;
+
+query ITT
+SELECT * FROM quantifiers.valid_measures ORDER BY o;
+----
+1	NULL	true
+2	true	false
+3	true	false

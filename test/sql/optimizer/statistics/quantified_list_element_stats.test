@@ -1,0 +1,50 @@
+# name: test/sql/optimizer/statistics/quantified_list_element_stats.test
+# description: List quantifier NULL fallback preserves numeric element bounds
+# group: [statistics]
+
+statement ok
+CREATE TABLE inputs AS
+SELECT i, (i % 7)::INT AS x,
+       CASE i % 10 WHEN 0 THEN NULL::INT[] WHEN 1 THEN []::INT[]
+            ELSE [i::INT, (i + 1)::INT, 0] END AS xs
+FROM range(20) r(i);
+
+# Either operand can contain only NULL elements.
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.has_null
+FROM (SELECT stats(COALESCE(CASE WHEN i % 2 = 0 THEN NULL::INT[] ELSE [NULL]::INT[] END, xs)) AS s
+      FROM inputs LIMIT 1);
+----
+0	20	true
+
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.has_null
+FROM (SELECT stats(COALESCE(xs, [NULL]::INT[])) AS s FROM inputs LIMIT 1);
+----
+0	20	true
+
+# The ASCII fallback can contribute non-NULL values outside the known element bounds.
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.has_no_null
+FROM (SELECT stats(COALESCE(xs, [ascii(i::VARCHAR)])) AS s FROM inputs LIMIT 1);
+----
+NULL	NULL	true
+
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.has_no_null
+FROM (SELECT stats(COALESCE(CASE WHEN i % 2 = 0 THEN NULL::INT[] ELSE [ascii(i::VARCHAR)] END, xs)) AS s
+      FROM inputs LIMIT 1);
+----
+NULL	NULL	true
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM inputs WHERE x = ANY(xs);
+----
+physical_plan	<REGEX>:(?s).*"name": "FILTER".*"Expression": "[^"]*UNNEST[^"\n]*<= 6[^"]*".*
+
+query III
+SELECT i, x = ANY(xs), x <> ALL(xs) FROM inputs WHERE i < 3 ORDER BY i;
+----
+0	NULL	NULL
+1	false	true
+2	true	false

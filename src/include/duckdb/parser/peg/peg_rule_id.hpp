@@ -705,6 +705,7 @@ enum class PEGRuleId : uint32_t {
 	InfixOtherOperatorExpression,
 	OtherOperatorTail,
 	AnyAllSubqueryTail,
+	AnyAllScalarSubqueryTail,
 	OtherOperatorExpressionTail,
 	SingleArrowTail,
 	SingleArrowBody,

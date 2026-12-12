@@ -31,10 +31,8 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 		// Special-handling for LHS lambda parameters.
 		// We do not replace them, and we add them to the lambda_params vector.
 		auto &lambda_expr = child.GetExpressionMutable()->Cast<LambdaExpression>();
-		string error_message;
-		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
-
-		if (!error_message.empty()) {
+		identifier_set_t parameter_names;
+		if (!lambda_expr.TryGetParameterNames(parameter_names)) {
 			// Possibly a JSON function, replace both LHS and RHS.
 			ReplaceMacroParameters(lambda_expr.LeftMutable(), lambda_params);
 			ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);
@@ -42,11 +40,7 @@ void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &functi
 		}
 
 		// Push the lambda parameter names of this level.
-		lambda_params.emplace_back();
-		for (const auto &column_ref_expr : column_ref_expressions) {
-			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
-			lambda_params.back().emplace(column_ref.GetName());
-		}
+		lambda_params.push_back(std::move(parameter_names));
 
 		// Only replace in the RHS of the expression.
 		ReplaceMacroParameters(lambda_expr.RightMutable(), lambda_params);
@@ -123,8 +117,9 @@ void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<referen
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { FindAggregateExprs(child, exprs); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(expr)) {
+		FindAggregateExprs(*child, exprs);
+	}
 }
 
 static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, FunctionExpression &agg_fn_expr,

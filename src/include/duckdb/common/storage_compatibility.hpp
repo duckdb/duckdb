@@ -28,6 +28,8 @@ public:
 	StorageVersion GetStorageVersionCompatibility() const;
 	//! Whether this storage version can persist rowid gaps (i.e. serialize next_row_id), added in v2.0.0.
 	bool CanPersistRowIdGaps() const;
+	//! Whether the target reader understands the list-form quantified comparison.
+	bool CanPersistListQuantifier() const;
 
 public:
 	//! The user provided version

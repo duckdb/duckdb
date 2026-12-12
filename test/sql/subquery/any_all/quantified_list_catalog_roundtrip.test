@@ -1,0 +1,141 @@
+# name: test/sql/subquery/any_all/quantified_list_catalog_roundtrip.test
+# description: Preserve inferred names and binding behavior across a default-format checkpoint
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
+
+statement ok
+CREATE TABLE quantifier_db.source(i INT, j INT)
+
+statement ok
+INSERT INTO quantifier_db.source VALUES (5, 6)
+
+statement ok
+CREATE VIEW quantifier_db.dynamic_names AS
+SELECT greatest(*COLUMNS(*)) = ANY([5]), COLUMNS(*) FROM source AS src
+
+statement ok
+CREATE VIEW quantifier_db.unpacked_dependent AS
+SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))" AS answer
+FROM quantifier_db.dynamic_names
+
+statement ok
+CREATE VIEW quantifier_db.nested_dependent AS
+SELECT (
+    SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))"
+    FROM (SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM source AS src) AS quantified
+) AS answer
+
+statement ok
+CREATE VIEW quantifier_db.replace_names AS
+SELECT COLUMNS(* REPLACE (i + 1 AS i)) = ANY([5]) FROM source AS src
+
+statement ok
+CREATE VIEW quantifier_db.replace_dependent AS
+SELECT "((i + 1) = ANY(SELECT unnest(list_value(5))))" AS answer
+FROM quantifier_db.replace_names
+
+statement ok
+CREATE VIEW quantifier_db.partial_names(chosen) AS
+SELECT greatest(*COLUMNS(*)) = ANY([5]), COLUMNS(*) FROM source AS src
+
+statement ok
+CREATE MACRO quantifier_db.quantified_rows(xs) AS TABLE SELECT 5 = ANY(xs)
+
+statement ok
+CREATE MACRO quantifier_db.quantified_filtered(xs) AS TABLE
+SELECT greatest(*COLUMNS(* EXCLUDE (a, b, c))) = ANY(xs)
+FROM (VALUES (0, 0, 0, 5, 6)) src(a, b, c, i, j)
+
+statement ok
+CREATE VIEW quantifier_db.macro_dependent AS
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))" AS answer
+FROM quantifier_db.quantified_rows([5])
+
+statement ok
+CREATE SEQUENCE quantifier_db.catalog_ticks
+
+statement ok
+CREATE VIEW quantifier_db.volatile_join AS
+SELECT greatest(*COLUMNS(*)) = ANY([5])
+FROM (VALUES (5)) l(v) CROSS JOIN range(nextval('quantifier_db.catalog_ticks')) r(i)
+
+statement ok
+CHECKPOINT quantifier_db
+
+statement ok
+DETACH quantifier_db
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
+
+query T
+SELECT answer FROM quantifier_db.unpacked_dependent
+----
+false
+
+query T
+SELECT answer FROM quantifier_db.nested_dependent
+----
+false
+
+query T
+SELECT answer FROM quantifier_db.replace_dependent
+----
+false
+
+query T
+SELECT answer FROM quantifier_db.macro_dependent
+----
+true
+
+# Keep the literal macro argument in the stored query when inspecting its inferred name.
+statement ok
+CREATE TEMP VIEW filtered_result AS SELECT * FROM quantifier_db.quantified_filtered([5])
+
+query T
+SELECT column_name FROM (DESCRIBE filtered_result)
+----
+(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))
+
+# An explicit EXPLAIN ANALYZE binds and executes the view once, including under EXPLAIN verification.
+statement ok
+CREATE TEMP TABLE before_tick AS SELECT nextval('quantifier_db.catalog_ticks') AS tick
+
+statement ok
+EXPLAIN ANALYZE CREATE TEMP TABLE observed_rows AS SELECT count(*) AS n FROM quantifier_db.volatile_join
+
+query T
+SELECT n = (SELECT tick + 1 FROM before_tick) FROM observed_rows
+----
+true
+
+query T
+SELECT last_value = (SELECT tick + 1 FROM before_tick)
+FROM duckdb_sequences()
+WHERE database_name = 'quantifier_db' AND sequence_name = 'catalog_ticks'
+----
+true
+
+statement ok
+ALTER TABLE quantifier_db.source RENAME j TO renamed
+
+statement ok
+ALTER TABLE quantifier_db.source ADD COLUMN k INT DEFAULT 9
+
+query T
+SELECT column_name FROM (DESCRIBE quantifier_db.dynamic_names)
+----
+(greatest(src.i, src.renamed, src.k) = ANY(SELECT unnest(list_value(5))))
+i
+renamed
+k
+
+query T
+SELECT column_name FROM (DESCRIBE quantifier_db.partial_names)
+----
+chosen
+i
+renamed
+k

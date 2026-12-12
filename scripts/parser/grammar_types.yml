@@ -1762,6 +1762,9 @@ overrides:
   AnyAllSubqueryTail:
     type: "OtherOperatorTail"
     by_value: true
+  AnyAllScalarSubqueryTail:
+    type: "OtherOperatorTail"
+    by_value: true
   OtherOperatorExpressionTail:
     type: "OtherOperatorTail"
     by_value: true
