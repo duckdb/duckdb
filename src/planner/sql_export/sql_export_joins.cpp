@@ -174,7 +174,7 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 	}
 	const bool export_as_lateral = lateral_nearest != nullptr;
 	const auto target_alias = right.GetValue().relation_alias;
-	static const Identifier RANKING_COLUMN("__nearest_ranking");
+	const Identifier RANKING_COLUMN("__nearest_ranking");
 	if (right_plain && op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN &&
 	    (export_as_lateral || right_plain->from_table->type == TableReferenceType::JOIN)) {
 		// the target of a NEAREST BY join is a single table reference
