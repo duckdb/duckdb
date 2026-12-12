@@ -140,7 +140,8 @@
         "test/sql/join/hash_join/perfect_hash_join_lifecycle.test",
         "test/sql/optimizer/statistics/distinct_on_stats_propagation.test",
         "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
-        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test",
+        "test/sql/index/art/scan/test_art_multi_filter_intersection.test"
       ]
     },
     {
