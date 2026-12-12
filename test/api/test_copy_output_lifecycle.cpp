@@ -1060,6 +1060,42 @@ TEST_CASE("COPY with FSYNC keeps an existing file when the sync of its directory
 	RemoveDirectoryIfPresent(fs, directory);
 }
 
+TEST_CASE("COPY output lifecycle remembers a synced directory only after its sync succeeded", "[api][copy]") {
+	auto failing_fs = make_uniq<FailingSyncFileSystem>();
+	auto &sync_fs = *failing_fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto directory = TestCreatePath("copy_lifecycle_synced_directory");
+	RemoveDirectoryIfPresent(fs, directory);
+	fs.CreateDirectory(directory);
+	auto first = fs.JoinPath(directory, "first.test");
+	auto second = fs.JoinPath(directory, "second.test");
+	for (auto &path : {first, second}) {
+		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		handle->Close();
+	}
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	{
+		CopyOutputLifecycle lifecycle(*connection.context, true);
+		// a failed sync is not remembered, so the next existing file fails as well
+		sync_fs.failing_suffix = "copy_lifecycle_synced_directory";
+		REQUIRE_THROWS_WITH(lifecycle.RegisterFile(first), Catch::Contains("Could not sync file"));
+		REQUIRE_THROWS_WITH(lifecycle.RegisterFile(second), Catch::Contains("Could not sync file"));
+		REQUIRE(sync_fs.failed_syncs == 2);
+		// a sync that succeeded is remembered, so the next existing file skips it
+		sync_fs.failing_suffix.clear();
+		REQUIRE(lifecycle.RegisterFile(first));
+		REQUIRE(lifecycle.RegisterFile(second));
+	}
+	auto result = connection.Query("SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	RemoveDirectoryIfPresent(fs, directory);
+}
+
 TEST_CASE("COPY with FSYNC syncs the working directory for a file at the root of a scheme", "[api][copy]") {
 	DuckDB db(nullptr);
 	// debugfs paths are served by the debug_fs extension, which only some drivers link
