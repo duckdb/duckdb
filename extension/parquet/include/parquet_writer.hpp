@@ -369,7 +369,7 @@ private:
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 
-	//! The sorting_columns metadata stamped onto every row group, with the column names resolved
+	//! The sorting_columns metadata stamped onto every row group, with the leaf column ordinals resolved
 	vector<SortingColumn> resolved_sorting_columns;
 	//! Whether the sorting columns have been resolved against the column writers
 	bool sorting_columns_resolved = false;
