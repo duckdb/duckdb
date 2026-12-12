@@ -1,8 +1,11 @@
 # name: test/sql/storage/compression/zstd/zstd_giant_string.test_slow
 # group: [zstd]
 
-# Peaks around 15gb of RSS. With 16gb total the oomkiller gets hungry.
-require ram 20gb
+# Peaks at about 5.5 GiB of RSS on x86-64 release.
+require ram 16gb
+
+statement ok
+SET checkpoint_threshold='1TB';
 
 statement ok
 ATTACH '{TEST_DIR}/zstd_giant_string.db' (STORAGE_VERSION 'v1.3.2');
@@ -10,8 +13,12 @@ ATTACH '{TEST_DIR}/zstd_giant_string.db' (STORAGE_VERSION 'v1.3.2');
 statement ok
 CREATE TABLE zstd_giant_string.foo (bar VARCHAR USING COMPRESSION zstd);
 
+loop i 0 10
+
 statement ok
-INSERT INTO zstd_giant_string.foo SELECT repeat('a', 10000000) FROM range(0, 500);
+INSERT INTO zstd_giant_string.foo SELECT repeat('a', 10000000) FROM range(50);
+
+endloop
 
 statement ok
 DETACH zstd_giant_string
