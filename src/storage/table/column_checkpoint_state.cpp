@@ -60,9 +60,19 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 	} // LCOV_EXCL_STOP
 	auto byte_size = NumericCast<uint32_t>(segment_size);
 
-	// the result column owns the segment before a pending partial block can refer to it
+	// AppendSegment tracks the final compression type, including conversions to constant segments.
+	const bool is_constant = segment->GetStats().IsConstant();
+	if (is_constant) {
+		segment->ConvertToPersistentConstant();
+	}
+
+	// The result column must own the segment before a pending partial block can refer to it.
 	auto &result_segment = *segment;
-	GetResultColumn().GetSegmentTree().AppendSegment(std::move(segment));
+	{
+		auto &column = GetResultColumn();
+		auto lock = column.GetSegmentTree().Lock();
+		column.AppendSegment(lock, std::move(segment));
+	}
 	D_ASSERT(result_column);
 	result_segment.SetByteSize(byte_size);
 
@@ -71,10 +81,7 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 
 	BlockPointer block_ptr;
 
-	if (result_segment.GetStats().IsConstant()) {
-		// Constant block.
-		result_segment.ConvertToPersistentConstant();
-	} else if (segment_size != 0) {
+	if (!is_constant && segment_size != 0) {
 		// Non-constant block with data that has to go to disk.
 		auto &db = original_column.GetDatabase();
 		auto &buffer_manager = BufferManager::GetBufferManager(db);
@@ -86,7 +93,7 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		        partial_block_manager.Write(context, std::move(packable), std::move(source), byte_size)) {
 			block_ptr = *new_block_ptr;
 		};
-	} else {
+	} else if (!is_constant) {
 		// Empty segment, which does not have to go to disk.
 		// We still need to change its type to persistent, because we need to write its metadata.
 		result_segment.SetSegmentType(ColumnSegmentType::PERSISTENT);
