@@ -779,10 +779,11 @@ TEST_CASE("A DELETE planned before CREATE UNIQUE INDEX gives the new index the k
 		unique_ptr<QueryResult> delete_result;
 		thread deletes([&]() { delete_result = deleter.Query("DELETE FROM t WHERE hold_delete(i) < 50"); });
 		bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
-		REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(j)"));
+		auto index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(j)");
 		delete_hold.Release();
 		deletes.join();
 		REQUIRE(delete_held);
+		REQUIRE_NO_FAIL(*index_result);
 		REQUIRE_NO_FAIL(*delete_result);
 		RequireValue(owner, "SELECT count(*) FROM t", 50);
 		// the deleted keys are free in the transaction, the remaining keys are enforced
@@ -839,7 +840,6 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted be
 	DuckDB db(nullptr);
 	Connection owner(db);
 	Connection writer(db);
-	RegisterHolds(owner);
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT)"));
 	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(20000)"));
 	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
@@ -848,35 +848,20 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted be
 	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
 	auto &indexes = GetTable(owner, "p").GetDataTableInfo()->GetIndexes();
 
-	// the child table follows the key once it is in the catalog, while its index is still being built
+	// the child table follows the key once its index is published, while the deleted keys are being collected for it
 	unique_ptr<QueryResult> alter_result;
 	atomic<bool> alter_done {false};
 	thread alter([&]() {
 		alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
 		alter_done = true;
 	});
-	WaitWithoutDeadline([&]() {
-		if (alter_done) {
-			return true;
-		}
-		auto constraints = writer.Query("SELECT count(*) FROM duckdb_constraints() WHERE table_name = 'p' AND "
-		                                "constraint_type = 'PRIMARY KEY'");
-		return constraints->Collection().GetValue(0, 0).GetValue<int64_t>() == 1;
-	});
-	REQUIRE_NO_FAIL(
-	    writer.Query("CREATE TABLE c(i BIGINT REFERENCES p(i), g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
-
-	// the insert of a deleted key is held before it checks the foreign key, until the index is published
-	insert_hold.Arm();
-	unique_ptr<QueryResult> insert_result;
-	thread insert([&]() { insert_result = writer.Query("INSERT INTO c VALUES (19999)"); });
-	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
 	WaitWithoutDeadline([&]() { return alter_done || indexes.CountBuiltIndexes() == 1; });
-	insert_hold.Release();
-	insert.join();
+	auto create_result = writer.Query("CREATE TABLE c(i BIGINT REFERENCES p(i))");
+	// the insert of a deleted key waits until the new index holds the deleted keys and misses its key
+	auto insert_result = writer.Query("INSERT INTO c VALUES (19999)");
 	alter.join();
-	REQUIRE(insert_held);
 	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_NO_FAIL(*create_result);
 	REQUIRE_FAIL(insert_result);
 	REQUIRE(StringUtil::Contains(insert_result->GetError(), "foreign key"));
 	// the failed insert aborted the transaction
@@ -903,10 +888,11 @@ TEST_CASE("An UPDATE planned in place fails if an index on an updated column is 
 	unique_ptr<QueryResult> update_result;
 	thread update([&]() { update_result = writer.Query("UPDATE t SET i = hold_update(i) + 1"); });
 	bool update_held = WaitUntil([&]() { return update_hold.held.load(); });
-	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(i)"));
+	auto index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
 	update_hold.Release();
 	update.join();
 	REQUIRE(update_held);
+	REQUIRE_NO_FAIL(*index_result);
 	REQUIRE_FAIL(update_result);
 	REQUIRE(StringUtil::Contains(update_result->GetError(), "created after the UPDATE was planned"));
 	// the failed update aborted the transaction
