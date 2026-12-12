@@ -1003,11 +1003,59 @@ TEST_CASE("COPY with FSYNC syncs the directory of an existing file before writin
 	SECTION("A directory that can be opened") {
 		REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
 		REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(in_place, existing)));
-		// the directory is synced twice, the file once
-		auto result =
-		    connection.Query("SELECT list(path ORDER BY path) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'");
-		REQUIRE(CHECK_COLUMN(result, 0, {Value::LIST({Value(directory), Value(directory), Value(existing)})}));
+		// the directory is synced twice, the file once, and nothing else
+		auto result = connection.Query(StringUtil::Format(
+		    "SELECT count(*) FILTER (WHERE path = '%s'), count(*) FILTER (WHERE path = '%s'), count(*) "
+		    "FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'",
+		    directory, existing));
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+		REQUIRE(CHECK_COLUMN(result, 1, {1}));
+		REQUIRE(CHECK_COLUMN(result, 2, {3}));
 	}
+	RemoveDirectoryIfPresent(fs, directory);
+}
+
+TEST_CASE("COPY with FSYNC keeps an existing file when the sync of its directory fails", "[api][copy]") {
+	auto failing_fs = make_uniq<FailingSyncFileSystem>();
+	auto &sync_fs = *failing_fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto directory = TestCreatePath("copy_fsync_failed_directory_sync");
+	RemoveDirectoryIfPresent(fs, directory);
+	fs.CreateDirectory(directory);
+	auto existing = fs.JoinPath(directory, "existing.csv");
+	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format("COPY (SELECT 41 AS i) TO '%s'", existing)));
+
+	string options;
+	SECTION("In place") {
+		options = "USE_TMP_FILE false, FSYNC";
+	}
+	SECTION("Through a temporary file") {
+		// an existing file is replaced through a temporary file by default
+		options = "FSYNC";
+	}
+	auto query = StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (%s)", existing, options);
+
+	sync_fs.failing_suffix = "copy_fsync_failed_directory_sync";
+	auto result = connection.Query(query);
+	REQUIRE(result->HasError());
+	REQUIRE(Exception::ExceptionTypeToString(result->GetErrorType()) == "IO");
+	REQUIRE(StringUtil::Contains(result->GetError(), "Could not sync file"));
+	REQUIRE(sync_fs.failed_syncs == 1);
+	// the file keeps its content and is alone in its directory
+	result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", existing));
+	REQUIRE(CHECK_COLUMN(result, 0, {41}));
+	result = connection.Query(StringUtil::Format("SELECT count(*) FROM glob('%s/*')", directory));
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// the statement succeeds once the sync does
+	sync_fs.failing_suffix.clear();
+	REQUIRE_NO_FAIL(connection.Query(query));
+	result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", existing));
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	RemoveDirectoryIfPresent(fs, directory);
 }
 
