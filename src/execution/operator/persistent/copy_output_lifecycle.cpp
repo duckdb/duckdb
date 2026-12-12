@@ -101,8 +101,13 @@ bool CopyOutputLifecycle::RegisterFile(string path) {
 	auto synced = fsync && !fs.IsRemoteFile(path) && !fs.IsPipe(path);
 #ifndef _WIN32
 	if (synced) {
+		auto directory = ParentDirectory(fs, path);
 		// a directory the session may not access fails before the file is opened
-		fs.VerifyCanAccessDirectory(ParentDirectory(fs, path));
+		fs.VerifyCanAccessDirectory(directory);
+		if (ownership == CopyOutputOwnership::PRESERVE) {
+			// a directory that cannot be synced fails before an existing file is overwritten
+			fs.SyncDirectory(directory);
+		}
 	}
 #endif
 	annotated_lock_guard<annotated_mutex> guard(lock);
