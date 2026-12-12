@@ -98,6 +98,12 @@ SELECT (SELECT count(*) FROM mixed_t WHERE b LIKE '%b%' AND a < 5000),
 ----
 4000	1000	8	4000	88
 
+# a later child of the same conjunction without a bitmap form, or after a sparse selection, flattens the bitmap
+query II
+SELECT (SELECT count(*) FROM mixed_t WHERE a > 10 AND a % 3 = 0), (SELECT count(*) FROM mixed_t WHERE a >= 9990 AND a <> 9995)
+----
+3330	9
+
 # ---- RLE segments scan as dictionaries, which the bitmap declines ----
 load {TEST_DIR}/selection_result_rle.db
 

@@ -77,7 +77,7 @@ protected:
 				result.set_index(accepted, row);
 				accepted += matches[values.get_index(row)];
 			}
-		} else if (few_codes.empty() || !values.IsSet()) {
+		} else if (few_codes.empty() || !values.IsSet() || count > SelectionResult::MAX_SPAN) {
 			accepted = SelectionVector::SelectFromBoolean(matches.get(), &values, count,
 			                                              array_ptr<sel_t>(result.data(), result.Capacity()));
 		} else {
@@ -100,7 +100,7 @@ protected:
 		D_ASSERT(count <= SelectionResult::MAX_SPAN);
 		validity_t bitmap[SelectionResult::WORDS];
 		validity_t other[SelectionResult::WORDS];
-		// matching codes are ORed into an empty bitmap, non-matching ones ANDed out of a full one
+		// matching codes are ORed into an empty bitmap, non-matching ones ANDead out of a full one
 		const idx_t words = ValidityMask::EntryCount(count);
 		memset(bitmap, few_codes_match ? 0 : 0xff, words * sizeof(validity_t));
 		if (!few_codes_match && count % 64) {
