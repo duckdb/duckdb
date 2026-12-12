@@ -1,7 +1,9 @@
 #include "catch.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -13,11 +15,16 @@
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace duckdb;
 
@@ -169,6 +176,22 @@ public:
 	atomic<idx_t> removed_files {0};
 };
 
+// Fails the sync of the paths with a suffix, as the local file system does when the device reports EIO.
+class FailingSyncFileSystem : public LocalFileSystem {
+public:
+	void FileSync(FileHandle &handle) override {
+		if (!failing_suffix.empty() && StringUtil::EndsWith(handle.GetPath(), failing_suffix)) {
+			failed_syncs++;
+			throw FatalException("fsync failed!");
+		}
+		LocalFileSystem::FileSync(handle);
+	}
+
+	//! Set between statements only
+	string failing_suffix;
+	atomic<idx_t> failed_syncs {0};
+};
+
 struct LifecycleCopyGlobalData : GlobalFunctionData {
 	LifecycleCopyGlobalData(ClientContext &context, string path_p)
 	    : path(std::move(path_p)),
@@ -276,12 +299,22 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 	return function;
 }
 
-void RegisterLifecycleCopyFunction(DuckDB &db, const string &name, const shared_ptr<LifecycleCopyInfo> &info,
-                                   bool batch_mode = false) {
+BoundStatement LifecycleCopyPlan(Binder &binder, CopyStatement &stmt) {
+	// plans a CSV copy, whose writer supports FSYNC
+	stmt.info->format = "csv";
+	return binder.Bind(stmt);
+}
+
+void RegisterLifecycleCopyFunction(DuckDB &db, CopyFunction function) {
 	ExtensionInfo extension_info {};
 	ExtensionActiveLoad load_info {*db.instance, extension_info, "copy_output_lifecycle_test", ""};
 	ExtensionLoader loader {load_info};
-	loader.RegisterFunction(CreateLifecycleCopyFunction(name, info, batch_mode));
+	loader.RegisterFunction(std::move(function));
+}
+
+void RegisterLifecycleCopyFunction(DuckDB &db, const string &name, const shared_ptr<LifecycleCopyInfo> &info,
+                                   bool batch_mode = false) {
+	RegisterLifecycleCopyFunction(db, CreateLifecycleCopyFunction(name, info, batch_mode));
 }
 
 void RemoveDirectoryIfPresent(FileSystem &fs, const string &path) {
@@ -656,6 +689,42 @@ TEST_CASE("COPY output lifecycle removes owned files after failure", "[api][copy
 	fs.RemoveFile(successful_path);
 }
 
+TEST_CASE("COPY output lifecycle keeps the replacement of an existing file", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+
+	auto replaced_path = TestCreatePath("copy_lifecycle_replaced.test");
+	auto temporary_path = TestCreatePath("tmp_copy_lifecycle_replaced.test");
+	fs.TryRemoveFile(replaced_path);
+	fs.TryRemoveFile(temporary_path);
+	{
+		auto handle = fs.OpenFile(replaced_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		handle->Close();
+	}
+	{
+		CopyOutputLifecycle lifecycle(*connection.context);
+		lifecycle.RegisterFile(temporary_path);
+		auto handle = fs.OpenFile(temporary_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		handle->Close();
+		lifecycle.MoveFile(temporary_path, replaced_path);
+	}
+	REQUIRE(fs.FileExists(replaced_path));
+	REQUIRE(!fs.FileExists(temporary_path));
+	fs.RemoveFile(replaced_path);
+
+	// a renamed file that replaced nothing is removed
+	{
+		CopyOutputLifecycle lifecycle(*connection.context);
+		lifecycle.RegisterFile(temporary_path);
+		auto handle = fs.OpenFile(temporary_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		handle->Close();
+		lifecycle.MoveFile(temporary_path, replaced_path);
+	}
+	REQUIRE(!fs.FileExists(replaced_path));
+	REQUIRE(!fs.FileExists(temporary_path));
+}
+
 TEST_CASE("COPY output lifecycle removes only empty query-created directories", "[api][copy]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
@@ -828,4 +897,236 @@ TEST_CASE("Abandoning multi-chunk COPY statistics preserves finalized files", "[
 		REQUIRE(fs.FileExists(path));
 	}
 	RemoveDirectoryIfPresent(fs, output);
+}
+
+TEST_CASE("COPY rejects FSYNC for a copy function that cannot sync its files", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	RegisterLifecycleCopyFunction(db, "copy_lifecycle_no_fsync", info);
+	auto output = TestCreatePath("copy_lifecycle_no_fsync.test");
+
+	auto result = connection.Query(
+	    StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (FORMAT copy_lifecycle_no_fsync, FSYNC)", output));
+	REQUIRE_FAIL(result);
+	REQUIRE(StringUtil::Contains(result->GetError(), "FSYNC is not supported"));
+	REQUIRE(info->initialized_paths.empty());
+}
+
+TEST_CASE("COPY rejects FSYNC for a copy function that plans itself without supporting it", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto function = CreateLifecycleCopyFunction("copy_lifecycle_plan", make_shared_ptr<LifecycleCopyInfo>());
+	function.plan = LifecycleCopyPlan;
+	RegisterLifecycleCopyFunction(db, std::move(function));
+	auto output = TestCreatePath("copy_lifecycle_plan.csv");
+	fs.TryRemoveFile(output);
+
+	auto result = connection.Query(
+	    StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (FORMAT copy_lifecycle_plan, FSYNC)", output));
+	REQUIRE_FAIL(result);
+	REQUIRE(StringUtil::Contains(result->GetError(), "FSYNC is not supported"));
+	REQUIRE(!fs.FileExists(output));
+
+	// the plan is used without FSYNC
+	REQUIRE_NO_FAIL(
+	    connection.Query(StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (FORMAT copy_lifecycle_plan)", output)));
+	result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	fs.RemoveFile(output);
+}
+
+#ifndef _WIN32
+TEST_CASE("COPY with FSYNC syncs the handle of a file that cannot be reopened for writing", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto output = TestCreatePath("copy_fsync_read_only.csv");
+	fs.TryRemoveFile(output);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	// the file is created read-only, so it cannot be reopened for writing
+	auto previous_mask = umask(0222);
+	auto result = connection.Query(StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (FSYNC)", output));
+	umask(previous_mask);
+	REQUIRE_NO_FAIL(*result);
+
+	struct stat status;
+	REQUIRE(stat(output.c_str(), &status) == 0);
+	REQUIRE((status.st_mode & 0222) == 0);
+	result = connection.Query(StringUtil::Format(
+	    "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path = '%s'", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	fs.RemoveFile(output);
+}
+
+TEST_CASE("COPY with FSYNC syncs the working directory for a file at the root of a scheme", "[api][copy]") {
+	DuckDB db(nullptr);
+	// debugfs paths are served by the debug_fs extension, which only some drivers link
+	LoadStaticExtensions(db);
+	if (!db.ExtensionIsLoaded("debug_fs")) {
+		return;
+	}
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	// the file lands in the working directory, under a name no other test process writes, and is removed at once
+	auto output = "copy_fsync_root_" + UUID::ToString(UUID::GenerateRandomUUID()) + ".csv";
+	auto result = connection.Query(StringUtil::Format("COPY (SELECT 43 AS i) TO 'debugfs://%s' (FSYNC)", output));
+	auto written = fs.TryRemoveFile(output);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(written);
+	result = connection.Query("SELECT path FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY timestamp");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(output), Value(".")}));
+}
+#endif
+
+TEST_CASE("A compressed file takes writes after a sync", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	FileCompressionType compression;
+	string extension;
+	SECTION("gzip") {
+		compression = FileCompressionType::GZIP;
+		extension = "gz";
+	}
+	SECTION("zstd") {
+		compression = FileCompressionType::ZSTD;
+		extension = "zst";
+	}
+	auto output = TestCreatePath("copy_fsync_write_after_sync.csv." + extension);
+	fs.TryRemoveFile(output);
+	FileOpenFlags flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
+	flags.SetCompression(compression);
+	auto handle = fs.OpenFile(output, flags);
+
+	// a sync completes the compressed member, so the write after it starts a new one
+	string first = "1\n";
+	string second = "2\n";
+	string third = "3\n";
+	handle->Write(&first[0], first.size());
+	handle->Sync();
+	handle->Write(&second[0], second.size());
+	handle->Sync();
+	// a sync without a write since the last one has no member to complete
+	handle->Sync();
+	handle->Write(&third[0], third.size());
+	handle->Close();
+
+	auto result =
+	    connection.Query(StringUtil::Format("SELECT column0 FROM read_csv('%s', header = false) ORDER BY 1", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3}));
+	result = connection.Query(StringUtil::Format(
+	    "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path = '%s'", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	fs.RemoveFile(output);
+}
+
+TEST_CASE("COPY with FSYNC reports a failed sync as an IO error", "[api][copy]") {
+	auto failing_fs = make_uniq<FailingSyncFileSystem>();
+	auto &sync_fs = *failing_fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10)"));
+	auto directory = TestCreatePath("copy_fsync_failed_sync");
+	RemoveDirectoryIfPresent(fs, directory);
+	fs.CreateDirectory(directory);
+
+	string output;
+	string query;
+	auto copy_to = [&](const string &name, const string &source, const string &options) {
+		output = fs.JoinPath(directory, name);
+		query = "COPY " + source + " TO '" + output + "' (" + options + ")";
+	};
+	// the suffix of the path whose sync fails
+	string failing_suffix;
+	SECTION("CSV") {
+		copy_to("failed.csv", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "failed.csv";
+	}
+	SECTION("Compressed CSV") {
+		copy_to("failed.csv.gz", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "failed.csv.gz";
+	}
+#ifndef DUCKDB_NO_THREADS
+	SECTION("Parquet in the batch writer") {
+		copy_to("failed.parquet", "tbl", "FSYNC");
+		failing_suffix = "failed.parquet";
+		// the batch writer is planned with more than one thread
+		REQUIRE_NO_FAIL(connection.Query("SET threads = 8"));
+		auto plan = connection.Query("EXPLAIN " + query);
+		REQUIRE(StringUtil::Contains(plan->Collection().GetValue(1, 0).ToString(), "Batch Copy To File"));
+	}
+#endif
+	SECTION("Blob") {
+		copy_to("failed.blob", "(SELECT 'abc'::BLOB AS b)", "FORMAT blob, FSYNC");
+		failing_suffix = "failed.blob";
+	}
+	SECTION("Partition files") {
+		copy_to("failed_partitions", "(SELECT i % 2 AS p, i FROM tbl)", "FORMAT parquet, PARTITION_BY p, FSYNC");
+		failing_suffix = ".parquet";
+	}
+	SECTION("Rotated files") {
+		copy_to("failed_rotation", "(SELECT i FROM range(10000) t(i))",
+		        "FORMAT parquet, ROW_GROUP_SIZE 2000, ROW_GROUPS_PER_FILE 1, FSYNC");
+		failing_suffix = "data_1.parquet";
+	}
+#ifndef _WIN32
+	SECTION("Directory of the output") {
+		copy_to("failed_directory.csv", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "copy_fsync_failed_sync";
+	}
+#endif
+
+	sync_fs.failing_suffix = failing_suffix;
+	auto result = connection.Query(query);
+	REQUIRE(result->HasError());
+	REQUIRE(Exception::ExceptionTypeToString(result->GetErrorType()) == "IO");
+	REQUIRE(StringUtil::Contains(result->GetError(), "Could not sync file"));
+	REQUIRE(sync_fs.failed_syncs > 0);
+	// the output is removed and the database still answers
+	REQUIRE(!fs.FileExists(output));
+	REQUIRE(!fs.DirectoryExists(output));
+	result = connection.Query("SELECT count(*) FROM tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+
+	// the statement succeeds once the sync does
+	sync_fs.failing_suffix.clear();
+	REQUIRE_NO_FAIL(connection.Query(query));
+	RemoveDirectoryIfPresent(fs, directory);
+}
+
+TEST_CASE("A failed sync of the write-ahead log still invalidates the database", "[api][copy]") {
+	auto path = TestCreatePath("copy_fsync_failed_wal_sync.db");
+	DeleteDatabase(path);
+	{
+		auto failing_fs = make_uniq<FailingSyncFileSystem>();
+		auto &sync_fs = *failing_fs;
+		DBConfig config;
+		config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+		DuckDB db(path, &config);
+		Connection connection(db);
+		REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10)"));
+
+		sync_fs.failing_suffix = ".wal";
+		auto result = connection.Query("INSERT INTO tbl VALUES (10)");
+		REQUIRE(result->HasError());
+		REQUIRE(Exception::ExceptionTypeToString(result->GetErrorType()) == "FATAL");
+		REQUIRE(sync_fs.failed_syncs == 1);
+		result = connection.Query("SELECT count(*) FROM tbl");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "database has been invalidated"));
+		sync_fs.failing_suffix.clear();
+	}
+	DeleteDatabase(path);
 }

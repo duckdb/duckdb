@@ -243,6 +243,10 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	if (!copy_function.function.copy_to_bind && !copy_function.function.plan) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
+	// an export syncs neither its scripts nor its directory
+	if (stmt.info->options.find("fsync") != stmt.info->options.end()) {
+		throw NotImplementedException("FSYNC is not supported for EXPORT DATABASE");
+	}
 
 	// gather a list of all the tables
 	string catalog = stmt.database;

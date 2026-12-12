@@ -105,6 +105,11 @@ bool FileSystem::RemoveDirectoryExtended(const string &directory, const RemoveDi
 	return FindFileSystem(directory).RemoveDirectoryExtended(GetContext(), directory, options);
 }
 
+void FileSystem::SyncDirectory(const string &directory) {
+	VerifyCanAccessDirectory(directory);
+	FindFileSystem(directory).SyncDirectory(GetContext(), directory);
+}
+
 void FileSystem::MoveFile(const string &source, const string &target) {
 	VerifyCanAccessFile(source);
 	VerifyCanAccessFile(target);

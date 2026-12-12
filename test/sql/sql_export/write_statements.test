@@ -230,3 +230,25 @@ sql	<REGEX>:(?s)COPY \(\s*SELECT CAST\(\s*1 AS INTEGER\s*\) AS a\s*\) TO '.*empt
 
 # the executing round-trip for the empty pattern lives in copy_empty_filename_pattern.test,
 # plan serialization loses an explicitly empty pattern and rewrites the written file name
+
+# FSYNC renders, so the generated statement syncs what the original syncs, and it round-trips
+query TT
+EXPLAIN (SQL) COPY (SELECT 1 AS a) TO '{TEST_DIR}/fsync_rt.csv' (FORMAT csv, FSYNC);
+----
+sql	<REGEX>:(?s)COPY \(\s*SELECT CAST\(\s*1 AS INTEGER\s*\) AS a\s*\) TO '.*fsync_rt\.csv'\s*\(\s*FORMAT 'csv',\s*"fsync" TRUE,\s*"use_tmp_file" FALSE\s*\)
+
+statement ok
+COPY (
+        SELECT CAST(1 AS INTEGER) AS a
+    ) TO '{TEST_DIR}/fsync_rt.csv'(FORMAT 'csv', "fsync" TRUE, "use_tmp_file" FALSE)
+
+query I
+SELECT count(*) FROM read_csv_auto('{TEST_DIR}/fsync_rt.csv');
+----
+1
+
+# an FSYNC that is switched off is the default and does not render
+query TT
+EXPLAIN (SQL) COPY (SELECT 1 AS a) TO '{TEST_DIR}/fsync_off_rt.csv' (FORMAT csv, FSYNC false);
+----
+sql	<REGEX>:(?s)COPY \(\s*SELECT CAST\(\s*1 AS INTEGER\s*\) AS a\s*\) TO '.*fsync_off_rt\.csv'\s*\(\s*FORMAT 'csv',\s*"use_tmp_file" FALSE\s*\)

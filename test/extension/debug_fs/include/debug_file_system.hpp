@@ -61,6 +61,7 @@ public:
 	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override;
 	void Truncate(FileHandle &handle, int64_t new_size) override;
 	void FileSync(FileHandle &handle) override;
+	void SyncDirectory(Context &context, const string &directory) override;
 	void AbortFileWrite(FileHandle &handle) override;
 	void Seek(FileHandle &handle, idx_t location) override;
 	void Reset(FileHandle &handle) override;

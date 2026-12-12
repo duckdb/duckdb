@@ -439,7 +439,8 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	options.timestamp_is_adjusted_to_utc = parquet_bind.timestamp_is_adjusted_to_utc;
 	options.not_null_columns = parquet_bind.not_null_columns;
 
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
+	auto flags =
+	    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | FileFlags::FILE_FLAGS_NONFATAL_SYNC;
 	// checking a remote path costs a request, so a remote output is opened like one that may exist
 	if (!fs.IsRemoteFile(file_path) && !fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
@@ -513,7 +514,7 @@ static void ParquetWriteFinalize(ClientContext &context, const FunctionData &bin
 	}
 
 	// finalize: write any additional metadata to the file here
-	global_state.writer->Finalize();
+	global_state.writer->Finalize(global_state.fsync);
 }
 
 static unique_ptr<LocalFunctionData> ParquetWriteInitializeLocal(ExecutionContext &context,
@@ -1148,6 +1149,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	function.copy_to_combine = ParquetWriteCombine;
 	function.copy_to_finalize = ParquetWriteFinalize;
 	function.execution_mode = ParquetWriteExecutionMode;
+	function.supports_fsync = true;
 	function.initialize_operator = ParquetWriteInitializeOperator;
 	function.copy_from_bind = ParquetCopyFromBind;
 	function.copy_from_function = *scan_fun.functions[0];

@@ -16320,8 +16320,8 @@ typedef void (*duckdb_v2_vfs_file_open_callback_fn)(duckdb_v2_vfs_info_handle in
  * The engine calls it once when it closes a file, before the file data's destructor. This is the place to release
  * operating-system resources and, for a written file, to publish it. An object store would complete its upload here,
  * for example. Closing means publishing and nothing more: the engine calls "sync" itself where it needs the data to be
- * durable, and a close is not preceded by one. A file system whose per-file state needs no such step can leave this
- * unset and rely on the destructor alone.
+ * durable, as a `COPY` with `FSYNC` does before it closes a file, and a close does not imply one. A file system whose
+ * per-file state needs no such step can leave this unset and rely on the destructor alone.
  *
  * If a file is destroyed without having been closed, as the engine's storage does with database and WAL files on
  * `DETACH` and shutdown, it is closed here, and any error reported is dropped, since there is nothing left to raise it
@@ -16397,8 +16397,8 @@ typedef void (*duckdb_v2_vfs_file_stat_callback_fn)(duckdb_v2_vfs_info_handle in
  * Flushes buffered writes to persistent storage.
  *
  * The engine calls it when it needs written data to be durable, as it does for database and write-ahead-log files. Data
- * files written by `COPY` are not synced, and a close is not preceded by a sync. A file system that leaves it unset is
- * assumed to make every write durable immediately.
+ * files written by `COPY` are synced only with its `FSYNC` option, before they are closed, and a close does not imply a
+ * sync. A file system that leaves it unset is assumed to make every write durable immediately.
  */
 typedef void (*duckdb_v2_vfs_file_sync_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                     duckdb_v2_vfs_file_sync_info_handle op_info, void *file,

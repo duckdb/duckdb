@@ -1610,7 +1610,7 @@ void ParquetWriter::FlushBloomFilters() {
 	buffered_fallback_filter_bytes = 0;
 }
 
-void ParquetWriter::Finalize() {
+void ParquetWriter::Finalize(bool fsync) {
 	InitializeSchemaElements();
 
 	// dump the remaining bloom filters right before the footer
@@ -1676,6 +1676,9 @@ void ParquetWriter::Finalize() {
 		written_stats->extra_info["row_group_count"] = Value::UBIGINT(NumberOfRowGroups());
 	}
 
+	if (fsync) {
+		writer->Sync();
+	}
 	// flush to disk
 	writer->Close();
 	writer.reset();
