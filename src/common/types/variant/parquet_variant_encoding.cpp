@@ -899,7 +899,6 @@ void ParquetVariantShredding::WriteVariantValues(UnifiedVariantVectorData &varia
 		ParquetVariantShreddingState shredding_state(typed_value->GetType(), count);
 		CreateValues(variant, *value, sel, value_index_sel, result_sel, &shredding_state, count);
 
-		SelectionVector null_values;
 		if (shredding_state.count) {
 			WriteTypedValues(variant, *typed_value, shredding_state.shredded_sel, shredding_state.values_index_sel,
 			                 shredding_state.result_sel, shredding_state.count);

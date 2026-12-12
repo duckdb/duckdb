@@ -51,8 +51,6 @@ void WindowScalarFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &client = scalar_info.client;
 	ThreadContext thread(client);
 	ExecutionContext context(client, thread, nullptr);
-	auto &allocator = Allocator::Get(client);
-	ArenaAllocator arena_allocator(allocator);
 	const auto count = args.size();
 
 	//	Build shared expressions

@@ -895,7 +895,6 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 		return;
 	}
 	// bind the constraints to the table again
-	auto binder = Binder::CreateBinder(context);
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
 	auto &path = info->GetQualifiedName().Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);

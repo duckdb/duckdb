@@ -215,7 +215,6 @@ void ArrayOrListLengthResolveTypes(ResolveScalarFunctionTypesInput &input) {
 // ARRAY / LIST WITH DIMENSION
 //------------------------------------------------------------------
 void ListLengthBinaryFunction(DataChunk &args, ExpressionState &, Vector &result) {
-	auto type = args.data[0].GetType();
 	const auto &input = args.data[0];
 	const auto &dimension = args.data[1];
 	BinaryExecutor::Execute<list_entry_t, int64_t, int64_t>(
@@ -243,7 +242,6 @@ struct ArrayLengthBinaryFunctionData : public FunctionData {
 };
 
 void ArrayLengthBinaryFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto type = args.data[0].GetType();
 	const auto &dimension = args.data[1];
 
 	auto &expr = state.expr.Cast<BoundFunctionExpression>();
