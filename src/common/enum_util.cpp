@@ -4696,6 +4696,24 @@ NewLineIdentifier EnumUtil::FromString<NewLineIdentifier>(const char *value) {
 	return static_cast<NewLineIdentifier>(StringUtil::StringToEnum(GetNewLineIdentifierValues(), 4, "NewLineIdentifier", value));
 }
 
+const StringUtil::EnumStringLiteral *GetOnAmbiguousQualifierValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(OnAmbiguousQualifier::THROW_EXCEPTION), "THROW_EXCEPTION" },
+		{ static_cast<uint32_t>(OnAmbiguousQualifier::RETURN_UNRESOLVED), "RETURN_UNRESOLVED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<OnAmbiguousQualifier>(OnAmbiguousQualifier value) {
+	return StringUtil::EnumToString(GetOnAmbiguousQualifierValues(), 2, "OnAmbiguousQualifier", static_cast<uint32_t>(value));
+}
+
+template<>
+OnAmbiguousQualifier EnumUtil::FromString<OnAmbiguousQualifier>(const char *value) {
+	return static_cast<OnAmbiguousQualifier>(StringUtil::StringToEnum(GetOnAmbiguousQualifierValues(), 2, "OnAmbiguousQualifier", value));
+}
+
 const StringUtil::EnumStringLiteral *GetOnConflictActionValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(OnConflictAction::THROW), "THROW" },

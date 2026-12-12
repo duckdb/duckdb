@@ -32,9 +32,14 @@ public:
 	                           const std::function<void(TableRef &ref)> &ref_callback = DefaultRefCallback);
 
 	//! Also visit expressions in structural clauses and table-reference inputs of a stored query.
+	//! If include_table_function_calls is false, visit the children of each table function call directly.
+	//! If supplied, select_callback replaces expr_callback for select-list items.
 	static void
 	EnumerateAllQueryNodeChildren(QueryNode &node,
-	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                              bool include_table_function_calls = true,
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback = {});
+
 	//! The same, also calling back for every table reference and query node
 	static void
 	EnumerateAllQueryNodeChildren(QueryNode &node,

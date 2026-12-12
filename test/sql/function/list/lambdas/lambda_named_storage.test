@@ -1,0 +1,285 @@
+# name: test/sql/function/list/lambdas/lambda_named_storage.test
+# description: Named lambda calls that can change meaning require v2.1 storage
+# group: [lambdas]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v12.db' AS v12 (STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE TABLE v12.docs(doc JSON, x JSON);
+
+statement error
+CREATE MACRO v12.m(doc, x) AS invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE MACRO v12.tm(doc, x) AS TABLE SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE VIEW v12.deferred WITH (DEFER_BINDING) AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS r FROM docs;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE TABLE v12.checked(doc JSON, x JSON,
+    CHECK (invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') = 'b'));
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+ALTER TABLE v12.docs ADD COLUMN r VARCHAR DEFAULT
+    invoke(arg1 := ('{"a":4}'::JSON -> 'a'), "lambda" := lambda x: 'b');
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE MACRO v12.invoke(arg1, "lambda") AS 'shadow';
+
+# The unqualified scalar can become visible when the shadowing macro is dropped.
+statement error
+CREATE VIEW v12.shadowed WITH (DEFER_BINDING) AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS r FROM docs;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DROP MACRO v12.invoke;
+
+statement ok
+CREATE TABLE IF NOT EXISTS v12.docs(doc JSON, x JSON,
+    CHECK (invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') = 'b'));
+
+statement ok
+CREATE MACRO v12.unchanged(x) AS x;
+
+statement ok
+CREATE MACRO IF NOT EXISTS v12.unchanged(doc, x) AS invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+
+statement ok
+DETACH v12;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+
+statement error
+CREATE MACRO v15.forwarded(doc, f) AS invoke(arg1 := (doc -> 'a'), "lambda" := f);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement error
+CREATE VIEW v15.unresolved WITH (DEFER_BINDING) AS
+    SELECT future_scalar(a := lambda x: x);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v15.unresolved_non_lambda WITH (DEFER_BINDING) AS
+    SELECT future_scalar(a := 42);
+
+statement error
+CREATE VIEW v15.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+----
+Named lambda calls with a different legacy argument mapping
+
+# The table call itself uses the table binder, but its arguments can contain scalar lambda calls.
+statement error
+CREATE MACRO v15.unsafe_table_argument() AS TABLE
+    SELECT * FROM range(list_reduce(initial_value := [10, 20],
+                                   "lambda" := lambda a, b: list_append(a, b), list := [1, 2])[1]);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v15.compatible AS
+    SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: a + b, initial_value := 0) AS r,
+           struct_pack(a := ('{"a":4}'::JSON -> 'a')).a AS j;
+
+statement ok
+CREATE VIEW IF NOT EXISTS v15.compatible AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v15.db' AS v15;
+
+query IT
+SELECT * FROM v15.compatible;
+----
+3	4
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement error
+CREATE VIEW v20.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+CREATE VIEW v20.compatible AS
+    SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: list_append(a, b), initial_value := [10, 20]) AS r;
+
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20;
+
+query T
+SELECT r FROM v20.compatible;
+----
+[10, 20, 1, 2]
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW v21.reordered AS
+    SELECT list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_copy.db' AS copy_target (STORAGE_VERSION 'v1.5.0');
+
+statement error
+COPY FROM DATABASE v21 TO copy_target;
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v21.db' AS v21;
+
+query T
+SELECT r FROM v21.reordered;
+----
+[10, 20, 1, 2]
+
+# With DuckDB v2.0.1 at STORAGE_VERSION 'v2.0.0':
+# CREATE VIEW reordered AS SELECT list_reduce(initial_value := [10, 20],
+#     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+# CREATE VIEW ordinary_named AS SELECT struct_pack(a := ('{"a":42}'::JSON -> 'a')).a::INTEGER AS n;
+# CREATE VIEW derived_name AS SELECT list_reduce(initial_value := [10, 20],
+#     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
+# CREATE MACRO legacy_reduce() AS struct_pack(
+#     r := (SELECT COLUMNS('^list_reduce[(]initial_value :=') FROM (
+#         SELECT list_reduce(initial_value := [10, 20],
+#             "lambda" := lambda a, b: list_append(a, b), list := [1, 2]))),
+#     n := ('{"a":42}'::JSON -> 'a')::INTEGER);
+# CREATE VIEW through_macro AS SELECT result.r, result.n FROM (SELECT legacy_reduce() AS result);
+# CREATE MACRO table_reduce() AS TABLE SELECT COLUMNS('^list_reduce[(]initial_value :=') AS r FROM (
+#     SELECT list_reduce(initial_value := [10, 20],
+#         "lambda" := lambda a, b: list_append(a, b), list := [1, 2]));
+# CREATE VIEW nested_name AS SELECT COLUMNS('^list_reduce[(]initial_value :=') AS r FROM (
+#     SELECT list_reduce(initial_value := [10, 20],
+#         "lambda" := lambda a, b: list_append(a, b), list := [1, 2]));
+# CREATE TABLE defaults_table(i INTEGER, r INTEGER[] DEFAULT
+#     list_reduce(initial_value := []::INTEGER[], "lambda" := lambda a, b: [7], list := [1]));
+unzip data/storage/named_lambda_v2_0_1.db.gz {TEST_DIR}/named_lambda_v2_0_1.db
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_v2_0_1.db' AS release_v20 (READ_ONLY);
+
+query T
+SELECT r FROM release_v20.reordered;
+----
+[1, 2, 10, 20]
+
+query TI
+SELECT r, n FROM release_v20.through_macro;
+----
+[1, 2, 10, 20]	42
+
+query TT
+SELECT (SELECT r FROM release_v20.table_reduce()), (SELECT r FROM release_v20.nested_name);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE release_v20 TO upgraded;
+
+statement ok
+DETACH upgraded;
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_upgraded.db' AS upgraded;
+
+query T
+SELECT r FROM upgraded.reordered;
+----
+[1, 2, 10, 20]
+
+statement ok
+USE release_v20;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/named_lambda_export';
+
+statement ok
+ATTACH ':memory:' AS imported;
+
+statement ok
+USE imported;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/named_lambda_export';
+
+query T
+SELECT r FROM reordered;
+----
+[1, 2, 10, 20]
+
+query I
+SELECT n FROM ordinary_named;
+----
+42
+
+query TI
+SELECT r, n FROM through_macro;
+----
+[1, 2, 10, 20]	42
+
+query TT
+SELECT (SELECT r FROM table_reduce()), (SELECT r FROM nested_name);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]
+
+query T
+INSERT INTO defaults_table(i) VALUES (1) RETURNING r;
+----
+[1]
+
+query I
+SELECT count(*) FROM duckdb_columns() old_column JOIN duckdb_columns() new_column USING (column_name)
+WHERE old_column.database_name = 'release_v20' AND old_column.table_name = 'derived_name'
+  AND new_column.database_name = 'imported' AND new_column.table_name = 'derived_name';
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_views()
+WHERE database_name = 'release_v20' AND view_name = 'reordered'
+  AND contains(sql, 'SELECT list_reduce(list_value(10, 20),');
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE database_name = 'release_v20' AND function_name IN ('legacy_reduce', 'table_reduce')
+  AND contains(macro_definition, 'SELECT list_reduce(list_value(10, 20),');
+----
+2

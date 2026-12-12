@@ -81,6 +81,8 @@ struct QueryExpressionIterator {
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
 	const std::function<void(QueryNode &)> &node_callback;
+	bool include_table_function_calls = true;
+	const std::function<void(unique_ptr<ParsedExpression> &)> &select_callback = expr_callback;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -140,7 +142,11 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
 		auto &tf_ref = ref.Cast<TableFunctionRef>();
-		expr_callback(tf_ref.function);
+		if (include_table_function_calls) {
+			expr_callback(tf_ref.function);
+		} else {
+			ParsedExpressionIterator::EnumerateChildren(*tf_ref.function, expr_callback);
+		}
 		if (all_expressions && tf_ref.subquery) {
 			Visit(*tf_ref.subquery->node);
 		}
@@ -211,7 +217,7 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
-			expr_callback(sel_node.select_list[i]);
+			select_callback(sel_node.select_list[i]);
 		}
 		for (idx_t i = 0; i < sel_node.groups.group_expressions.size(); i++) {
 			expr_callback(sel_node.groups.group_expressions[i]);
@@ -388,8 +394,13 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, DefaultNodeCallback}.Visit(node);
+    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+    bool include_table_function_calls,
+    const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback) {
+	QueryExpressionIterator {
+	    expr_callback,       DefaultRefCallback,           true,
+	    DefaultNodeCallback, include_table_function_calls, select_callback ? select_callback : expr_callback}
+	    .Visit(node);
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(

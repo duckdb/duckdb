@@ -1,6 +1,8 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 
+#include <algorithm>
 #include <utility>
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/exception.hpp"
@@ -163,6 +165,10 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WritePropertyWithDefault<bool>(211, "is_legacy_function_call", is_legacy_function_call);
 	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) &&
+	    std::any_of(arguments.begin(), arguments.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
+		serializer.WriteProperty<bool>(212, "positional_lambda_arguments", positional_lambda_arguments);
+	}
 }
 
 unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -216,6 +222,12 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (is_legacy_function_call) {
 		result->is_legacy_function_call = true;
 	}
+	// Structured arguments without this field use the v2.0 catalog binding rules.
+	const bool positional_lambda_default = children.empty() && deserializer.TryGet<Catalog>() &&
+	                                       std::any_of(result->arguments.begin(), result->arguments.end(),
+	                                                   [](const FunctionArgument &arg) { return arg.HasName(); });
+	result->positional_lambda_arguments = deserializer.ReadPropertyWithExplicitDefault<bool>(
+	    212, "positional_lambda_arguments", positional_lambda_default);
 
 	return std::move(result);
 }

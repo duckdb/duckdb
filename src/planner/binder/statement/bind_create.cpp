@@ -22,6 +22,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -70,13 +71,14 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	return alias_cte;
 }
 
-void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
+bool Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema,
+                                 OnAmbiguousQualifier on_ambiguous) {
 	auto &context = retriever.GetContext();
 	if (schema.empty()) {
-		return;
+		return true;
 	}
 	if (!catalog.empty()) {
-		return;
+		return true;
 	}
 	// schema is specified - but catalog is not
 	// try searching for the catalog instead
@@ -84,7 +86,7 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 	auto database = db_manager.GetDatabase(context, schema);
 	if (!database) {
 		//! No database by that name was found
-		return;
+		return true;
 	}
 	// we have a database with this name
 	// check if there is a schema
@@ -103,6 +105,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 			continue;
 		}
 		if (catalog_ptr->CheckAmbiguousCatalogOrSchema(context, schema)) {
+			if (on_ambiguous == OnAmbiguousQualifier::RETURN_UNRESOLVED) {
+				return false;
+			}
 			throw BinderException(
 			    "Ambiguous reference to catalog or schema %s - use a fully qualified path like '%s.%s'", schema,
 			    SQLIdentifier(catalog_name), SQLIdentifier(schema));
@@ -110,6 +115,7 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 	}
 	catalog = schema;
 	schema = Identifier();
+	return true;
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, Identifier &catalog, Identifier &schema) {
@@ -121,17 +127,21 @@ void Binder::BindSchemaOrCatalog(Identifier &catalog, Identifier &schema) {
 	BindSchemaOrCatalog(context, catalog, schema);
 }
 
-void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name) {
+bool Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name,
+                                 OnAmbiguousQualifier on_ambiguous) {
 	auto &path = qualified_name.Path();
 	if (path.size() != 2) {
 		// only a lone qualifier ("x.name") can be either a schema or a catalog - any deeper qualification is
 		// positional and is resolved by ResolveCatalog
-		return;
+		return true;
 	}
 	Identifier catalog;
 	Identifier schema = path[0];
-	BindSchemaOrCatalog(retriever, catalog, schema);
+	if (!BindSchemaOrCatalog(retriever, catalog, schema, on_ambiguous)) {
+		return false;
+	}
 	qualified_name = QualifiedName(std::move(catalog), std::move(schema), qualified_name.Name());
+	return true;
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name) {
@@ -139,8 +149,9 @@ void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualifie
 	BindSchemaOrCatalog(retriever, qualified_name);
 }
 
-void Binder::BindSchemaOrCatalog(QualifiedName &qualified_name) {
-	BindSchemaOrCatalog(context, qualified_name);
+bool Binder::BindSchemaOrCatalog(QualifiedName &qualified_name, OnAmbiguousQualifier on_ambiguous) {
+	CatalogEntryRetriever retriever(context);
+	return BindSchemaOrCatalog(retriever, qualified_name, on_ambiguous);
 }
 
 Identifier Binder::BindCatalog(const Identifier &catalog) {
@@ -379,6 +390,18 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+static void VisitViewFunctions(ParsedExpression &expr, const std::function<void(FunctionExpression &)> &visit) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		visit(expr.Cast<FunctionExpression>());
+	} else if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    *expr.Cast<SubqueryExpression>().Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { VisitViewFunctions(*child, visit); });
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { VisitViewFunctions(child, visit); });
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
@@ -410,14 +433,53 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
-	// the query of the view is stored, the reading engine binds it again
+	// The query of the view is stored, and the reading engine binds it again.
 	optional_ptr<const StorageManager> stored_in;
 	auto &attached = catalog.GetAttached();
 	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
 		stored_in = attached.GetStorageManager();
 	}
+	vector<reference<FunctionArgument>> lambda_candidates;
+	if (stored_in && !stored_in->InMemory() && stored_in->GetStorageVersion() < StorageVersion::V2_0_0) {
+		const bool stores_keyword_lambda = stored_in->GetStorageVersion() >= StorageVersion::V1_3_0;
+		auto visit_function = [&](FunctionExpression &function) {
+			auto &args = function.GetArgumentsMutable();
+			if (function.IsLegacyFunctionCall() ||
+			    std::none_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
+				return;
+			}
+			for (auto &arg : args) {
+				if (arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+					continue;
+				}
+				auto &lambda = arg.GetExpression().Cast<LambdaExpression>();
+				if (!stores_keyword_lambda || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW) {
+					arg.legacy_view_lambda = make_shared_ptr<bool>(false);
+					lambda_candidates.emplace_back(arg);
+				}
+			}
+		};
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    *base.query->node,
+		    [&](unique_ptr<ParsedExpression> &child) { VisitViewFunctions(*child, visit_function); });
+	}
+
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
 	         dependencies, base.aliases, base.types, base.names, stored_in);
+
+	for (auto &candidate : lambda_candidates) {
+		auto &arg = candidate.get();
+		auto selected = std::move(arg.legacy_view_lambda);
+		if (!*selected) {
+			continue;
+		}
+		auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();
+		if (stored_in->GetStorageVersion() < StorageVersion::V1_3_0) {
+			throw BinderException(lambda, "This named lambda call requires storage version v1.3.0 or higher");
+		}
+		// Keep a legacy reader from mistaking a different arrow for this lambda.
+		lambda.GetLambdaSyntaxTypeMutable() = LambdaSyntaxType::LAMBDA_KEYWORD;
+	}
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {

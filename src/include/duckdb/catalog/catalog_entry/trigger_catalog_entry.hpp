@@ -39,6 +39,10 @@ public:
 	unique_ptr<CreateInfo> GetInfo() const override;
 
 	string ToSQL() const override;
+	string ToSQL(ClientContext &context);
+
+private:
+	string ToSQL(const QueryNode &action) const;
 };
 
 } // namespace duckdb

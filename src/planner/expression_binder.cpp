@@ -64,8 +64,16 @@ BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, 
 	switch (expr_ref.GetExpressionClass()) {
 	case ExpressionClass::BETWEEN:
 		return BindExpression(expr_ref.Cast<BetweenExpression>(), depth);
-	case ExpressionClass::CASE:
-		return BindExpression(expr_ref.Cast<CaseExpression>(), depth);
+	case ExpressionClass::CASE: {
+		auto &case_expr = expr_ref.Cast<CaseExpression>();
+		if (binder.global_binder_state->macro_case_budget_pending) {
+			// Reserve once per active macro body while binding the CASE children.
+			MacroCaseBudgetScope case_scope(*binder.global_binder_state, MacroCaseBudgetScope::Frame::CASE);
+			auto case_stack_checker = StackCheck(case_expr, 3);
+			return BindExpression(case_expr, depth);
+		}
+		return BindExpression(case_expr, depth);
+	}
 	case ExpressionClass::CAST:
 		return BindExpression(expr_ref.Cast<CastExpression>(), depth);
 	case ExpressionClass::COLLATE:

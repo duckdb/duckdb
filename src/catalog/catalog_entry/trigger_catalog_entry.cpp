@@ -6,6 +6,7 @@
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/parse_info.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 namespace duckdb {
 
@@ -69,6 +70,16 @@ unique_ptr<CreateInfo> TriggerCatalogEntry::GetInfo() const {
 }
 
 string TriggerCatalogEntry::ToSQL() const {
+	return ToSQL(*trigger_action);
+}
+
+string TriggerCatalogEntry::ToSQL(ClientContext &context) {
+	auto info = GetInfo();
+	LegacyNamedLambda::RewriteForSQL(context, *this, *info);
+	return ToSQL(*info->Cast<CreateTriggerInfo>().trigger_action);
+}
+
+string TriggerCatalogEntry::ToSQL(const QueryNode &action) const {
 	duckdb::stringstream ss;
 	ss << "CREATE TRIGGER ";
 	ss << SQLIdentifier(name);
@@ -97,7 +108,7 @@ string TriggerCatalogEntry::ToSQL() const {
 		}
 	}
 	ss << " FOR EACH " << EnumUtil::ToString(for_each);
-	ss << " " << trigger_action->ToString();
+	ss << " " << action.ToString();
 	ss << ";";
 	return ss.str();
 }

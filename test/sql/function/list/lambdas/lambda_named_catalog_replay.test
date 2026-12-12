@@ -1,0 +1,107 @@
+# name: test/sql/function/list/lambdas/lambda_named_catalog_replay.test
+# description: Catalog SQL replay preserves the positional binding of stored lambda calls
+# group: [lambdas]
+
+require vector_size 2048
+
+# With DuckDB v2.0.1, at STORAGE_VERSION 'v2.0.0':
+# CREATE TABLE defaults_table(i INTEGER, r INTEGER[] DEFAULT
+#     list_reduce(initial_value := []::INTEGER[], "lambda" := lambda a, b: [7], list := [1]));
+# CREATE TABLE indexed(i INTEGER);
+# INSERT INTO indexed VALUES (1), (2);
+# CREATE UNIQUE INDEX legacy_idx ON indexed ((CASE
+#     WHEN typeof(list_reduce(initial_value := [10, 20]::INTEGER[], "lambda" := lambda a, b: a,
+#                             list := [1, 2]::BIGINT[])) = 'BIGINT[]'
+#     THEN i ELSE 0 END));
+# CREATE TABLE trigger_source(i INTEGER);
+# CREATE TABLE trigger_output(r INTEGER[]);
+# CREATE TRIGGER legacy_trigger AFTER INSERT ON trigger_source FOR EACH STATEMENT
+#     INSERT INTO trigger_output VALUES (
+#         list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]));
+unzip data/storage/named_lambda_catalog_v2_0_1.db.gz {TEST_DIR}/named_lambda_catalog_v2_0_1.db
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_catalog_v2_0_1.db' AS legacy;
+
+statement ok
+USE legacy;
+
+query T
+INSERT INTO legacy.defaults_table(i) VALUES (1) RETURNING r;
+----
+[1]
+
+statement ok
+INSERT INTO legacy.indexed VALUES (3);
+
+statement ok
+INSERT INTO legacy.trigger_source VALUES (1);
+
+query T
+SELECT r FROM legacy.trigger_output;
+----
+[1, 2, 10, 20]
+
+statement ok
+ATTACH ':memory:' AS replay;
+
+statement ok
+USE replay;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_named_catalog_replay';
+
+# Replace the empty export's schema with DDL reported by the catalog functions.
+statement ok
+COPY (
+    SELECT sql FROM (
+        SELECT 1 AS step, sql FROM duckdb_tables() WHERE database_name = 'legacy' AND table_name = 'defaults_table'
+        UNION ALL
+        SELECT 2, replace(sql, 'defaults_table', 'defaults_from_sqlite') FROM sqlite_master WHERE name = 'defaults_table'
+        UNION ALL
+        SELECT 3, 'CREATE TABLE defaults_from_column(i INTEGER, r INTEGER[] DEFAULT (' || column_default || '));'
+        FROM duckdb_columns() WHERE database_name = 'legacy' AND table_name = 'defaults_table' AND column_name = 'r'
+        UNION ALL
+        SELECT 4, 'CREATE TABLE indexed(i INTEGER); INSERT INTO indexed VALUES (1), (2);'
+        UNION ALL
+        SELECT 5, sql FROM duckdb_indexes() WHERE database_name = 'legacy' AND index_name = 'legacy_idx'
+        UNION ALL
+        SELECT 6, 'CREATE TABLE trigger_source(i INTEGER); CREATE TABLE trigger_output(r INTEGER[]);'
+        UNION ALL
+        SELECT 7, sql FROM duckdb_triggers() WHERE database_name = 'legacy' AND trigger_name = 'legacy_trigger'
+    ) ORDER BY step
+) TO '{TEST_DIR}/lambda_named_catalog_replay/schema.sql' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/lambda_named_catalog_replay';
+
+query T
+INSERT INTO defaults_table(i) VALUES (1) RETURNING r;
+----
+[1]
+
+query T
+INSERT INTO defaults_from_sqlite(i) VALUES (1) RETURNING r;
+----
+[1]
+
+query T
+INSERT INTO defaults_from_column(i) VALUES (1) RETURNING r;
+----
+[1]
+
+statement ok
+INSERT INTO indexed VALUES (3);
+
+statement error
+INSERT INTO indexed VALUES (1);
+----
+Duplicate key
+
+statement ok
+INSERT INTO trigger_source VALUES (1);
+
+query T
+SELECT r FROM trigger_output;
+----
+[1, 2, 10, 20]

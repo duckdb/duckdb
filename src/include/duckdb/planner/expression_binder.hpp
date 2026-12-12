@@ -34,6 +34,7 @@ class ColumnQualifier;
 class QueryNode;
 
 class ScalarFunctionCatalogEntry;
+class ScalarFunctionSet;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
@@ -251,10 +252,8 @@ public:
 
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
-	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
-	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
-	//! vector.
-	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	void ReplaceMacroParameters(ColumnQualifier &qualifier, unique_ptr<ParsedExpression> &expr,
+	                            vector<identifier_set_t> &lambda_params);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 
@@ -262,6 +261,12 @@ public:
 
 	//! Returns true if the function name is an alias for the UNNEST function
 	static bool IsUnnestFunction(const Identifier &function_name);
+
+	//! The argument supplying the signature's lambda parameter, in call order.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
+	//! The same position, together with whether the binding uses argument names.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
+	                                           bool &use_argument_names);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);

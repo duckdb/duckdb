@@ -1,0 +1,11 @@
+# name: test/sql/function/generic/invoke_json.test
+# description: Preserve binding errors from JSON arguments to lambda functions
+# group: [generic]
+
+require json
+
+statement error
+SELECT invoke(arg1 := (missing_input -> 'a'), "lambda" := lambda x: x)
+FROM (VALUES (1)) t(other);
+----
+Binder Error: Referenced column "missing_input" not found

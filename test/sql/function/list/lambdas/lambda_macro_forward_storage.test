@@ -1,0 +1,154 @@
+# name: test/sql/function/list/lambdas/lambda_macro_forward_storage.test
+# description: Render legacy calls that obtain their lambdas from macro arguments
+# group: [lambdas]
+
+require vector_size 2048
+
+# Written by DuckDB v2.0.1 with v2.0.0 storage:
+# CREATE MACRO fwd(l, f, init) AS list_reduce(initial_value := init, "lambda" := f, list := l);
+# CREATE MACRO tfwd(l, f, init) AS TABLE SELECT list_reduce(initial_value := init, "lambda" := f, list := l) AS r;
+# CREATE MACRO pos(l, f, init) AS list_reduce(init, f, l);
+# CREATE MACRO pack(n) AS struct_pack(k := n);
+unzip data/storage/lambda_forward_v20.db.gz {TEST_DIR}/lambda_forward_v20.db
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_forward_v20.db' AS v20 (READ_ONLY);
+
+query TTTT
+SELECT v20.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]),
+       (SELECT r FROM v20.tfwd([1, 2], lambda a, b: list_append(a, b), [10, 20])),
+       v20.pos([1, 2], lambda a, b: list_append(a, b), [10, 20]), v20.pack(3);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]	[1, 2, 10, 20]	{'k': 3}
+
+statement ok
+USE v20;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_forward_export_v20';
+
+statement ok
+ATTACH ':memory:' AS import_v20;
+
+statement ok
+USE import_v20;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/lambda_forward_export_v20';
+
+query TTTT
+SELECT fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]),
+       (SELECT r FROM tfwd([1, 2], lambda a, b: list_append(a, b), [10, 20])),
+       pos([1, 2], lambda a, b: list_append(a, b), [10, 20]), pack(3);
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]	[1, 2, 10, 20]	{'k': 3}
+
+query TT
+SELECT function_name, macro_definition FROM duckdb_functions()
+WHERE database_name = 'v20' AND function_name IN ('fwd', 'tfwd', 'pack')
+ORDER BY function_name;
+----
+fwd	list_reduce(init, f, l)
+pack	struct_pack(k := n)
+tfwd	SELECT list_reduce(init, f, l) AS r
+
+# A fresh definition with the same argument names retains name-based binding.
+statement ok
+CREATE MACRO modern(l, f, init) AS list_reduce(initial_value := init, "lambda" := f, list := l);
+
+query T
+SELECT modern([1, 2], lambda a, b: list_append(a, b), [10, 20]);
+----
+[10, 20, 1, 2]
+
+# v2.0.1 wrote the scalar fwd definition again with v1.5.0 storage.
+unzip data/storage/lambda_forward_v15.db.gz {TEST_DIR}/lambda_forward_v15.db
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_forward_v15.db' AS v15 (READ_ONLY);
+
+query T
+SELECT v15.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]);
+----
+[1, 2, 10, 20]
+
+statement ok
+USE v15;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_forward_export_v15';
+
+statement ok
+ATTACH ':memory:' AS import_v15;
+
+statement ok
+USE import_v15;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/lambda_forward_export_v15';
+
+query T
+SELECT fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]);
+----
+[1, 2, 10, 20]
+
+# A keyword lambda written into the named slot fixes the layout, even if a macro
+# parameter occupies the positional slot.
+statement ok
+ATTACH '{TEST_DIR}/lambda_forward_named_slot.db' AS v15_named (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE MACRO v15_named.named_only(l, init) AS list_reduce("lambda" := lambda a, b: list_append(a, b), initial_value := init, list := l);
+
+statement ok
+CREATE MACRO v15_named.same_layout(l, f, init) AS list_reduce(list := l, "lambda" := f, initial_value := init);
+
+statement ok
+DETACH v15_named;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_forward_named_slot.db' AS v15_named (READ_ONLY);
+
+statement ok
+USE v15_named;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_forward_named_slot_export';
+
+statement ok
+USE import_v15;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/lambda_forward_named_slot_export';
+
+query TT
+SELECT named_only([1, 2], [10, 20]), same_layout([1, 2], lambda a, b: list_append(a, b), [10, 20]);
+----
+[10, 20, 1, 2]	[10, 20, 1, 2]
+
+# v2.0.1 at v1.5.0 storage:
+# CREATE MACRO switcher(a, b, c) AS list_reduce("lambda" := a, initial_value := b, list := c);
+unzip data/storage/lambda_forward_dual_v15.db.gz {TEST_DIR}/lambda_forward_dual_v15.db
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_forward_dual_v15.db' AS dual (READ_ONLY);
+
+query TT
+SELECT dual.switcher([10, 20], lambda a, b: list_append(a, b), [1, 2]),
+       dual.switcher(lambda a, b: list_append(a, b), [10, 20], [1, 2]);
+----
+[1, 2, 10, 20]	[10, 20, 1, 2]
+
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE database_name = 'dual' AND function_name = 'switcher' AND macro_definition LIKE '%"lambda" := a%';
+----
+1
+
+statement ok
+USE dual;
+
+statement error
+EXPORT DATABASE '{TEST_DIR}/lambda_forward_dual_export';
+----
+Cannot export a legacy macro whose forwarded argument can change function binding

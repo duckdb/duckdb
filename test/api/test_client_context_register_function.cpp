@@ -65,3 +65,82 @@ TEST_CASE("ClientContext::RegisterFunction merges with the function under the wh
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	REQUIRE(CHECK_COLUMN(result, 1, {1}));
 }
+
+TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SELECT list_transform([4], lambda x: x + 1)"));
+	auto &system_catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto data = CatalogTransaction::GetSystemTransaction(*db.instance);
+	CreateSchemaInfo schema;
+	schema.SetQualifiedName(QualifiedName(Identifier("system"), Identifier("lambda_probe"), Identifier()));
+	schema.internal = true;
+	system_catalog.CreateSchema(data, schema);
+
+	auto copy_function = [&](const Identifier &source) {
+		INFO(source.GetIdentifierName());
+		con.BeginTransaction();
+		auto entry = Catalog::GetEntry<ScalarFunctionCatalogEntry>(*con.context, source, OnEntryNotFound::RETURN_NULL);
+		REQUIRE(entry);
+		auto function = *entry->functions.functions.front();
+		con.Rollback();
+		return function;
+	};
+	auto register_function = [&](ScalarFunction function, const QualifiedName &target) {
+		function.name = target.Name();
+		CreateScalarFunctionInfo info(std::move(function));
+		info.SetQualifiedName(target);
+		REQUIRE_NOTHROW(con.context->RegisterFunction(info));
+	};
+	auto invoke = copy_function(Identifier("invoke"));
+	invoke.GetSignature().GetParameter(1).SetDefaultValue(Value::INTEGER(4));
+	register_function(std::move(invoke),
+	                  QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("signature_invoke")));
+	register_function(copy_function(Identifier("list_transform")),
+	                  QualifiedName(Identifier("system"), Identifier("lambda_probe"), Identifier("invoke")));
+
+	for (const auto &sql : {"SELECT signature_invoke(lambda x: x + 1, 4)", "SELECT signature_invoke(lambda x: x + 1)",
+	                        "SELECT signature_invoke(arg1 := 4, \"lambda\" := lambda x: x + 1)",
+	                        "SELECT system.lambda_probe.invoke([4], lambda x: x + 1)[1]",
+	                        "SELECT system.lambda_probe.invoke(\"lambda\" := lambda x: x + 1, list := [4])[1]"}) {
+		INFO(sql);
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	}
+
+	const QualifiedName mixed_lambda(Identifier("system"), Identifier::DefaultSchema(), Identifier("mixed_lambda"));
+	register_function(copy_function(Identifier("list_transform")), mixed_lambda);
+	register_function(ScalarFunction("mixed_lambda", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::INTEGER,
+	                                 ReturnInteger),
+	                  mixed_lambda);
+	auto ordinary_result = con.Query("SELECT mixed_lambda(1, 2)");
+	REQUIRE_NO_FAIL(*ordinary_result);
+	REQUIRE(CHECK_COLUMN(ordinary_result, 0, {1}));
+	auto lambda_result = con.Query("SELECT mixed_lambda([4], lambda x: x + 1)[1]");
+	REQUIRE_NO_FAIL(*lambda_result);
+	REQUIRE(CHECK_COLUMN(lambda_result, 0, {5}));
+
+	auto default_lambda = copy_function(Identifier("list_transform"));
+	default_lambda.GetSignature().GetParameter(1).SetDefaultValue(Value());
+	register_function(std::move(default_lambda),
+	                  QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("default_lambda")));
+	auto default_result = con.Query("SELECT default_lambda([4], lambda x: x + 1)");
+	REQUIRE_FAIL(default_result);
+	REQUIRE(default_result->GetErrorType() == ExceptionType::BINDER);
+	REQUIRE(StringUtil::Contains(default_result->GetError(), "must have one required lambda parameter"));
+
+	const QualifiedName conflicting_lambda(Identifier("system"), Identifier::DefaultSchema(),
+	                                       Identifier("conflicting_lambda"));
+	auto first = copy_function(Identifier("invoke"));
+	auto second = first;
+	auto &signature = second.GetSignature();
+	std::swap(signature.GetParameter(0), signature.GetParameter(1));
+	register_function(std::move(first), conflicting_lambda);
+	register_function(std::move(second), conflicting_lambda);
+	auto conflict_result = con.Query("SELECT conflicting_lambda(lambda x: x + 1, 4)");
+	REQUIRE_FAIL(conflict_result);
+	REQUIRE(conflict_result->GetErrorType() == ExceptionType::BINDER);
+	REQUIRE(
+	    StringUtil::Contains(conflict_result->GetError(), "Matching scalar overloads disagree on the lambda binding"));
+}

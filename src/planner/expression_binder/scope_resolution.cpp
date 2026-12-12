@@ -181,8 +181,9 @@ ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, id
 //! scope, so a parameter that happens to share a name with an outer column must not pull the
 //! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
 //! so the resolver sees the same names a real bind would.
-static void CollectResolvableColumns(ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<reference<ColumnRefExpression>> &result) {
+static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpression &expr,
+                                     vector<identifier_set_t> &lambda_params,
+                                     vector<reference<ColumnRefExpression>> &result, bool resolve_arrows = true) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -196,45 +197,46 @@ static void CollectResolvableColumns(ParsedExpression &expr, vector<identifier_s
 		result.push_back(col_ref);
 		return;
 	}
-	case ExpressionClass::LAMBDA: {
-		auto &lambda = expr.Cast<LambdaExpression>();
-		string error_message;
-		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty()) {
-			// the LHS is not a parameter list, so this is the JSON arrow operator: both sides are
-			// ordinary expressions and nothing is bound by the lambda
-			CollectResolvableColumns(*lambda.LeftMutable(), lambda_params, result);
-			CollectResolvableColumns(*lambda.RightMutable(), lambda_params, result);
-			return;
+	case ExpressionClass::LAMBDA:
+		qualifier.VisitLambdaChildren(expr.Cast<LambdaExpression>(), false, !resolve_arrows, lambda_params,
+		                              [&](unique_ptr<ParsedExpression> &child) {
+			                              CollectResolvableColumns(qualifier, *child, lambda_params, result,
+			                                                       resolve_arrows);
+		                              });
+		return;
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			break;
 		}
-		lambda_params.emplace_back();
-		for (auto &parameter : parameters) {
-			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
-		}
-		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(*lambda.RightMutable(), lambda_params, result);
-		lambda_params.pop_back();
+		// A generated receiver still contributes its table's scope.
+		auto scope = qualifier.ResolveLambdaArgumentScope(function, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
+		qualifier.VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
+			CollectResolvableColumns(qualifier, *child, lambda_params, result, !scope.unresolved);
+		});
 		return;
 	}
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result); });
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		CollectResolvableColumns(qualifier, child, lambda_params, result, resolve_arrows);
+	});
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
+	auto qualifier = CreateColumnQualifier();
 	for (auto &child : aggregate.GetArgumentsMutable()) {
-		CollectResolvableColumns(*child.GetExpressionMutable(), lambda_params, columns);
+		CollectResolvableColumns(*qualifier, *child.GetExpressionMutable(), lambda_params, columns);
 	}
 	if (aggregate.Filter()) {
-		CollectResolvableColumns(*aggregate.FilterMutable(), lambda_params, columns);
+		CollectResolvableColumns(*qualifier, *aggregate.FilterMutable(), lambda_params, columns);
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderByMutable()->orders) {
-			CollectResolvableColumns(*order.expression, lambda_params, columns);
+			CollectResolvableColumns(*qualifier, *order.expression, lambda_params, columns);
 		}
 	}
 	return ResolveOwner(columns, start);
@@ -243,7 +245,8 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggrega
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
-	CollectResolvableColumns(expr, lambda_params, columns);
+	auto qualifier = CreateColumnQualifier();
+	CollectResolvableColumns(*qualifier, expr, lambda_params, columns);
 	return ResolveOwner(columns, start);
 }
 

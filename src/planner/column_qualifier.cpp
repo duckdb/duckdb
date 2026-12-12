@@ -1,6 +1,7 @@
 #include "duckdb/planner/column_qualifier.hpp"
 
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/having_binder.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 
 namespace duckdb {
@@ -143,7 +145,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpression &expr,
-                                                                const Identifier &column_name, ErrorData &error) {
+                                                                const Identifier &column_name, ErrorData &error,
+                                                                ColumnBindType bind_type) {
 	auto using_binding = binder.bind_context.GetUsingBinding(column_name);
 	if (using_binding) {
 		// we are referencing a USING column
@@ -151,7 +154,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 		unique_ptr<Expression> expression;
 		if (using_binding->primary_binding.IsSet()) {
 			// we can! just assign the table name and re-bind
-			return binder.bind_context.CreateColumnReference(using_binding->primary_binding, column_name);
+			return binder.bind_context.CreateColumnReference(using_binding->primary_binding, column_name, bind_type);
 		} else {
 			// we cannot! we need to bind this as COALESCE between all the relevant columns
 			auto coalesce = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE);
@@ -183,12 +186,13 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// bind as a macro column
 	if (is_macro_column) {
-		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name,
+		                                                 bind_type);
 	}
 
 	// bind as a regular column
 	if (table_binding) {
-		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name, bind_type);
 	}
 
 	// it's not, find candidates and error
@@ -246,10 +250,12 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			function_entry = QualifyFunction(function);
 		}
-		// Aggregate arguments use JSON arrows, never lambda parameters.
-		if (function.IsLambdaFunction() &&
-		    (!function_entry || function_entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY)) {
-			return QualifyColumnNamesInLambda(function, lambda_params);
+		if (function.IsLambdaFunction()) {
+			auto scope = GetLambdaArgumentScope(function, function_entry);
+			VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
+				QualifyColumnNames(child, lambda_params, true);
+			});
+			return;
 		}
 
 		next_within_function_expression = true;
@@ -274,46 +280,61 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
+void FunctionResolution::Apply(FunctionExpression &function) {
+	function.SetQualifiedName(std::move(name));
+	if (receiver) {
+		function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(receiver));
+	}
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
+	auto resolved = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
+	resolved.Apply(function);
+	// Preserve the flag only when it can affect binding, including through a forwarded macro argument.
+	if (function.UsesPositionalLambdaArguments() && resolved.entry &&
+	    (resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY ||
+	     LegacyNamedLambda::PreservesBinding(resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions, function,
+	                                         StorageVersion::V2_0_0, /*can_forward_lambda=*/true))) {
+		function.ClearPositionalLambdaArguments();
+	}
+	return resolved.entry;
+}
+
+FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function,
+                                                    ColumnBindType receiver_bind_type,
+                                                    OnAmbiguousQualifier on_ambiguous) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),
 	                                error_context);
+	auto name = function.GetQualifiedName();
+	const auto &schema = name.Schema();
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
-	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
-	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
+	if (name.Catalog().empty() && !schema.empty() && IsActiveLambdaParameter(schema)) {
 		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
 		                                   OnEntryNotFound::RETURN_NULL);
 		if (func) {
 			// leave the parameter as an unqualified column reference - the lambda binding resolves it
-			unique_ptr<ParsedExpression> param_ref =
-			    make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
-			function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(param_ref));
-			function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
-			return func;
+			return {func, QualifiedName(name.Name()), make_uniq<ColumnRefExpression>(schema)};
 		}
 		// the function is not on the search path - fall through to the catalog and schema interpretation
 	}
 
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
 	// dot-call on a column named "db" by the rewrite below
-	binder.BindSchemaOrCatalog(function.GetQualifiedNameMutable());
+	if (!binder.BindSchemaOrCatalog(name, on_ambiguous)) {
+		return {nullptr, std::move(name), nullptr};
+	}
 
 	// resolve the qualification: this decides whether a leading component (e.g. "s1" in "s1.s2.my_macro()") is a
 	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call
 	// rewrite below turns the qualification into a column reference and needs it unresolved.
-	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
+	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), name);
 	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
-	if (func) {
-		// found the function - we are done
-		return func;
-	}
-	// not a table function - check if the schema is set
-	if (function.GetQualifiedName().Schema().empty()) {
-		// schema is not set - leave it as-is
-		return nullptr;
+	if (func || name.Schema().empty()) {
+		return {func, std::move(name), nullptr};
 	}
 	// the schema is set - check if we can turn this the schema into a column ref
 	// does this function exist in the system catalog?
@@ -321,82 +342,97 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	                              OnEntryNotFound::RETURN_NULL);
 	if (!func) {
 		// we could not find the function - bail
-		return nullptr;
+		return {nullptr, std::move(name), nullptr};
 	}
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
 	unique_ptr<ColumnRefExpression> colref;
-	if (function.GetQualifiedName().Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
+	if (name.Catalog().empty()) {
+		colref = make_uniq<ColumnRefExpression>(name.Schema());
 	} else {
-		colref =
-		    make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema(), function.GetQualifiedName().Catalog());
+		colref = make_uniq<ColumnRefExpression>(name.Schema(), name.Catalog());
 	}
-	auto new_colref = QualifyColumnName(*colref, error);
+	auto new_colref = QualifyColumnName(*colref, error, receiver_bind_type);
 	if (!new_colref) {
 		new_colref = std::move(colref);
 	}
 	new_colref->ClearAlias();
 	// we can! transform this into a function call on the column
 	// i.e. "x.lower()" becomes "lower(x)"
-	function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(new_colref));
-	function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
-	return func;
+	return {func, QualifiedName(name.Name()), std::move(new_colref)};
 }
 
-void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
-                                                 vector<identifier_set_t> &lambda_params) {
-	for (auto &child : function.GetArgumentsMutable()) {
-		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
-			// not a lambda expression
-			QualifyColumnNames(child.GetExpressionMutable(), lambda_params, true);
-			continue;
+LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(FunctionExpression &function,
+                                                            optional_ptr<CatalogEntry> entry) {
+	if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && function.IsLambdaFunction()) {
+		auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
+		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function), false};
+	}
+	// Preserve the treatment of arrows forwarded through unexpanded macros.
+	return {optional_idx(), !entry || entry->type == CatalogType::MACRO_ENTRY};
+}
+
+LambdaArgumentScope ColumnQualifier::ResolveLambdaArgumentScope(FunctionExpression &function,
+                                                                ColumnBindType receiver_bind_type) {
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		return {optional_idx(), true};
+	}
+	auto resolution = ResolveFunction(function, receiver_bind_type);
+	if (resolution.entry && resolution.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && resolution.receiver) {
+		resolution.Apply(function);
+	}
+	return GetLambdaArgumentScope(function, resolution.entry);
+}
+
+void ColumnQualifier::VisitFunctionChildren(FunctionExpression &function, LambdaArgumentScope scope,
+                                            vector<identifier_set_t> &lambda_params,
+                                            const std::function<void(unique_ptr<ParsedExpression> &)> &visit) {
+	optional_ptr<ParsedExpression> lambda_argument;
+	if (scope.index.IsValid()) {
+		lambda_argument = *function.GetArgumentsMutable()[scope.index.GetIndex()].GetExpressionMutable();
+	}
+	ParsedExpressionIterator::EnumerateChildren(function, [&](unique_ptr<ParsedExpression> &child) {
+		if (child->GetExpressionClass() == ExpressionClass::LAMBDA) {
+			VisitLambdaChildren(child->Cast<LambdaExpression>(), lambda_argument.get() == child.get(), scope.unresolved,
+			                    lambda_params, visit);
+		} else {
+			visit(child);
 		}
+	});
+}
 
-		// special-handling for LHS lambda parameters
-		// we do not qualify them, and we add them to the lambda_params vector
-		auto &lambda_expr = child.GetExpressionMutable()->Cast<LambdaExpression>();
-		string error_message;
-		auto column_ref_expressions = lambda_expr.ExtractColumnRefExpressions(error_message);
-
-		if (!error_message.empty()) {
-			// possibly a JSON function, qualify both LHS and RHS
-			QualifyColumnNames(lambda_expr.LeftMutable(), lambda_params, true);
-			QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
-			continue;
-		}
-
-		// push this level
-		lambda_params.emplace_back();
-		// an arrow can turn out to be the JSON operator, so only keyword parameters shadow function qualifiers
-		const bool is_keyword_lambda = lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
-		if (is_keyword_lambda) {
-			definite_lambda_params.emplace_back();
-		}
-
-		// push the lambda parameter names
-		for (const auto &column_ref_expr : column_ref_expressions) {
-			const auto &column_ref = column_ref_expr.get().Cast<ColumnRefExpression>();
-			lambda_params.back().emplace(column_ref.GetName());
-			if (is_keyword_lambda) {
-				definite_lambda_params.back().emplace(column_ref.GetName());
+void ColumnQualifier::VisitLambdaChildren(LambdaExpression &lambda, bool lambda_argument, bool unresolved,
+                                          vector<identifier_set_t> &lambda_params,
+                                          const std::function<void(unique_ptr<ParsedExpression> &)> &visit) {
+	const bool definite_lambda = lambda_argument || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+	if (definite_lambda || unresolved) {
+		string error;
+		auto parameters = lambda.ExtractColumnRefExpressions(error);
+		if (error.empty()) {
+			identifier_set_t names;
+			for (auto &parameter : parameters) {
+				names.emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 			}
-		}
-
-		// only qualify in RHS
-		QualifyColumnNames(lambda_expr.RightMutable(), lambda_params, true);
-
-		// pop this level
-		lambda_params.pop_back();
-		if (is_keyword_lambda) {
-			definite_lambda_params.pop_back();
+			if (definite_lambda) {
+				definite_lambda_params.push_back(names);
+			}
+			lambda_params.push_back(std::move(names));
+			visit(lambda.RightMutable());
+			lambda_params.pop_back();
+			if (definite_lambda) {
+				definite_lambda_params.pop_back();
+			}
+			return;
 		}
 	}
+	visit(lambda.LeftMutable());
+	visit(lambda.RightMutable());
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,
                                                                                     ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
+                                                                                    idx_t &struct_extract_start,
+                                                                                    ColumnBindType bind_type) {
 	// two or more dots (i.e. "part1.part2.part3.part4...")
 	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
 	// -> catalog.schema1.schema2...table.column.field...
@@ -423,7 +459,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
 				struct_extract_start = table_index + 2;
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name, bind_type);
 			}
 			idx_t priority = 0;
 			if (TableBindingExists(alias)) {
@@ -445,7 +481,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	}
 	// part1 could be a column
 	ErrorData unused_error;
-	auto result_expr = QualifyColumnName(col_ref, names[0], unused_error);
+	auto result_expr = QualifyColumnName(col_ref, names[0], unused_error, bind_type);
 	if (result_expr) {
 		// it is! add the struct extract calls
 		struct_extract_start = 1;
@@ -481,9 +517,10 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(ColumnRefExpression &col_ref,
-                                                                            ErrorData &error) {
+                                                                            ErrorData &error,
+                                                                            ColumnBindType bind_type) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, bind_type);
 	if (!result_expr) {
 		return nullptr;
 	}
@@ -496,8 +533,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(Colu
 	return result_expr;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpression &colref, ErrorData &error) {
-	auto qualified_colref = QualifyColumnNameInternal(colref, error);
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpression &colref, ErrorData &error,
+                                                                ColumnBindType bind_type) {
+	auto qualified_colref = QualifyColumnNameInternal(colref, error, bind_type);
 	if (!qualified_colref) {
 		if (alias_binder) {
 			return alias_binder->ResolveAlias(colref);
@@ -517,8 +555,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpress
 	return qualified_colref;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref,
-                                                                        ErrorData &error) {
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref, ErrorData &error,
+                                                                        ColumnBindType bind_type) {
 	if (!col_ref.IsQualified()) {
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
@@ -535,7 +573,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		// no dots (i.e. "part1")
 		// -> part1 refers to a column
 		// check if we can qualify the column name with the table name
-		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.GetColumnName(), error);
+		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.GetColumnName(), error, bind_type);
 		if (qualified_col_ref) {
 			// we could: return it
 			return qualified_col_ref;
@@ -554,12 +592,13 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
-			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
+			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName(),
+			                                                 bind_type);
 		}
 
 		// otherwise check if we can turn this into a struct extract
 		ErrorData other_error;
-		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.ColumnNames()[0], other_error);
+		auto qualified_col_ref = QualifyColumnName(col_ref, col_ref.ColumnNames()[0], other_error, bind_type);
 		if (qualified_col_ref) {
 			// we could: create a struct extract
 			return CreateStructExtract(std::move(qualified_col_ref), col_ref.ColumnNames()[1]);
@@ -569,7 +608,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 	}
 
 	// three or more dots
-	return QualifyColumnNameWithManyDots(col_ref, error);
+	return QualifyColumnNameWithManyDots(col_ref, error, bind_type);
 }
 
 } // namespace duckdb

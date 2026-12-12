@@ -698,6 +698,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (positional_lambda_arguments != other_p.positional_lambda_arguments) {
+		return false;
+	}
 	return true;
 }
 
@@ -706,6 +709,7 @@ hash_t FunctionExpression::Hash() const {
 	hash = CombineHash(hash, qualified_name.Hash());
 	hash = CombineHash(hash, duckdb::Hash<bool>(distinct));
 	hash = CombineHash(hash, duckdb::Hash<bool>(export_state));
+	hash = CombineHash(hash, duckdb::Hash<bool>(positional_lambda_arguments));
 	return hash;
 }
 
@@ -721,6 +725,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}
+	copy->positional_lambda_arguments = positional_lambda_arguments;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
