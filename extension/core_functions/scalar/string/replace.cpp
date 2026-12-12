@@ -48,6 +48,12 @@ static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &
 		input_haystack += string_position;
 		size_haystack -= string_position;
 
+		if (result.size() > string_t::MAX_STRING_SIZE) {
+			throw OutOfRangeException(
+			    "Cannot create a string of size: '%d' in REPLACE, the maximum supported string size is: '%d'",
+			    result.size(), string_t::MAX_STRING_SIZE);
+		}
+
 		//  Stop when we have read the entire haystack
 		if (size_haystack == 0) {
 			break;
@@ -82,6 +88,8 @@ ScalarFunction ReplaceFun::GetFunction() {
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("source", LogicalType::VARCHAR)
 	    .AddParameter("target", LogicalType::VARCHAR);
+	// the replaced string can exceed the maximum string size
+	fun.SetFallible();
 	return fun;
 }
 

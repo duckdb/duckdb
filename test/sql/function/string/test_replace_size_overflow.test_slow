@@ -1,0 +1,29 @@
+# name: test/sql/function/string/test_replace_size_overflow.test_slow
+# description: REPLACE whose result exceeds the maximum string size must raise a regular error
+# group: [string]
+
+require 64bit
+
+# 8388608 matches each growing to 512 bytes produce exactly 2^32 bytes, one past the maximum string size
+statement error
+SELECT length(replace(repeat('a', 8388608), 'a', repeat('b', 512)))
+----
+<REGEX>:.*Out of Range Error.*maximum supported string size.*
+
+# the error must not invalidate the connection
+query I
+SELECT 1
+----
+1
+
+# one match fewer stays below the limit and returns the exact length
+query I
+SELECT length(replace(repeat('a', 8388607), 'a', repeat('b', 512)))
+----
+4294966784
+
+# results far below the limit are unaffected
+query I
+SELECT length(replace(repeat('a', 2000000), 'a', 'bbbbb'))
+----
+10000000
