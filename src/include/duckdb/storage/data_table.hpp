@@ -232,6 +232,8 @@ public:
 		return IsMainTable();
 	}
 	string TableModification() const;
+	//! Throws a transaction conflict for the operation if this version of the table was altered or dropped
+	void VerifyMainTable(const string &operation) const;
 
 	//! Get statistics of a physical column within the table
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const StorageIndex &column_id);

@@ -1108,6 +1108,15 @@ string DataTable::TableModification() const {
 	}
 }
 
+void DataTable::VerifyMainTable(const string &operation) const {
+	if (IsMainTable()) {
+		return;
+	}
+	throw TransactionException(
+	    "Transaction conflict: attempting to %s table %s but it has been %s by a different transaction", operation,
+	    GetTableName(), TableModification());
+}
+
 void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
                                       const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	if (!IsMainTable()) {
@@ -1619,11 +1628,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		return 0;
 	}
 
-	if (!IsMainTable()) {
-		throw TransactionException(
-		    "Transaction conflict: attempting to delete from table %s but it has been %s by a different transaction",
-		    GetTableName(), TableModification());
-	}
+	VerifyMainTable("delete from");
 
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
@@ -1670,8 +1675,10 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
 		}
 		// The keys enter the delete indexes and the rows are deleted under one lock. A new index of another connection
-		// that shares the transaction either collects the deleted rows or gets the keys from this delete.
+		// that shares the transaction either collects the deleted rows or gets the keys from this delete. An ALTER
+		// that adds the index replaces the table under the same lock, so the version checked here is final.
 		auto index_key = local_storage.LockNewIndexShared(*this);
+		VerifyMainTable("delete from");
 		AppendToDeleteIndexes(state, context, local_storage, offset_ids, current_offset, current_count, delete_chunk);
 		auto committed_count = row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
 		if (committed_count > 0) {
@@ -1794,20 +1801,18 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 		return;
 	}
 
-	if (!IsMainTable()) {
-		throw TransactionException(
-		    "Transaction conflict: attempting to update table %s but it has been %s by a different transaction",
-		    GetTableName(), TableModification());
-	}
+	VerifyMainTable("update");
 
 	// first verify that no constraints are violated
 	VerifyUpdateConstraints(*state.constraint_state, context, updates, column_ids);
 	// An update of indexed columns is planned as a delete and an insert, so an index on an updated column was created
 	// after the statement was planned. An update in place would not reach it, so the update fails. The check repeats
 	// after the update for an index whose build began meanwhile, as its scan may have missed the new values. A new
-	// index of a connection sharing the transaction is published under the lock, after its scan.
+	// index of a connection sharing the transaction is published under the lock, after its scan. An ALTER that adds
+	// the index replaces the table under the same lock, so the version checked here is final.
 	auto &local_storage = LocalStorage::Get(context, db);
 	auto index_key = local_storage.LockNewIndexShared(*this);
+	VerifyMainTable("update");
 	info->indexes.VerifyUpdate(column_ids, GetTableName());
 
 	// now perform the actual update

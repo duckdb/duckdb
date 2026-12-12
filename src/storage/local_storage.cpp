@@ -445,9 +445,9 @@ void LocalTableManager::InsertEntry(DataTable &table, shared_ptr<LocalTableStora
 	table_storage[table] = std::move(entry);
 }
 
-StorageLock &LocalTableManager::GetNewIndexLock(const DataTable &table) {
+StorageLock &LocalTableManager::GetNewIndexLock(const DataTableInfo &info) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto &lock = new_index_locks[table];
+	auto &lock = new_index_locks[info];
 	if (!lock) {
 		lock = make_uniq<StorageLock>();
 	}
@@ -693,12 +693,12 @@ idx_t LocalStorage::EstimatedSize() {
 
 idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
                            idx_t count) {
+	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
+	// other. An ALTER of another connection replaces the table under the exclusive lock, so the version is final.
+	auto index_key = LockNewIndexShared(table);
+	table.VerifyMainTable("delete from");
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
-
-	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
-	// other.
-	auto index_key = LockNewIndexShared(table);
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -1000,8 +1000,12 @@ void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, cons
 	storage->GetCollection().VerifyNewConstraint(context, transaction, parent, constraint);
 }
 
-unique_ptr<StorageLockKey> LocalStorage::LockNewIndexShared(const DataTable &table) {
-	return table_manager.GetNewIndexLock(table).GetSharedLock();
+unique_ptr<StorageLockKey> LocalStorage::LockNewIndexShared(DataTable &table) {
+	return table_manager.GetNewIndexLock(*table.GetDataTableInfo()).GetSharedLock();
+}
+
+unique_ptr<StorageLockKey> LocalStorage::LockNewIndexExclusive(DataTable &table) {
+	return table_manager.GetNewIndexLock(*table.GetDataTableInfo()).GetExclusiveLock();
 }
 
 void LocalStorage::VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
@@ -1022,7 +1026,7 @@ LocalStorage::NewIndexState LocalStorage::PrepareIndexesOfNewIndex(ClientContext
 	// the new indexes hold every appended row. Constraint checks and deletes wait until they hold every key.
 	state.storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
 	state.append_key = state.storage->LockAppend();
-	state.index_key = table_manager.GetNewIndexLock(table).GetExclusiveLock();
+	state.index_key = LockNewIndexExclusive(table);
 	return state;
 }
 

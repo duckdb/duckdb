@@ -876,6 +876,8 @@ TEST_CASE("An UPDATE planned in place fails if an index on an updated column is 
 	Connection owner(db);
 	Connection writer(db);
 	RegisterHolds(owner);
+	// the committed and the transaction-local row come in two chunks, so one thread keeps the second behind the hold
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
 	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
@@ -906,6 +908,38 @@ TEST_CASE("An UPDATE planned in place fails if an index on an updated column is 
 	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
 	REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (2)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 2);
+}
+
+TEST_CASE("An UPDATE that checked its table before ALTER TABLE ADD PRIMARY KEY replaced it fails with a transaction "
+          "conflict",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection updater(db);
+	RegisterHolds(owner);
+	// the check constraint holds the update after it checked the version of its table and before it locks the table
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT, j BIGINT CHECK (hold_update(j) >= 0))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(updater.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	update_hold.Arm();
+	unique_ptr<QueryResult> update_result;
+	thread updates([&]() { update_result = updater.Query("UPDATE p SET j = j + 1 WHERE i >= 50"); });
+	bool update_held = WaitUntil([&]() { return update_hold.held.load(); });
+	// the alter replaces the table under the lock the update takes next
+	auto alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+	update_hold.Release();
+	updates.join();
+	REQUIRE(update_held);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(update_result);
+	REQUIRE(StringUtil::Contains(update_result->GetError(), "has been altered by a different transaction"));
+	// the failed update aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(updater.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p WHERE j = i", 100);
 }
 
 TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {

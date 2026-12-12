@@ -27,6 +27,7 @@ class ColumnDefinition;
 class ConflictManager;
 class DataChunk;
 class DataTable;
+struct DataTableInfo;
 class DuckTableEntry;
 class DuckTransaction;
 class Expression;
@@ -173,15 +174,16 @@ public:
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
 	//! The lock of a table that a constraint index the transaction adds is published and initialized under
-	StorageLock &GetNewIndexLock(const DataTable &table);
+	StorageLock &GetNewIndexLock(const DataTableInfo &info);
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
-	//! Kept for the transaction, independent of the storage of the table, which an index can precede
-	reference_map_t<const DataTable, unique_ptr<StorageLock>> new_index_locks;
+	//! Kept for the transaction, independent of the storage of the table, which an index can precede. Keyed by the
+	//! table info, which every version of a table shares, so the lock survives an ALTER that replaces the table.
+	reference_map_t<const DataTableInfo, unique_ptr<StorageLock>> new_index_locks;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet
@@ -277,7 +279,9 @@ public:
 	                         optional_ptr<ConflictManager> manager);
 	//! Waits until a new index of the transaction on the table holds the rows the transaction appended and the keys
 	//! it deleted
-	unique_ptr<StorageLockKey> LockNewIndexShared(const DataTable &table);
+	unique_ptr<StorageLockKey> LockNewIndexShared(DataTable &table);
+	//! Excludes the statements above while the table is replaced by a version with a new constraint index
+	unique_ptr<StorageLockKey> LockNewIndexExclusive(DataTable &table);
 
 	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized
 	struct NewIndexState {
